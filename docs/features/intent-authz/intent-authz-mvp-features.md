@@ -4,22 +4,43 @@ A running list of everything the MVP does, from the big features down to the sma
 for demos and conversations. It grows after every piece we build. Build status and the technical detail live in
 [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md); this file is the "what can I tell people" view.
 
-**In one line:** the gateway now knows what the person actually asked for, and checks every agent's every call
-against it.
+**In one line (when finished):** the gateway knows what the person actually asked for, and checks every agent's
+every call against it. *(Today, after piece 6: it knows, and every agent step carries the request; the checking starts
+in piece 7.)*
+
+**The story in plain words** (for admins and product people): think of the gateway as a **front desk** and the AI
+agents as **contractors**. You tell the front desk what you want. A small AI on your own machine writes it down as a
+**request note**, and plain code double-checks the note. Every pass the front desk hands a contractor carries a
+**tamper-proof work-order number** pointing to that note, and it follows the work from contractor to contractor.
+Next, the front desk will check every job against the note (piece 7), and call you before anything risky happens
+(pieces 8–9).
+
+## Demo lines (one sentence each, all true today)
+- "The gateway doesn't just know **who** you are; it knows **what you asked for**."
+- "The gateway reads your request with a small AI on your own machine, and the gateway itself never sends your words anywhere."
+- "Every agent action carries a tamper-proof stamp of the human request that caused it."
+- "An agent can't put words in your mouth: only what you type in the console can start a request."
+- "A tool nobody has labelled isn't trusted; the gateway asks a person."
+- "Anything that isn't a clear yes stops the call."
+- "Switch it off and the gateway behaves exactly as before."
 
 ---
 
 ## Built so far
 
 ### 0. Demo setup (step 0)
+*In plain words: a realistic, locked-down demo where each agent can do only its own job.*
 - **A clean, repeatable setup** through the gateway's own admin API: sign-in mode, 4 agents, permissions, base policies. The written recipe takes a fresh database to a working demo.
 - **Least privilege from the start:** the console may call only the advisor; each agent gets only its own tools and skills; and 8 narrow allow rules, one per edge, instead of one broad "allow all".
 - **The tool-server key never passes through Claude.** The person enters it in the dashboard, and the gateway stores it encrypted and shows it only masked.
 - **Built-in safety rules checked live:** an unverified agent is denied, an unverified person is denied, and a verified step is allowed.
+- **Nobody new acts until an admin says so:** a new person and a new app (the console) appear as "pending" on first sign-in and can't drive agents until an admin approves them.
+- **Big tool server, small slices:** the stock-data server offers 133 tools; each agent is allowed only the 2–3 it needs.
 
 ---
 
 ### 1. A third answer: "ask a person" (piece 1)
+*In plain words: besides yes and no, the gateway can say "let me ask the person first", and it never treats "maybe" as yes.*
 - Besides **allow** and **deny**, the gateway can now say **"ask a person first"**.
 - **Fails closed:** anything that isn't a clear "allow" stops the call. That covers "ask", "deny" and any unexpected answer too (tested).
 - **A hard "no" always wins** over "ask": a blocking rule can never be turned into an approval.
@@ -28,6 +49,7 @@ against it.
 - Agents get a clear signal, "waiting for approval, don't retry" (code -33020), instead of a vague error.
 
 ### 2. Tool labels (piece 2)
+*In plain words: every tool has a label saying whether it only reads, changes something or sends something out, and what it's about.*
 - Every tool and skill is labelled **read, write or send**.
 - Each label says **which input holds what the call is about**: the company, buy/sell side, quantity or recipient. It names the input, never a value.
 - Tools that bring in **internet text** (news) are marked, because that text can hide planted instructions.
@@ -39,6 +61,7 @@ against it.
 - **One on/off switch.** Off means the gateway behaves exactly as before.
 
 ### 3. The task store (piece 3)
+*In plain words: the person's request is kept like a sealed envelope; if anyone tampers with it, the gateway notices.*
 - **One task per message:** the same words reuse the same task; different words in the same turn are refused.
 - **Tamper-evident:** every task has a fingerprint (SHA-256) over its exact bytes. Every check re-reads and re-hashes it, so an edit made directly in the database is caught. This was tested against the real database.
 - **Can't be stretched or stolen:** owner, tenant and expiry are read from the fingerprinted bytes, so editing a database column can't extend a task or move it to someone else.
@@ -53,7 +76,8 @@ against it.
 - **Missing memory never loosens a check:** after a restart, a task's memory counts as "has read internet content".
 
 ### 4. Capture: a local AI model reads your request (piece 4)
-- A small AI model runs **on your own Mac** (Qwen3.5-4B on llama.cpp), so your words never leave the machine.
+*In plain words: a small AI on your own machine reads the request and writes down what was actually asked; plain code double-checks every word of it.*
+- A small AI model runs **on your own Mac** (Qwen3.5-4B on llama.cpp), so the gateway's reading of your request never leaves the machine. *(The console's own chat model is separate: in this demo the console sends your chat to Claude to plan its answer.)*
 - **Pinned model:** the exact model file is fixed by its SHA-256. The gateway checks that every answer came from that model; if not, the answer isn't used.
 - **Fixed answer form**, thinking switched off, and the **same words always give the same answer**.
 - **The model only quotes your words; code checks everything.** Each value must point at your actual words, and code works out where.
@@ -69,11 +93,12 @@ against it.
 - **Private:** logs show only the outcome and timing, never your words.
 
 ### 5. Your words, only from you (piece 5)
+*In plain words: only what the person types in the console can start a request; an agent can't put words in their mouth.*
 - The console sends **your exact message and a turn id** with every governed call (agent calls and tool calls), and nothing else: not on tool listings or background traffic.
 - **Only your own sign-in counts.** The gateway accepts your words only from your sign-in through the console. Words arriving any other way are flagged **"wrong place"**: from an agent, from a token the gateway issued to an agent, from another app, or with a delegation chain attached.
 - **Capture once per message;** every later call in that message reuses the task instantly.
 - **Identical on both routes:** your words arrive byte-for-byte the same on agent calls and tool calls (tested with emoji, Hindi text and line breaks).
-- **Never exposed:** your words don't reach agents, policies, audit or logs. They're kept out of the headers policies can see, and never put into arguments.
+- **Never exposed:** the copy of your words sent for the task never reaches agents, policies, audit or logs. It's kept out of the headers policies can see, and never put into arguments. *(The console's own request to the advisor still describes what you asked, as before.)*
 - **A copy of your words in the wrong place is refused**, so it can't slip into the audit log.
 - **No false alarms:** an agent's own "turnId" argument isn't mistaken for your words.
 - **Fair use of the model:** at most 10 new messages per person per minute are captured, so one person can't hog the shared model and push others into the fallback.
@@ -86,6 +111,7 @@ against it.
   - the agents' own steps carried none of the person's words, and the stored words are encrypted.
 
 ### 6. The seal: the task travels with every agent (piece 6)
+*In plain words: every pass the gateway gives an agent carries a tamper-proof work-order number pointing to the person's request, and it follows the work from agent to agent.*
 - **Every token the gateway issues to an agent now carries the person's task:** its id and fingerprint, never the words.
 - **On every kind of step:** agent-to-agent calls, tool calls, prompts and resources. The gateway has one place that signs tokens, so nothing is left out.
 - **Agents can't change it:** the task is inside a token the gateway signed. Edit one character and the signature breaks.
@@ -94,6 +120,9 @@ against it.
 - **Locked to one company tenant:** a task sealed for one tenant is never carried into another tenant's call.
 - **Chained hop to hop:** the task read from an agent's token is sealed into the next token, so it follows the whole chain (console → advisor → news agent → tool).
 - **Every token's receipt shows the task,** so an auditor can match each step to the person's request.
+- **The log names the request on every agent step** ("task … carried on 'news.sentiment'"), so support can follow one request through all the agents.
+- **No extra lookups:** the task is read straight from the token the gateway already checks, with no database trip per agent step.
+- **Words slipped into an agent's token don't count:** they're flagged "wrong place" and nothing is captured, while the real request stays attached.
 - **Every problem has a name:** missing, malformed, foreign, wrong tenant. The next pieces refuse each one with a plain reason, instead of a vague "no task".
 - **It fails safe:** a broken or missing seal never lets a step through. The step simply has no task, and piece 7 refuses it.
 - **Hardened in review:** a token from the identity provider can no longer pose as one the gateway issued by writing the gateway's address in capitals. It is refused at the door.
