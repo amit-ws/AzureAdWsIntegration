@@ -1,4 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 
@@ -14,9 +15,16 @@ import java.util.*;
 @Slf4j
 public class McpGatewayContextExtractor implements McpTransportContextExtractor<HttpServletRequest> {
 
+    /** The person's exact words (base64url of UTF-8), sent by the console on its tool calls (intent-authZ). */
+    static final String USER_UTTERANCE_HEADER = "X-WS-User-Utterance";
+    /** The console's turn id (intent-authZ). */
+    static final String TURN_ID_HEADER = "X-WS-Turn-Id";
+
     private static final Set<String> EXCLUDED_HEADERS = Set.of(
             "authorization", "cookie", "set-cookie",
-            "proxy-authorization", "www-authenticate"
+            "proxy-authorization", "www-authenticate",
+            // The person's words never go into the headers bag that policies and audit can read.
+            "x-ws-user-utterance", "x-ws-turn-id"
     );
 
     @Override
@@ -57,6 +65,17 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
         }
 
         propagateJwtClaims(request, ctx);
+
+        // The person's words for this call, if the console sent them (read per request; only the key is logged).
+        try {
+            TurnWords turnWords = TurnWords.fromHeaders(
+                    request.getHeader(USER_UTTERANCE_HEADER), request.getHeader(TURN_ID_HEADER));
+            if (turnWords.status() != TurnWords.Status.ABSENT) {
+                ctx.put(RequestAttributeKeys.TURN_WORDS, turnWords);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Could not read the person's-words headers: {}", e.getClass().getSimpleName());
+        }
 
         Map<String, String> httpHeaders = captureHttpHeaders(request);
         if (!httpHeaders.isEmpty()) {

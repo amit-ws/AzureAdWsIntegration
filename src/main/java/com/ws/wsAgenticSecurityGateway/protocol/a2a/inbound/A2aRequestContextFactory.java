@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.a2a.inbound;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ClientInfo;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributes;
@@ -29,6 +30,15 @@ final class A2aRequestContextFactory {
     }
 
     static RequestContext from(HttpServletRequest request, Message message, WorkloadIdentity identity) {
+        return from(request, message, identity, null);
+    }
+
+    /**
+     * As {@link #from(HttpServletRequest, Message, WorkloadIdentity)}, also carrying the person's words found on
+     * the message (intent-authZ). They are only carried here; whether they are accepted is decided at the front door.
+     */
+    static RequestContext from(HttpServletRequest request, Message message, WorkloadIdentity identity,
+                               TurnWords turnWords) {
         if (request == null) {
             return RequestContext.empty();
         }
@@ -52,6 +62,9 @@ final class A2aRequestContextFactory {
         put(attrs, RequestAttributeKeys.CLIENT_IP, request.getRemoteAddr());
         if (message != null) {
             put(attrs, RequestAttributeKeys.REQUEST_ID, message.messageId());
+        }
+        if (turnWords != null && turnWords.status() != TurnWords.Status.ABSENT) {
+            attrs.put(RequestAttributeKeys.TURN_WORDS, turnWords);
         }
 
         // Multi-hop: carry the inbound token's raw claims (its act_chain / act) so the spine's ActChainBuilder

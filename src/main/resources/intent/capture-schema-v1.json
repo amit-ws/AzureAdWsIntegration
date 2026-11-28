@@ -1,0 +1,63 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mode", "targets", "unnamedTargets", "side", "quantity", "sendAsked", "recipient"],
+  "properties": {
+    "mode": {"enum": ["READ", "WRITE", "UNCLEAR"]},
+    "targets": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["quote", "value"],
+        "properties": {
+          "quote": {"type": "string", "minLength": 1, "maxLength": 64},
+          "value": {"type": "string", "minLength": 1, "maxLength": 16}
+        }
+      }
+    },
+    "unnamedTargets": {"type": "boolean"},
+    "side": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value", "quote"],
+          "properties": {
+            "value": {"enum": ["BUY", "SELL"]},
+            "quote": {"type": "string", "minLength": 1, "maxLength": 32}
+          }
+        }
+      ]
+    },
+    "quantity": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["quote"],
+          "properties": {
+            "quote": {"type": "string", "minLength": 1, "maxLength": 24}
+          }
+        }
+      ]
+    },
+    "sendAsked": {"type": "boolean"},
+    "recipient": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["quote"],
+          "properties": {
+            "quote": {"type": "string", "minLength": 1, "maxLength": 254}
+          }
+        }
+      ]
+    }
+  }
+}

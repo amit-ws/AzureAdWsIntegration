@@ -1,0 +1,503 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * The task store (intent-authZ MVP, piece 3): one task per console turn, kept as exact bytes with a fingerprint, the
+ * person's words encrypted, and a check that every later step can trust.
+ *
+ * <p>The repository is a mock over an in-memory map (the house pattern); the real table is exercised by the full
+ * application test against the local database.
+ */
+class TaskStoreTest {
+
+    private static final Instant NOW = Instant.parse("2026-11-28T10:00:00Z");
+    private static final String WORDS = "share me aaa stock news, and its pricing";
+
+    private final Map<UUID, IntentTaskEntity> rows = new LinkedHashMap<>();
+    private final AtomicInteger saves = new AtomicInteger();
+    private IntentTaskRepository repository;
+    private TaskStateRegistry states;
+    private TaskStore store;
+
+    @BeforeEach
+    void setUp() {
+        rows.clear();
+        saves.set(0);
+        repository = mock(IntentTaskRepository.class);
+        when(repository.save(any())).thenAnswer(inv -> {
+            IntentTaskEntity e = inv.getArgument(0);
+            saves.incrementAndGet();
+            rows.put(e.getId(), e);
+            return e;
+        });
+        when(repository.findById(any())).thenAnswer(inv -> Optional.ofNullable(rows.get((UUID) inv.getArgument(0))));
+        when(repository.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(anyString(), anyString(), anyString(),
+                anyString())).thenAnswer(inv -> rows.values().stream()
+                .filter(r -> r.getWsTenantName().equals(inv.getArgument(0))
+                        && r.getOwnerSub().equals(inv.getArgument(1))
+                        && r.getFrontDoorAzp().equals(inv.getArgument(2))
+                        && r.getTurnId().equals(inv.getArgument(3)))
+                .findFirst());
+        when(repository.markStopped(any(), any(), any())).thenAnswer(inv -> {
+            IntentTaskEntity e = rows.get((UUID) inv.getArgument(0));
+            if (e == null || !"ACTIVE".equals(e.getStatus())) {
+                return 0;
+            }
+            e.setStatus("STOPPED");
+            e.setStatusReason(inv.getArgument(1));
+            e.setStatusChangedAt(inv.getArgument(2));
+            return 1;
+        });
+
+        IntentProperties props = new IntentProperties();
+        props.setEnabled(true);
+        states = new TaskStateRegistry(props);
+        store = new TaskStore(repository, new SecretCryptoService("test-only-key-material"), props, states);
+    }
+
+    // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
+
+    private static CaptureInfo model() {
+        return new CaptureInfo(CaptureMethod.MODEL, null, "test-model", "file-hash", "p1", "v1");
+    }
+
+    private static TaskSpec readSpec() {
+        int at = WORDS.indexOf("aaa");
+        return new TaskSpec(TaskMode.READ, false,
+                List.of(new TaskTarget("AAA", at, at + 3, TaskTarget.Provenance.MAPPED)),
+                null, null, false, null, model());
+    }
+
+    private static TaskSpec writeSpec() {
+        String w = "buy 10 aaa";
+        return new TaskSpec(TaskMode.WRITE, false,
+                List.of(new TaskTarget("AAA", 7, 10, TaskTarget.Provenance.MAPPED)),
+                new TaskSlot("BUY", 0, 3), new TaskSlot("10", 4, 6), false, null, model());
+    }
+
+    private static NewTask newTask(String turn, String words, TaskSpec spec) {
+        return new NewTask("tenant-a", "sub-1", "https://idp.example/realms/r", "agent-console",
+                "person@example.com", "person", turn, words, spec, "trace-1");
+    }
+
+    private static NewTask newTask(String turn) {
+        return newTask(turn, WORDS, readSpec());
+    }
+
+    private TaskCheck check(TaskRef ref) {
+        return store.check(ref.id(), ref.s256(), "sub-1", "https://idp.example/realms/r", "tenant-a", NOW, false);
+    }
+
+    // ── create ───────────────────────────────────────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("create")
+    class Create {
+
+        @Test
+        @DisplayName("stores the exact task bytes with their fingerprint; the words are encrypted, only their hash is in the bytes")
+        void storesBytesAndFingerprint() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+
+            assertThat(row.getTaskS256()).hasSize(43)
+                    .isEqualTo(CanonicalJson.s256(row.getTaskJson().getBytes(StandardCharsets.UTF_8)))
+                    .isEqualTo(ref.s256());
+            assertThat(row.getTaskJson()).doesNotContain(WORDS).contains(CanonicalJson.s256(WORDS));
+            assertThat(row.getWordsS256()).isEqualTo(CanonicalJson.s256(WORDS));
+            assertThat(row.getWordsEnc()).startsWith("ENCv1:").doesNotContain("pricing");
+            assertThat(store.findWords(ref.id())).contains(WORDS);
+            assertThat(row.getStatus()).isEqualTo("ACTIVE");
+            assertThat(row.getCreatedAt()).isEqualTo(LocalDateTime.ofInstant(NOW, ZoneOffset.UTC));
+        }
+
+        @Test
+        @DisplayName("words that happen to look already encrypted are still encrypted, and read back exactly")
+        void wordsLookingEncryptedAreStillEncrypted() {
+            String words = "ENCv1: what is going on today?";
+            TaskSpec fallback = new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+                    new CaptureInfo(CaptureMethod.FALLBACK, "model-down", null, null, null, "v1"));
+            TaskRef ref = store.create(newTask("turn-enc", words, fallback), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            assertThat(row.getWordsEnc()).startsWith("ENCv1:").isNotEqualTo(words).doesNotContain("going on");
+            assertThat(store.findWords(ref.id())).contains(words);
+        }
+
+        @Test
+        @DisplayName("stored words that can't be decrypted read back as nothing, not as an error")
+        void unreadableWordsReadAsNothing() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            rows.get(ref.id()).setWordsEnc("ENCv1:not-really-encrypted");
+            assertThat(store.findWords(ref.id())).isEmpty();
+            rows.get(ref.id()).setWordsEnc("plain text that was never wrapped");
+            assertThat(store.findWords(ref.id())).isEmpty();
+            assertThat(store.findWords(UUID.randomUUID())).isEmpty();
+        }
+
+        @Test
+        @DisplayName("the bytes are canonical: sorted keys, no spaces, and every field present")
+        void canonicalBytes() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            String json = rows.get(ref.id()).getTaskJson();
+            assertThat(json).startsWith("{\"exp\":").doesNotContain(": ").doesNotContain(", ");
+            assertThat(json).contains("\"side\":null", "\"recipient\":null");
+        }
+
+        @Test
+        @DisplayName("the envelope inside the bytes carries id, tenant, owner, turn and the typed task")
+        void envelopeContent() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            TaskCheck c = check(ref);
+            TaskEnvelope env = c.task().envelope();
+            assertThat(env.v()).isEqualTo(1);
+            assertThat(env.id()).isEqualTo(ref.id().toString());
+            assertThat(env.tenant()).isEqualTo("tenant-a");
+            assertThat(env.owner().sub()).isEqualTo("sub-1");
+            assertThat(env.owner().azp()).isEqualTo("agent-console");
+            assertThat(env.owner().email()).isEqualTo("person@example.com");
+            assertThat(env.turnId()).isEqualTo("turn-1");
+            assertThat(env.task().targets()).extracting(TaskTarget::value).containsExactly("AAA");
+            assertThat(env.iat()).isEqualTo(NOW.getEpochSecond());
+        }
+
+        @Test
+        @DisplayName("expiry: 15 minutes for a read task, 5 for a write task, 5 for a task that asks for a send")
+        void expiry() {
+            TaskRef read = store.create(newTask("t-read"), NOW);
+            TaskRef write = store.create(newTask("t-write", "buy 10 aaa", writeSpec()), NOW);
+            String sendWords = "email me the aaa news";
+            TaskSpec send = new TaskSpec(TaskMode.READ, false,
+                    List.of(new TaskTarget("AAA", 13, 16, TaskTarget.Provenance.MAPPED)),
+                    null, null, true, new TaskSlot("me", 6, 8), model());
+            TaskRef sendTask = store.create(newTask("t-send", sendWords, send), NOW);
+
+            assertThat(lifetime(read)).isEqualTo(900);
+            assertThat(lifetime(write)).isEqualTo(300);
+            assertThat(lifetime(sendTask)).isEqualTo(300);
+            assertThat(rows.get(read.id()).getExpiresAt())
+                    .isEqualTo(LocalDateTime.ofInstant(NOW.plusSeconds(900), ZoneOffset.UTC));
+        }
+
+        private long lifetime(TaskRef ref) {
+            TaskEnvelope env = check(ref).task().envelope();
+            return env.exp() - env.iat();
+        }
+
+        @Test
+        @DisplayName("a new task gets fresh per-task state")
+        void registersState() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            assertThat(states.get(ref.id(), NOW).isKnown()).isTrue();
+            assertThat(states.get(ref.id(), NOW).outsideContentRead()).isFalse();
+        }
+
+        @Test
+        @DisplayName("a fallback task (model down) needs no targets and is stored like any other")
+        void fallbackTask() {
+            TaskSpec fallback = new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+                    new CaptureInfo(CaptureMethod.FALLBACK, "model-down", null, null, null, "v1"));
+            TaskRef ref = store.create(newTask("turn-fb", WORDS, fallback), NOW);
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.VALID);
+        }
+    }
+
+    // ── one task per turn ────────────────────────────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("one task per turn")
+    class PerTurn {
+
+        @Test
+        @DisplayName("same turn, same words → the same task, nothing new stored")
+        void sameTurnSameWords() {
+            TaskRef first = store.create(newTask("turn-1"), NOW);
+            TaskRef again = store.create(newTask("turn-1"), NOW.plusSeconds(5));
+            assertThat(again).isEqualTo(first);
+            assertThat(saves.get()).isEqualTo(1);
+            assertThat(store.findForTurn("tenant-a", "sub-1", "agent-console", "turn-1", WORDS)).contains(first);
+        }
+
+        @Test
+        @DisplayName("same turn, different words → refused (the console sends the same words for the whole turn)")
+        void sameTurnDifferentWords() {
+            store.create(newTask("turn-1"), NOW);
+            assertThatThrownBy(() -> store.create(newTask("turn-1", "something else entirely", fallbackSpec()), NOW))
+                    .isInstanceOf(TaskStore.TaskConflictException.class);
+            assertThatThrownBy(() -> store.findForTurn("tenant-a", "sub-1", "agent-console", "turn-1", "other words"))
+                    .isInstanceOf(TaskStore.TaskConflictException.class);
+        }
+
+        @Test
+        @DisplayName("no task yet for this turn → nothing found")
+        void noTaskYet() {
+            assertThat(store.findForTurn("tenant-a", "sub-1", "agent-console", "turn-9", WORDS)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("two calls in the same turn racing to create: the loser gets the winner's task")
+        void raceLoserGetsWinner() {
+            TaskRef winner = store.create(newTask("turn-1"), NOW);
+            // Simulate the race: the lookup misses, then the insert hits the unique key.
+            doReturn(Optional.empty(), Optional.of(rows.get(winner.id())))
+                    .when(repository).findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(anyString(), anyString(),
+                            anyString(), anyString());
+            doThrow(new DataIntegrityViolationException("duplicate key")).when(repository).save(any());
+            assertThat(store.create(newTask("turn-1"), NOW)).isEqualTo(winner);
+        }
+
+        private TaskSpec fallbackSpec() {
+            return new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+                    new CaptureInfo(CaptureMethod.FALLBACK, "model-down", null, null, null, "v1"));
+        }
+    }
+
+    // ── check ────────────────────────────────────────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("check")
+    class Check {
+
+        @Test
+        @DisplayName("a fresh task, the right token, person and tenant → VALID")
+        void valid() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            TaskCheck c = check(ref);
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(c.isValid()).isTrue();
+            assertThat(c.task().id()).isEqualTo(ref.id());
+        }
+
+        @Test
+        @DisplayName("no task id, or an unknown one → NONE")
+        void none() {
+            assertThat(store.check(null, "x", "sub-1", "i", "tenant-a", NOW, false).result())
+                    .isEqualTo(TaskCheck.Result.NONE);
+            assertThat(store.check(UUID.randomUUID(), "x", "sub-1", "i", "tenant-a", NOW, false).result())
+                    .isEqualTo(TaskCheck.Result.NONE);
+        }
+
+        @Test
+        @DisplayName("stored bytes edited → EDITED")
+        void editedBytes() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            row.setTaskJson(row.getTaskJson().replace("\"AAA\"", "\"ZZZ\""));
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.EDITED);
+        }
+
+        @Test
+        @DisplayName("bytes edited AND the stored fingerprint rewritten to match → still caught (the token holds the original)")
+        void editedWithRewrittenFingerprint() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            row.setTaskJson(row.getTaskJson().replace("\"AAA\"", "\"ZZZ\""));
+            row.setTaskS256(CanonicalJson.s256(row.getTaskJson().getBytes(StandardCharsets.UTF_8)));
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.TOKEN_MISMATCH);
+        }
+
+        @Test
+        @DisplayName("a token carrying another fingerprint, or none → TOKEN_MISMATCH")
+        void tokenMismatch() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            assertThat(store.check(ref.id(), CanonicalJson.s256("other"), "sub-1", "https://idp.example/realms/r",
+                    "tenant-a", NOW, false).result()).isEqualTo(TaskCheck.Result.TOKEN_MISMATCH);
+            assertThat(store.check(ref.id(), null, "sub-1", "https://idp.example/realms/r",
+                    "tenant-a", NOW, false).result()).isEqualTo(TaskCheck.Result.TOKEN_MISMATCH);
+        }
+
+        @Test
+        @DisplayName("hash-consistent bytes that aren't a task, or another task's bytes swapped in → EDITED")
+        void consistentButWrongBytes() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+
+            row.setTaskJson("{}");
+            row.setTaskS256(CanonicalJson.s256("{}"));
+            assertThat(store.check(ref.id(), row.getTaskS256(), "sub-1", "https://idp.example/realms/r",
+                    "tenant-a", NOW, false).result()).isEqualTo(TaskCheck.Result.EDITED);
+
+            TaskRef other = store.create(newTask("turn-2"), NOW);
+            IntentTaskEntity otherRow = rows.get(other.id());
+            row.setTaskJson(otherRow.getTaskJson());
+            row.setTaskS256(otherRow.getTaskS256());
+            assertThat(store.check(ref.id(), other.s256(), "sub-1", "https://idp.example/realms/r",
+                    "tenant-a", NOW, false).result()).isEqualTo(TaskCheck.Result.EDITED);
+        }
+
+        @Test
+        @DisplayName("a stopped task → STOPPED; stopping twice changes nothing the second time")
+        void stopped() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            assertThat(store.stop(ref.id(), "loop", NOW)).isTrue();
+            assertThat(store.stop(ref.id(), "loop again", NOW)).isFalse();
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.STOPPED);
+            assertThat(rows.get(ref.id()).getStatusReason()).isEqualTo("loop");
+        }
+
+        @Test
+        @DisplayName("any status other than ACTIVE stops the task")
+        void unknownStatusStops() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            rows.get(ref.id()).setStatus("WHATEVER");
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.STOPPED);
+            rows.get(ref.id()).setStatus("REVOKED");
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.REVOKED);
+        }
+
+        @Test
+        @DisplayName("a different person, or the same name from another sign-in provider → WRONG_OWNER")
+        void wrongOwner() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-2", "https://idp.example/realms/r", "tenant-a",
+                    NOW, false).result()).isEqualTo(TaskCheck.Result.WRONG_OWNER);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", "https://other-idp/realms/r", "tenant-a",
+                    NOW, false).result()).isEqualTo(TaskCheck.Result.WRONG_OWNER);
+            assertThat(store.check(ref.id(), ref.s256(), null, null, "tenant-a",
+                    NOW, false).result()).isEqualTo(TaskCheck.Result.WRONG_OWNER);
+        }
+
+        @Test
+        @DisplayName("another tenant → WRONG_TENANT")
+        void wrongTenant() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", "https://idp.example/realms/r", "tenant-b",
+                    NOW, false).result()).isEqualTo(TaskCheck.Result.WRONG_TENANT);
+        }
+
+        @Test
+        @DisplayName("at or after its expiry → EXPIRED, unless an approval is being run")
+        void expired() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            Instant exp = NOW.plusSeconds(900);
+            String idp = "https://idp.example/realms/r";
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", idp, "tenant-a", exp.minusSeconds(1), false)
+                    .result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", idp, "tenant-a", exp, false).result())
+                    .isEqualTo(TaskCheck.Result.EXPIRED);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", idp, "tenant-a", exp.plusSeconds(60), true)
+                    .result()).isEqualTo(TaskCheck.Result.VALID);
+        }
+
+        @Test
+        @DisplayName("expiry is read from the fingerprinted bytes: editing the plain expiry column extends nothing")
+        void expiryFromBytes() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            rows.get(ref.id()).setExpiresAt(LocalDateTime.ofInstant(NOW.plusSeconds(86400), ZoneOffset.UTC));
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", "https://idp.example/realms/r", "tenant-a",
+                    NOW.plusSeconds(1000), false).result()).isEqualTo(TaskCheck.Result.EXPIRED);
+        }
+
+        @Test
+        @DisplayName("an expired task in the same turn stays expired: the turn can't be refreshed with a new task")
+        void expiredTurnNotRefreshed() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            assertThat(store.create(newTask("turn-1"), NOW.plusSeconds(3600))).isEqualTo(ref);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", "https://idp.example/realms/r", "tenant-a",
+                    NOW.plusSeconds(3600), false).result()).isEqualTo(TaskCheck.Result.EXPIRED);
+        }
+    }
+
+    // ── input checks ─────────────────────────────────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("input checks")
+    class Inputs {
+
+        @Test
+        @DisplayName("tenant, owner, sign-in provider, console client and turn are required")
+        void requiredIdentity() {
+            TaskSpec s = readSpec();
+            String idp = "https://idp.example/realms/r";
+            assertBad(new NewTask(" ", "sub-1", idp, "agent-console", null, null, "t", WORDS, s, null));
+            assertBad(new NewTask("tenant-a", null, idp, "agent-console", null, null, "t", WORDS, s, null));
+            assertBad(new NewTask("tenant-a", "sub-1", "", "agent-console", null, null, "t", WORDS, s, null));
+            assertBad(new NewTask("tenant-a", "sub-1", idp, null, null, null, "t", WORDS, s, null));
+            assertBad(new NewTask("tenant-a", "sub-1", idp, "agent-console", null, null, null, WORDS, s, null));
+        }
+
+        @Test
+        @DisplayName("turn id: at most 64 plain characters, no spaces")
+        void turnId() {
+            assertBad(newTask("turn 1"));
+            assertBad(newTask("t".repeat(65)));
+            assertThat(store.create(newTask("t".repeat(64)), NOW)).isNotNull();
+        }
+
+        @Test
+        @DisplayName("words: required, and at most 4 KB")
+        void words() {
+            assertBad(newTask("t", "   ", readSpec()));
+            assertBad(newTask("t", "x".repeat(4097), readSpec()));
+        }
+
+        @Test
+        @DisplayName("every value must point at real characters of the words")
+        void spans() {
+            assertBad(newTask("t", WORDS, specWithTarget(new TaskTarget("AAA", -1, 3, TaskTarget.Provenance.LITERAL))));
+            assertBad(newTask("t", WORDS, specWithTarget(new TaskTarget("AAA", 5, 5, TaskTarget.Provenance.LITERAL))));
+            assertBad(newTask("t", WORDS, specWithTarget(
+                    new TaskTarget("AAA", 0, WORDS.length() + 1, TaskTarget.Provenance.LITERAL))));
+            assertBad(newTask("t", WORDS, specWithTarget(new TaskTarget(" ", 0, 3, TaskTarget.Provenance.LITERAL))));
+            assertBad(newTask("t", WORDS, specWithTarget(new TaskTarget("AAA", 0, 3, null))));
+        }
+
+        @Test
+        @DisplayName("the typed task needs a mode and capture details; a fallback must say why")
+        void typedTask() {
+            assertBad(newTask("t", WORDS, null));
+            assertBad(newTask("t", WORDS, new TaskSpec(null, false, List.of(), null, null, false, null, model())));
+            assertBad(newTask("t", WORDS, new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null, null)));
+            assertBad(newTask("t", WORDS, new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+                    new CaptureInfo(CaptureMethod.FALLBACK, " ", null, null, null, "v1"))));
+            assertBad(newTask("t", WORDS, new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null,
+                    new CaptureInfo(CaptureMethod.MODEL, null, null, null, null, "v1"))));
+        }
+
+        private TaskSpec specWithTarget(TaskTarget t) {
+            return new TaskSpec(TaskMode.READ, false, List.of(t), null, null, false, null, model());
+        }
+
+        private void assertBad(NewTask task) {
+            assertThatThrownBy(() -> store.create(task, NOW)).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+}

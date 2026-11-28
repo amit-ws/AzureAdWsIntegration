@@ -80,6 +80,7 @@ class GovernedFlowCharacterizationTest {
     private final McpSyncServerExchange exchange = mock(McpSyncServerExchange.class);
 
     private ToolCallOrchestrator orchestrator;
+    private HopOrchestrator hopOrchestrator;
 
     private static final String SERVER = "github";
     private static final String TOOL_PUBLIC = "github_create_issue";
@@ -95,7 +96,7 @@ class GovernedFlowCharacterizationTest {
         ActChainBuilder actChainBuilder = mock(ActChainBuilder.class);
         when(actChainBuilder.fromTransportContext(any(), any())).thenReturn(new ActChain(List.of()));
 
-        HopOrchestrator hopOrchestrator = new HopOrchestrator(registryService, auditService, inFlight,
+        hopOrchestrator = new HopOrchestrator(registryService, auditService, inFlight,
                 objectMapper, agentRegistryService, capabilityFilterService,
                 cedarPolicyEngine, policyContextBuilder, java.util.List.of(adapter), hopTokenMinter, actChainBuilder,
                 mock(com.ws.wsAgenticSecurityGateway.postprocessor.service.EgressClassificationService.class));
@@ -220,6 +221,97 @@ class GovernedFlowCharacterizationTest {
 
         assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
                 .isInstanceOf(RuntimeException.class);
+
+        verify(mcpClientService, never()).readResource(any(), any(), any(), any(), any());
+    }
+
+    // ── Intent front door (intent-authZ MVP, piece 5) ───────────────────────────────────────────────
+
+    @Test
+    @DisplayName("front door: runs at each decision point, after the delegation chain and before the policy check, "
+            + "with the same tenant the policy check uses")
+    void frontDoor_runsBeforePolicyCheck() {
+        com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder binder =
+                mock(com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder.class);
+        hopOrchestrator.setFrontDoorTaskBinder(binder);
+        when(auditService.resolveTenant("test-session")).thenReturn("tenant-x");
+        when(cedarPolicyEngine.evaluate(any(), any()))
+                .thenReturn(PolicyEvaluationResult.deny(Set.of("blocking-policy"), "not permitted", 1L));
+
+        givenTool();
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        org.mockito.InOrder tool = org.mockito.Mockito.inOrder(binder, cedarPolicyEngine);
+        tool.verify(binder).bind(any(), any(), eq("tenant-x"));
+        tool.verify(cedarPolicyEngine).evaluate(eq("tenant-x"), any());
+
+        givenPrompt();
+        assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
+                .isInstanceOf(RuntimeException.class);
+        givenResource();
+        assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
+                .isInstanceOf(RuntimeException.class);
+        org.mockito.Mockito.verify(binder, org.mockito.Mockito.times(3)).bind(any(), any(), eq("tenant-x"));
+        org.mockito.Mockito.verify(cedarPolicyEngine, org.mockito.Mockito.times(3)).evaluate(eq("tenant-x"), any());
+    }
+
+    // ── Third answer: REQUIRE_APPROVAL, and fail-closed on anything that is not a clear ALLOW ──────
+    // (intent-authZ MVP, piece 1). Before this, the four decision sites stopped only on the exact string
+    // "DENY", so any other decision value would have executed the call.
+
+    @Test
+    @DisplayName("tool: REQUIRE_APPROVAL → error result with -33020, southbound call never made")
+    void toolCall_requireApproval_notExecuted() {
+        givenTool();
+        when(cedarPolicyEngine.evaluate(any(), any()))
+                .thenReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-on-write"), 1L));
+
+        McpSchema.CallToolResult result =
+                orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+
+        assertThat(result.isError()).isTrue();
+        assertThat(((McpSchema.TextContent) result.content().get(0)).text()).contains("-33020");
+        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("tool: an unknown decision value fails CLOSED (southbound call never made)")
+    void toolCall_unknownDecision_failsClosed() {
+        givenTool();
+        when(cedarPolicyEngine.evaluate(any(), any()))
+                .thenReturn(PolicyEvaluationResult.builder().decision("MAYBE").reason("odd").build());
+
+        McpSchema.CallToolResult result =
+                orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+
+        assertThat(result.isError()).isTrue();
+        assertThat(((McpSchema.TextContent) result.content().get(0)).text()).contains("-33003");
+        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("prompt: REQUIRE_APPROVAL → throws with -33020, southbound call never made")
+    void promptGet_requireApproval_notExecuted() {
+        givenPrompt();
+        when(cedarPolicyEngine.evaluate(any(), any()))
+                .thenReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-on-write"), 1L));
+
+        assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("-33020");
+
+        verify(mcpClientService, never()).getPrompt(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("resource: REQUIRE_APPROVAL → throws with -33020, southbound call never made")
+    void resourceRead_requireApproval_notExecuted() {
+        givenResource();
+        when(cedarPolicyEngine.evaluate(any(), any()))
+                .thenReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-on-write"), 1L));
+
+        assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("-33020");
 
         verify(mcpClientService, never()).readResource(any(), any(), any(), any(), any());
     }

@@ -32,7 +32,9 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescri
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.ClientSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionManager;
+import com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -64,6 +66,10 @@ import java.util.UUID;
 @Slf4j
 public class HopOrchestrator {
 
+    /** What an agent is told when an action needs a person's approval: plain words, no rule ids or internals. */
+    static final String APPROVAL_REQUIRED_DETAIL =
+            "A person must approve this action before it can run. Do not retry it.";
+
     private final CapabilityRegistryService registryService;
     private final GatewayAuditService auditService;
     private final InFlightRequestRegistry inFlightRegistry;
@@ -82,6 +88,23 @@ public class HopOrchestrator {
 
     @Setter
     private volatile SessionManager sessionManager;
+
+    /** Intent-authZ front door (piece 5): binds the person's task to each hop; does nothing while intent is off. */
+    private volatile FrontDoorTaskBinder frontDoorTaskBinder;
+
+    /** Optional, so the characterization tests that construct this class directly still work without it. */
+    @Autowired(required = false)
+    public void setFrontDoorTaskBinder(FrontDoorTaskBinder frontDoorTaskBinder) {
+        this.frontDoorTaskBinder = frontDoorTaskBinder;
+    }
+
+    /** Runs the front door for this hop, just before its policy check. Never throws (the binder catches all). */
+    private void bindFrontDoor(Hop hop, ActChain actChain, String sessionId) {
+        FrontDoorTaskBinder binder = frontDoorTaskBinder;
+        if (binder != null) {
+            binder.bind(hop, actChain, auditService.resolveTenant(sessionId));
+        }
+    }
 
     public HopOrchestrator(CapabilityRegistryService registryService,
                            GatewayAuditService auditService,
@@ -322,6 +345,7 @@ public class HopOrchestrator {
                     rc, publicName, serverName, originalName,
                     hop.arguments(), correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
+            bindFrontDoor(hop, actChain, sessionId);
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -346,7 +370,15 @@ public class HopOrchestrator {
                         correlationId, ae.getMessage());
             }
 
-            if (pdpResult.isDenied()) {
+            // Fail closed: anything that is not a clear ALLOW stops here (DENY, REQUIRE_APPROVAL, or any
+            // unexpected decision value). Holding the call for a person's approval comes in MVP piece 8.
+            if (!pdpResult.isAllowed()) {
+                if (pdpResult.isApprovalRequired()) {
+                    log.warn("[{}] PDP REQUIRE_APPROVAL: agent='{}', tool='{}', reason='{}'",
+                            correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
+                    return buildErrorResult(GatewayErrorCode.APPROVAL_REQUIRED,
+                            publicName, serverName, APPROVAL_REQUIRED_DETAIL);
+                }
                 log.warn("[{}] PDP DENIED: agent='{}', tool='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                 return buildErrorResult(GatewayErrorCode.PDP_DENIED,
@@ -611,6 +643,7 @@ public class HopOrchestrator {
                     rc, publicName, serverName, originalName,
                     hop.arguments(), correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
+            bindFrontDoor(hop, actChain, sessionId);
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -635,7 +668,15 @@ public class HopOrchestrator {
                         correlationId, ae.getMessage());
             }
 
-            if (pdpResult.isDenied()) {
+            // Fail closed: anything that is not a clear ALLOW stops here. In the MVP an approval on an
+            // agent-to-agent skill call is a refusal (no replay); see intent-authz-mvp-poc.md §1.
+            if (!pdpResult.isAllowed()) {
+                if (pdpResult.isApprovalRequired()) {
+                    log.warn("[{}] PDP REQUIRE_APPROVAL: agent='{}', skill='{}', reason='{}'",
+                            correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
+                    return buildSkillError(GatewayErrorCode.APPROVAL_REQUIRED,
+                            publicName, serverName, APPROVAL_REQUIRED_DETAIL);
+                }
                 log.warn("[{}] PDP DENIED: agent='{}', skill='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                 return buildSkillError(GatewayErrorCode.PDP_DENIED,
@@ -900,6 +941,7 @@ public class HopOrchestrator {
                     rc, publicName, serverName, originalName,
                     correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
+            bindFrontDoor(hop, actChain, sessionId);
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -917,7 +959,16 @@ public class HopOrchestrator {
                     requestId, clientName,
                     LocalDateTime.now(), ++seq);
 
-            if (pdpResult.isDenied()) {
+            // Fail closed: anything that is not a clear ALLOW stops here (DENY, REQUIRE_APPROVAL, or any
+            // unexpected decision value).
+            if (!pdpResult.isAllowed()) {
+                if (pdpResult.isApprovalRequired()) {
+                    log.warn("[{}] PDP REQUIRE_APPROVAL: agent='{}', prompt='{}', reason='{}'",
+                            correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
+                    throw new RuntimeException(String.format("[%d] %s: %s",
+                            GatewayErrorCode.APPROVAL_REQUIRED.getCode(),
+                            GatewayErrorCode.APPROVAL_REQUIRED.getMessage(), APPROVAL_REQUIRED_DETAIL));
+                }
                 log.warn("[{}] PDP DENIED: agent='{}', prompt='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                 throw new RuntimeException(String.format("[%d] Policy violation: %s",
@@ -1162,6 +1213,7 @@ public class HopOrchestrator {
                     rc, publicName, serverName, descriptor.getOriginalName(),
                     correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
+            bindFrontDoor(hop, actChain, sessionId);
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -1179,7 +1231,16 @@ public class HopOrchestrator {
                     requestId, clientName,
                     LocalDateTime.now(), ++seq);
 
-            if (pdpResult.isDenied()) {
+            // Fail closed: anything that is not a clear ALLOW stops here (DENY, REQUIRE_APPROVAL, or any
+            // unexpected decision value).
+            if (!pdpResult.isAllowed()) {
+                if (pdpResult.isApprovalRequired()) {
+                    log.warn("[{}] PDP REQUIRE_APPROVAL: agent='{}', resource='{}', reason='{}'",
+                            correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
+                    throw new RuntimeException(String.format("[%d] %s: %s",
+                            GatewayErrorCode.APPROVAL_REQUIRED.getCode(),
+                            GatewayErrorCode.APPROVAL_REQUIRED.getMessage(), APPROVAL_REQUIRED_DETAIL));
+                }
                 log.warn("[{}] PDP DENIED: agent='{}', resource='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                 throw new RuntimeException(String.format("[%d] Policy violation: %s",

@@ -2,7 +2,9 @@ package com.ws.wsAgenticSecurityGateway.security;
 
 import com.nimbusds.jwt.SignedJWT;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.DelegatingJwtDecoder;
+import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtClaimNames;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.stereotype.Component;
@@ -34,7 +36,14 @@ public class MultiIssuerJwtDecoder implements JwtDecoder {
         if (stsDecoder.handles(issuer)) {
             return stsDecoder.decode(token); // gateway-minted OBO (multi-hop return leg)
         }
-        return idpDecoder.decode(token);     // external IdP (first hop)
+        Jwt jwt = idpDecoder.decode(token);  // external IdP (first hop)
+        // Routing reads the raw issuer, but downstream code sees the issuer Spring normalised (a URL's scheme in lower
+        // case). An IdP-verified token must never come out looking like one the gateway issued: everything after
+        // this point (the task seal of intent-authZ piece 6, the front door, the delegation chain) trusts the issuer.
+        if (stsDecoder.handles(jwt.getClaimAsString(JwtClaimNames.ISS))) {
+            throw new BadJwtException("An identity-provider token can't carry the gateway's own issuer");
+        }
+        return jwt;
     }
 
     /** Read the issuer without verifying — only to choose a decoder; the decoder does the real validation. */

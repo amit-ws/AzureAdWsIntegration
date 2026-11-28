@@ -1,0 +1,185 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
+import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.MintRequest;
+import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
+import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
+import com.ws.wsAgenticSecurityGateway.sts.service.ScopeDeriver;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsKeyService;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtException;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * The seal end to end (intent-authZ MVP, piece 6), with real signing and real verification: the task on hop 1 is
+ * sealed into the token the gateway issues, the agent presents that token back, the gateway reads the task from it and
+ * seals the same task into the next token. Only the database, the model and the audit writer are stand-ins.
+ */
+class TaskSealRoundTripTest {
+
+    private static final String TENANT = "amitdev.local";
+    private static final String ISSUER_BASE = "https://gateway.local";
+
+    private RSAKey key;
+    private StsKeyService keyService;
+    private GatewayAuditService audit;
+    private IntentProperties props;
+    private HopTokenMinter minter;
+    private StsJwtDecoder decoder;
+    private FrontDoorTaskBinder binder;
+    private ActChain chain;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        key = new RSAKeyGenerator(2048).keyID("k1").generate();
+        keyService = mock(StsKeyService.class);
+        when(keyService.activeSigningKey(TENANT)).thenReturn(key);
+        when(keyService.jwks(TENANT)).thenReturn(new JWKSet(key.toPublicJWK()));
+
+        audit = mock(GatewayAuditService.class);
+        when(audit.resolveTenant(anyString())).thenReturn(TENANT);
+        ScopeDeriver scopes = mock(ScopeDeriver.class);
+        when(scopes.derive(any(), any(), any(), any())).thenAnswer(inv -> "a2a:skill:" + inv.getArgument(1)
+                + ":" + inv.getArgument(2));
+        minter = new HopTokenMinter(scopes, new StsService(keyService, ISSUER_BASE), audit,
+                mock(StsRevocationService.class));
+
+        decoder = new StsJwtDecoder(keyService, ISSUER_BASE);
+        props = new IntentProperties();
+        props.setEnabled(true);
+        binder = new FrontDoorTaskBinder(props, mock(TaskStore.class), mock(IntentCaptureService.class), decoder,
+                mock(AuthConfigService.class));
+
+        chain = new ActChain(List.of(
+                Principal.human("person-sub", "person", "http://localhost:8180/realms/ws-gateway", true),
+                Principal.agent(UUID.randomUUID().toString(), "agent-console", "KEYCLOAK", true)));
+    }
+
+    private Hop hop(String publicName, String server, Map<String, Object> attrs) {
+        Hop h = new Hop(CapabilityType.SKILL, publicName, Map.of(), null,
+                attrs != null ? new RequestContext(null, null, attrs::get) : RequestContext.empty());
+        h.resolve(server, publicName.substring(publicName.indexOf('.') + 1));
+        h.setProtocol("A2A");
+        h.setTraceId("trace-1");
+        return h;
+    }
+
+    /** What the gateway's sign-in filter puts in the request for a verified token (GatewayOAuth2Filter). */
+    private static Map<String, Object> attrsFrom(Jwt jwt) {
+        Map<String, Object> a = new HashMap<>();
+        a.put(RequestAttributeKeys.IDP_ISSUER, jwt.getIssuer() != null ? jwt.getIssuer().toString() : null);
+        a.put(RequestAttributeKeys.RAW_JWT_CLAIMS, new HashMap<>(jwt.getClaims()));
+        a.put(RequestAttributeKeys.JWT_SUBJECT, jwt.getSubject());
+        return a;
+    }
+
+    private static TaskRef ref() {
+        return new TaskRef(UUID.randomUUID(), CanonicalJson.s256("the task's canonical bytes"));
+    }
+
+    @Test
+    @DisplayName("the task survives the hops: sealed, presented back, read, and sealed again into the next token")
+    void sealSurvivesHops() {
+        TaskRef ref = ref();
+        Hop first = hop("advisor.analyze", "advisor", null);
+        first.setTaskRef(ref); // what the front door sets on the console's call
+        MintedToken t1 = minter.mintForHop(first, "s1", chain, "r1", "c1", 1);
+
+        Jwt presented = decoder.decode(t1.token()); // the advisor presents its token back
+        Map<String, Object> claim = presented.getClaim("task_ref");
+        assertThat(claim).isEqualTo(Map.of("id", ref.id().toString(), "s256", ref.s256()));
+
+        Hop second = hop("news.sentiment", "news", attrsFrom(presented));
+        binder.bind(second, chain, TENANT);
+        assertThat(second.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.CARRIED);
+        assertThat(second.taskRef()).isEqualTo(ref);
+
+        MintedToken t2 = minter.mintForHop(second, "s2", chain, "r2", "c2", 2);
+        Jwt next = decoder.decode(t2.token());
+        assertThat((Map<String, Object>) next.getClaim("task_ref")).isEqualTo(claim);
+        assertThat(next.getId()).isNotEqualTo(presented.getId());
+
+        verify(audit, times(2)).auditStsTokenMinted(any(), any(), any(), any(), any(), any(), any(), anyLong(),
+                any(), any(), any(), any(), eq(claim));
+    }
+
+    @Test
+    @DisplayName("intent off: nothing is read back, so the next token carries no task")
+    void intentOff_nextTokenUnsealed() {
+        Hop first = hop("advisor.analyze", "advisor", null);
+        first.setTaskRef(ref());
+        Jwt presented = decoder.decode(minter.mintForHop(first, "s1", chain, "r1", "c1", 1).token());
+
+        props.setEnabled(false);
+        Hop second = hop("news.sentiment", "news", attrsFrom(presented));
+        binder.bind(second, chain, TENANT);
+        assertThat(second.taskRef()).isNull();
+        assertThat(second.sealOutcome()).isNull();
+
+        Jwt next = decoder.decode(minter.mintForHop(second, "s2", chain, "r2", "c2", 2).token());
+        assertThat(next.hasClaim("task_ref")).isFalse();
+    }
+
+    @Test
+    @DisplayName("a token claiming to be the gateway's but signed by another key never gets as far as the read-back")
+    void forgedToken_rejectedBeforeReadBack() throws Exception {
+        RSAKey other = new RSAKeyGenerator(2048).keyID("k1").generate();
+        StsKeyService otherKeys = mock(StsKeyService.class);
+        when(otherKeys.activeSigningKey(TENANT)).thenReturn(other);
+        MintedToken forged = new StsService(otherKeys, ISSUER_BASE).mint(new MintRequest(TENANT, chain, "news",
+                "a2a:skill:news:news.sentiment", "t", "c", 120, ref().id(), ref().s256()));
+
+        assertThatThrownBy(() -> decoder.decode(forged.token())).isInstanceOf(JwtException.class);
+    }
+
+    @Test
+    @DisplayName("a seal presented on a call for another tenant is not carried, so the next token has no task")
+    void crossTenant_notCarried() {
+        Hop first = hop("advisor.analyze", "advisor", null);
+        first.setTaskRef(ref());
+        Jwt presented = decoder.decode(minter.mintForHop(first, "s1", chain, "r1", "c1", 1).token());
+
+        Hop second = hop("news.sentiment", "news", attrsFrom(presented));
+        binder.bind(second, chain, "other.tenant");
+        assertThat(second.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.WRONG_TENANT);
+        assertThat(second.taskRef()).isNull();
+
+        Jwt next = decoder.decode(minter.mintForHop(second, "s2", chain, "r2", "c2", 2).token());
+        assertThat(next.hasClaim("task_ref")).isFalse();
+    }
+}

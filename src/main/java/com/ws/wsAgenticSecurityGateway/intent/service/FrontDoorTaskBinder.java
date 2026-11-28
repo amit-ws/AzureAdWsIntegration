@@ -1,0 +1,263 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
+import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributes;
+import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.sts.model.TaskRefClaim;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * The front door for the person's words (intent-authZ MVP, piece 5). Called at every decision point, just before
+ * the policy check, it:
+ * <ol>
+ *   <li>does nothing at all while intent is off;</li>
+ *   <li>accepts the words only from the console's own sign-in: the person's identity-provider token (not one the
+ *       gateway issued), the console's client ({@code azp}), a person's sign-in, no delegation chain, actor or task
+ *       reference on it, and a verified root person who is that signed-in person. Words anywhere else are
+ *       "from the wrong place";</li>
+ *   <li>on the first call of a console turn, captures the words once and stores the task; on later calls of the
+ *       turn, reuses it;</li>
+ *   <li>keeps the task's reference on the call ({@link Hop#taskRef()}) for sealing into the tokens the gateway
+ *       issues (piece 6), and records what it did ({@link Hop#wordsOutcome()});</li>
+ *   <li>on an agent's call, carries the task sealed into the token the gateway issued it (piece 6): read only from a
+ *       token the gateway's own STS issued, only in exactly the {@code {id, s256}} shape, and only for the same
+ *       tenant; what it found is recorded ({@link Hop#sealOutcome()}).</li>
+ * </ol>
+ * The two ways a call gets a task can't both happen: a sealed task is read only from the gateway's own token, and the
+ * front door accepts words only on a token the gateway didn't issue and that carries no {@code task_ref}.
+ * It never decides anything (later rules turn "no task", "wrong place" and a bad seal into answers), never throws,
+ * and never logs the words or the values of a task reference it couldn't trust.
+ */
+@Slf4j
+@Service
+public class FrontDoorTaskBinder {
+
+    static final String HUMAN_DELEGATED = "HUMAN_DELEGATED";
+
+    /** The task store's limit for the trace-id hint. */
+    static final int MAX_TRACE_HINT = 128;
+
+    private final IntentProperties properties;
+    private final TaskStore taskStore;
+    private final IntentCaptureService captureService;
+    private final StsJwtDecoder stsJwtDecoder;
+    private final AuthConfigService authConfigService;
+    private final CaptureRateLimiter captureLimiter = new CaptureRateLimiter();
+
+    public FrontDoorTaskBinder(IntentProperties properties, TaskStore taskStore, IntentCaptureService captureService,
+                               StsJwtDecoder stsJwtDecoder, AuthConfigService authConfigService) {
+        this.properties = properties;
+        this.taskStore = taskStore;
+        this.captureService = captureService;
+        this.stsJwtDecoder = stsJwtDecoder;
+        this.authConfigService = authConfigService;
+    }
+
+    /**
+     * @param hop      the call being decided
+     * @param actChain the call's delegation chain (root first), as the policy check will see it
+     * @param tenant   the call's tenant, resolved the same way the policy check and token minting resolve it
+     */
+    public void bind(Hop hop, ActChain actChain, String tenant) {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        readSeal(hop, tenant);
+        try {
+            doBind(hop, actChain, tenant);
+        } catch (RuntimeException e) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STORE_ERROR, e.getClass().getSimpleName()));
+            log.warn("Front door: could not bind the person's task ({})", e.getClass().getSimpleName());
+        }
+    }
+
+    private void doBind(Hop hop, ActChain actChain, String tenant) {
+        RequestAttributes attrs = hop.requestContext() != null ? hop.requestContext().attributes() : null;
+        Object found = attrs != null ? attrs.get(RequestAttributeKeys.TURN_WORDS) : null;
+        TurnWords words = found instanceof TurnWords tw ? tw : null;
+        if (words == null || words.status() == TurnWords.Status.ABSENT) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.NONE, null));
+            return;
+        }
+
+        if (!"oauth2".equalsIgnoreCase(authConfigService.getEffectiveMode())) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.NO_AUTH, "gateway sign-in is off"));
+            log.warn("Front door: the person's words arrived but the gateway isn't in sign-in (oauth2) mode, so no task "
+                    + "can be owned; intent needs sign-in");
+            return;
+        }
+
+        String notFrontDoor = notFrontDoor(attrs, actChain);
+        if (notFrontDoor != null) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.WRONG_PLACE, notFrontDoor));
+            log.warn("Front door: words from the wrong place on '{}' ({}); ignored", hop.publicName(), notFrontDoor);
+            return;
+        }
+
+        if (!words.present()) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.REFUSED, words.status().name()));
+            log.info("Front door: the person's words couldn't be used ({}); no task", words.status());
+            return;
+        }
+        if (tenant == null || tenant.isBlank()) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.NO_TENANT, null));
+            log.warn("Front door: no tenant resolved for the call; no task");
+            return;
+        }
+
+        String sub = str(attrs.get(RequestAttributeKeys.JWT_SUBJECT));
+        String idp = str(attrs.get(RequestAttributeKeys.IDP_ISSUER));
+        Map<?, ?> raw = (Map<?, ?>) attrs.get(RequestAttributeKeys.RAW_JWT_CLAIMS);
+        String azp = str(raw.get("azp"));
+
+        try {
+            Optional<TaskRef> existing = taskStore.findForTurn(tenant, sub, azp, words.turnId(), words.words());
+            if (existing.isPresent()) {
+                hop.setTaskRef(existing.get());
+                hop.setWordsOutcome(new WordsOutcome(WordsOutcome.Outcome.REUSED, null, existing.get().id()));
+                log.info("Front door: task {} reused for turn {}", existing.get().id(), words.turnId());
+                return;
+            }
+
+            if (!captureLimiter.tryAcquire(tenant + "\u0000" + sub,
+                    properties.getCapture().getMaxNewTasksPerPersonPerMinute(), System.currentTimeMillis())) {
+                hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.REFUSED,
+                        "too many new messages in the last minute"));
+                log.warn("Front door: too many new messages from one person in the last minute; turn {} gets no task",
+                        words.turnId());
+                return;
+            }
+            IntentCaptureService.CaptureResult captured = captureService.capture(words.words());
+            // The trace id is only a hint for linking screens. A caller can set it on MCP; one too long for the
+            // store would make it refuse the task after the capture already ran, so leave it out instead.
+            String traceHint = hop.traceId() != null && hop.traceId().length() <= MAX_TRACE_HINT ? hop.traceId() : null;
+            TaskRef ref = taskStore.create(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
+                    str(attrs.get(RequestAttributeKeys.USER_IDENTITY)), words.turnId(), words.words(),
+                    captured.spec(), traceHint), Instant.now());
+            hop.setTaskRef(ref);
+            hop.setWordsOutcome(new WordsOutcome(WordsOutcome.Outcome.CREATED, captured.outcome(), ref.id()));
+            log.info("Front door: task {} created for turn {} (capture: {}, {} ms)",
+                    ref.id(), words.turnId(), captured.outcome(), captured.latencyMs());
+        } catch (TaskStore.TaskConflictException e) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.CONFLICT, "different words in the same turn"));
+            log.warn("Front door: turn {} already has a task for different words; no task", words.turnId());
+        } catch (IllegalArgumentException e) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.REFUSED, "the task store refused the task"));
+            log.warn("Front door: the task store refused the task for turn {}", words.turnId());
+        } catch (RuntimeException e) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STORE_ERROR, e.getClass().getSimpleName()));
+            log.warn("Front door: storing the task for turn {} failed ({})", words.turnId(),
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Carries the person's task from the caller's token onto this call, when the token is one the gateway issued
+     * (piece 6). The reference is read only from such a token, only in exactly the {@code {id, s256}} shape, and only
+     * when the token was issued for this call's tenant (the tenant the next token is minted under). Records what it
+     * found; never throws. Logs only the task id of a well-formed reference and tenant names, never the value of a
+     * reference it couldn't trust. A wrong fingerprint is caught later, by the task check.
+     */
+    private void readSeal(Hop hop, String tenant) {
+        try {
+            RequestAttributes attrs = hop.requestContext() != null ? hop.requestContext().attributes() : null;
+            String iss = attrs != null ? str(attrs.get(RequestAttributeKeys.IDP_ISSUER)) : null;
+            Map<?, ?> raw = attrs != null && attrs.get(RequestAttributeKeys.RAW_JWT_CLAIMS) instanceof Map<?, ?> m
+                    ? m : null;
+            boolean claimed = raw != null && raw.containsKey(TaskRefClaim.NAME);
+
+            if (iss == null || !stsJwtDecoder.handles(iss)) {
+                if (claimed) {
+                    hop.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.FOREIGN, "on a token the gateway didn't issue"));
+                    log.warn("Seal: a task reference on '{}' came on a token the gateway didn't issue; ignored",
+                            hop.publicName());
+                } else {
+                    hop.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.NONE, null));
+                }
+                return;
+            }
+            if (!claimed) {
+                hop.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.MISSING, "the gateway's token carries no task"));
+                log.info("Seal: the gateway's token on '{}' carries no task", hop.publicName());
+                return;
+            }
+            Optional<TaskRefClaim.Value> sealed = TaskRefClaim.fromClaim(raw.get(TaskRefClaim.NAME));
+            if (sealed.isEmpty()) {
+                hop.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.MALFORMED, "not exactly {id, s256}"));
+                log.warn("Seal: the task reference in the gateway's token on '{}' isn't well-formed; not carried",
+                        hop.publicName());
+                return;
+            }
+            UUID taskId = sealed.get().id();
+            Object tokenTenant = raw.get("ws_tenant");
+            if (tenant == null || !tenant.equals(tokenTenant)) {
+                hop.setSealOutcome(new SealOutcome(SealOutcome.Outcome.WRONG_TENANT, "issued for another tenant", taskId));
+                log.warn("Seal: task {} on '{}' was sealed for tenant '{}' but this call is for '{}'; not carried",
+                        taskId, hop.publicName(), tokenTenant instanceof String s ? s : "(none)",
+                        tenant != null ? tenant : "(none)");
+                return;
+            }
+            hop.setTaskRef(new TaskRef(taskId, sealed.get().s256()));
+            hop.setSealOutcome(new SealOutcome(SealOutcome.Outcome.CARRIED, null, taskId));
+            log.info("Seal: task {} carried on '{}'", taskId, hop.publicName());
+        } catch (RuntimeException e) {
+            hop.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.MALFORMED, e.getClass().getSimpleName()));
+            log.warn("Seal: could not read the task from the caller's token ({})", e.getClass().getSimpleName());
+        }
+    }
+
+    /** Null when this call is the console's own sign-in; otherwise why it isn't (no words in the reason). */
+    private String notFrontDoor(RequestAttributes attrs, ActChain actChain) {
+        String iss = str(attrs.get(RequestAttributeKeys.IDP_ISSUER));
+        if (iss == null) {
+            return "no token issuer";
+        }
+        if (stsJwtDecoder.handles(iss)) {
+            return "a token the gateway issued to an agent";
+        }
+        if (!(attrs.get(RequestAttributeKeys.RAW_JWT_CLAIMS) instanceof Map<?, ?> raw)) {
+            return "no token claims";
+        }
+        if (!properties.getFrontDoorAzp().equals(raw.get("azp"))) {
+            return "not the console's client";
+        }
+        if (!HUMAN_DELEGATED.equals(attrs.get(RequestAttributeKeys.TOKEN_TYPE))) {
+            return "not a person's sign-in";
+        }
+        String sub = str(attrs.get(RequestAttributeKeys.JWT_SUBJECT));
+        if (sub == null) {
+            return "no person id on the token";
+        }
+        for (String claim : new String[]{"act_chain", "act", "task_ref"}) {
+            if (raw.containsKey(claim)) {
+                return "the token carries '" + claim + "'";
+            }
+        }
+        Principal root = actChain != null ? actChain.root() : null;
+        if (root == null || root.type() != Principal.PrincipalType.HUMAN || !root.verified() || !sub.equals(root.id())) {
+            return "the chain's root isn't the verified signed-in person";
+        }
+        return null;
+    }
+
+    private static String str(Object value) {
+        return value instanceof String s && !s.isBlank() ? s : null;
+    }
+}

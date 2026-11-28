@@ -88,6 +88,48 @@ class StsServiceTest {
         assertThat(act).doesNotContainKey("act");
     }
 
+    // ── Intent (piece 6): the person's task sealed into the token ────────────────────────────────────
+
+    private static final String S256 = "Abc_-0123456789abcdefghijklmnopqrstuvwxyzAB";
+
+    private MintRequest req(UUID taskId, String taskS256) {
+        MintRequest r = req();
+        return new MintRequest(r.tenant(), r.actChain(), r.targetServer(), r.scope(), r.traceId(),
+                r.correlationId(), r.ttlSeconds(), taskId, taskS256);
+    }
+
+    @Test
+    void mint_withTask_sealsExactlyIdAndS256_andStillVerifies() throws Exception {
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+        UUID taskId = UUID.randomUUID();
+
+        SignedJWT jwt = SignedJWT.parse(sts.mint(req(taskId, S256)).token());
+
+        assertThat(jwt.verify(new RSASSAVerifier(signingKey.toPublicJWK()))).isTrue();
+        assertThat(jwt.getJWTClaimsSet().getJSONObjectClaim("task_ref"))
+                .isEqualTo(Map.of("id", taskId.toString(), "s256", S256));
+    }
+
+    @Test
+    void mint_withoutTask_claimSetIsExactlyAsBefore() throws Exception {
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+
+        JWTClaimsSet c = SignedJWT.parse(sts.mint(req()).token()).getJWTClaimsSet();
+
+        // Pins "intent off ⇒ the same token": no task_ref, and no other claim added or lost.
+        assertThat(c.getClaims().keySet()).containsExactlyInAnyOrder("iss", "sub", "aud", "iat", "nbf", "exp", "jti",
+                "act_chain", "scope", "trace_id", "corr_id", "ws_tenant", "obo_invariants", "act");
+    }
+
+    @Test
+    void mint_withMalformedTask_mintsWithoutSeal_neverFails() throws Exception {
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+
+        MintedToken minted = sts.mint(req(UUID.randomUUID(), "too-short"));
+
+        assertThat(SignedJWT.parse(minted.token()).getJWTClaimsSet().getClaim("task_ref")).isNull();
+    }
+
     @Test
     void mint_isFailClosed_whenSigningKeyUnavailable() {
         when(keyService.activeSigningKey("acme")).thenThrow(new IllegalStateException("no key"));

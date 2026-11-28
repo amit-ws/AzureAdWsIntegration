@@ -1,5 +1,9 @@
 package com.ws.wsAgenticSecurityGateway.orchestration.model;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+
 import java.util.Map;
 
 /**
@@ -24,6 +28,10 @@ public final class Hop {
     private String originalName; // resolved (tool/prompt name); resource uri for RESOURCE
     private String traceId;      // request-scoped umbrella id (whole journey); set by the spine in handle()
     private String protocol;     // which adapter handles this hop (MCP/A2A); set by the spine in handle()
+    private volatile TaskRef taskRef;           // intent: the person's task for this hop; set by the front door, or
+                                                // carried from a token the gateway issued (piece 6)
+    private volatile WordsOutcome wordsOutcome; // intent: what the front door did with the person's words
+    private volatile SealOutcome sealOutcome;   // intent: what was found sealed into the caller's token (piece 6)
 
     public Hop(CapabilityType capabilityType,
                String publicName,
@@ -66,4 +74,25 @@ public final class Hop {
         this.serverName = serverName;
         this.originalName = originalName;
     }
+
+    /**
+     * Intent: the person's task for this hop, or null. Created or reused at the front door (the console's own call),
+     * or carried from the task sealed into a token the gateway issued (an agent's call). Never both.
+     */
+    public TaskRef taskRef() { return taskRef; }
+
+    /** Intent: what the front door did with the person's words on this hop, or null when intent is off. */
+    public WordsOutcome wordsOutcome() { return wordsOutcome; }
+
+    /** Intent: what was found sealed into the caller's token on this hop, or null when intent is off. */
+    public SealOutcome sealOutcome() { return sealOutcome; }
+
+    /** Set by the front door. */
+    public void setTaskRef(TaskRef taskRef) { this.taskRef = taskRef; }
+
+    /** Set by the front door. */
+    public void setWordsOutcome(WordsOutcome wordsOutcome) { this.wordsOutcome = wordsOutcome; }
+
+    /** Set by the front door. */
+    public void setSealOutcome(SealOutcome sealOutcome) { this.sealOutcome = sealOutcome; }
 }

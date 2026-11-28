@@ -1,0 +1,100 @@
+package com.ws.wsAgenticSecurityGateway.protocol.a2a.inbound;
+
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
+import org.a2aproject.sdk.spec.Message;
+import org.a2aproject.sdk.spec.MessageSendParams;
+import org.a2aproject.sdk.spec.TextPart;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The person's words on an A2A call (intent-authZ MVP, piece 5): they ride as {@code userUtterance} + {@code turnId}
+ * on the message metadata, next to {@code skillId}. Anywhere else they are the wrong carrier. They never become skill
+ * arguments.
+ */
+class A2aMessageMapperTurnWordsTest {
+
+    private static final String TURN = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
+
+    private static MessageSendParams params(Map<String, Object> messageMeta, Map<String, Object> paramsMeta) {
+        Message message = Message.builder()
+                .role(Message.Role.ROLE_USER)
+                .messageId("m-1")
+                .parts(List.of(new TextPart("agent rewrite of the request")))
+                .metadata(messageMeta)
+                .build();
+        return new MessageSendParams(message, null, paramsMeta);
+    }
+
+    private static Map<String, Object> meta(Object... kv) {
+        Map<String, Object> m = new HashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put((String) kv[i], kv[i + 1]);
+        }
+        return m;
+    }
+
+    @Test
+    @DisplayName("words + turn id on the message metadata → PRESENT")
+    void present() {
+        TurnWords tw = A2aMessageMapper.turnWords(params(
+                meta("skillId", "advisor.analyze", "userUtterance", "share me tesla news", "turnId", TURN), null));
+        assertThat(tw.status()).isEqualTo(TurnWords.Status.PRESENT);
+        assertThat(tw.words()).isEqualTo("share me tesla news");
+        assertThat(tw.turnId()).isEqualTo(TURN);
+    }
+
+    @Test
+    @DisplayName("no words anywhere → ABSENT")
+    void absent() {
+        assertThat(A2aMessageMapper.turnWords(params(meta("skillId", "advisor.analyze"), null)).status())
+                .isEqualTo(TurnWords.Status.ABSENT);
+        assertThat(A2aMessageMapper.turnWords(params(null, null)).status()).isEqualTo(TurnWords.Status.ABSENT);
+    }
+
+    @Test
+    @DisplayName("words on the params metadata, or inside the arguments map → WRONG_CARRIER")
+    void wrongCarrier() {
+        assertThat(A2aMessageMapper.turnWords(params(meta("skillId", "a.b"),
+                meta("userUtterance", "hi", "turnId", TURN))).status()).isEqualTo(TurnWords.Status.WRONG_CARRIER);
+        assertThat(A2aMessageMapper.turnWords(params(meta("skillId", "a.b",
+                "arguments", meta("userUtterance", "hi", "turnId", TURN)), null)).status())
+                .isEqualTo(TurnWords.Status.WRONG_CARRIER);
+    }
+
+    @Test
+    @DisplayName("words in the right place AND a copy in the wrong place → WRONG_CARRIER (the copy would reach audit)")
+    void mixedCarriers() {
+        assertThat(A2aMessageMapper.turnWords(params(meta("skillId", "a.b", "userUtterance", "hi", "turnId", TURN,
+                "arguments", meta("userUtterance", "hi")), null)).status()).isEqualTo(TurnWords.Status.WRONG_CARRIER);
+        assertThat(A2aMessageMapper.turnWords(params(meta("skillId", "a.b", "userUtterance", "hi", "turnId", TURN),
+                meta("userUtterance", "hi"))).status()).isEqualTo(TurnWords.Status.WRONG_CARRIER);
+    }
+
+    @Test
+    @DisplayName("a turn id alone (an agent's own 'turnId' argument, or on the metadata) is not words → ABSENT")
+    void loneTurnIdIsNotWords() {
+        assertThat(A2aMessageMapper.turnWords(params(meta("skillId", "chat.reply",
+                "arguments", meta("turnId", "3", "conversationId", "c1")), null)).status())
+                .isEqualTo(TurnWords.Status.ABSENT);
+        assertThat(A2aMessageMapper.turnWords(params(meta("skillId", "a.b", "turnId", TURN), null)).status())
+                .isEqualTo(TurnWords.Status.ABSENT);
+        assertThat(A2aMessageMapper.turnWords(params(meta("skillId", "a.b"), meta("turnId", TURN))).status())
+                .isEqualTo(TurnWords.Status.ABSENT);
+    }
+
+    @Test
+    @DisplayName("the words never become skill arguments; the agent still gets only its own text")
+    void notArguments() {
+        Map<String, Object> args = A2aMessageMapper.toArguments(params(
+                meta("skillId", "advisor.analyze", "userUtterance", "share me tesla news", "turnId", TURN), null));
+        assertThat(args).containsOnlyKeys("input");
+        assertThat(args.get("input")).isEqualTo("agent rewrite of the request");
+    }
+}

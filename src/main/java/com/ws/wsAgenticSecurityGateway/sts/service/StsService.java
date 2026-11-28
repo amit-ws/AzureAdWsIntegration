@@ -13,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.sts.model.MintRequest;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import com.ws.wsAgenticSecurityGateway.sts.model.OboInvariants;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.sts.model.TaskRefClaim;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -102,6 +103,16 @@ public class StsService {
         if (req.scope() != null && req.scope().startsWith("a2a:")
                 && req.targetServer() != null && !req.targetServer().isBlank()) {
             claims.claim("cnf", Map.of("workload_id", req.targetServer()));
+        }
+
+        // Intent (piece 6): seal the person's task into the token, only when the hop has one, so with intent off the
+        // claim set is exactly as before. A malformed reference can only come from a bug; it is left out (never a
+        // mint failure), and the next hop then reads "no task" and is refused by the intent rules.
+        Map<String, Object> taskRef = req.taskRefClaim();
+        if (taskRef != null) {
+            claims.claim(TaskRefClaim.NAME, taskRef);
+        } else if (req.taskId() != null) {
+            log.warn("Task {} not sealed into the OBO token: its reference isn't well-formed", req.taskId());
         }
 
         try {

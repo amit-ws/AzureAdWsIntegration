@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "about": "Tool labels for task-aware authorization (MVP). One label per tool or skill, keyed by its exact public name: <server>_<tool> for MCP tools, <agent>.<skill> for A2A skills. A label names which argument holds each role; it never holds a value. Loaded only when ws.gateway.intent.enabled is true; any mistake stops the gateway from starting. The server and agent names must match how they are registered (alphavantage; advisor, market-data, fundamentals, news), or the labels won't match and those calls will ask a person.",
+  "labels": [
+    {
+      "type": "TOOL",
+      "name": "alphavantage_GLOBAL_QUOTE",
+      "effect": "READ",
+      "targetArg": "symbol",
+      "outsideContent": false,
+      "note": "Latest price for one company, by `symbol`. Called directly by the advisor and by the market-data agent (agent logs). Returns figures only."
+    },
+    {
+      "type": "TOOL",
+      "name": "alphavantage_COMPANY_OVERVIEW",
+      "effect": "READ",
+      "targetArg": "symbol",
+      "outsideContent": false,
+      "note": "Company profile for one `symbol`. Called directly by the advisor (agent logs), but every logged call failed, so its output hasn't been seen yet. Treated as the data provider's own profile data, not outside content; check its real output when the demo is re-seeded."
+    },
+    {
+      "type": "TOOL",
+      "name": "alphavantage_EARNINGS",
+      "effect": "READ",
+      "targetArg": "symbol",
+      "outsideContent": false,
+      "note": "Earnings history for one `symbol`. Called by the fundamentals agent (agent logs). Returns figures only."
+    },
+    {
+      "type": "TOOL",
+      "name": "alphavantage_BALANCE_SHEET",
+      "effect": "READ",
+      "targetArg": "symbol",
+      "outsideContent": false,
+      "note": "Balance sheet for one `symbol`. Called by the fundamentals agent together with earnings (agent logs). Returns figures only."
+    },
+    {
+      "type": "TOOL",
+      "name": "alphavantage_TIME_SERIES_DAILY",
+      "effect": "READ",
+      "targetArg": "symbol",
+      "outsideContent": false,
+      "note": "Daily price series for one `symbol`. In the market-data agent's profile; called once in an August log, and that call failed, so its output hasn't been seen."
+    },
+    {
+      "type": "TOOL",
+      "name": "alphavantage_TIME_SERIES_INTRADAY",
+      "effect": "READ",
+      "targetArg": "symbol",
+      "outsideContent": false,
+      "note": "Intraday price series for one `symbol` (also needs `interval`). In the market-data agent's profile; never seen called, so its output hasn't been seen."
+    },
+    {
+      "type": "TOOL",
+      "name": "alphavantage_NEWS_SENTIMENT",
+      "effect": "READ",
+      "targetArg": "tickers",
+      "targetIsList": true,
+      "outsideContent": true,
+      "note": "News and sentiment. `tickers` is a comma-separated list and optional (it has been called with none). Called by the news agent (agent logs). Returns internet news headlines and summaries, so it brings in outside content."
+    },
+    {
+      "type": "TOOL",
+      "name": "alphavantage_TOP_GAINERS_LOSERS",
+      "effect": "READ",
+      "outsideContent": false,
+      "note": "Market-wide top movers; takes no company argument. In the news agent's profile; never seen called, so its output hasn't been seen."
+    },
+    {
+      "type": "SKILL",
+      "name": "advisor.analyze",
+      "effect": "READ",
+      "outsideContent": false,
+      "note": "The console's first call. Free-text request. The advisor answers by calling the other agents' skills and by calling the price and company-profile tools itself (agent logs)."
+    },
+    {
+      "type": "SKILL",
+      "name": "market-data.quote",
+      "effect": "READ",
+      "outsideContent": false,
+      "note": "Called by the advisor. Free-text request; the reply carries price data."
+    },
+    {
+      "type": "SKILL",
+      "name": "fundamentals.earnings",
+      "effect": "READ",
+      "outsideContent": false,
+      "note": "Called by the advisor. Free-text request; the reply carries earnings data."
+    },
+    {
+      "type": "SKILL",
+      "name": "news.sentiment",
+      "effect": "READ",
+      "outsideContent": true,
+      "note": "Called by the advisor. Free-text request; the reply passes on internet news, so it brings in outside content (as the design labels it)."
+    }
+  ]
+}

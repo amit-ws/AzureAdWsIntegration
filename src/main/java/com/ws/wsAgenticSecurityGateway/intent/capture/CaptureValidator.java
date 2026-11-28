@@ -1,0 +1,389 @@
+package com.ws.wsAgenticSecurityGateway.intent.capture;
+
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Checks the model's answer against the person's exact words (intent-authZ MVP, piece 4). Code, not the model,
+ * decides what is kept:
+ * <ul>
+ *   <li>every value must point at words that really are in the message (whole words; exact case first, then any case);
+ *       the positions are computed here, never taken from the model;</li>
+ *   <li>a company code must have the ticker shape; a company the model mapped from a name ("tesla") is allowed,
+ *       because the name is in the words;</li>
+ *   <li>a side must agree with a buy/sell word in its quote; a quantity is read from the quote by code and must be a
+ *       plain positive number with no "up to" in front; a recipient must be "me"/"myself" or an email address;</li>
+ *   <li>side and quantity count only for an order, a recipient only when a send was asked.</li>
+ * </ul>
+ * Anything that fails is dropped, never repaired. A dropped company makes the task open (reads allowed up to a limit,
+ * changes still checked), so a mistake can't wrongly narrow the task. An answer that doesn't fit the output form at
+ * all, or a model that says it can't tell, gives the fallback.
+ *
+ * <p>Drop reasons name the slot and the reason only, never the person's words, so they can be logged.
+ */
+public final class CaptureValidator {
+
+    /** Version of these rules, recorded with every task. */
+    public static final String VERSION = "validator-v1";
+
+    /** The result: a checked task, or a fallback cause; plus what was dropped and why. */
+    public record Validated(TaskSpec spec, String fallbackCause, List<String> drops) {
+    }
+
+    private static final ObjectMapper STRICT = JsonMapper.builder()
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .build();
+
+    private static final Set<String> MODES = Set.of("READ", "WRITE", "UNCLEAR");
+    private static final Set<String> BUY_CUES = Set.of("buy", "buying", "purchase", "purchasing");
+    private static final Set<String> SELL_CUES = Set.of("sell", "selling");
+    private static final Pattern WORD = Pattern.compile("[\\p{L}]+");
+    private static final Pattern NUMBER = Pattern.compile(
+            "^(\\d+|\\d{1,3}(,\\d{3})+|\\d{1,2}(,\\d{2})*,\\d{3})(\\.\\d+)?$");
+    /** Any standalone number in the words (digits, with group commas and decimals), not part of a word or code. */
+    private static final Pattern NUMBER_TOKEN = Pattern.compile(
+            "(?<![\\p{L}\\p{N}.,])\\d[\\d,]*(?:\\.\\d+)?(?![\\p{L}\\p{N}]|[.,]\\d)");
+    /** A limit word in the words just before a number: "up to", "a maximum of", "at most", "less than"... */
+    private static final Pattern LIMIT_BEFORE = Pattern.compile(
+            "(?i)\\b(?:up\\s*to|at\\s+most|no\\s+more\\s+than|not\\s+more\\s+than|max(?:imum)?|less\\s+than"
+                    + "|fewer\\s+than|under|below)\\b");
+    /** A limit word just after a number: "10 at most", "10 shares max", "10 or less", "10 tops". */
+    private static final Pattern LIMIT_AFTER = Pattern.compile(
+            "(?i)\\b(?:at\\s+most|max(?:imum)?|tops|or\\s+(?:less|fewer))\\b");
+    /** Money or a percentage around a number: it isn't a number of shares. */
+    private static final Pattern MONEY_BEFORE = Pattern.compile("[$€£₹¥]\\s*$");
+    private static final Pattern MONEY_AFTER = Pattern.compile(
+            "(?i)^\\s*(?:%|percent\\b|per\\s+cent\\b|dollars?\\b|usd\\b|rupees?\\b|inr\\b|euros?\\b|eur\\b|pounds?\\b)");
+    /**
+     * Words that ask for something to be sent (English, any form), as whole words. A language cue list, like the
+     * buy/sell words; it names no business data. "share me" / "give me" / "tell me" are deliberately not here: in the
+     * console they mean "answer here".
+     */
+    private static final Pattern SEND_WORD = Pattern.compile(
+            "(?iu)(?<![\\p{L}\\p{N}])(e-?mail(?:s|ed|ing)?|mail(?:s|ed|ing)?|send(?:s|ing)?|sent|forward(?:s|ed|ing)?)"
+                    + "(?![\\p{L}\\p{N}])");
+    private static final Pattern EMAIL = Pattern.compile(
+            "^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,63}$");
+    private static final int LIMIT_WINDOW = 24;
+    private static final int MAX_QUANTITY_INTEGER_DIGITS = 9;
+
+    private final Pattern targetPattern;
+    private final int maxTargets;
+
+    public CaptureValidator(Pattern targetPattern, int maxTargets) {
+        this.targetPattern = targetPattern;
+        this.maxTargets = maxTargets;
+    }
+
+    /**
+     * @param words   the person's exact words
+     * @param content the model's answer text
+     * @param info    how the task was captured (recorded with a valid task)
+     */
+    public Validated validate(String words, String content, CaptureInfo info) {
+        List<String> drops = new ArrayList<>();
+        CaptureOutput o;
+        try {
+            o = STRICT.readValue(content, CaptureOutput.class);
+        } catch (Exception e) {
+            return new Validated(null, "invalid-output", List.of("answer: doesn't fit the output form"));
+        }
+        String shape = shapeProblem(o);
+        if (shape != null) {
+            return new Validated(null, "invalid-output", List.of("answer: " + shape));
+        }
+        if ("UNCLEAR".equals(o.mode())) {
+            return new Validated(null, "unsure", List.of());
+        }
+
+        TaskMode mode = "WRITE".equals(o.mode()) ? TaskMode.WRITE : TaskMode.READ;
+
+        // A send counts only if the message itself has a send word. The model has been seen to read "share me" /
+        // "give me" (answer here, in the chat) as a send, which would make the task too broad.
+        boolean sendAsked = o.sendAsked();
+        if (sendAsked && !SEND_WORD.matcher(words).find()) {
+            drops.add("send: no send word in the message");
+            sendAsked = false;
+        }
+
+        TaskSlot recipient = null;
+        if (o.recipient() != null) {
+            if (!sendAsked) {
+                drops.add("recipient: no send was asked");
+            } else {
+                recipient = recipient(words, o.recipient().quote(), drops);
+            }
+        }
+
+        TaskSlot quantity = null;
+        if (o.quantity() != null) {
+            if (mode != TaskMode.WRITE) {
+                drops.add("quantity: not an order");
+            } else if (countNumbers(words) > 1) {
+                // Several numbers (several orders, or a number repeated): one pinned quantity would wrongly block
+                // the other orders. Leave it unpinned; every order still asks a person.
+                drops.add("quantity: more than one number in the message");
+            } else {
+                quantity = quantity(words, o.quantity().quote(), drops);
+            }
+        }
+
+        TaskSlot side = null;
+        if (o.side() != null) {
+            if (mode != TaskMode.WRITE) {
+                drops.add("side: not an order");
+            } else if (hasCue(words, BUY_CUES) && hasCue(words, SELL_CUES)) {
+                // Both buy and sell in the message: one pinned side would wrongly block the other order.
+                drops.add("side: the message has both buy and sell");
+            } else {
+                side = side(words, o.side(), drops);
+            }
+        }
+
+        Map<String, TaskTarget> targets = new LinkedHashMap<>();
+        boolean anyDropped = false;
+        List<int[]> taken = new ArrayList<>();
+        if (quantity != null) {
+            taken.add(new int[]{quantity.start(), quantity.end()});
+        }
+        if (recipient != null) {
+            taken.add(new int[]{recipient.start(), recipient.end()});
+        }
+        for (CaptureOutput.Target t : o.targets()) {
+            // Not upper-cased: a value that isn't already in capitals is the name copied, not a code. Upper-casing
+            // it would turn a name into a well-formed but wrong code and wrongly narrow the task.
+            String value = t.value().trim();
+            if (!targetPattern.matcher(value).matches()) {
+                drops.add("target: not a ticker shape");
+                anyDropped = true;
+                continue;
+            }
+            // The first place the quote appears that isn't inside the quantity or recipient (a company name can
+            // also appear inside an email address).
+            int[] span = find(words, t.quote(), taken);
+            if (span == null) {
+                drops.add(find(words, t.quote()) == null
+                        ? "target: quote not in the words" : "target: only inside the quantity or recipient");
+                anyDropped = true;
+                continue;
+            }
+            TaskTarget.Provenance prov = words.substring(span[0], span[1]).equals(value)
+                    ? TaskTarget.Provenance.LITERAL : TaskTarget.Provenance.MAPPED;
+            TaskTarget target = new TaskTarget(value, span[0], span[1], prov);
+            TaskTarget existing = targets.get(value);
+            if (existing == null
+                    || (existing.prov() != TaskTarget.Provenance.LITERAL && prov == TaskTarget.Provenance.LITERAL)) {
+                targets.put(value, target);
+            }
+        }
+
+        boolean open = targets.isEmpty() || o.unnamedTargets() || anyDropped;
+        TaskSpec spec = new TaskSpec(mode, open, List.copyOf(targets.values()), side, quantity, sendAsked,
+                recipient, info);
+        return new Validated(spec, null, List.copyOf(drops));
+    }
+
+    // ── Slots ────────────────────────────────────────────────────────────────────────────────────────
+
+    private static TaskSlot side(String words, CaptureOutput.Side s, List<String> drops) {
+        int[] span = find(words, s.quote());
+        if (span == null) {
+            drops.add("side: quote not in the words");
+            return null;
+        }
+        boolean buy = false;
+        boolean sell = false;
+        Matcher m = WORD.matcher(words.substring(span[0], span[1]).toLowerCase(Locale.ROOT));
+        while (m.find()) {
+            buy |= BUY_CUES.contains(m.group());
+            sell |= SELL_CUES.contains(m.group());
+        }
+        if (buy == sell) {
+            drops.add("side: no clear buy or sell word");
+            return null;
+        }
+        String cue = buy ? "BUY" : "SELL";
+        if (!cue.equals(s.value())) {
+            drops.add("side: doesn't match the word quoted");
+            return null;
+        }
+        return new TaskSlot(cue, span[0], span[1]);
+    }
+
+    private static TaskSlot quantity(String words, String quote, List<String> drops) {
+        int[] span = findNumber(words, quote);
+        if (span == null) {
+            drops.add("quantity: quote not in the words as a whole number");
+            return null;
+        }
+        String text = words.substring(span[0], span[1]).trim();
+        if (!NUMBER.matcher(text).matches()) {
+            drops.add("quantity: not a plain number");
+            return null;
+        }
+        String before = words.substring(Math.max(0, span[0] - LIMIT_WINDOW), span[0]);
+        String after = words.substring(span[1], Math.min(words.length(), span[1] + LIMIT_WINDOW));
+        if (LIMIT_BEFORE.matcher(before).find() || LIMIT_AFTER.matcher(after).find()) {
+            drops.add("quantity: a limit, not an amount");
+            return null;
+        }
+        if (MONEY_BEFORE.matcher(before).find() || MONEY_AFTER.matcher(after).find()) {
+            drops.add("quantity: a money amount or percentage, not shares");
+            return null;
+        }
+        BigDecimal n = new BigDecimal(text.replace(",", ""));
+        if (n.signum() <= 0 || n.precision() - n.scale() > MAX_QUANTITY_INTEGER_DIGITS) {
+            drops.add("quantity: out of range");
+            return null;
+        }
+        return new TaskSlot(n.stripTrailingZeros().toPlainString(), span[0], span[1]);
+    }
+
+    private static TaskSlot recipient(String words, String quote, List<String> drops) {
+        int[] span = find(words, quote);
+        if (span == null) {
+            drops.add("recipient: quote not in the words");
+            return null;
+        }
+        String text = words.substring(span[0], span[1]).trim();
+        if (text.equalsIgnoreCase("me") || text.equalsIgnoreCase("myself")) {
+            return new TaskSlot("me", span[0], span[1]);
+        }
+        if (EMAIL.matcher(text).matches()) {
+            return new TaskSlot(text, span[0], span[1]);
+        }
+        drops.add("recipient: not 'me' or an email address");
+        return null;
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Where the quote appears in the words, as a whole word or phrase: exact case first, then any case. Positions are
+     * Java string indices into the exact words (the same units the task store checks). Null if it isn't there.
+     */
+    static int[] find(String words, String quote) {
+        return find(words, quote, List.of());
+    }
+
+    /** As {@link #find(String, String)}, skipping any place that overlaps one of the {@code taken} spans. */
+    static int[] find(String words, String quote, List<int[]> taken) {
+        return findWith(words, quote, "(?<![\\p{L}\\p{N}])", "(?![\\p{L}\\p{N}])", taken);
+    }
+
+    /**
+     * Where a number quote appears as a whole number: not part of a word, and not a piece of a longer number
+     * ("10" is not found in "10.5" or in "1,000").
+     */
+    static int[] findNumber(String words, String quote) {
+        return findWith(words, quote, "(?<![\\p{L}\\p{N}.,])", "(?![\\p{L}\\p{N}]|[.,]\\p{N})", List.of());
+    }
+
+    private static int[] findWith(String words, String quote, String before, String after, List<int[]> taken) {
+        if (words == null || quote == null) {
+            return null;
+        }
+        String q = quote.trim();
+        if (q.isEmpty()) {
+            return null;
+        }
+        String regex = before + Pattern.quote(q) + after;
+        int[] hit = firstFree(Pattern.compile(regex).matcher(words), taken);
+        if (hit != null) {
+            return hit;
+        }
+        return firstFree(Pattern.compile(regex, Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(words), taken);
+    }
+
+    private static int[] firstFree(Matcher m, List<int[]> taken) {
+        while (m.find()) {
+            int[] span = {m.start(), m.end()};
+            boolean free = true;
+            for (int[] t : taken) {
+                if (span[0] < t[1] && t[0] < span[1]) {
+                    free = false;
+                    break;
+                }
+            }
+            if (free) {
+                return span;
+            }
+        }
+        return null;
+    }
+
+    /** How many standalone numbers the words contain. */
+    private static int countNumbers(String words) {
+        int n = 0;
+        Matcher m = NUMBER_TOKEN.matcher(words);
+        while (m.find()) {
+            n++;
+        }
+        return n;
+    }
+
+    /** True when the words contain one of these cue words, as a whole word, in any case. */
+    private static boolean hasCue(String words, Set<String> cues) {
+        Matcher m = WORD.matcher(words.toLowerCase(Locale.ROOT));
+        while (m.find()) {
+            if (cues.contains(m.group())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Null when the answer fits the output form; otherwise a short reason (no words from the message). */
+    private String shapeProblem(CaptureOutput o) {
+        if (o == null || o.mode() == null || !MODES.contains(o.mode())) {
+            return "mode missing or unknown";
+        }
+        if (o.targets() == null || o.unnamedTargets() == null || o.sendAsked() == null) {
+            return "a required field is missing";
+        }
+        if (o.targets().size() > maxTargets) {
+            return "too many targets";
+        }
+        for (CaptureOutput.Target t : o.targets()) {
+            if (t == null || !len(t.value(), 16) || !len(t.quote(), 64)) {
+                return "a target is malformed";
+            }
+        }
+        if (o.side() != null && (!len(o.side().quote(), 32)
+                || !("BUY".equals(o.side().value()) || "SELL".equals(o.side().value())))) {
+            return "side is malformed";
+        }
+        if (o.quantity() != null && !len(o.quantity().quote(), 24)) {
+            return "quantity is malformed";
+        }
+        if (o.recipient() != null && !len(o.recipient().quote(), 254)) {
+            return "recipient is malformed";
+        }
+        return null;
+    }
+
+    private static boolean len(String s, int max) {
+        return s != null && !s.isEmpty() && s.length() <= max;
+    }
+}

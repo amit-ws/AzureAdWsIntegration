@@ -1,0 +1,42 @@
+package com.ws.wsAgenticSecurityGateway.intent.model;
+
+/**
+ * The answer to "can this step use this task?". Anything but {@link Result#VALID} means No valid task, so the step is
+ * denied; the result says why, in a way that can be explained.
+ *
+ * @param result the answer
+ * @param task   the verified task when its bytes could be trusted (VALID, STOPPED, REVOKED, WRONG_OWNER, WRONG_TENANT,
+ *               EXPIRED); null when there is no task or it can't be trusted (NONE, EDITED, TOKEN_MISMATCH)
+ */
+public record TaskCheck(Result result, StoredTask task) {
+
+    /** Why a step can or can't use a task. */
+    public enum Result {
+        /** The task is intact, active, the caller's own, in their tenant, and not expired. */
+        VALID,
+        /** No task was referenced, or none exists with that id. */
+        NONE,
+        /** The stored task was changed after it was created (its bytes no longer match, or aren't a task). */
+        EDITED,
+        /** The token refers to a different version of the task than the one stored. */
+        TOKEN_MISMATCH,
+        /** The task was stopped (for example after a loop). */
+        STOPPED,
+        /** The task was revoked. */
+        REVOKED,
+        /** The task belongs to someone else. */
+        WRONG_OWNER,
+        /** The task belongs to another tenant. */
+        WRONG_TENANT,
+        /** The task's lifetime is over. */
+        EXPIRED
+    }
+
+    public boolean isValid() {
+        return result == Result.VALID;
+    }
+
+    public static TaskCheck of(Result result) {
+        return new TaskCheck(result, null);
+    }
+}

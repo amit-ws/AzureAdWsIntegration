@@ -42,6 +42,15 @@ public class PolicyEvaluationResult {
     }
 
     /**
+     * The third answer (intent-authZ MVP): a permit matched, but an "ask" rule ({@code forbid} marked
+     * {@code @outcome("approval")}) also matched, so the action may run only after a person approves it.
+     * Callers must treat anything that is not {@link #isAllowed()} as a stop.
+     */
+    public boolean isApprovalRequired() {
+        return "REQUIRE_APPROVAL".equalsIgnoreCase(decision);
+    }
+
+    /**
      * Stable attribution for the audit log: the deciding policy id(s) when a policy decided, else the synthetic
      * basis marker ({@code DEFAULT_DENY} / {@code NO_POLICIES} / {@code EVAL_ERROR}). Never null for a rendered
      * decision — so "which policy decided request R" always resolves to a concrete, queryable value.
@@ -61,6 +70,21 @@ public class PolicyEvaluationResult {
                 .decision("ALLOW")
                 .matchedPolicies(matchedPolicies)
                 .reason("Permitted by policy: " + matchedPolicies)
+                .decisionBasis("POLICY_MATCH")
+                .evaluationDurationMs(durationMs)
+                .build();
+    }
+
+    /**
+     * A permit matched and one or more ask rules matched: the action needs a person's approval. The decision
+     * string is exactly {@code REQUIRE_APPROVAL} (16 chars), which fits the audit timeline's
+     * {@code pdp_decision varchar(16)} column; never lengthen it.
+     */
+    public static PolicyEvaluationResult requireApproval(Set<String> askPolicies, long durationMs) {
+        return PolicyEvaluationResult.builder()
+                .decision("REQUIRE_APPROVAL")
+                .matchedPolicies(askPolicies)
+                .reason("Approval required by policy: " + askPolicies)
                 .decisionBasis("POLICY_MATCH")
                 .evaluationDurationMs(durationMs)
                 .build();

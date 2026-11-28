@@ -1,0 +1,213 @@
+package com.ws.wsAgenticSecurityGateway.intent.capture;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * Capture end to end (intent-authZ MVP, piece 4): words → local model (a fake server here) → checked task → stored by
+ * the task store. Whatever happens, capture returns a task the store accepts: the model's, checked, or the fallback.
+ */
+class IntentCaptureServiceTest {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private HttpServer server;
+    private volatile String nextContent;
+    private volatile int nextStatus = 200;
+    private volatile String servedModel = "qwen3.5-4b-q4km";
+
+    private TaskStore store;
+
+    @BeforeEach
+    void setUp() {
+        Map<UUID, IntentTaskEntity> rows = new HashMap<>();
+        IntentTaskRepository repo = mock(IntentTaskRepository.class);
+        when(repo.save(any())).thenAnswer(inv -> {
+            IntentTaskEntity e = inv.getArgument(0);
+            rows.put(e.getId(), e);
+            return e;
+        });
+        when(repo.findById(any())).thenAnswer(inv -> Optional.ofNullable(rows.get((UUID) inv.getArgument(0))));
+        when(repo.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+        IntentProperties props = enabledProps("http://127.0.0.1:1");
+        store = new TaskStore(repo, new SecretCryptoService("test-key"), props, new TaskStateRegistry(props));
+    }
+
+    @AfterEach
+    void stop() {
+        if (server != null) {
+            server.stop(0);
+        }
+    }
+
+    private static IntentProperties enabledProps(String url) {
+        IntentProperties p = new IntentProperties();
+        p.setEnabled(true);
+        p.getCapture().setUrl(url);
+        p.getCapture().setTimeout(Duration.ofSeconds(2));
+        p.getCapture().setWarmUp(false);
+        return p;
+    }
+
+    private String startModel() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", ex -> {
+            ex.getRequestBody().readAllBytes();
+            String body = JSON.writeValueAsString(JSON.readTree("{\"model\":" + JSON.writeValueAsString(servedModel)
+                    + ",\"choices\":[{\"finish_reason\":\"stop\","
+                    + "\"message\":{\"content\":" + JSON.writeValueAsString(nextContent) + "}}]}"));
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(nextStatus, bytes.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.start();
+        return "http://127.0.0.1:" + server.getAddress().getPort();
+    }
+
+    private TaskCheck storeAndCheck(String words, IntentCaptureService.CaptureResult r) {
+        TaskRef ref = store.create(new NewTask("tenant-a", "sub-1", "idp", "agent-console", "p@example.com", "p",
+                "turn-" + UUID.randomUUID().toString().substring(0, 8), words, r.spec(), null), Instant.now());
+        return store.check(ref.id(), ref.s256(), "sub-1", "idp", "tenant-a", Instant.now(), false);
+    }
+
+    @Test
+    @DisplayName("the model's answer, checked, becomes a stored task the store accepts")
+    void modelAnswerStored() throws IOException {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
+        nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
+                + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        String words = "share me tesla stock news, and its pricing";
+
+        IntentCaptureService.CaptureResult r = svc.capture(words);
+        assertThat(r.outcome()).isEqualTo("MODEL");
+        assertThat(r.spec().capture().method()).isEqualTo(CaptureMethod.MODEL);
+        assertThat(r.spec().capture().promptVersion()).startsWith("capture-v1/");
+        assertThat(r.spec().targets()).containsExactly(new TaskTarget("TSLA", 9, 14, TaskTarget.Provenance.MAPPED));
+
+        TaskCheck c = storeAndCheck(words, r);
+        assertThat(c.result()).isEqualTo(TaskCheck.Result.VALID);
+        assertThat(c.task().envelope().task().mode()).isEqualTo(TaskMode.READ);
+    }
+
+    @Test
+    @DisplayName("the model says it can't tell → the fallback, stored like any task")
+    void unsureFallsBack() throws IOException {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
+        nextContent = "{\"mode\":\"UNCLEAR\",\"targets\":[],\"unnamedTargets\":false,\"side\":null,"
+                + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        IntentCaptureService.CaptureResult r = svc.capture("hmm, what about that thing");
+        assertFallback(r, "unsure");
+        assertThat(storeAndCheck("hmm, what about that thing", r).result()).isEqualTo(TaskCheck.Result.VALID);
+    }
+
+    @Test
+    @DisplayName("the model is down → the fallback (read only, open, no send)")
+    void downFallsBack() {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps("http://127.0.0.1:1"));
+        IntentCaptureService.CaptureResult r = svc.capture("share me tesla news");
+        assertFallback(r, "model-down");
+        assertThat(storeAndCheck("share me tesla news", r).result()).isEqualTo(TaskCheck.Result.VALID);
+    }
+
+    @Test
+    @DisplayName("the model returns an error → the fallback")
+    void errorFallsBack() throws IOException {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
+        nextStatus = 500;
+        nextContent = "{}";
+        assertFallback(svc.capture("share me tesla news"), "model-error");
+    }
+
+    @Test
+    @DisplayName("the server ran a different model than configured → the fallback, the answer isn't trusted")
+    void otherModelFallsBack() throws IOException {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
+        servedModel = "some-other-model";
+        nextContent = "{\"mode\":\"READ\",\"targets\":[],\"unnamedTargets\":true,\"side\":null,"
+                + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        assertFallback(svc.capture("what's moving today?"), "model-mismatch");
+    }
+
+    @Test
+    @DisplayName("intent on with no model id configured → the gateway refuses to start")
+    void blankModelIdRefusesStart() {
+        IntentProperties p = enabledProps("http://127.0.0.1:1");
+        p.getCapture().setModelId(" ");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new IntentCaptureService(p))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("model-id");
+    }
+
+    @Test
+    @DisplayName("no words → the fallback, without asking the model")
+    void noWords() {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps("http://127.0.0.1:1"));
+        assertFallback(svc.capture("   "), "no-words");
+        assertFallback(svc.capture(null), "no-words");
+    }
+
+    @Test
+    @DisplayName("intent off: nothing is loaded, and capture answers with the fallback without calling anything")
+    void intentOff() {
+        IntentProperties off = new IntentProperties();
+        IntentCaptureService svc = new IntentCaptureService(off);
+        assertThat(svc.isReady()).isFalse();
+        assertFallback(svc.capture("share me tesla news"), "intent-off");
+    }
+
+    @Test
+    @DisplayName("the shipped prompt and output form load, and name no company")
+    void shippedResources() {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps("http://127.0.0.1:1"));
+        assertThat(svc.isReady()).isTrue();
+        assertThat(svc.systemPrompt()).isNotBlank()
+                .doesNotContainPattern("(?i)\\b(tsla|aapl|msft|nvda|tesla|apple|microsoft|nvidia)\\b");
+        assertThat(svc.promptVersion()).startsWith("capture-v1/").hasSize("capture-v1/".length() + 43);
+    }
+
+    private static void assertFallback(IntentCaptureService.CaptureResult r, String cause) {
+        assertThat(r.outcome()).isEqualTo(cause);
+        assertThat(r.spec().capture().method()).isEqualTo(CaptureMethod.FALLBACK);
+        assertThat(r.spec().capture().fallbackCause()).isEqualTo(cause);
+        assertThat(r.spec().mode()).isEqualTo(TaskMode.READ);
+        assertThat(r.spec().open()).isTrue();
+        assertThat(r.spec().targets()).isEmpty();
+        assertThat(r.spec().sendAsked()).isFalse();
+        assertThat(r.spec().side()).isNull();
+        assertThat(r.spec().quantity()).isNull();
+        assertThat(r.spec().recipient()).isNull();
+    }
+}

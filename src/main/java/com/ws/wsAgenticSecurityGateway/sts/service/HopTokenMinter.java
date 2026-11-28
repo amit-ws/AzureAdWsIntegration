@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.sts.service;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintRequest;
@@ -25,6 +26,9 @@ import java.time.LocalDateTime;
  * <p>On the external-MCP leg the minted token is an internal enforcement/audit artifact (it is not put
  * on the wire — the downstream credential stays brokered). Its value is the recorded {@code act_chain}
  * lineage + JIT scope + short TTL.
+ *
+ * <p>Intent (piece 6): when the hop has the person's task ({@link Hop#taskRef()}), it is sealed into the token as
+ * {@code task_ref} and shown on the receipt.
  */
 @Service
 @Slf4j
@@ -71,12 +75,16 @@ public class HopTokenMinter {
         String capabilityType = hop.capabilityType() != null ? hop.capabilityType().name() : "TOOL";
         String scope = scopeDeriver.derive(hop.protocol(), hop.serverName(), hop.publicName(), capabilityType);
 
-        MintedToken minted = stsService.mint(new MintRequest(
-                tenant, chain, hop.serverName(), scope, hop.traceId(), correlationId, DEFAULT_TTL_SECONDS));
+        // Intent (piece 6): the person's task for this hop, sealed into the token as task_ref. Null when intent is off
+        // or the hop has no task (the hop is non-null from here on: the open-mode skip above returns first).
+        TaskRef taskRef = hop.taskRef();
+        MintRequest request = new MintRequest(tenant, chain, hop.serverName(), scope, hop.traceId(), correlationId,
+                DEFAULT_TTL_SECONDS, taskRef != null ? taskRef.id() : null, taskRef != null ? taskRef.s256() : null);
+        MintedToken minted = stsService.mint(request);
 
         auditService.auditStsTokenMinted(correlationId, sessionId, tenant, hop.serverName(),
                 hop.publicName(), capabilityType, minted, DEFAULT_TTL_SECONDS, chain.toClaim(),
-                requestId, LocalDateTime.now(), eventSequence);
+                requestId, LocalDateTime.now(), eventSequence, request.taskRefClaim());
 
         log.info("[{}] STS OBO token minted: tenant={}, aud={}, scope={}, jti={}, actChainLen={}",
                 correlationId, tenant, hop.serverName(), scope, minted.jti(), chain.principals().size());

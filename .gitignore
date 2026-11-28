@@ -32,3 +32,6 @@ build/
 ### VS Code ###
 .vscode/
 .DS_Store
+
+# Local-only Spring overrides (secrets such as the Anthropic key). Never commit.
+/config/

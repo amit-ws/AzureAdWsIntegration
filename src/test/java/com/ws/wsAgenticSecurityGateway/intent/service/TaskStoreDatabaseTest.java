@@ -1,0 +1,126 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The task store against the real database (intent-authZ MVP, piece 3). The unit tests mock the repository; this one
+ * proves what only the real table can: the stored bytes come back exactly (so the fingerprint still matches), the
+ * one-task-per-turn key is enforced by the database, and the stop query works.
+ *
+ * <p>Runs against the local Postgres like the application test does. It uses its own tenant name and deletes every
+ * row it creates.
+ */
+@SpringBootTest
+class TaskStoreDatabaseTest {
+
+    private static final String WORDS = "share me aaa news — and its price, please";
+
+    @Autowired
+    private TaskStore store;
+
+    @Autowired
+    private IntentTaskRepository repository;
+
+    private final String tenant = "test-intent-" + UUID.randomUUID();
+    private final List<UUID> created = new ArrayList<>();
+
+    @AfterEach
+    void cleanUp() {
+        created.forEach(repository::deleteById);
+        repository.findAll().stream()
+                .filter(r -> tenant.equals(r.getWsTenantName()))
+                .forEach(repository::delete);
+    }
+
+    private NewTask newTask(String turn) {
+        int at = WORDS.indexOf("aaa");
+        TaskSpec spec = new TaskSpec(TaskMode.READ, false,
+                List.of(new TaskTarget("AAA", at, at + 3, TaskTarget.Provenance.MAPPED)),
+                null, null, false, null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "test-model", null, "p1", "v1"));
+        return new NewTask(tenant, "sub-db", "https://idp.example/realms/r", "agent-console",
+                "person@example.com", "person", turn, WORDS, spec, null);
+    }
+
+    @Test
+    @DisplayName("a stored task reads back VALID: the database keeps its bytes exact")
+    void roundTrip() {
+        Instant now = Instant.now();
+        TaskRef ref = store.create(newTask("db-turn-1"), now);
+        created.add(ref.id());
+
+        IntentTaskEntity row = repository.findById(ref.id()).orElseThrow();
+        assertThat(CanonicalJson.s256(row.getTaskJson())).isEqualTo(row.getTaskS256()).isEqualTo(ref.s256());
+        assertThat(store.findWords(ref.id())).contains(WORDS);
+
+        TaskCheck check = store.check(ref.id(), ref.s256(), "sub-db", "https://idp.example/realms/r", tenant,
+                now, false);
+        assertThat(check.result()).isEqualTo(TaskCheck.Result.VALID);
+        assertThat(check.task().envelope().task().targets()).extracting(TaskTarget::value).containsExactly("AAA");
+    }
+
+    @Test
+    @DisplayName("the same turn returns the same task; the database itself refuses a second row for that turn")
+    void oneTaskPerTurn() {
+        Instant now = Instant.now();
+        TaskRef first = store.create(newTask("db-turn-2"), now);
+        created.add(first.id());
+        assertThat(store.create(newTask("db-turn-2"), now)).isEqualTo(first);
+
+        IntentTaskEntity copy = repository.findById(first.id()).orElseThrow();
+        copy.setId(UUID.randomUUID());
+        copy.setVersion(null);
+        assertThatThrownBy(() -> repository.saveAndFlush(copy)).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    @DisplayName("stopping works once, and the task then checks as STOPPED")
+    void stop() {
+        Instant now = Instant.now();
+        TaskRef ref = store.create(newTask("db-turn-3"), now);
+        created.add(ref.id());
+
+        assertThat(store.stop(ref.id(), "loop", now)).isTrue();
+        assertThat(store.stop(ref.id(), "loop", now)).isFalse();
+        assertThat(store.check(ref.id(), ref.s256(), "sub-db", "https://idp.example/realms/r", tenant, now, false)
+                .result()).isEqualTo(TaskCheck.Result.STOPPED);
+    }
+
+    @Test
+    @DisplayName("an edit made directly in the database is caught on the next check")
+    void databaseEditCaught() {
+        Instant now = Instant.now();
+        TaskRef ref = store.create(newTask("db-turn-4"), now);
+        created.add(ref.id());
+
+        IntentTaskEntity row = repository.findById(ref.id()).orElseThrow();
+        row.setTaskJson(row.getTaskJson().replace("\"AAA\"", "\"ZZZ\""));
+        repository.saveAndFlush(row);
+
+        assertThat(store.check(ref.id(), ref.s256(), "sub-db", "https://idp.example/realms/r", tenant, now, false)
+                .result()).isEqualTo(TaskCheck.Result.EDITED);
+    }
+}

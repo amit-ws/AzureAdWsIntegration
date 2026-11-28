@@ -23,6 +23,8 @@ public class CedarPolicyEngine {
         String id;
         String name;
         String effect;
+        /** A {@code forbid} marked {@code @outcome("approval")}: an "ask" rule, not a hard deny. */
+        boolean requiresApproval;
 
         String principalType;
         String principalEntityId;
@@ -67,6 +69,10 @@ public class CedarPolicyEngine {
     }
 
     private static final Pattern ID_ANNOTATION = Pattern.compile("@id\\(\"([^\"]+)\"\\)");
+
+    /** Marks a forbid as an "ask" rule (REQUIRE_APPROVAL), the design's annotation (intent-authz-design §6.3). */
+    private static final Pattern OUTCOME_APPROVAL_ANNOTATION =
+            Pattern.compile("@outcome\\s*\\(\\s*\"approval\"\\s*\\)");
 
     private static final Pattern WHEN_BLOCK = Pattern.compile("(?s)when\\s*\\{(.+?)\\}");
 
@@ -285,6 +291,7 @@ public class CedarPolicyEngine {
 
             Set<String> matchedPermitPolicies = new LinkedHashSet<>();
             Set<String> matchedForbidPolicies = new LinkedHashSet<>();
+            Set<String> matchedApprovalPolicies = new LinkedHashSet<>();
 
             for (ParsedPolicy policy : policies) {
  log.info("Cedar MATCH CHECK: policy='{}' effect={} | principal: policy='{}' vs ctx='{}' ({}), action: policy='{}' vs ctx='{}' ({}), resource: policy='{}'/'{}' vs ctx='{}'/'{}' ({})",
@@ -299,7 +306,10 @@ public class CedarPolicyEngine {
                 if (matches(policy, ctx)) {
                     String policyRef = policy.id != null ? policy.id : policy.name;
 
-                    if ("forbid".equals(policy.effect)) {
+                    if ("forbid".equals(policy.effect) && policy.requiresApproval) {
+                        // An "ask" rule: remember it and keep scanning, so a later hard forbid still wins.
+                        matchedApprovalPolicies.add(policyRef);
+                    } else if ("forbid".equals(policy.effect)) {
                         matchedForbidPolicies.add(policyRef);
                         long duration = System.currentTimeMillis() - startTime;
  log.info("Cedar: agent={}, action={}, resource={} → DENY ({}ms, forbid={}, short-circuit)",
@@ -313,6 +323,15 @@ public class CedarPolicyEngine {
             }
 
             long duration = System.currentTimeMillis() - startTime;
+
+            if (!matchedPermitPolicies.isEmpty() && !matchedApprovalPolicies.isEmpty()) {
+                // Allowed by a permit, but an ask rule matched: the person must approve. With no permit the
+                // request falls through to DENY below, because an ask rule can never create a permission.
+                log.info("Cedar: agent={}, action={}, resource={} → REQUIRE_APPROVAL ({}ms, permit={}, ask={})",
+                        request.getAgentName(), request.getAction(),
+                        request.getResourceName(), duration, matchedPermitPolicies, matchedApprovalPolicies);
+                return PolicyEvaluationResult.requireApproval(matchedApprovalPolicies, duration);
+            }
 
             if (!matchedPermitPolicies.isEmpty()) {
  log.info("Cedar: agent={}, action={}, resource={} → ALLOW ({}ms, permit={})",
@@ -398,6 +417,9 @@ public class CedarPolicyEngine {
         } else {
             pp.effect = "permit";
         }
+
+        // @outcome("approval") only has meaning on a forbid; on a permit it is ignored.
+        pp.requiresApproval = "forbid".equals(pp.effect) && OUTCOME_APPROVAL_ANNOTATION.matcher(clean).find();
 
         int effectStart = "forbid".equals(pp.effect) ? forbidIdx : permitIdx;
         int parenStart = clean.indexOf('(', effectStart);

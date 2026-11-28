@@ -89,6 +89,7 @@ spring:
 server:
   port: 9492
   shutdown: graceful
+  max-http-request-header-size: 16KB   # Intent: the console sends the person's words (up to 4 KB, base64url ≈ 5.5 KB) in a header next to the bearer token; the 8 KB default is too tight
 
 
 clientId: 12345
@@ -144,10 +145,13 @@ ws:
       health-check-enabled: true
       auto-reconnect: true
       max-reconnect-attempts: 3
+    intent:
+      enabled: ${WS_INTENT_ENABLED:false}  # Task-aware authorization (MVP). Off = the gateway decides exactly as before. On = tool labels load at startup (intent/tool-labels.json) and a bad file stops startup
+      front-door-azp: ${WS_INTENT_FRONT_DOOR_AZP:agent-console}  # The console client whose sign-in may carry the person's words
     server-config-encryption:
       key: ${WS_GATEWAY_SERVER_CONFIG_ENCRYPTION_KEY:}
     pdp:
-      anthropic-api-key: ${WS_GATEWAY_ANTHROPIC_API_KEY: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}   # Anthropic API key for LLM policy generation
+      anthropic-api-key: ${WS_GATEWAY_ANTHROPIC_API_KEY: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}   # Anthropic API key for LLM policy generation
 
 # ─── NOTE ────────────────────────────────────────────────────────────
 # The audit table 'gateway_audit_log' lives in schema 'ws_agentic_security'.

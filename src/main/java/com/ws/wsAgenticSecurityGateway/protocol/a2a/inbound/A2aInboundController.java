@@ -139,7 +139,8 @@ public class A2aInboundController {
             Map<String, Object> arguments = A2aMessageMapper.toArguments(params);
             // Establish the calling agent's identity through the pluggable seam (JWT today, SPIFFE later).
             WorkloadIdentity identity = workloadIdentitySource.resolve(request);
-            RequestContext ctx = A2aRequestContextFactory.from(request, params.message(), identity);
+            RequestContext ctx = A2aRequestContextFactory.from(request, params.message(), identity,
+                    A2aMessageMapper.turnWords(params));
             Hop hop = new Hop(CapabilityType.SKILL, skillName, arguments, null, ctx);
 
             CapabilityResult result = hopOrchestrator.handle(hop);

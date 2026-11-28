@@ -907,7 +907,8 @@ public class GatewayAuditService {
                         long ttlSeconds,
                         java.util.List<java.util.Map<String, Object>> actChain,
                         String requestId,
-                        LocalDateTime firedAt, Integer eventSequence) {
+                        LocalDateTime firedAt, Integer eventSequence,
+                        java.util.Map<String, Object> taskRef) {
                 // Full token receipt (everything the minted JWT carried, except the raw token itself),
                 // so an auditor can reconstruct exactly what was granted, to whom, by which key, for how long.
                 java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
@@ -929,6 +930,10 @@ public class GatewayAuditService {
                         payload.put("actor", actChain.get(actChain.size() - 1));
                 }
                 payload.put("obo_invariants", minted.oboInvariants()); // Hardening 10 — integrity status, faithful to the token
+                if (taskRef != null) {
+                        // Intent (piece 6): the person's task sealed into this token ({id, s256}; never the words)
+                        payload.put(com.ws.wsAgenticSecurityGateway.sts.model.TaskRefClaim.NAME, taskRef);
+                }
                 persist(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.STS_TOKEN_MINTED)
                                 .module(AuditModule.STS)

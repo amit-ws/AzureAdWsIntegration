@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.a2a.inbound;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
 import org.a2aproject.sdk.A2A;
 import org.a2aproject.sdk.spec.Message;
@@ -31,8 +32,30 @@ final class A2aMessageMapper {
     static final String SKILL_ID_KEY = "skillId";
     /** Metadata key carrying structured skill arguments (a map). */
     static final String ARGUMENTS_KEY = "arguments";
+    /** Message-metadata key carrying the person's exact words (intent-authZ; only the console sends it). */
+    static final String USER_UTTERANCE_KEY = "userUtterance";
+    /** Message-metadata key carrying the console's turn id (intent-authZ). */
+    static final String TURN_ID_KEY = "turnId";
 
     private A2aMessageMapper() {
+    }
+
+    /**
+     * The person's words and turn id from the message metadata (next to {@code skillId}). Words found on the params
+     * metadata or inside the {@code arguments} map are the wrong carrier, even when a copy is also in the right place:
+     * that copy would flow into arguments, policy context and audit. Only the words key counts: a {@code turnId}
+     * alone (for example an agent's own argument of that name) is not the person's words. The words are never added
+     * to the skill arguments.
+     */
+    static TurnWords turnWords(MessageSendParams params) {
+        Map<String, Object> messageMeta = params.message() != null ? params.message().metadata() : null;
+        Object args = metaValue(messageMeta, ARGUMENTS_KEY);
+        boolean elsewhere = metaValue(params.metadata(), USER_UTTERANCE_KEY) != null
+                || (args instanceof Map<?, ?> m && m.get(USER_UTTERANCE_KEY) != null);
+        if (elsewhere) {
+            return TurnWords.wrongCarrier();
+        }
+        return TurnWords.fromValues(metaValue(messageMeta, USER_UTTERANCE_KEY), metaValue(messageMeta, TURN_ID_KEY));
     }
 
     /** The target skill name from the message metadata (then the params metadata), or {@code null} if unnamed. */

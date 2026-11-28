@@ -1,0 +1,66 @@
+package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
+
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
+import io.modelcontextprotocol.common.McpTransportContext;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The person's words on an MCP call (intent-authZ MVP, piece 5): the {@code X-WS-User-Utterance} (base64url) and
+ * {@code X-WS-Turn-Id} headers are read per request into the request context, and are never copied into the headers
+ * bag that policies and audit can see.
+ */
+class McpGatewayContextExtractorTurnWordsTest {
+
+    private static final String TURN = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
+    private final McpGatewayContextExtractor extractor = new McpGatewayContextExtractor();
+
+    private static String b64(String s) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(s.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("both headers → the words land in the context, and neither header is in the headers bag")
+    void headersRead() {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/mcp");
+        req.addHeader("X-WS-User-Utterance", b64("share me tesla news"));
+        req.addHeader("x-ws-turn-id", TURN);
+        req.addHeader("X-Other", "kept");
+
+        McpTransportContext ctx = extractor.extract(req);
+        TurnWords tw = (TurnWords) ctx.get(RequestAttributeKeys.TURN_WORDS);
+        assertThat(tw.status()).isEqualTo(TurnWords.Status.PRESENT);
+        assertThat(tw.words()).isEqualTo("share me tesla news");
+
+        @SuppressWarnings("unchecked")
+        Map<String, String> bag = (Map<String, String>) ctx.get(RequestAttributeKeys.HTTP_HEADERS);
+        assertThat(bag).containsKey("X-Other");
+        assertThat(bag.keySet()).noneMatch(k -> k.equalsIgnoreCase("X-WS-User-Utterance")
+                || k.equalsIgnoreCase("X-WS-Turn-Id"));
+    }
+
+    @Test
+    @DisplayName("no headers → nothing about words in the context")
+    void noHeaders() {
+        McpTransportContext ctx = extractor.extract(new MockHttpServletRequest("POST", "/mcp"));
+        assertThat(ctx.get(RequestAttributeKeys.TURN_WORDS)).isNull();
+    }
+
+    @Test
+    @DisplayName("garbage headers never throw; the status says what was wrong")
+    void garbage() {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/mcp");
+        req.addHeader("X-WS-User-Utterance", "%%%not-base64%%%");
+        req.addHeader("X-WS-Turn-Id", TURN);
+        TurnWords tw = (TurnWords) extractor.extract(req).get(RequestAttributeKeys.TURN_WORDS);
+        assertThat(tw.status()).isEqualTo(TurnWords.Status.BAD_ENCODING);
+    }
+}

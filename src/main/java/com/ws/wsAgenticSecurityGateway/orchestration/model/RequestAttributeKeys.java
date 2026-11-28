@@ -70,4 +70,10 @@ public final class RequestAttributeKeys {
 
     /** Custom JWT claims surfaced for policy evaluation. */
     public static final String CUSTOM_CLAIMS = "customClaims";
+
+    /**
+     * The person's words and the console's turn id found on this call (a {@code TurnWords}), intent-authZ MVP.
+     * Read only by the front-door binder; never put into policy context, arguments or audit.
+     */
+    public static final String TURN_WORDS = "intentTurnWords";
 }

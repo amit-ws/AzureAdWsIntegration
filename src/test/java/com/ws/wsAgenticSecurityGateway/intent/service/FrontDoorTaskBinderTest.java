@@ -1,0 +1,546 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
+import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
+import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * The front door (intent-authZ MVP, piece 5): the person's words are accepted only from the console's own sign-in
+ * (their identity provider token, the console's client, no delegation chain), the turn's task is captured once and
+ * reused after, and its reference is kept on the call for sealing (piece 6). Every other case is a named outcome;
+ * the binder never decides anything and never throws.
+ */
+class FrontDoorTaskBinderTest {
+
+    private static final String WORDS = "share me tesla stock news, and its pricing";
+    private static final String TURN = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
+    private static final String IDP = "http://localhost:8180/realms/ws-gateway";
+    private static final String SUB = "person-sub-1";
+
+    private IntentProperties props;
+    private TaskStore store;
+    private IntentCaptureService capture;
+    private StsJwtDecoder sts;
+    private AuthConfigService auth;
+    private FrontDoorTaskBinder binder;
+    private ListAppender<ILoggingEvent> logs;
+
+    @BeforeEach
+    void setUp() {
+        props = new IntentProperties();
+        props.setEnabled(true);
+        store = mock(TaskStore.class);
+        capture = mock(IntentCaptureService.class);
+        sts = mock(StsJwtDecoder.class);
+        auth = mock(AuthConfigService.class);
+        when(auth.getEffectiveMode()).thenReturn("oauth2");
+        when(sts.handles(anyString())).thenAnswer(inv -> String.valueOf((Object) inv.getArgument(0))
+                .startsWith("https://gateway.local/sts/"));
+        when(capture.capture(anyString())).thenReturn(new IntentCaptureService.CaptureResult(
+                modelSpec(), "MODEL", 1500, List.of(), Map.of()));
+        binder = new FrontDoorTaskBinder(props, store, capture, sts, auth);
+
+        logs = new ListAppender<>();
+        logs.start();
+        ((Logger) LoggerFactory.getLogger(FrontDoorTaskBinder.class)).addAppender(logs);
+    }
+
+    @AfterEach
+    void tearDown() {
+        ((Logger) LoggerFactory.getLogger(FrontDoorTaskBinder.class)).detachAppender(logs);
+        assertThat(logs.list).as("the person's words must never be logged")
+                .noneMatch(e -> e.getFormattedMessage().contains(WORDS) || e.getFormattedMessage().contains("tesla"));
+    }
+
+    private static TaskSpec modelSpec() {
+        return new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+    }
+
+    /** A console call: the person's own IdP token through the console's client, with their words. */
+    private Map<String, Object> consoleAttrs() {
+        Map<String, Object> raw = new HashMap<>();
+        raw.put("azp", "agent-console");
+        raw.put("sub", SUB);
+        raw.put("email", "person@example.com");
+        Map<String, Object> a = new HashMap<>();
+        a.put(RequestAttributeKeys.IDP_ISSUER, IDP);
+        a.put(RequestAttributeKeys.JWT_SUBJECT, SUB);
+        a.put(RequestAttributeKeys.USER_IDENTITY, "person");
+        a.put(RequestAttributeKeys.TOKEN_TYPE, "HUMAN_DELEGATED");
+        a.put(RequestAttributeKeys.RAW_JWT_CLAIMS, raw);
+        a.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, TURN));
+        return a;
+    }
+
+    private static Hop hop(Map<String, Object> attrs) {
+        Hop h = new Hop(CapabilityType.SKILL, "advisor.analyze", Map.of("input", "x"), null,
+                new RequestContext(null, null, attrs::get));
+        h.setTraceId("trace-1");
+        return h;
+    }
+
+    private static ActChain humanRoot(String id, boolean verified) {
+        return new ActChain(List.of(Principal.human(id, "person", IDP, verified)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> raw(Map<String, Object> attrs) {
+        return (Map<String, Object>) attrs.get(RequestAttributeKeys.RAW_JWT_CLAIMS);
+    }
+
+    private WordsOutcome bind(Map<String, Object> attrs) {
+        return bind(attrs, humanRoot(SUB, true), "amitdev.local");
+    }
+
+    private WordsOutcome bind(Map<String, Object> attrs, ActChain chain, String tenant) {
+        Hop h = hop(attrs);
+        binder.bind(h, chain, tenant);
+        return h.wordsOutcome();
+    }
+
+    // ── The happy paths ──────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("first console call of a turn: captures once, stores the task, keeps its reference on the call")
+    void createdOnFirstCall() {
+        TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
+        when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS)).thenReturn(Optional.empty());
+        when(store.create(any(), any())).thenReturn(ref);
+
+        Hop h = hop(consoleAttrs());
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+        assertThat(h.wordsOutcome().detail()).isEqualTo("MODEL");
+        assertThat(h.taskRef()).isEqualTo(ref);
+        verify(capture, times(1)).capture(WORDS);
+
+        ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
+        verify(store).create(task.capture(), any());
+        NewTask t = task.getValue();
+        assertThat(t.tenant()).isEqualTo("amitdev.local");
+        assertThat(t.ownerSub()).isEqualTo(SUB);
+        assertThat(t.ownerIdp()).isEqualTo(IDP);
+        assertThat(t.frontDoorAzp()).isEqualTo("agent-console");
+        assertThat(t.ownerEmail()).isEqualTo("person@example.com");
+        assertThat(t.ownerUsername()).isEqualTo("person");
+        assertThat(t.turnId()).isEqualTo(TURN);
+        assertThat(t.words()).isEqualTo(WORDS);
+        assertThat(t.task()).isEqualTo(modelSpec());
+        assertThat(t.traceIdHint()).isEqualTo("trace-1");
+    }
+
+    @Test
+    @DisplayName("a caller-set trace id too long for the store is left out of the task, so the task is still stored")
+    void longTraceIdLeftOut() {
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.create(any(), any())).thenReturn(new TaskRef(UUID.randomUUID(), "s"));
+        Hop h = hop(consoleAttrs());
+        h.setTraceId("t".repeat(129));
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+        ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
+        verify(store).create(task.capture(), any());
+        assertThat(task.getValue().traceIdHint()).isNull();
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+    }
+
+    @Test
+    @DisplayName("one person starting too many new messages in a minute → REFUSED, no capture (protects the shared model)")
+    void tooManyNewMessages() {
+        props.getCapture().setMaxNewTasksPerPersonPerMinute(1);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.create(any(), any())).thenReturn(new TaskRef(UUID.randomUUID(), "s"));
+
+        assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+        Map<String, Object> secondTurn = consoleAttrs();
+        secondTurn.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "turn-2"));
+        WordsOutcome o = bind(secondTurn);
+        assertThat(o.outcome()).isEqualTo(WordsOutcome.Outcome.REFUSED);
+        assertThat(o.detail()).contains("too many new messages");
+        verify(capture, times(1)).capture(anyString());
+    }
+
+    @Test
+    @DisplayName("reusing the turn's task never counts toward the limit")
+    void reuseIsNotLimited() {
+        props.getCapture().setMaxNewTasksPerPersonPerMinute(1);
+        when(store.findForTurn(any(), any(), any(), any(), any()))
+                .thenReturn(Optional.of(new TaskRef(UUID.randomUUID(), "s")));
+        for (int i = 0; i < 5; i++) {
+            assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
+        }
+    }
+
+    @Test
+    @DisplayName("a later call in the same turn reuses the task: no second capture")
+    void reusedLaterInTurn() {
+        TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
+        when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS)).thenReturn(Optional.of(ref));
+
+        Hop h = hop(consoleAttrs());
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
+        assertThat(h.taskRef()).isEqualTo(ref);
+        verify(capture, never()).capture(anyString());
+        verify(store, never()).create(any(), any());
+    }
+
+    @Test
+    @DisplayName("when the model falls back, the fallback task is stored all the same")
+    void fallbackStored() {
+        TaskSpec fb = new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+                new CaptureInfo(CaptureMethod.FALLBACK, "timeout", "m", "h", "p", "v"));
+        when(capture.capture(anyString())).thenReturn(new IntentCaptureService.CaptureResult(fb, "timeout", 4000,
+                List.of(), Map.of()));
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.create(any(), any())).thenReturn(new TaskRef(UUID.randomUUID(), "s"));
+
+        WordsOutcome o = bind(consoleAttrs());
+        assertThat(o.outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+        assertThat(o.detail()).isEqualTo("timeout");
+    }
+
+    // ── Nothing to do ────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("intent off: nothing is read, nothing is called, nothing is set")
+    void intentOff() {
+        props.setEnabled(false);
+        Hop h = hop(consoleAttrs());
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+        assertThat(h.wordsOutcome()).isNull();
+        assertThat(h.sealOutcome()).isNull();
+        assertThat(h.taskRef()).isNull();
+        verifyNoInteractions(store, capture, auth, sts);
+    }
+
+    @Test
+    @DisplayName("no words on the call (e.g. an agent's hop) → NONE, without touching the store")
+    void noWords() {
+        Map<String, Object> a = consoleAttrs();
+        a.remove(RequestAttributeKeys.TURN_WORDS);
+        Hop h = hop(a);
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.NONE);
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.NONE); // the person's own token
+        verifyNoInteractions(store, capture);
+    }
+
+    // ── The seal (piece 6): the task carried from a token the gateway issued ─────────────────────────────
+
+    private static final String STS_ISS = "https://gateway.local/sts/amitdev.local";
+    private static final String SEAL_S256 = CanonicalJson.s256("a task's canonical bytes");
+
+    /** An agent's call: a token the gateway issued, presented back with its sealed task, and no words. */
+    private static Map<String, Object> agentAttrs(Object taskRefClaim) {
+        Map<String, Object> raw = new HashMap<>();
+        raw.put("iss", STS_ISS);
+        raw.put("sub", SUB);
+        raw.put("ws_tenant", "amitdev.local");
+        raw.put("act_chain", List.of(Map.of("type", "HUMAN", "id", SUB)));
+        if (taskRefClaim != null) {
+            raw.put("task_ref", taskRefClaim);
+        }
+        Map<String, Object> a = new HashMap<>();
+        a.put(RequestAttributeKeys.IDP_ISSUER, STS_ISS);
+        a.put(RequestAttributeKeys.JWT_SUBJECT, SUB);
+        a.put(RequestAttributeKeys.TOKEN_TYPE, "HUMAN_DELEGATED");
+        a.put(RequestAttributeKeys.RAW_JWT_CLAIMS, raw);
+        return a;
+    }
+
+    private static Map<String, Object> claim(String id, String s256) {
+        Map<String, Object> c = new HashMap<>();
+        c.put("id", id);
+        c.put("s256", s256);
+        return c;
+    }
+
+    private Hop bindHop(Map<String, Object> attrs, String tenant) {
+        Hop h = hop(attrs);
+        binder.bind(h, humanRoot(SUB, true), tenant);
+        return h;
+    }
+
+    @Test
+    @DisplayName("seal on the gateway's own token → carried onto the call, nothing else touched")
+    void sealCarried() {
+        UUID id = UUID.randomUUID();
+        Hop h = bindHop(agentAttrs(claim(id.toString(), SEAL_S256)), "amitdev.local");
+        assertThat(h.taskRef()).isEqualTo(new TaskRef(id, SEAL_S256));
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.CARRIED);
+        assertThat(h.sealOutcome().taskId()).isEqualTo(id);
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.NONE);
+        verifyNoInteractions(store, capture, auth);
+        assertThat(logs.list).anyMatch(e -> e.getFormattedMessage().contains("Seal: task " + id + " carried"));
+    }
+
+    @Test
+    @DisplayName("the gateway's own token without a seal → MISSING, no task")
+    void sealMissing() {
+        Hop h = bindHop(agentAttrs(null), "amitdev.local");
+        assertThat(h.taskRef()).isNull();
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.MISSING);
+    }
+
+    @Test
+    @DisplayName("a seal that isn't exactly {id, s256} → MALFORMED, no task, never throws, value never logged")
+    void sealMalformed() {
+        String marker = "zz-marker-value";
+        String id = UUID.randomUUID().toString();
+        Map<String, Object> extraKey = claim(id, SEAL_S256);
+        extraKey.put("x", marker);
+        Map<String, Object> nullValue = new HashMap<>();
+        nullValue.put("id", null);
+        nullValue.put("s256", SEAL_S256);
+        List<Object> bad = List.of(
+                marker,                                       // a string
+                List.of(id, SEAL_S256),                       // a list
+                Map.of(),                                     // empty
+                extraKey,                                     // a third key
+                Map.of("id", id),                             // missing s256
+                Map.of("s256", SEAL_S256),                    // missing id
+                nullValue,                                    // a null value
+                claim(id.toUpperCase(), SEAL_S256),           // not canonical (upper case)
+                claim("1-1-1-1-1", SEAL_S256),                // Java's lenient short UUID
+                claim(id, SEAL_S256.substring(1)),            // 42 characters
+                claim(id, SEAL_S256 + "A"),                   // 44 characters
+                claim(id, SEAL_S256.substring(1) + "="),      // padding / wrong alphabet
+                Map.of("id", UUID.fromString(id), "s256", SEAL_S256), // a UUID object, not a string
+                Map.of("id", id, "s256", 12345));             // a number
+        for (Object b : bad) {
+            Hop h = bindHop(agentAttrs(b), "amitdev.local");
+            assertThat(h.taskRef()).as("not carried: %s", b).isNull();
+            assertThat(h.sealOutcome().outcome()).as("outcome for %s", b).isEqualTo(SealOutcome.Outcome.MALFORMED);
+        }
+        assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains(marker));
+    }
+
+    @Test
+    @DisplayName("a seal on a token the gateway didn't issue → FOREIGN, ignored and flagged, value never logged")
+    void sealForeign() {
+        Map<String, Object> a = consoleAttrs();
+        a.remove(RequestAttributeKeys.TURN_WORDS);
+        UUID id = UUID.randomUUID();
+        raw(a).put("task_ref", claim(id.toString(), SEAL_S256));
+        Hop h = bindHop(a, "amitdev.local");
+        assertThat(h.taskRef()).isNull();
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.FOREIGN);
+        assertThat(logs.list).anyMatch(e -> e.getFormattedMessage().contains("didn't issue"));
+        assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains(id.toString())
+                || e.getFormattedMessage().contains(SEAL_S256));
+    }
+
+    @Test
+    @DisplayName("a seal issued for another tenant, or a call with no tenant → WRONG_TENANT, not carried")
+    void sealWrongTenant() {
+        UUID id = UUID.randomUUID();
+        Hop other = bindHop(agentAttrs(claim(id.toString(), SEAL_S256)), "other.tenant");
+        assertThat(other.taskRef()).isNull();
+        assertThat(other.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.WRONG_TENANT);
+        assertThat(other.sealOutcome().taskId()).isEqualTo(id);
+
+        Hop none = bindHop(agentAttrs(claim(id.toString(), SEAL_S256)), null);
+        assertThat(none.taskRef()).isNull();
+        assertThat(none.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.WRONG_TENANT);
+
+        Map<String, Object> noTokenTenant = agentAttrs(claim(id.toString(), SEAL_S256));
+        raw(noTokenTenant).remove("ws_tenant");
+        Hop missing = bindHop(noTokenTenant, "amitdev.local");
+        assertThat(missing.taskRef()).isNull();
+        assertThat(missing.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.WRONG_TENANT);
+    }
+
+    @Test
+    @DisplayName("words on a sealed gateway token → the seal is carried, the words are WRONG_PLACE, nothing captured")
+    void wordsOnSealedToken() {
+        UUID id = UUID.randomUUID();
+        Map<String, Object> a = agentAttrs(claim(id.toString(), SEAL_S256));
+        a.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, TURN));
+        Hop h = bindHop(a, "amitdev.local");
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.CARRIED);
+        assertThat(h.taskRef()).isEqualTo(new TaskRef(id, SEAL_S256));
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.WRONG_PLACE);
+        verifyNoInteractions(store, capture);
+    }
+
+    @Test
+    @DisplayName("the console's own call has no seal: the two ways of getting a task never both happen")
+    void frontDoorCallHasNoSeal() {
+        TaskRef ref = new TaskRef(UUID.randomUUID(), SEAL_S256);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.create(any(), any())).thenReturn(ref);
+        Hop h = bindHop(consoleAttrs(), "amitdev.local");
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.NONE);
+        assertThat(h.taskRef()).isEqualTo(ref);
+    }
+
+    @Test
+    @DisplayName("a request bag that throws → no exception out of bind; the seal is MALFORMED")
+    void bagThrows() {
+        Hop h = new Hop(CapabilityType.SKILL, "advisor.analyze", Map.of(), null,
+                new RequestContext(null, null, key -> {
+                    throw new IllegalStateException("bag broken");
+                }));
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.MALFORMED);
+        assertThat(h.sealOutcome().detail()).isEqualTo("IllegalStateException");
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.STORE_ERROR);
+        assertThat(h.taskRef()).isNull();
+    }
+
+    // ── Not the front door ───────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("words on a gateway-issued agent token → WRONG_PLACE")
+    void stsToken() {
+        Map<String, Object> a = consoleAttrs();
+        a.put(RequestAttributeKeys.IDP_ISSUER, "https://gateway.local/sts/amitdev.local");
+        assertWrongPlace(a, humanRoot(SUB, true));
+    }
+
+    @Test
+    @DisplayName("words from another client, or a token without a client → WRONG_PLACE")
+    void otherClient() {
+        Map<String, Object> a = consoleAttrs();
+        raw(a).put("azp", "advisor");
+        assertWrongPlace(a, humanRoot(SUB, true));
+        Map<String, Object> b = consoleAttrs();
+        raw(b).remove("azp");
+        assertWrongPlace(b, humanRoot(SUB, true));
+    }
+
+    @Test
+    @DisplayName("words on a token that carries a delegation chain, an actor or a task reference → WRONG_PLACE")
+    void delegatedToken() {
+        for (String claim : new String[]{"act_chain", "act", "task_ref"}) {
+            Map<String, Object> a = consoleAttrs();
+            raw(a).put(claim, List.of());
+            assertWrongPlace(a, humanRoot(SUB, true));
+        }
+    }
+
+    @Test
+    @DisplayName("words on a machine token, or with an unverified or different root person → WRONG_PLACE")
+    void notAVerifiedPerson() {
+        Map<String, Object> a = consoleAttrs();
+        a.put(RequestAttributeKeys.TOKEN_TYPE, "AUTOMATED");
+        assertWrongPlace(a, humanRoot(SUB, true));
+        assertWrongPlace(consoleAttrs(), humanRoot(SUB, false));
+        assertWrongPlace(consoleAttrs(), humanRoot("someone-else", true));
+        assertWrongPlace(consoleAttrs(), new ActChain(List.of()));
+        Map<String, Object> b = consoleAttrs();
+        b.remove(RequestAttributeKeys.JWT_SUBJECT);
+        assertWrongPlace(b, humanRoot(SUB, true));
+    }
+
+    private void assertWrongPlace(Map<String, Object> attrs, ActChain chain) {
+        Hop h = hop(attrs);
+        binder.bind(h, chain, "amitdev.local");
+        assertThat(h.wordsOutcome().outcome()).as(h.wordsOutcome().toString())
+                .isEqualTo(WordsOutcome.Outcome.WRONG_PLACE);
+        assertThat(h.taskRef()).isNull();
+        verifyNoInteractions(store, capture);
+    }
+
+    // ── Front door, but no task can be made ──────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("gateway not in sign-in (oauth2) mode → NO_AUTH, no task")
+    void noAuth() {
+        when(auth.getEffectiveMode()).thenReturn("none");
+        assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.NO_AUTH);
+        verifyNoInteractions(store, capture);
+    }
+
+    @Test
+    @DisplayName("words too long, malformed, or half there → REFUSED with the reason, no task")
+    void refused() {
+        Map<String, Object> a = consoleAttrs();
+        a.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues("x".repeat(4097), TURN));
+        WordsOutcome o = bind(a);
+        assertThat(o.outcome()).isEqualTo(WordsOutcome.Outcome.REFUSED);
+        assertThat(o.detail()).isEqualTo("TOO_LONG");
+        verifyNoInteractions(store, capture);
+    }
+
+    @Test
+    @DisplayName("no tenant resolved → NO_TENANT, no task")
+    void noTenant() {
+        assertThat(bind(consoleAttrs(), humanRoot(SUB, true), null).outcome())
+                .isEqualTo(WordsOutcome.Outcome.NO_TENANT);
+        assertThat(bind(consoleAttrs(), humanRoot(SUB, true), " ").outcome())
+                .isEqualTo(WordsOutcome.Outcome.NO_TENANT);
+        verifyNoInteractions(store, capture);
+    }
+
+    @Test
+    @DisplayName("same turn already has a task for different words → CONFLICT, no task")
+    void conflict() {
+        when(store.findForTurn(any(), any(), any(), any(), any()))
+                .thenThrow(new TaskStore.TaskConflictException("different words"));
+        WordsOutcome o = bind(consoleAttrs());
+        assertThat(o.outcome()).isEqualTo(WordsOutcome.Outcome.CONFLICT);
+        verify(capture, never()).capture(anyString());
+    }
+
+    @Test
+    @DisplayName("the store refuses the task, or fails → REFUSED / STORE_ERROR; the binder never throws")
+    void storeProblems() {
+        doReturn(Optional.empty()).when(store).findForTurn(any(), any(), any(), any(), any());
+        doThrow(new IllegalArgumentException("bad")).when(store).create(any(), any());
+        assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.REFUSED);
+
+        doThrow(new IllegalStateException("db down")).when(store).create(any(), any());
+        assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.STORE_ERROR);
+
+        doThrow(new RuntimeException("boom")).when(store).findForTurn(any(), any(), any(), any(), any());
+        assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.STORE_ERROR);
+    }
+}

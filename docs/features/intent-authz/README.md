@@ -1,6 +1,6 @@
 # Intent-aware authorization: start here
 
-**Status (2026-11-28):** the design is finished and reviewed. **Nothing is built yet.** Next step: a small, real, working MVP/POC on the current gateway, with no refactoring, see [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md).
+**Status (2026-11-29):** the design is finished and reviewed. **The MVP is being built**: a small, real, working version on the current gateway, with no refactoring. Build status lives in one place, the status line of [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md). What it does so far, in plain words, is in [intent-authz-mvp-features.md](intent-authz-mvp-features.md).
 
 This file is a **map and a plain-words summary**. It owns only: the summary below, the doc map, the table of shared topics, the decision timeline, the words to use and the open notes. Every detail lives in the doc it points to. **If this file and a linked doc disagree, the linked doc wins.**
 
@@ -38,6 +38,7 @@ Where the CEO's starting idea ended up: his light local LLM is in the core. It r
 | Doc | What it is | Status |
 |---|---|---|
 | [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md) | What we build **now**: the no-refactor working MVP, its decisions, what it leaves for later, and its real test scenarios | **CURRENT**: owns "what we build now" |
+| [intent-authz-mvp-features.md](intent-authz-mvp-features.md) | Every feature the MVP has so far, big and small, in plain words for demos, plus honest limits and when they're addressed. Grows after each piece | **CURRENT**: the "what can I tell people" view |
 | [intent-authz-design.md](intent-authz-design.md) | The complete target design: milestones M0–M8, every rule, attacker model, decision notes DN-1…DN-19, future feature F-1 | **TARGET**: owns the full design. The MVP deviates from it only where the MVP doc says so |
 | [agent-access-reviews.md](agent-access-reviews.md) | A separate feature: link every agent to its people, then run periodic access reviews | **FUTURE**: owns that feature (design §15.6 points to it) |
 | [research/](research/) (9 dossiers + 1 update) | Evidence from 2026-09-26: Reva, standards, Dogwood/AgentCore, academic, TealTiger/Dakera, small models, Jev, vendor landscape, internal fit. Plus `vendor-update-2026-11.md` (Netskope, Saviynt) | **HISTORICAL INPUT**: cited by the design. Their `../sources/` links point to the private source folder below. The update file owns its own findings |

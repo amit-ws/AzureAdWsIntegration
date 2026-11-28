@@ -1,0 +1,395 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
+import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Keeps each person's task (intent-authZ MVP, piece 3): one task per console turn, stored as exact fingerprinted
+ * bytes with the person's words encrypted next to it, and a check every later step uses to decide whether it may use
+ * the task.
+ *
+ * <p><b>Integrity.</b> The check reads the row fresh every time (no cache, so a database edit can't hide), re-hashes
+ * the stored bytes, compares them with the stored fingerprint and with the fingerprint sealed into the caller's
+ * token, and then reads owner, tenant and expiry from the verified bytes, never from the plain columns.
+ *
+ * <p><b>One task per turn.</b> A turn is (tenant, person, front door, turn id). The same words in the same turn get
+ * the same task; different words in the same turn are refused. An expired or stopped task is returned as it is, so
+ * a turn can't be refreshed with a new task.
+ *
+ * <p><b>Timing.</b> Creating a task commits on its own (no surrounding transaction), so the row exists before the
+ * first step that uses it is sent. Methods take {@code now} so tests control time.
+ */
+@Slf4j
+@Service
+public class TaskStore {
+
+    static final int FORMAT_VERSION = 1;
+    static final int MAX_WORDS_BYTES = TurnWords.MAX_WORDS_BYTES;
+    static final int MAX_TURN_ID_LENGTH = TurnWords.MAX_TURN_ID_LENGTH;
+    static final String ACTIVE = "ACTIVE";
+    static final String REVOKED = "REVOKED";
+
+    /**
+     * Fixed wrapper put around the words before encrypting. The crypto helper skips text that already looks
+     * encrypted; a person can type anything, so the wrapper makes sure their words are always encrypted.
+     */
+    static final String WORDS_WRAPPER = "words:";
+
+    private static final ObjectMapper READER = JsonMapper.builder()
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .build();
+
+    private final IntentTaskRepository repository;
+    private final SecretCryptoService crypto;
+    private final IntentProperties properties;
+    private final TaskStateRegistry states;
+
+    /** The same turn already has a task with different words. */
+    public static class TaskConflictException extends RuntimeException {
+        public TaskConflictException(String message) {
+            super(message);
+        }
+    }
+
+    public TaskStore(IntentTaskRepository repository, SecretCryptoService crypto,
+                     IntentProperties properties, TaskStateRegistry states) {
+        this.repository = repository;
+        this.crypto = crypto;
+        this.properties = properties;
+        this.states = states;
+    }
+
+    // ── Finding and creating ─────────────────────────────────────────────────────────────────────────
+
+    /**
+     * The task already captured for this turn, if any, so the words aren't captured twice.
+     *
+     * @throws TaskConflictException if the turn already has a task for different words
+     */
+    public Optional<TaskRef> findForTurn(String tenant, String ownerSub, String frontDoorAzp, String turnId,
+                                         String words) {
+        if (isBlank(tenant) || isBlank(ownerSub) || isBlank(frontDoorAzp) || isBlank(turnId) || words == null) {
+            return Optional.empty();
+        }
+        String wordsS256 = CanonicalJson.s256(words);
+        return repository.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(tenant, ownerSub, frontDoorAzp, turnId)
+                .map(row -> sameWordsOrConflict(row, wordsS256));
+    }
+
+    /**
+     * Stores a new task and returns the reference to seal into tokens. If the turn already has a task for the same
+     * words (including one created a moment ago by a parallel call), that task is returned instead.
+     *
+     * @throws IllegalArgumentException if anything required is missing or malformed (nothing is stored)
+     * @throws TaskConflictException    if the turn already has a task for different words
+     */
+    public TaskRef create(NewTask t, Instant now) {
+        validate(t);
+        String wordsS256 = CanonicalJson.s256(t.words());
+
+        Optional<IntentTaskEntity> existing = findTurnRow(t);
+        if (existing.isPresent()) {
+            return sameWordsOrConflict(existing.get(), wordsS256);
+        }
+
+        UUID id = UUID.randomUUID();
+        TaskSpec spec = t.task();
+        Duration ttl = (spec.mode() == TaskMode.WRITE || spec.sendAsked())
+                ? properties.getWriteTaskTtl() : properties.getReadTaskTtl();
+        long iat = now.getEpochSecond();
+        long exp = iat + ttl.getSeconds();
+
+        TaskEnvelope envelope = new TaskEnvelope(FORMAT_VERSION, id.toString(), t.tenant(),
+                new TaskEnvelope.Owner(t.ownerSub(), t.ownerIdp(), t.frontDoorAzp(), t.ownerEmail()),
+                t.turnId(), wordsS256, spec, iat, exp);
+        String taskJson = new String(CanonicalJson.bytes(envelope), StandardCharsets.UTF_8);
+        String taskS256 = CanonicalJson.s256(taskJson);
+
+        IntentTaskEntity row = IntentTaskEntity.builder()
+                .id(id)
+                .wsTenantName(t.tenant())
+                .ownerSub(t.ownerSub())
+                .ownerIdp(t.ownerIdp())
+                .frontDoorAzp(t.frontDoorAzp())
+                .ownerEmail(t.ownerEmail())
+                .ownerUsername(t.ownerUsername())
+                .turnId(t.turnId())
+                .wordsEnc(crypto.encrypt(WORDS_WRAPPER + t.words()))
+                .wordsS256(wordsS256)
+                .taskJson(taskJson)
+                .taskS256(taskS256)
+                .createdAt(utc(iat))
+                .expiresAt(utc(exp))
+                .status(ACTIVE)
+                .traceIdHint(t.traceIdHint())
+                .build();
+        try {
+            repository.save(row);
+        } catch (DataIntegrityViolationException race) {
+            // A parallel call in the same turn stored its task first: use that one.
+            return findTurnRow(t).map(winner -> sameWordsOrConflict(winner, wordsS256)).orElseThrow(() -> race);
+        }
+        states.register(id, Instant.ofEpochSecond(exp));
+        log.info("Task {} created: {} task, {} target(s), open={}, send={}, by {}, valid for {}s",
+                id, spec.mode(), spec.targets().size(), spec.open(), spec.sendAsked(),
+                spec.capture().method(), ttl.getSeconds());
+        return new TaskRef(id, taskS256);
+    }
+
+    // ── Checking ─────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Can this step use this task? Reads the row fresh, verifies its bytes, then checks status, owner, tenant and
+     * expiry, in that order.
+     *
+     * @param taskId            the task id from the step's token
+     * @param tokenS256         the task fingerprint from the step's token
+     * @param ownerSub          the person at the root of this step's chain (only pass a verified root)
+     * @param ownerIdp          the sign-in provider of that person
+     * @param tenant            this step's tenant, from its signed token
+     * @param now               the time of the check
+     * @param executingApproval true only when running an action a person approved: the task's own expiry is then
+     *                          not checked (the approval's expiry is checked by the approval instead)
+     */
+    public TaskCheck check(UUID taskId, String tokenS256, String ownerSub, String ownerIdp, String tenant,
+                           Instant now, boolean executingApproval) {
+        if (taskId == null) {
+            return TaskCheck.of(TaskCheck.Result.NONE);
+        }
+        Optional<IntentTaskEntity> found = repository.findById(taskId);
+        if (found.isEmpty()) {
+            return TaskCheck.of(TaskCheck.Result.NONE);
+        }
+        IntentTaskEntity row = found.get();
+
+        String json = row.getTaskJson();
+        if (json == null || row.getTaskS256() == null || !CanonicalJson.s256(json).equals(row.getTaskS256())) {
+            log.warn("Task {} was changed after it was created (its stored bytes no longer match)", taskId);
+            return TaskCheck.of(TaskCheck.Result.EDITED);
+        }
+        if (tokenS256 == null || !tokenS256.equals(row.getTaskS256())) {
+            log.warn("Task {} doesn't match the version sealed into the caller's token", taskId);
+            return TaskCheck.of(TaskCheck.Result.TOKEN_MISMATCH);
+        }
+        TaskEnvelope env;
+        try {
+            env = READER.readValue(json, TaskEnvelope.class);
+        } catch (Exception e) {
+            log.warn("Task {} has stored bytes that aren't a task", taskId);
+            return TaskCheck.of(TaskCheck.Result.EDITED);
+        }
+        if (env.v() != FORMAT_VERSION || !taskId.toString().equals(env.id())
+                || env.owner() == null || env.task() == null) {
+            log.warn("Task {} has stored bytes that belong to something else", taskId);
+            return TaskCheck.of(TaskCheck.Result.EDITED);
+        }
+
+        StoredTask task = new StoredTask(taskId, env, row.getStatus(), row.getTraceIdHint());
+        if (!ACTIVE.equals(row.getStatus())) {
+            return new TaskCheck(REVOKED.equals(row.getStatus())
+                    ? TaskCheck.Result.REVOKED : TaskCheck.Result.STOPPED, task);
+        }
+        if (ownerSub == null || ownerIdp == null
+                || !ownerSub.equals(env.owner().sub()) || !ownerIdp.equals(env.owner().idp())) {
+            return new TaskCheck(TaskCheck.Result.WRONG_OWNER, task);
+        }
+        if (tenant == null || !tenant.equals(env.tenant())) {
+            return new TaskCheck(TaskCheck.Result.WRONG_TENANT, task);
+        }
+        if (!executingApproval && now.getEpochSecond() >= env.exp()) {
+            return new TaskCheck(TaskCheck.Result.EXPIRED, task);
+        }
+        return new TaskCheck(TaskCheck.Result.VALID, task);
+    }
+
+    /** Stops an active task (for example after a loop). Returns false if it wasn't active. */
+    public boolean stop(UUID taskId, String reason, Instant now) {
+        String r = reason == null ? null : (reason.length() > 256 ? reason.substring(0, 256) : reason);
+        boolean stopped = repository.markStopped(taskId, r, utc(now.getEpochSecond())) > 0;
+        if (stopped) {
+            log.info("Task {} stopped: {}", taskId, r);
+        }
+        return stopped;
+    }
+
+    /**
+     * The person's exact words for a task, decrypted. For capture and screens only; never put them in a token.
+     * Empty if there is no such task, or its stored words can't be read back (tampered or not written by this store).
+     */
+    public Optional<String> findWords(UUID taskId) {
+        if (taskId == null) {
+            return Optional.empty();
+        }
+        return repository.findById(taskId).flatMap(row -> {
+            String enc = row.getWordsEnc();
+            if (enc == null || !crypto.isEncryptedValue(enc)) {
+                log.warn("Task {} has stored words that aren't encrypted; not reading them", taskId);
+                return Optional.empty();
+            }
+            try {
+                String plain = crypto.decryptIfEncrypted(enc);
+                if (plain == null || !plain.startsWith(WORDS_WRAPPER)) {
+                    log.warn("Task {} has stored words in an unexpected form; not reading them", taskId);
+                    return Optional.empty();
+                }
+                return Optional.of(plain.substring(WORDS_WRAPPER.length()));
+            } catch (RuntimeException e) {
+                log.warn("Task {} has stored words that can't be decrypted", taskId);
+                return Optional.empty();
+            }
+        });
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
+
+    private Optional<IntentTaskEntity> findTurnRow(NewTask t) {
+        return repository.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(
+                t.tenant(), t.ownerSub(), t.frontDoorAzp(), t.turnId());
+    }
+
+    private static TaskRef sameWordsOrConflict(IntentTaskEntity row, String wordsS256) {
+        if (!wordsS256.equals(row.getWordsS256())) {
+            throw new TaskConflictException("This turn already has a task for different words");
+        }
+        return new TaskRef(row.getId(), row.getTaskS256());
+    }
+
+    private static LocalDateTime utc(long epochSeconds) {
+        return LocalDateTime.ofInstant(Instant.ofEpochSecond(epochSeconds), ZoneOffset.UTC);
+    }
+
+    private static void validate(NewTask t) {
+        if (t == null) {
+            throw new IllegalArgumentException("No task given");
+        }
+        requireText(t.tenant(), "tenant", 255);
+        requireText(t.ownerSub(), "owner", 256);
+        requireText(t.ownerIdp(), "sign-in provider", 512);
+        requireText(t.frontDoorAzp(), "front door", 128);
+        optionalLength(t.ownerEmail(), "email", 320);
+        optionalLength(t.ownerUsername(), "user name", 256);
+        optionalLength(t.traceIdHint(), "trace id", 128);
+
+        String turn = t.turnId();
+        if (turn == null || turn.isEmpty() || turn.length() > MAX_TURN_ID_LENGTH || !plainVisible(turn)) {
+            throw new IllegalArgumentException("Turn id must be 1 to " + MAX_TURN_ID_LENGTH
+                    + " plain characters with no spaces");
+        }
+
+        String words = t.words();
+        if (words == null || words.isBlank()) {
+            throw new IllegalArgumentException("The person's words are missing");
+        }
+        if (words.getBytes(StandardCharsets.UTF_8).length > MAX_WORDS_BYTES) {
+            throw new IllegalArgumentException("The person's words are longer than " + MAX_WORDS_BYTES + " bytes");
+        }
+
+        TaskSpec spec = t.task();
+        if (spec == null) {
+            throw new IllegalArgumentException("The typed task is missing");
+        }
+        if (spec.mode() == null) {
+            throw new IllegalArgumentException("The task's mode (read or write) is missing");
+        }
+        if (spec.targets() == null) {
+            throw new IllegalArgumentException("The task's targets are missing (use an empty list for none)");
+        }
+        for (TaskTarget target : spec.targets()) {
+            if (target == null || isBlank(target.value()) || target.prov() == null) {
+                throw new IllegalArgumentException("Every target needs a value and where it came from");
+            }
+            requireSpan(target.start(), target.end(), words, "target");
+        }
+        requireSlot(spec.side(), words, "side");
+        requireSlot(spec.quantity(), words, "quantity");
+        requireSlot(spec.recipient(), words, "recipient");
+
+        CaptureInfo capture = spec.capture();
+        if (capture == null || capture.method() == null) {
+            throw new IllegalArgumentException("How the task was captured is missing");
+        }
+        if (capture.method() == CaptureMethod.FALLBACK && isBlank(capture.fallbackCause())) {
+            throw new IllegalArgumentException("A fallback task must say why the fallback applied");
+        }
+        if (capture.method() == CaptureMethod.MODEL && isBlank(capture.modelId())) {
+            throw new IllegalArgumentException("A task written by the model must say which model");
+        }
+    }
+
+    private static void requireSlot(TaskSlot slot, String words, String what) {
+        if (slot == null) {
+            return;
+        }
+        if (isBlank(slot.value())) {
+            throw new IllegalArgumentException("The " + what + " has no value");
+        }
+        requireSpan(slot.start(), slot.end(), words, what);
+    }
+
+    private static void requireSpan(int start, int end, String words, String what) {
+        if (start < 0 || end <= start || end > words.length()) {
+            throw new IllegalArgumentException("The " + what + " must point at characters of the person's words");
+        }
+    }
+
+    private static void requireText(String value, String what, int maxLength) {
+        if (isBlank(value)) {
+            throw new IllegalArgumentException("The " + what + " is missing");
+        }
+        optionalLength(value, what, maxLength);
+    }
+
+    private static void optionalLength(String value, String what, int maxLength) {
+        if (value != null && value.length() > maxLength) {
+            throw new IllegalArgumentException("The " + what + " is longer than " + maxLength + " characters");
+        }
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.isBlank();
+    }
+
+    private static boolean plainVisible(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '!' || c > '~') {
+                return false;
+            }
+        }
+        return true;
+    }
+}

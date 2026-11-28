@@ -1,0 +1,114 @@
+package com.ws.wsAgenticSecurityGateway.intent.model;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Reading the person's words and the turn id off a call (intent-authZ MVP, piece 5). The words must arrive exactly
+ * as typed (so their fingerprint matches across calls), at most 4 KB, as valid text, with a plain turn id. Anything
+ * else is a named status, never an exception and never a guess.
+ */
+class TurnWordsTest {
+
+    private static String b64(String s) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(s.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static final String TURN = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
+
+    // ── MCP: headers ─────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("headers: base64url words + turn id → PRESENT, words decoded exactly (non-Latin text and new lines too)")
+    void headersPresent() {
+        String words = "share me tesla news — и цену\nplease ✓";
+        TurnWords tw = TurnWords.fromHeaders(b64(words), TURN);
+        assertThat(tw.status()).isEqualTo(TurnWords.Status.PRESENT);
+        assertThat(tw.words()).isEqualTo(words);
+        assertThat(tw.turnId()).isEqualTo(TURN);
+    }
+
+    @Test
+    @DisplayName("headers: padded base64url is accepted too")
+    void headersPadded() {
+        String words = "ab";
+        String padded = Base64.getUrlEncoder().encodeToString(words.getBytes(StandardCharsets.UTF_8));
+        assertThat(padded).endsWith("=");
+        assertThat(TurnWords.fromHeaders(padded, TURN).words()).isEqualTo(words);
+    }
+
+    @Test
+    @DisplayName("headers: no words → ABSENT (a turn id alone is not words); words without a turn id → INCOMPLETE")
+    void headersAbsentOrIncomplete() {
+        assertThat(TurnWords.fromHeaders(null, null).status()).isEqualTo(TurnWords.Status.ABSENT);
+        assertThat(TurnWords.fromHeaders(" ", "").status()).isEqualTo(TurnWords.Status.ABSENT);
+        assertThat(TurnWords.fromHeaders(null, TURN).status()).isEqualTo(TurnWords.Status.ABSENT);
+        assertThat(TurnWords.fromHeaders(b64("hi"), null).status()).isEqualTo(TurnWords.Status.INCOMPLETE);
+    }
+
+    @Test
+    @DisplayName("headers: not base64url, or not valid UTF-8 → BAD_ENCODING")
+    void headersBadEncoding() {
+        assertThat(TurnWords.fromHeaders("not base64!!", TURN).status()).isEqualTo(TurnWords.Status.BAD_ENCODING);
+        String badUtf8 = Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[]{(byte) 0xC3, (byte) 0x28});
+        assertThat(TurnWords.fromHeaders(badUtf8, TURN).status()).isEqualTo(TurnWords.Status.BAD_ENCODING);
+    }
+
+    @Test
+    @DisplayName("words: 4096 bytes is fine, 4097 is TOO_LONG; blank words → BLANK")
+    void sizeAndBlank() {
+        assertThat(TurnWords.fromHeaders(b64("x".repeat(4096)), TURN).status()).isEqualTo(TurnWords.Status.PRESENT);
+        assertThat(TurnWords.fromHeaders(b64("x".repeat(4097)), TURN).status()).isEqualTo(TurnWords.Status.TOO_LONG);
+        assertThat(TurnWords.fromHeaders(b64("   "), TURN).status()).isEqualTo(TurnWords.Status.BLANK);
+        assertThat(TurnWords.fromHeaders("A".repeat(20_000), TURN).status())
+                .as("an oversized header is refused before decoding").isEqualTo(TurnWords.Status.TOO_LONG);
+    }
+
+    @Test
+    @DisplayName("turn id: 1 to 64 plain visible characters; anything else → BAD_TURN_ID")
+    void turnId() {
+        assertThat(TurnWords.fromHeaders(b64("hi"), "t".repeat(64)).status()).isEqualTo(TurnWords.Status.PRESENT);
+        assertThat(TurnWords.fromHeaders(b64("hi"), "t".repeat(65)).status()).isEqualTo(TurnWords.Status.BAD_TURN_ID);
+        assertThat(TurnWords.fromHeaders(b64("hi"), "turn 1").status()).isEqualTo(TurnWords.Status.BAD_TURN_ID);
+        assertThat(TurnWords.fromHeaders(b64("hi"), "türn").status()).isEqualTo(TurnWords.Status.BAD_TURN_ID);
+    }
+
+    // ── A2A: message metadata values ─────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("A2A values: strings → PRESENT, words kept exactly")
+    void valuesPresent() {
+        TurnWords tw = TurnWords.fromValues("  share me tesla news  ", TURN);
+        assertThat(tw.status()).isEqualTo(TurnWords.Status.PRESENT);
+        assertThat(tw.words()).isEqualTo("  share me tesla news  ");
+    }
+
+    @Test
+    @DisplayName("A2A values: not strings (a number, a map) → BAD_ENCODING / BAD_TURN_ID; no words → ABSENT")
+    void valuesWrongTypes() {
+        assertThat(TurnWords.fromValues(null, null).status()).isEqualTo(TurnWords.Status.ABSENT);
+        assertThat(TurnWords.fromValues(null, TURN).status()).as("a turn id alone is not words")
+                .isEqualTo(TurnWords.Status.ABSENT);
+        assertThat(TurnWords.fromValues(42.0, TURN).status()).isEqualTo(TurnWords.Status.BAD_ENCODING);
+        assertThat(TurnWords.fromValues("hi", 7.0).status()).isEqualTo(TurnWords.Status.BAD_TURN_ID);
+        assertThat(TurnWords.fromValues("hi", null).status()).isEqualTo(TurnWords.Status.INCOMPLETE);
+    }
+
+    @Test
+    @DisplayName("A2A values: text with a broken surrogate pair isn't valid text → BAD_ENCODING")
+    void valuesLoneSurrogate() {
+        assertThat(TurnWords.fromValues("lone \uD800 half", TURN).status()).isEqualTo(TurnWords.Status.BAD_ENCODING);
+    }
+
+    @Test
+    @DisplayName("words never appear in toString (so a stray log line can't leak them)")
+    void toStringHidesWords() {
+        TurnWords tw = TurnWords.fromValues("my secret plan", TURN);
+        assertThat(tw.toString()).doesNotContain("secret").contains("PRESENT");
+    }
+}
