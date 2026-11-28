@@ -1,5 +1,7 @@
 # Intent-aware authorization for WAAG: final design (after red-team; revised 2026-09-27)
 
+> **Build note (2026-11-28):** a no-refactor working MVP/POC is built first, on the current gateway, before the milestone order below (M0 first). This design stays the target for the deeper build. What the MVP includes, and which parts of this design it leaves for later, is in [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md). Start at [README.md](README.md) for the map of every intent doc.
+
 *Final editor's version, 2026-09-26, revised 2026-09-27. It starts from the judge's synthesis of three designs (security, product, standards). Four red-team reviews (attacker, reliability, usability, fact-check) were then applied. Every code fact the red team raised was re-read in source before it was used. On 2026-09-27 the user made eight decisions (D1–D8, source key UD): one complete service instead of feature phases, a small local LLM for capture, the second-opinion check as part of the service, and more. They are applied throughout and listed in "What changed". Four more red-team reviews of the revised text (attacker, reliability, product, consistency; keys RT2-A, RT2-R, RT2-P, RT2-C) were then verified and applied; the outcome of each is in "What changed". Nothing here is built or measured.*
 
 **Labels.** **[J]** = judgment. **[E]** = estimate, not measured. **[OQ]** = open question. **[INF]** = the cited source itself marks the fact as inferred. **[AR]** = author- or vendor-reported, not independently measured. **[2nd]** = secondhand report. Anything unlabelled carries a citation. Latency and accuracy figures for this design are targets [J] or estimates [E] until §16's tests produce measurements.
@@ -274,6 +276,8 @@ Three structural guarantees make "never widens" true by construction:
 
 ### 2.5 Per task, per turn: multi-turn conversations
 
+> **MVP note (2026-11-28):** the MVP keeps one task per chat turn, with no carry-over between turns, no conversation-level taint, and no amendments ("Add X?") yet. See [MVP doc §5](intent-authz-mvp-poc.md).
+
 **Decision: one intent per chat turn, linked by `prev_iid`.** The console already mints one trace per turn [GG:991]; the gateway now mints it. The capture model runs **once per turn** (§3.2).
 
 **What the capture model sees across turns** *(2026-09-27)*: this turn's words, plus the **typed intents** of earlier turns in the same conversation (purpose, entity slots, mode). It never sees the chat transcript, agent answers or tool output. So it can resolve "now compare with MSFT" or "its peers" against earlier typed tasks, and it cannot pick up an entity an agent mentioned.
@@ -324,6 +328,8 @@ Worked example on the financial demo (the full TSLA walkthrough is §12.4):
 ## 3. Capture: human path
 
 ### 3.1 How the person's words reach the gateway
+
+> **MVP note (2026-11-28):** no separate task call and no root task token yet. The console attaches the person's last message and a turn id to every gateway call in the turn (A2A metadata, MCP header), and the gateway accepts it only from the console's own login. See [MVP doc §1 and appendix "Words"](intent-authz-mvp-poc.md).
 
 Today the words stay in the console; hop 1 carries the console LLM's paraphrase; the console's MCP calls send no trace header and no `_meta` [GG §12.1, §12.4]. The service adds one call before the console's LLM runs:
 
@@ -401,6 +407,8 @@ Person types ─► console SERVER
 
 ### 3.2 From words to a typed task: the capture model *(rewritten 2026-09-27, UD D2)*
 
+> **MVP note (2026-11-28):** one local model on the user's Mac (Qwen3.5-4B on llama.cpp, Qwen3 4B as backup), with no bake-off yet. It uses static tool labels instead of the vocabulary index and proposer, and a 4 s capture timeout. The fallback is reads of up to 10 companies, and changes ask. A request that names no company gives an open task. See [MVP doc §1, §5](intent-authz-mvp-poc.md).
+
 **Principle.** The model understands; it does not decide. It writes a proposal inside a box the admin drew, in a language that has no words for permissions; deterministic code checks every value; the person sees the result. This is the pipeline the Jev CEO described ("natural language → small decision model → structured intent + confidence → deterministic authorization" [S03 §B]) and the pattern of Progent, Conseca, IGAC and IntentCap, where a model proposes and a deterministic check decides [AC §4.2]. It departs from the Jev CEO's note in one respect: he preferred a typed decision model to "LLM → generated JSON → parser" [S03 §B]. Typed primitives answer yes/no, choice (up to 255 options) or score questions [JEV §2.2]; capture must write a whole task with open-vocabulary values (a ticker, an invoice id), so this design uses a small LLM whose output is constrained to the schema by the decoder, removing the free-JSON parse step. Jev-style models stay in the bake-off for the classification parts (§8.5).
 
 **Why no business dictionary** *(UD D2)*. The earlier draft kept a tenant-edited instrument dictionary ("Apple" → AAPL) and regex extractors. That does not scale across domains and goes stale. What is stored instead is per **tool**, not per business fact: its effect label, which argument is the target and, where the tool declares only a string, an admin-approved format rule (the tool vocabulary entry, §2.1), proposed from the tool's own description, input schema and MCP annotation hints, and approved by an admin. Format validators (patterns, number and date grammars) stay; business lists do not.
@@ -439,6 +447,8 @@ Steps, once per person's request (chat turn) or per personal-watch creation, **n
 
 ### 3.3 When the person must confirm *(revised 2026-09-27 for LLM capture)*
 
+> **MVP note (2026-11-28):** no chip confirmation or typed card yet, so every order and send asks for approval. See [MVP doc §3](intent-authz-mvp-poc.md).
+
 | Situation | Confirmation | Why |
 |---|---|---|
 | Read template; every value validated; data ≤ template ceiling | **Passive chip**, editable, no click; built only from the enforced intent | Most turns; zero friction for research [J]. Model errors on reads are recoverable: **too narrow** (or a well-formed wrong code) → the first off-task lookup offers "Add X?" (§2.5 rule 9); **too broad** → still bounded by the template's read ceiling, static permissions, taint, budgets and the breadth cap |
@@ -471,6 +481,8 @@ If hop 1 arrives with no `Txn-Token` from a registered front door **not** marked
 ---
 
 ## 4. Capture: automated path
+
+> **MVP note (2026-11-28):** jobs, personal watches and machine-rooted chains are not in the MVP. It covers human-rooted tasks only. See [MVP doc §5](intent-authz-mvp-poc.md).
 
 ### 4.1 Registered job purpose
 
@@ -564,6 +576,8 @@ A person asks for long-running work: "watch TSLA news every morning and tell me 
 ## 5. Bind and propagate
 
 ### 5.1 Two tokens, each with its standard meaning *(structure from D-STD; hardened after red-team)*
+
+> **MVP note (2026-11-28):** no RTT. Every per-hop token carries one claim, `task_ref {id, s256}`, instead of the `tctx {iid, intent_s256, purpose, mode}` reference form below, and the gateway reads it back only from STS-issued tokens. Align the claim name when this section is built. See [MVP doc appendix "Seal"](intent-authz-mvp-poc.md).
 
 **Root Transaction Token (RTT).** Minted once per task by WAAG's STS acting as a Txn-Token Service, through RFC 8693 token exchange (`requested_token_type=urn:ietf:params:oauth:token-type:txn_token`, `request_details` = `{task_id}` or `{job_id, trigger}`) [ST §1]. Minted only for registered intent sources: `FRONT_DOOR` azps and `JOB_INITIATOR` NHIs. Signed with the existing per-tenant RSA key [GG §5.11]. Its JWT `typ` is distinct from the OBO's (use the value draft -11 defines for Txn-Tokens; confirm it [OQ]). During async-ahead capture (§3.1) the task API may first return a **provisional RTT** with its own `typ`: it names the `txn`, root, tenant, front door and `capture.src_s256`, carries no intent body, and is accepted only at hop 1, where the gateway binds the task record's intent.
 
@@ -756,6 +770,8 @@ Every check below is in the service; the last column is the milestone that build
 - The proposer is the LLM step of DT F2 ("LLM proposes, HUMAN approves") [DT F2; ST §8]; a proposal grants nothing until approved.
 
 ### 6.3 Policy engine: real Cedar via cedar-java
+
+> **MVP note (2026-11-28):** the MVP keeps the current regex Cedar-style engine (user decision). It adds `@outcome("approval")` and fact-only rules (`context.fact == literal && …`). There is no counterfactual evaluation: a matching permit plus an approval rule gives REQUIRE_APPROVAL. Don't call it "Cedar" until this section ships. See [MVP doc §3, §5](intent-authz-mvp-poc.md).
 
 **Decision (P0, milestone M0): replace the regex engine with `com.cedarpolicy:cedar-java:4.10.0` (`uber` classifier) behind the existing `CedarPolicyEngine` facade.**
 
@@ -1061,6 +1077,8 @@ unless { context.approval.granted };
 
 ### 6.6 Temporal and trace-history checks: TraceStateService
 
+> **MVP note (2026-11-28):** per-task state lives in memory only (the outside-content flag and repeat counts). There is no rebuild from receipts and no shared store. See [MVP doc §2, piece 3](intent-authz-mvp-poc.md).
+
 Why new: the PDP consults no history; audit is async and drops rows when its 2,000-slot queue is full; `InFlightRequestRegistry` has no get-by-id and is per-JVM [GG §9.2, §13(f)].
 
 | Aspect | Design |
@@ -1091,6 +1109,8 @@ Why new: the PDP consults no history; audit is async and drops rows when its 2,0
 
 ### 6.7 Taint and the Rule of Two
 
+> **MVP note (2026-11-28):** the outside-content flag only adds a warning and a re-typed value to the approval. It can't change the answer yet, because without cards every change already asks. It's task-level only, with no conversation or actor taint. See [MVP doc §3](intent-authz-mvp-poc.md).
+
 - **Label, don't guess.** `alphavantage_NEWS_SENTIMENT`, `news.sentiment`, web, email and issue readers and third-party agent replies carry `ingestsUntrusted = true` [DT F2; NL M5].
 - **Set at dispatch, synchronously.** No classifier is involved, so wording cannot move it [DT D1]. The async egress classifier (p95 42 ms, drop-on-full [GG §13(d)]) stays evidence only.
 - **Three scopes, all monotone** *(RT-A5)*:
@@ -1107,6 +1127,8 @@ Why new: the PDP consults no history; audit is async and drops rows when its 2,0
 - **Cost:** coarse. One news read taints the conversation for writes [DT D1]. Accepted because reads stay allowed and the two lifts cover the common consequential cases.
 
 ### 6.8 Per-customer rollout controls that prevent false denies *(D-PROD; extended; a product feature, UD D1)*
+
+> **MVP note (2026-11-28):** one on/off switch for all intent rules (the rules are seeded disabled until it's on). There is no per-rule watch/enforce. See [MVP doc §5](intent-authz-mvp-poc.md).
 
 **Terms.** Every rule has a per-tenant mode, **`watch` or `enforce`**. Watch is what earlier text calls shadow, observe or log-only mode; it is implemented by `@mode("log_only")` and the signed per-tenant mode map (§2.3). The full rollout model is §12.3.
 
@@ -1141,6 +1163,8 @@ Combination lattice: DENY > REQUIRE_APPROVAL > ALLOW; every signal can only tigh
 Every hop is synchronous and blocking; an A2A hop holds a Tomcat worker for its whole subtree; about 33 concurrent journeys would exhaust 200 workers [GG §13(d) INF]. A person takes seconds to minutes. Holding threads would make approvals a denial-of-service amplifier *(D-SEC)*. Every standard channel is retry- or resume-shaped anyway (MRTR `requestState`, A2A `AUTH_REQUIRED`, SEP-2848) [ST §8, §9; UV].
 
 ### 7.3 MCP actions: approve, then the gateway executes
+
+> **MVP note (2026-11-28):** MCP tool calls only. The held call is re-checked and run once, with error code -33020. The result goes to the person, not back to the agent. A2A skill asks are plain refusals, with no replay (§7.4). See [MVP doc §1 and appendix "Execute once"](intent-authz-mvp-poc.md).
 
 *(D-PROD; SEP-2848 pattern [ST §8]; revised after red-team)*
 1. **Bind and snapshot.** Store an immutable call binding: capability, canonical args (JCS), `action_s256`, actor, root, tenant, `conv`, `txn`, intent `iid` and `intent_s256`, determining gate ids, `policy_set_digest`, expiry. Also snapshot the leaves that cannot be recomputed later: the inbound scope and `edgeAllowed` result, anchor, entities, taint sources *(RT-R2, RT-A12)*. Hash canonical JSON, never `argumentsFlat` [GG §6.4].
@@ -1190,6 +1214,8 @@ WAAG supports `message/send` only, with no `tasks/get` [GG §4.1].
 | Measured | Approval rate per gate, to spot rubber-stamping [DT E4] |
 
 ### 7.6 Approval channels *(revised, RT-U5, RT-A9; all in scope 2026-09-27, UD D1)*
+
+> **MVP note (2026-11-28):** one channel: an approvals panel in the console, with the person's own recent login, an owner check, and a re-typed value when flagged. The WAAG page, CIBA and the other channels come later. See [MVP doc §6, decision 2](intent-authz-mvp-poc.md).
 
 | Channel | Path | Milestone |
 |---|---|---|
@@ -1299,6 +1325,8 @@ Every fallback is the door's fallback template: non-sensitive reads bounded by t
 10. **Determinism and replay.** Greedy decoding, batch 1 or batch-invariant kernels. Outputs are stored with their provenance, including the runtime fingerprint; decision replay uses the stored outputs; re-running a model on stored inputs is a drift check only, run on the same runtime fingerprint (a fingerprint change counts as a version change) [SM §6.1].
 
 ### 8.5 Model selection and the bake-off *(UD D4)*
+
+> **MVP note (2026-11-28):** one model, chosen for the demo. The bake-off comes later. See [MVP doc §6, decision 3](intent-authz-mvp-poc.md).
 
 The Jev CEO's advice is the method: separate understanding from deciding, keep the policy engine as the authority, and use the smallest tool that can make each decision [S03 §B].
 
@@ -1498,6 +1526,8 @@ The earlier plan shipped a v1 and moved features to v2 and v3. The user decided 
 
 ### 12.2 Build order: milestones M0–M8
 
+> **MVP note (2026-11-28):** a no-refactor MVP is built before M0 (user decision). It takes simplified pieces of M1a, M1b, M2 and M3 and skips M0. This order stays the plan for the deeper build. See [MVP doc §5](intent-authz-mvp-poc.md).
+
 Each milestone is a step in building the one service and ends in a demo. M0 comes first because every intent rule sits on it: without it the policy engine silently widens grants [PB §12; VL exec #10], and the brief itself orders the policy-engine and admin fixes before intent authZ [PB:648].
 
 | Milestone | Builds | Demo at the end (§12.4) |
@@ -1524,6 +1554,8 @@ A customer who needs HA in production can run every milestone before M7 in singl
 - **What a customer can say at each point** is exactly what is enforced for them; the dashboard shows it per rule (claims rule, §15.4).
 
 ### 12.4 Demo scenarios and acceptance
+
+> **MVP note (2026-11-28):** the MVP's own demo and test scenarios are in [MVP doc §4](intent-authz-mvp-poc.md): agent-drift cases D1–D3 first, then attacks and checks 1–9. They follow scenarios 1–5, 8, 9, 11 and 20 here in simplified form.
 
 **Demo** (console → `advisor.analyze` → {`market-data.quote`, `fundamentals.earnings`, `news.sentiment`} → Alpha Vantage MCP [GG §4.6], plus the mock broker). **Demo configuration, stated explicitly** *(RT-F8)*: `equity.research` = mode `read`, classes {`market.read`, `fundamentals.read`, `news.read`}, **approvable {`trade.write`}**, `offTaskEntity = DENY_AMEND`; the advisor's capability profile includes the mock `broker_place_order`, so the advisor → broker edge is derived (§5.3). CI replays every scenario below against the shipped policy pack. Each scenario is its own run; scenarios 2–18 keep the AAPL/MSFT examples used in earlier sections.
 
@@ -1781,6 +1813,8 @@ Questions that testing will answer moved to §16: hosting model (old item 1 → 
 
 ### 15.4 Out of scope, with reasons *(rewritten 2026-09-27: nothing is deferred; each item has a concrete reason, UD D1)*
 
+> **MVP note (2026-11-28):** while the MVP runs on the current engine, the "Cedar-based" claim rule at the end of this section applies: say "Cedar-style rules".
+
 | Item | Why it is not in the service |
 |---|---|
 | **Detecting** prompt injection or goal hijack as a security boundary | Adaptive attacks broke every published defence tested [SM §6.1; AC §6]. The design contains consequences; the sensor is a restrict-only signal, never a boundary [NL §6.1] |
@@ -1811,6 +1845,10 @@ The service is built as one complete scope (§12). The items below are the only 
 | # | Feature | Today | Why it waits | What the design already does so it is cheap later |
 |---|---|---|---|---|
 | F-1 | **Admin-set retention** for the person's exact words and for raw tool arguments: the admin decides how long each is kept, per tenant | Kept forever, encrypted [PB §11.9] | Debatable: customers, legal and audit needs pull different ways (proof of what was asked vs holding personal data) | Words stored apart from all hashes and receipts; the deletion drill must pass (DN-15) |
+
+### 15.6 Related feature: agent-to-human linking and access reviews *(added 2026-09-30)*
+
+A separate feature builds on this design: link every agent, NHI and service account to the people behind it (strong links from the signed delegation chain, loose links from names and conventions scored by a small local model and confirmed by a person), then run periodic access reviews of access held vs access used and the tasks it was used for. It runs offline as a batch, never on the request path, and nothing is revoked automatically. It reuses this design's decision receipts, sealed tasks, job purposes and model bake-off (§8.5, DN-9). Design: [agent-access-reviews.md](agent-access-reviews.md).
 
 ## 16. Decision notes: what testing must prove *(added 2026-09-27, UD D7)*
 
@@ -2025,6 +2063,8 @@ All other red-team fixes are unchanged.
 **Retention decision, 2026-09-27 (user).** Keep the person's words (and raw arguments) forever for now; admin-set retention is listed as future feature F-1 in the new §15.5, because it needs discussion. Recorded in §2.2, §2.1, §10.1, DN-15 and §15.5.
 
 **Admin experience decision, 2026-09-27 (user).** Admin work must stay simple because the PDP is the core: new design rule 10 (§2.0), new §2.6 (three things: allow rules as today, one-click label approval, pick task types; everything else a default under Advanced; two admins only for risky-class widening, standing grants and group additions), plain-words item 14, the §11 admin-plane row and DN-19 updated.
+
+**Related feature, 2026-09-30.** Added §15.6 pointing to the new agent-to-human linking and access-review design (agent-access-reviews.md).
 
 ### Red team on the revision, 2026-09-27
 

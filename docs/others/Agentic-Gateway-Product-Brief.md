@@ -636,7 +636,7 @@ The FIX-NOW/NEXT/LATER lists above are engineering fixes. This maps them onto th
 | **Phase 3** Hardening + reach (PRD:210) | SPIRE, AAuth + PoP, SDK, extra adapters, tamper-evident audit, simulation | **Not started** (only the SPIFFE seam and `/test` dry-run exist) | All | Phase 2 |
 
 **Competing bets outside the PRD phases** (none has a written gate today):
-- **Intent-aware authZ**: started 2026-09-25, research-first (MEM/intent-aware-authz-mindset.md:11-17). Depends on FIX-NOW 1 (policy engine) per §12.
+- **Intent-aware authZ**: started 2026-09-25, research-first (MEM/intent-aware-authz-mindset.md:11-17). Depends on FIX-NOW 1 (policy engine) per §12. *(2026-11-28: a working MVP runs ahead of FIX-NOW by decision, see the §12 note.)*
 - **Autonomous (NHI-rooted) chains**: deferred, Options A/B (MEM/autonomous-multiagent-nhi-gap.md; `repo:docs/features/autonomous-multiagent-nhi.md`). Customer trigger: Netskope RFI Q7 (§9.2).
 - **Platform sync (Kore.ai/AA)**: seam only (F3). Trigger: a signed platform partner.
 - **SIEM export**: not built (H3-H5). Trigger: any enterprise security buyer; the platform already speaks CEF/Syslog (PDF p.74).
@@ -757,6 +757,8 @@ Netskope explicitly asked for this: "Could you provide a one-pager on MCP server
 ---
 
 ## 12. Where intent-aware authorization fits (facts only, no design)
+
+> **Update 2026-11-28:** by the user's decision, a no-refactor working MVP of intent-aware authZ is built **before** the FIX-NOW list, on the current engine. The FIX-NOW items stay prerequisites for the deeper build. Plan and status: `AzureAdWsIntegration/docs/features/intent-authz/intent-authz-mvp-poc.md`.
 
 Intent-aware authZ is "the next major WAAG feature (started 2026-09-25)", research-first: "research how others do it first, no guessing/pretending" (MEM/intent-aware-authz-mindset.md:3, :11, :13-17). Branch `ai-summit-intentAuthZ` exists with 0 new commits (git). It is not in the PRD.
 
