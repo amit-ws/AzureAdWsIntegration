@@ -4,11 +4,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.orchestration.adapter.NotSentException;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.OboTokenHolder;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.ProtocolAdapter;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedCall;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedRun;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ClientInfo;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
@@ -33,6 +39,10 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegi
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.ClientSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionManager;
 import com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder;
+import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -41,8 +51,10 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 /**
  * The protocol-agnostic orchestration spine. Runs the governance lifecycle
@@ -106,6 +118,111 @@ public class HopOrchestrator {
         }
     }
 
+    /** Intent-authZ step facts (piece 7): checks each hop against the person's task; does nothing while intent is off. */
+    private volatile IntentFactsService intentFactsService;
+
+    /** Optional, so the characterization tests that construct this class directly still work without it. */
+    @Autowired(required = false)
+    public void setIntentFactsService(IntentFactsService intentFactsService) {
+        this.intentFactsService = intentFactsService;
+    }
+
+    /**
+     * Adds this hop's intent facts to its policy request, right after the front door and before the request is
+     * recorded and evaluated. Never throws (the service catches all).
+     */
+    private void applyIntentFacts(Hop hop, ActChain actChain, String sessionId, PolicyEvaluationRequest pdpRequest,
+                                  String inputSchema) {
+        IntentFactsService facts = intentFactsService;
+        if (facts != null) {
+            facts.apply(hop, actChain, auditService.resolveTenant(sessionId), pdpRequest, inputSchema);
+        }
+    }
+
+    /** Intent-authZ holds (piece 8): an "ask a person" step is held for approval instead of failing; off = as before. */
+    private volatile HoldService holdService;
+
+    /** Optional, so the characterization tests that construct this class directly still work without it. */
+    @Autowired(required = false)
+    public void setHoldService(HoldService holdService) {
+        this.holdService = holdService;
+    }
+
+    /**
+     * An "ask a person" answer: hold the step for the person's approval (piece 8). Whatever happens, the step itself
+     * is not run here. Never throws: a failure refuses the step.
+     */
+    private HoldOutcome holdForApproval(Hop hop, ActChain chain, String sessionId, String protocol, UUID agentId,
+                                        String correlationId, String clientName, PolicyEvaluationRequest pdpRequest,
+                                        PolicyEvaluationResult pdpResult, int seq, String inputSchema) {
+        HoldService holds = holdService;
+        if (holds == null || !holds.isOn()) {
+            return HoldOutcome.off();
+        }
+        try {
+            boolean ownCredentials = hop.capabilityType() == CapabilityType.TOOL
+                    && carriesCallerCredentials(hop, protocol);
+            return holds.hold(new HoldRequest(hop, chain, auditService.resolveTenant(sessionId), protocol, agentId,
+                    sessionId, correlationId, clientName, pdpRequest, pdpResult, seq, ownCredentials, inputSchema));
+        } catch (RuntimeException e) {
+            log.warn("[{}] Intent hold failed ({}); the action is refused", correlationId, e.getClass().getSimpleName());
+            return HoldOutcome.notHeld();
+        }
+    }
+
+    /**
+     * An allowed tool call, checked against the person's earlier answers about the same call (piece 8): once a call is
+     * held in a request, it only ever runs through its hold. Null means go ahead. Never throws: a failed check refuses.
+     */
+    private HoldOutcome priorHold(Hop hop, ActChain chain, String sessionId, String protocol, UUID agentId,
+                                  String correlationId, String clientName, PolicyEvaluationRequest pdpRequest,
+                                  PolicyEvaluationResult pdpResult, int seq, String inputSchema) {
+        HoldService holds = holdService;
+        if (holds == null || !holds.isOn()) {
+            return null;
+        }
+        try {
+            return holds.priorHold(new HoldRequest(hop, chain, auditService.resolveTenant(sessionId), protocol,
+                    agentId, sessionId, correlationId, clientName, pdpRequest, pdpResult, seq, false, inputSchema))
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("[{}] Intent hold check failed ({}); the action is refused", correlationId,
+                    e.getClass().getSimpleName());
+            return HoldOutcome.notChecked();
+        }
+    }
+
+    /** Whether the agent's session would supply its own credentials for this call; unknown counts as yes. */
+    private boolean carriesCallerCredentials(Hop hop, String protocol) {
+        try {
+            return resolveAdapter(protocol).carriesCallerCredentials(hop);
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    /** -33020 only while a card is really waiting for the person; any other refusal is -33003. */
+    static GatewayErrorCode approvalCode(HoldOutcome held) {
+        return held.waiting() ? GatewayErrorCode.APPROVAL_REQUIRED : GatewayErrorCode.PDP_DENIED;
+    }
+
+    /** The agent's plain-words detail (with intent off, exactly as before). */
+    static String approvalDetail(HoldOutcome held) {
+        return held.detail() != null ? held.detail() : APPROVAL_REQUIRED_DETAIL;
+    }
+
+    /** After a hop, whatever its outcome: keeps the counts of a sent step, gives back those of one that wasn't. */
+    private void finishIntent(Hop hop) {
+        IntentFactsService facts = intentFactsService;
+        if (facts != null) {
+            try {
+                facts.finish(hop);
+            } catch (RuntimeException e) {
+                log.warn("Intent facts: settling the hop failed ({})", e.getClass().getSimpleName());
+            }
+        }
+    }
+
     public HopOrchestrator(CapabilityRegistryService registryService,
                            GatewayAuditService auditService,
                            InFlightRequestRegistry inFlightRegistry,
@@ -152,6 +269,7 @@ public class HopOrchestrator {
                 case SKILL -> handleSkillInvocation(hop);
             };
         } finally {
+            finishIntent(hop);
             MDC.remove("traceId");
             MDC.remove("correlationId");
             MDC.remove("protocol");
@@ -346,6 +464,7 @@ public class HopOrchestrator {
                     hop.arguments(), correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
             bindFrontDoor(hop, actChain, sessionId);
+            applyIntentFacts(hop, actChain, sessionId, pdpRequest, descriptor.getInputSchema());
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -371,13 +490,15 @@ public class HopOrchestrator {
             }
 
             // Fail closed: anything that is not a clear ALLOW stops here (DENY, REQUIRE_APPROVAL, or any
-            // unexpected decision value). Holding the call for a person's approval comes in MVP piece 8.
+            // unexpected decision value). An approval answer is held for the person by holdForApproval (piece 8).
             if (!pdpResult.isAllowed()) {
                 if (pdpResult.isApprovalRequired()) {
                     log.warn("[{}] PDP REQUIRE_APPROVAL: agent='{}', tool='{}', reason='{}'",
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
-                    return buildErrorResult(GatewayErrorCode.APPROVAL_REQUIRED,
-                            publicName, serverName, APPROVAL_REQUIRED_DETAIL);
+                    HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
+                            agentIdForAccess, correlationId, clientName, pdpRequest, pdpResult, ++seq,
+                            descriptor.getInputSchema());
+                    return buildErrorResult(approvalCode(held), publicName, serverName, approvalDetail(held));
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', tool='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
@@ -389,6 +510,15 @@ public class HopOrchestrator {
             log.info("[{}] PDP ALLOWED: agent='{}', tool='{}' ({}ms)",
                     correlationId, pdpRequest.getAgentName(), publicName,
                     pdpResult.getEvaluationDurationMs());
+
+            // Intent on: a call that already has a hold in this request runs only through that hold (piece 8).
+            HoldOutcome prior = priorHold(hop, actChain, sessionId, descriptor.getProtocol(), agentIdForAccess,
+                    correlationId, clientName, pdpRequest, pdpResult, seq + 1, descriptor.getInputSchema());
+            if (prior != null) {
+                log.warn("[{}] Intent: tool='{}' already has a hold in this request ({}); not run here",
+                        correlationId, publicName, prior.result());
+                return buildErrorResult(approvalCode(prior), publicName, serverName, approvalDetail(prior));
+            }
 
         } catch (Exception e) {
             // Fail-CLOSED: any error building the request or evaluating policy denies the call. A fault in the
@@ -478,8 +608,10 @@ public class HopOrchestrator {
                     correlationId, serverName, originalName,
                     usingAgentToken ? "AGENT-PROVIDED" : "CONFIG");
 
+            hop.markDispatched();
             CapabilityResult result =
                     adapter.callTool(hop, argsAsJson, correlationId, LocalDateTime.now(), ++seq);
+            hop.markResultOk(result != null && !result.error());
 
             long callDuration = System.currentTimeMillis() - callStart;
             long totalDuration = System.currentTimeMillis() - orchestrationStart;
@@ -538,6 +670,328 @@ public class HopOrchestrator {
                 adapter.clearCredentials(correlationId);
             }
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // APPROVED TOOL CALL (intent-authZ piece 9) — a held call the person approved, run once
+    // ---------------------------------------------------------------------
+
+    static final String RUN_DONE = "Done. It ran once.";
+    static final String RUN_TOOL_ERROR = "It ran, but the service reported a problem.";
+    static final String RUN_NO_TOKEN = "Approved, but not sent: the delegation token couldn't be issued.";
+    static final String RUN_NOT_SENT = "Approved, but not sent: the service wasn't connected.";
+    static final String RUN_UNKNOWN = "No clear answer from the service: it may or may not have run.";
+    static final String RUN_SERVER_DOWN = "The service isn't connected right now. Nothing was sent; try again shortly.";
+
+    /**
+     * Runs a held tool call the person approved, once (piece 9). Everything is checked again first, on the verified
+     * hold's own record, and nothing is claimed or sent if any check refuses: the agent is still allowed and may still
+     * use the tool (by its recorded id, since its session may be gone), the tool is still the one that was held, the
+     * task's facts are worked out fresh on the exact arguments, the rules allow it or ask only what the person just
+     * answered, and the server is connected. Only then is the hold claimed ({@code claim}; exactly one caller can win),
+     * a delegation token minted with the task sealed in, and the call sent with the server's own credentials (never
+     * the agent's). It writes the same records as any call, under the held step's trace. The result goes back to the
+     * caller (the person), never to an agent.
+     *
+     * <p>Returns NOT_RUN or NOT_CLAIMED when nothing was sent; DONE, FAILED or OUTCOME_UNKNOWN once claimed. The caller
+     * finishes the hold. Never called with intent off (it then refuses).
+     *
+     * @param call  the approved call, from the verified hold
+     * @param hop   the call to run, carrying the exact arguments
+     * @param claim claims the hold; true only for the one caller that may run it
+     */
+    public ApprovedRun runApproved(ApprovedCall call, Hop hop, BooleanSupplier claim) {
+        IntentFactsService facts = intentFactsService;
+        HoldService holds = holdService;
+        if (facts == null || holds == null || !holds.isOn() || call == null || hop == null || claim == null) {
+            return ApprovedRun.notRun("OFF", "Approvals are off.", false, null, null);
+        }
+        String correlationId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String traceId = call.traceId() != null && !call.traceId().isBlank()
+                ? call.traceId() : UUID.randomUUID().toString().replace("-", "");
+        Map<String, String> savedMdc = MDC.getCopyOfContextMap();
+        String savedTenant = TenantContext.get();
+        MDC.put("traceId", traceId);
+        MDC.put("correlationId", correlationId);
+        MDC.put("wsTenant", call.tenant());
+        TenantContext.set(call.tenant()); // the agent's session may be gone; the run is in the hold's tenant
+        hop.setTraceId(traceId);
+        hop.setTaskRef(call.taskRef());
+        ProtocolAdapter[] adapter = new ProtocolAdapter[1];
+        try {
+            return runApprovedSteps(call, hop, claim, facts, correlationId, traceId, adapter);
+        } finally {
+            finishIntent(hop);
+            if (adapter[0] != null) {
+                adapter[0].clearCredentials(correlationId);
+            }
+            if (savedMdc != null) {
+                MDC.setContextMap(savedMdc);
+            } else {
+                MDC.clear();
+            }
+            if (savedTenant != null) {
+                TenantContext.set(savedTenant);
+            } else {
+                TenantContext.clear();
+            }
+        }
+    }
+
+    private ApprovedRun runApprovedSteps(ApprovedCall call, Hop hop, BooleanSupplier claim, IntentFactsService facts,
+                                         String correlationId, String traceId, ProtocolAdapter[] adapterOut) {
+        String publicName = call.publicName();
+        String sessionId = call.agentSessionId();
+        PolicyEvaluationRequest pdpRequest = call.request();
+        String clientName = pdpRequest.getAgentName() != null ? pdpRequest.getAgentName() : "unknown";
+        String requestId = "hold:" + call.holdId();
+        int seq = 0;
+
+        // 1. The agent, by its recorded id (its session may have ended): still approved and not blocked.
+        GatewayErrorCode denial = governanceDenialForAgent(call.agentId());
+        if (denial != null) {
+            log.warn("[{}] Approved run refused: the agent is {} (tool '{}')", correlationId, denial, publicName);
+            auditService.auditOrchestrationError(correlationId, sessionId, null, publicName, denial,
+                    denial.getMessage(), requestId, clientName, LocalDateTime.now(), ++seq);
+            return ApprovedRun.notRun("AGENT", "The assistant that asked for this is no longer allowed to run "
+                    + "actions.", false, correlationId, traceId);
+        }
+
+        // 2. Its capability profile still lets it use the tool (no profile: no).
+        if (!capabilityFilterService.isCapabilityAllowed(call.agentId(), publicName, "TOOL")) {
+            log.warn("[{}] Approved run refused: tool '{}' isn't permitted for the agent", correlationId, publicName);
+            auditService.auditOrchestrationError(correlationId, sessionId, null, publicName,
+                    GatewayErrorCode.CAPABILITY_NOT_ALLOWED,
+                    "Tool '" + publicName + "' is not permitted for this agent.", requestId, clientName,
+                    LocalDateTime.now(), ++seq);
+            auditService.auditCapabilityAccessDenied(sessionId, correlationId, clientName, publicName, "TOOL",
+                    LocalDateTime.now(), ++seq);
+            return ApprovedRun.notRun("PROFILE", "The assistant that asked for this may no longer use this tool.",
+                    false, correlationId, traceId);
+        }
+        if (capabilityFilterService.hasProfiles(call.agentId())) {
+            auditService.auditCapabilityAccessGranted(sessionId, correlationId, clientName, publicName, "TOOL",
+                    LocalDateTime.now(), ++seq);
+        }
+        auditService.auditOrchestrationToolExtracted(correlationId, publicName, sessionId, requestId, clientName,
+                LocalDateTime.now(), ++seq);
+
+        // 3. The tool is still the one that was held.
+        long lookupStart = System.currentTimeMillis();
+        Optional<CapabilityDescriptor> found = registryService.lookupByPublicName(publicName);
+        long lookupDuration = System.currentTimeMillis() - lookupStart;
+        CapabilityDescriptor descriptor = found.orElse(null);
+        if (descriptor == null || !Objects.equals(descriptor.getServerConfigName(), call.server())
+                || !Objects.equals(descriptor.getOriginalName(), call.original())
+                || !Objects.equals(descriptor.getProtocol(), call.protocol())) {
+            log.warn("[{}] Approved run refused: tool '{}' changed since it was held", correlationId, publicName);
+            auditService.auditOrchestrationError(correlationId, sessionId, null, publicName,
+                    GatewayErrorCode.CAPABILITY_NOT_FOUND, "Tool '" + publicName + "' changed since it was held",
+                    requestId, clientName, LocalDateTime.now(), ++seq);
+            return ApprovedRun.notRun("TOOL_CHANGED", "The tool changed since this was held, so it won't run.",
+                    false, correlationId, traceId);
+        }
+        String serverName = descriptor.getServerConfigName();
+        String originalName = descriptor.getOriginalName();
+        hop.resolve(serverName, originalName);
+        auditService.auditOrchestrationRegistryLookup(correlationId, sessionId, publicName, serverName,
+                lookupDuration, requestId, clientName, LocalDateTime.now(), ++seq);
+
+        // 4 and 5. Fresh facts on the exact arguments, the code gates, then the rules.
+        try {
+            pdpRequest.setCorrelationId(correlationId);
+            pdpRequest.setAgentApprovalStatus(agentApprovalStatus(pdpRequest.getAgentName()));
+            facts.applyForApprovedRun(hop, call.chain(), call.tenant(), pdpRequest, descriptor.getInputSchema());
+            String block = HoldService.approvedRunBlock(pdpRequest.getCustomAttributes(), call.taskRef().id(),
+                    hop.intentReservation());
+            if (block != null) {
+                log.warn("[{}] Approved run refused: tool '{}' no longer fits the request ({})", correlationId,
+                        publicName, block);
+                return ApprovedRun.notRun("FACT_" + block, "TASK".equals(block)
+                        ? "This request can't be checked any more, so this won't run."
+                        : "This action no longer fits your request, so it won't run.", false, correlationId, traceId);
+            }
+
+            auditService.auditPdpEvaluationRequested(correlationId, sessionId, pdpRequest.getAgentName(),
+                    publicName, "toolCall", serverName, pdpRequest, requestId, clientName,
+                    LocalDateTime.now(), ++seq);
+            PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(call.tenant(), pdpRequest);
+            try {
+                auditService.auditPdpDecisionRendered(correlationId, sessionId, pdpRequest.getAgentName(),
+                        publicName, "toolCall", pdpResult.getDecision(), pdpResult.decidedBy(),
+                        pdpResult.getReason(), serverName, pdpResult, pdpResult.getEvaluationDurationMs(),
+                        requestId, clientName, LocalDateTime.now(), ++seq);
+            } catch (Exception ae) {
+                log.error("[{}] PDP decision audit write failed — continuing to enforce the decision: {}",
+                        correlationId, ae.getMessage());
+            }
+            if (!pdpResult.isAllowed()) {
+                boolean answered = pdpResult.isApprovalRequired()
+                        && HoldService.asksWithin(call.askedBy(), pdpResult.getMatchedPolicies());
+                if (!answered) {
+                    log.warn("[{}] Approved run refused by the rules: tool '{}' ({})", correlationId, publicName,
+                            pdpResult.getDecision());
+                    return pdpResult.isApprovalRequired()
+                            ? ApprovedRun.notRun("RULES_ASK", "This action now needs a different approval, so it "
+                                    + "won't run from here.", false, correlationId, traceId)
+                            : ApprovedRun.notRun("RULES_DENY", "The rules no longer allow this action.", false,
+                                    correlationId, traceId);
+                }
+            }
+            log.info("[{}] Approved run re-checked: agent='{}', tool='{}' ({})", correlationId,
+                    pdpRequest.getAgentName(), publicName, pdpResult.getDecision());
+        } catch (Exception e) {
+            // Unexpected, so likely passing: nothing was claimed or sent, and the same answer may work in a moment.
+            log.error("[{}] Approved run re-check error — not run: {}", correlationId, e.getMessage());
+            return ApprovedRun.notRun("CHECK_ERROR", "This action couldn't be checked again just now. Nothing was sent; "
+                    + "try again shortly.", true, correlationId, traceId);
+        }
+
+        // 6. The server is connected (a short outage leaves the hold waiting, so the person can try again).
+        hop.setProtocol(descriptor.getProtocol());
+        MDC.put("protocol", hop.protocol());
+        ProtocolAdapter adapter = resolveAdapter(hop.protocol());
+        adapterOut[0] = adapter;
+        if (!adapter.isTargetConnected(serverName)) {
+            log.warn("[{}] Approved run not sent: server '{}' isn't connected", correlationId, serverName);
+            auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
+                    GatewayErrorCode.SERVER_UNAVAILABLE, "Server '" + serverName + "' is not connected",
+                    requestId, clientName, LocalDateTime.now(), ++seq);
+            return ApprovedRun.notRun("SERVER_DOWN", RUN_SERVER_DOWN, true, correlationId, traceId);
+        }
+        JsonNode argsAsJson;
+        try {
+            argsAsJson = objectMapper.valueToTree(hop.arguments() != null ? hop.arguments() : Map.of());
+        } catch (Exception e) {
+            log.error("[{}] Approved run: the arguments couldn't be prepared", correlationId);
+            return ApprovedRun.notRun("ARGS", "This action's details couldn't be prepared, so it won't run.", false,
+                    correlationId, traceId);
+        }
+
+        // 7. The claim: from here on the hold is this run's, and is finished whatever happens.
+        if (!claim.getAsBoolean()) {
+            return ApprovedRun.notClaimed(correlationId, traceId);
+        }
+
+        inFlightRegistry.register(correlationId, publicName, serverName, originalName, sessionId, requestId,
+                clientName, "");
+        String clientSessionId = adapter.downstreamSessionId(serverName);
+        if (clientSessionId != null) {
+            inFlightRegistry.updateClientSession(correlationId, clientSessionId);
+        }
+        String argsStr = argsAsJson.toString();
+        inFlightRegistry.updateRequest(correlationId,
+                argsStr.length() > 2000 ? argsStr.substring(0, 2000) + "..." : argsStr);
+
+        // 8. The delegation token, with the task sealed in (refused for a revoked agent session).
+        MintedToken minted;
+        try {
+            minted = hopTokenMinter.mintForHop(hop, sessionId, call.chain(), requestId, correlationId, ++seq);
+        } catch (StsMintException e) {
+            minted = null;
+        }
+        if (minted == null) {
+            log.error("[{}] Approved run not sent: the delegation token couldn't be minted", correlationId);
+            inFlightRegistry.fail(correlationId, "STS mint failed");
+            auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
+                    GatewayErrorCode.PDP_DENIED, "Delegation token mint failed", requestId, clientName,
+                    LocalDateTime.now(), ++seq);
+            return new ApprovedRun(ApprovedRun.Outcome.FAILED, "NO_TOKEN", RUN_NO_TOKEN, false, null,
+                    correlationId, traceId);
+        }
+
+        // 9. Send it once, with the server's own credentials.
+        adapter.clearCredentials(correlationId);
+        inFlightRegistry.updateTokenMode(correlationId, "STS-OBO");
+        long callStart = System.currentTimeMillis();
+        try {
+            log.info("[{}] Approved run: forwarding to server '{}' → tool '{}'", correlationId, serverName,
+                    originalName);
+            hop.markDispatched();
+            CapabilityResult result = adapter.callApprovedTool(hop, argsAsJson, correlationId, LocalDateTime.now(),
+                    ++seq);
+            boolean ok = result != null && !result.error();
+            hop.markResultOk(ok);
+            long callDuration = System.currentTimeMillis() - callStart;
+            if (result != null) {
+                inFlightRegistry.updateResponse(correlationId, result.summary(), result.itemCount(),
+                        result.itemTypes());
+            }
+            inFlightRegistry.updateTimings(correlationId, lookupDuration, callDuration);
+            auditService.auditOrchestrationCallForwarded(correlationId, sessionId, serverName, originalName,
+                    callDuration, requestId, clientName, LocalDateTime.now(), ++seq, "TOOL", null);
+            if (ok) {
+                inFlightRegistry.complete(correlationId);
+            } else {
+                inFlightRegistry.fail(correlationId, "the tool reported an error");
+            }
+            fireEgress(hop, correlationId, sessionId, publicName, serverName, clientName, "TOOL", call.agentId(),
+                    descriptor.getServerId(), call.chain().root(), result);
+            log.info("[{}] Approved run finished: tool '{}' → {} ({}ms)", correlationId, publicName,
+                    ok ? "DONE" : "FAILED", callDuration);
+            return ok
+                    ? new ApprovedRun(ApprovedRun.Outcome.DONE, "DONE", RUN_DONE, false, result, correlationId, traceId)
+                    : new ApprovedRun(ApprovedRun.Outcome.FAILED, "TOOL_ERROR", RUN_TOOL_ERROR, false, result,
+                            correlationId, traceId);
+        } catch (NotSentException e) {
+            log.warn("[{}] Approved run not sent: server '{}' isn't connected", correlationId, serverName);
+            inFlightRegistry.fail(correlationId, e.getMessage());
+            auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
+                    GatewayErrorCode.SERVER_UNAVAILABLE, "Server '" + serverName + "' is not connected",
+                    requestId, clientName, LocalDateTime.now(), ++seq);
+            return new ApprovedRun(ApprovedRun.Outcome.FAILED, "NOT_SENT", RUN_NOT_SENT, false, null,
+                    correlationId, traceId);
+        } catch (Exception e) {
+            log.error("[{}] Approved run: no clear answer from '{}' for '{}': {}", correlationId, serverName,
+                    publicName, e.getClass().getSimpleName());
+            inFlightRegistry.fail(correlationId, e.getMessage());
+            auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
+                    GatewayErrorCode.ORCHESTRATION_FAILURE, e.getMessage(), requestId, clientName,
+                    LocalDateTime.now(), ++seq);
+            return new ApprovedRun(ApprovedRun.Outcome.OUTCOME_UNKNOWN, "UNKNOWN", RUN_UNKNOWN, false, null,
+                    correlationId, traceId);
+        }
+    }
+
+    /** The agent's approval status by name, as the policy request is built (unknown when not found). */
+    private String agentApprovalStatus(String agentName) {
+        try {
+            List<GatewayAgentEntity> agents = agentRegistryService.findAgentsByName(agentName);
+            if (agents != null && !agents.isEmpty() && agents.get(0).getApprovalStatus() != null) {
+                return agents.get(0).getApprovalStatus();
+            }
+        } catch (Exception e) {
+            log.debug("Could not fetch the agent's approval status: {}", e.getMessage());
+        }
+        return "UNKNOWN";
+    }
+
+    /**
+     * The governance gate for an approved run, by the agent's recorded id: its session may have ended, and the
+     * session-keyed gate lets an unknown session through. This one fails closed: a missing or deprovisioned agent, a
+     * blocked one, or one that isn't approved is refused.
+     */
+    private GatewayErrorCode governanceDenialForAgent(UUID agentId) {
+        if (agentId == null) {
+            return GatewayErrorCode.AGENT_DEPROVISIONED;
+        }
+        Optional<GatewayAgentEntity> agent;
+        try {
+            agent = agentRegistryService.getAgent(agentId);
+        } catch (RuntimeException e) {
+            return GatewayErrorCode.AGENT_DEPROVISIONED;
+        }
+        if (agent.isEmpty() || "DEPROVISIONED".equals(agent.get().getStatus())) {
+            return GatewayErrorCode.AGENT_DEPROVISIONED;
+        }
+        String approval = agent.get().getApprovalStatus();
+        if ("BLOCKED".equals(approval)) {
+            return GatewayErrorCode.AGENT_BLOCKED;
+        }
+        if (!"APPROVED".equals(approval)) {
+            return GatewayErrorCode.AGENT_PENDING_APPROVAL;
+        }
+        return null;
     }
 
     // ---------------------------------------------------------------------
@@ -644,6 +1098,7 @@ public class HopOrchestrator {
                     hop.arguments(), correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
             bindFrontDoor(hop, actChain, sessionId);
+            applyIntentFacts(hop, actChain, sessionId, pdpRequest, descriptor.getInputSchema());
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -674,8 +1129,9 @@ public class HopOrchestrator {
                 if (pdpResult.isApprovalRequired()) {
                     log.warn("[{}] PDP REQUIRE_APPROVAL: agent='{}', skill='{}', reason='{}'",
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
-                    return buildSkillError(GatewayErrorCode.APPROVAL_REQUIRED,
-                            publicName, serverName, APPROVAL_REQUIRED_DETAIL);
+                    HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
+                            agentIdForAccess, correlationId, clientName, pdpRequest, pdpResult, ++seq, null);
+                    return buildSkillError(approvalCode(held), publicName, serverName, approvalDetail(held));
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', skill='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
@@ -780,8 +1236,10 @@ public class HopOrchestrator {
                     correlationId, serverName, originalName,
                     usingAgentToken ? "AGENT-PROVIDED" : "CONFIG");
 
+            hop.markDispatched();
             CapabilityResult result =
                     adapter.invokeSkill(hop, argsAsJson, correlationId, LocalDateTime.now(), ++seq);
+            hop.markResultOk(result != null && !result.error());
 
             long callDuration = System.currentTimeMillis() - callStart;
             long totalDuration = System.currentTimeMillis() - orchestrationStart;
@@ -942,6 +1400,7 @@ public class HopOrchestrator {
                     correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
             bindFrontDoor(hop, actChain, sessionId);
+            applyIntentFacts(hop, actChain, sessionId, pdpRequest, null);
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -965,9 +1424,10 @@ public class HopOrchestrator {
                 if (pdpResult.isApprovalRequired()) {
                     log.warn("[{}] PDP REQUIRE_APPROVAL: agent='{}', prompt='{}', reason='{}'",
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
-                    throw new RuntimeException(String.format("[%d] %s: %s",
-                            GatewayErrorCode.APPROVAL_REQUIRED.getCode(),
-                            GatewayErrorCode.APPROVAL_REQUIRED.getMessage(), APPROVAL_REQUIRED_DETAIL));
+                    HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
+                            promptAgentId, correlationId, clientName, pdpRequest, pdpResult, ++seq, null);
+                    throw new RuntimeException(String.format("[%d] %s: %s", approvalCode(held).getCode(),
+                            approvalCode(held).getMessage(), approvalDetail(held)));
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', prompt='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
@@ -1054,7 +1514,9 @@ public class HopOrchestrator {
                     correlationId, serverName, originalName,
                     usingAgentToken ? "AGENT-PROVIDED" : "CONFIG");
 
+            hop.markDispatched();
             CapabilityResult result = adapter.getPrompt(hop);
+            hop.markResultOk(result != null && !result.error());
 
             long callDuration = System.currentTimeMillis() - callStart;
             long totalDuration = System.currentTimeMillis() - orchestrationStart;
@@ -1214,6 +1676,7 @@ public class HopOrchestrator {
                     correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
             bindFrontDoor(hop, actChain, sessionId);
+            applyIntentFacts(hop, actChain, sessionId, pdpRequest, null);
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -1237,9 +1700,10 @@ public class HopOrchestrator {
                 if (pdpResult.isApprovalRequired()) {
                     log.warn("[{}] PDP REQUIRE_APPROVAL: agent='{}', resource='{}', reason='{}'",
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
-                    throw new RuntimeException(String.format("[%d] %s: %s",
-                            GatewayErrorCode.APPROVAL_REQUIRED.getCode(),
-                            GatewayErrorCode.APPROVAL_REQUIRED.getMessage(), APPROVAL_REQUIRED_DETAIL));
+                    HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
+                            resourceAgentId, correlationId, clientName, pdpRequest, pdpResult, ++seq, null);
+                    throw new RuntimeException(String.format("[%d] %s: %s", approvalCode(held).getCode(),
+                            approvalCode(held).getMessage(), approvalDetail(held)));
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', resource='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
@@ -1322,8 +1786,10 @@ public class HopOrchestrator {
                     correlationId, serverName, originalUri,
                     usingAgentToken ? "AGENT-PROVIDED" : "CONFIG");
 
+            hop.markDispatched();
             CapabilityResult result =
                     adapter.readResource(hop, correlationId, LocalDateTime.now(), ++seq);
+            hop.markResultOk(result != null && !result.error());
 
             long callDuration = System.currentTimeMillis() - callStart;
             long totalDuration = System.currentTimeMillis() - orchestrationStart;

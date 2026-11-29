@@ -1,0 +1,420 @@
+package com.ws.wsAgenticSecurityGateway.orchestration;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
+import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
+import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
+import com.ws.wsAgenticSecurityGateway.orchestration.adapter.McpAdapter;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedCall;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedRun;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
+import com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine;
+import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyContextBuilder;
+import com.ws.wsAgenticSecurityGateway.postprocessor.service.EgressClassificationService;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSessionManager;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service.McpClientService;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionManager;
+import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
+import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
+import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsMintException;
+import io.modelcontextprotocol.spec.McpSchema;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
+import org.slf4j.MDC;
+
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.calls;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * Running a call the person approved, once (intent-authZ MVP, piece 9). Everything is checked again first, in order,
+ * on the held call's own record (the agent by its id, its profile, the tool, fresh facts, the rules, the connection),
+ * and nothing is claimed, minted or sent if any check refuses. After the claim the call is sent with the server's own
+ * credentials and the outcome is honest: the tool's own error is FAILED, no clear answer is OUTCOME_UNKNOWN.
+ */
+class ApprovedRunTest {
+
+    private static final String TENANT = "amitdev.local";
+    private static final String SERVER = "alphavantage";
+    private static final String TOOL = "alphavantage_GLOBAL_QUOTE";
+    private static final String ORIGINAL = "GLOBAL_QUOTE";
+    private static final String SUB = "person-sub";
+    private static final String IDP = "http://localhost:8180/realms/ws-gateway";
+    private static final UUID AGENT_ID = UUID.randomUUID();
+
+    private final CapabilityRegistryService registryService = mock(CapabilityRegistryService.class);
+    private final McpClientService mcpClientService = mock(McpClientService.class);
+    private final GatewayAuditService auditService = mock(GatewayAuditService.class);
+    private final InFlightRequestRegistry inFlight = mock(InFlightRequestRegistry.class);
+    private final McpSessionManager mcpSessionManager = mock(McpSessionManager.class);
+    private final AgentRegistryService agents = mock(AgentRegistryService.class);
+    private final AgentCapabilityFilterService profiles = mock(AgentCapabilityFilterService.class);
+    private final CedarPolicyEngine engine = mock(CedarPolicyEngine.class);
+    private final PolicyContextBuilder policyContextBuilder = mock(PolicyContextBuilder.class);
+    private final HopTokenMinter minter = mock(HopTokenMinter.class);
+    private final ActChainBuilder actChainBuilder = mock(ActChainBuilder.class);
+    private final IntentFactsService facts = mock(IntentFactsService.class);
+    private final HoldService holds = mock(HoldService.class);
+    private final SessionManager agentSessions = mock(SessionManager.class);
+
+    private McpAdapter adapter;
+    private HopOrchestrator orchestrator;
+    private UUID taskId;
+    private TaskState state;
+    private Map<String, Object> freshFacts;
+    private final AtomicInteger claims = new AtomicInteger();
+    private final AtomicReference<String> tenantAtEvaluate = new AtomicReference<>();
+    private final AtomicReference<String> tenantAtMint = new AtomicReference<>();
+
+    @BeforeEach
+    void setUp() {
+        adapter = spy(new McpAdapter(mcpClientService, mcpSessionManager));
+        adapter.setSessionManager(agentSessions);
+        orchestrator = new HopOrchestrator(registryService, auditService, inFlight, new ObjectMapper(), agents,
+                profiles, engine, policyContextBuilder, List.of(adapter), minter, actChainBuilder,
+                mock(EgressClassificationService.class));
+        orchestrator.setIntentFactsService(facts);
+        orchestrator.setHoldService(holds);
+        when(holds.isOn()).thenReturn(true);
+
+        taskId = UUID.randomUUID();
+        state = new TaskState(true, Instant.now().plusSeconds(900));
+        freshFacts = new HashMap<>(Map.of(IntentFacts.TASK_VALID, true, IntentFacts.TASK_ID, taskId.toString()));
+        doAnswer(inv -> {
+            Hop hop = inv.getArgument(0);
+            PolicyEvaluationRequest request = inv.getArgument(3);
+            hop.setIntentReservation(new IntentReservation(taskId, state, "k", true, Set.of(), false, false, TOOL,
+                    null));
+            request.setCustomAttributes(new HashMap<>(freshFacts));
+            return null;
+        }).when(facts).applyForApprovedRun(any(), any(), any(), any(), any());
+
+        when(agents.getAgent(AGENT_ID)).thenReturn(Optional.of(agent("ACTIVE", "APPROVED")));
+        when(agents.findAgentsByName("advisor")).thenReturn(List.of(agent("ACTIVE", "APPROVED")));
+        when(profiles.isCapabilityAllowed(AGENT_ID, TOOL, "TOOL")).thenReturn(true);
+        when(registryService.lookupByPublicName(TOOL)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(TOOL).originalName(ORIGINAL).serverConfigName(SERVER).inputSchema("{\"properties\":{}}")
+                .type(CapabilityDescriptor.CapabilityType.TOOL).build()));
+        when(engine.evaluate(any(), any())).thenAnswer(inv -> {
+            tenantAtEvaluate.set(TenantContext.get());
+            return PolicyEvaluationResult.allow(Set.of("permit"), 1L);
+        });
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        when(minter.mintForHop(any(), any(), any(), any(), any(), anyInt())).thenAnswer(inv -> {
+            tenantAtMint.set(TenantContext.get());
+            return mock(MintedToken.class);
+        });
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any())).thenReturn(
+                new McpSchema.CallToolResult(List.of(new McpSchema.TextContent("the quote")), false));
+        TenantContext.set("caller-tenant");
+        MDC.put("traceId", "caller-trace");
+    }
+
+    @AfterEach
+    void tearDown() {
+        TenantContext.clear();
+        MDC.clear();
+    }
+
+    private static GatewayAgentEntity agent(String status, String approval) {
+        GatewayAgentEntity a = new GatewayAgentEntity();
+        a.setId(AGENT_ID);
+        a.setAgentName("advisor");
+        a.setStatus(status);
+        a.setApprovalStatus(approval);
+        return a;
+    }
+
+    private ApprovedCall call(List<String> askedBy) {
+        ActChain chain = new ActChain(List.of(Principal.human(SUB, "person", IDP, true),
+                Principal.agent("id-advisor", "advisor", "KEYCLOAK", true)));
+        PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
+                .resourceName(TOOL).serverName(SERVER).arguments(Map.of("symbol", "TSLA")).actChain(chain.toClaim())
+                .agentApprovalStatus("STALE").build();
+        return new ApprovedCall(UUID.randomUUID(), TENANT, new TaskRef(taskId, "s256"), TOOL, SERVER, ORIGINAL, "MCP",
+                AGENT_ID, "session-1", chain, request, askedBy, "trace-held", "corr-held");
+    }
+
+    private Hop hop() {
+        return new Hop(CapabilityType.TOOL, TOOL, Map.of("symbol", "TSLA"), null, RequestContext.empty());
+    }
+
+    private BooleanSupplier claim(boolean wins) {
+        return () -> {
+            claims.incrementAndGet();
+            return wins;
+        };
+    }
+
+    private ApprovedRun run() {
+        return orchestrator.runApproved(call(List.of("admin-quotes")), hop(), claim(true));
+    }
+
+    private void nothingSent() {
+        verify(minter, never()).mintForHop(any(), any(), any(), any(), any(), anyInt());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+    }
+
+    // ── The happy path ─────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("every check runs, in order, before the claim; then the mint and one call with the exact arguments")
+    void orderOfChecks() {
+        Hop hop = hop();
+        ApprovedCall call = call(List.of("admin-quotes"));
+        ApprovedRun r = orchestrator.runApproved(call, hop, claim(true));
+
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+        assertThat(r.result().fullText()).isEqualTo("the quote");
+        assertThat(r.traceId()).isEqualTo("trace-held");
+        assertThat(claims.get()).isEqualTo(1);
+        InOrder order = inOrder(agents, profiles, registryService, facts, engine, mcpSessionManager, minter, adapter,
+                mcpClientService);
+        order.verify(agents).getAgent(AGENT_ID);
+        order.verify(profiles).isCapabilityAllowed(AGENT_ID, TOOL, "TOOL");
+        order.verify(registryService).lookupByPublicName(TOOL);
+        order.verify(facts).applyForApprovedRun(eq(hop), eq(call.chain()), eq(TENANT), eq(call.request()),
+                eq("{\"properties\":{}}"));
+        order.verify(engine).evaluate(TENANT, call.request());
+        order.verify(mcpSessionManager, calls(1)).isConnected(SERVER);
+        order.verify(minter).mintForHop(eq(hop), eq("session-1"), eq(call.chain()), eq("hold:" + call.holdId()),
+                anyString(), anyInt());
+        order.verify(adapter, calls(1)).clearCredentials(anyString());
+        order.verify(adapter).callApprovedTool(eq(hop), any(), anyString(), any(), anyInt());
+        order.verify(mcpClientService).callToolResult(anyString(), eq(SERVER), eq(ORIGINAL), any(), any(), any());
+        verify(facts).finish(hop);
+
+        assertThat(hop.taskRef()).isEqualTo(new TaskRef(taskId, "s256"));
+        assertThat(hop.serverName()).isEqualTo(SERVER);
+        assertThat(hop.dispatched()).isTrue();
+        assertThat(hop.resultOk()).isTrue();
+        assertThat(call.request().getAgentApprovalStatus()).as("refreshed").isEqualTo("APPROVED");
+        assertThat(call.request().getCorrelationId()).isEqualTo(r.correlationId());
+    }
+
+    @Test
+    @DisplayName("the run never uses the agent's session or credentials, never rebuilds its identity, never holds again")
+    void neverTheAgentsCredentials() {
+        run();
+        verify(adapter, never()).applyCredentials(any(), any());
+        verifyNoInteractions(agentSessions, actChainBuilder, policyContextBuilder);
+        verify(holds, never()).hold(any());
+        verify(holds, never()).priorHold(any());
+        verify(agents, never()).getAgentStatusForSession(any());
+        verify(agents, never()).recordRequest(any());
+    }
+
+    @Test
+    @DisplayName("the run is in the hold's tenant and the held step's trace, and puts the caller's back afterwards")
+    void tenantAndTrace() {
+        run();
+        assertThat(tenantAtEvaluate.get()).isEqualTo(TENANT);
+        assertThat(tenantAtMint.get()).isEqualTo(TENANT);
+        assertThat(TenantContext.get()).isEqualTo("caller-tenant");
+        assertThat(MDC.get("traceId")).isEqualTo("caller-trace");
+        assertThat(MDC.get("correlationId")).isNull();
+        assertThat(MDC.get("protocol")).isNull();
+    }
+
+    @Test
+    @DisplayName("the rules may ask again only what the person answered, or the call budget: then it runs")
+    void asksWithinTheAnswer() {
+        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
+                Set.of("admin-quotes", IntentRules.CALL_BUDGET), 1L));
+        assertThat(run().outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+    }
+
+    // ── Refused before the claim: nothing is sent ──────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("an agent that's gone, deprovisioned, blocked or not approved is refused (by its id, failing closed)")
+    void agentRefused() {
+        for (Optional<GatewayAgentEntity> a : List.of(Optional.<GatewayAgentEntity>empty(),
+                Optional.of(agent("DEPROVISIONED", "APPROVED")), Optional.of(agent("ACTIVE", "BLOCKED")),
+                Optional.of(agent("ACTIVE", "PENDING")), Optional.of(agent("ACTIVE", null)))) {
+            when(agents.getAgent(AGENT_ID)).thenReturn(a);
+            ApprovedRun r = run();
+            assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.NOT_RUN);
+            assertThat(r.code()).isEqualTo("AGENT");
+        }
+        assertThat(claims.get()).isZero();
+        nothingSent();
+    }
+
+    @Test
+    @DisplayName("a profile that no longer allows the tool, or a tool that changed or is gone, is refused")
+    void profileAndToolRefused() {
+        when(profiles.isCapabilityAllowed(AGENT_ID, TOOL, "TOOL")).thenReturn(false);
+        assertThat(run().code()).isEqualTo("PROFILE");
+        when(profiles.isCapabilityAllowed(AGENT_ID, TOOL, "TOOL")).thenReturn(true);
+
+        when(registryService.lookupByPublicName(TOOL)).thenReturn(Optional.empty());
+        assertThat(run().code()).isEqualTo("TOOL_CHANGED");
+        when(registryService.lookupByPublicName(TOOL)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(TOOL).originalName(ORIGINAL).serverConfigName("another-server")
+                .type(CapabilityDescriptor.CapabilityType.TOOL).build()));
+        assertThat(run().code()).isEqualTo("TOOL_CHANGED");
+        when(registryService.lookupByPublicName(TOOL)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(TOOL).originalName("ANOTHER_TOOL").serverConfigName(SERVER)
+                .type(CapabilityDescriptor.CapabilityType.TOOL).build()));
+        assertThat(run().code()).isEqualTo("TOOL_CHANGED");
+        assertThat(claims.get()).isZero();
+        nothingSent();
+    }
+
+    @Test
+    @DisplayName("fresh facts that find no valid task, or a fact no approval can lift, refuse; the counts are given back")
+    void factsRefused() {
+        freshFacts.put(IntentFacts.TASK_VALID, false);
+        assertThat(run().code()).isEqualTo("FACT_TASK");
+        freshFacts.put(IntentFacts.TASK_VALID, true);
+        for (String fact : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.SEND_NOT_ASKED, IntentFacts.OFF_TASK,
+                IntentFacts.LOOP)) {
+            freshFacts.put(fact, true);
+            ApprovedRun r = run();
+            assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.NOT_RUN);
+            assertThat(r.code()).startsWith("FACT_");
+            freshFacts.put(fact, false);
+        }
+        verify(engine, never()).evaluate(any(), any());
+        assertThat(claims.get()).isZero();
+        nothingSent();
+        verify(facts, org.mockito.Mockito.times(5)).finish(any());
+    }
+
+    @Test
+    @DisplayName("the rules deny, or ask for something the person didn't answer: refused (no approval lifts a deny)")
+    void rulesRefuse() {
+        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.deny(Set.of("forbid-quotes"), 1L));
+        assertThat(run().code()).isEqualTo("RULES_DENY");
+        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
+                Set.of("admin-quotes", "admin-new-rule"), 1L));
+        assertThat(run().code()).isEqualTo("RULES_ASK");
+        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(Set.of(), 1L));
+        assertThat(run().code()).isEqualTo("RULES_ASK");
+        when(engine.evaluate(any(), any())).thenThrow(new IllegalStateException("engine down"));
+        ApprovedRun error = run();
+        assertThat(error.code()).isEqualTo("CHECK_ERROR");
+        assertThat(error.tryAgain()).as("unexpected, so it may pass: the person may try again").isTrue();
+        assertThat(claims.get()).isZero();
+        nothingSent();
+    }
+
+    @Test
+    @DisplayName("a server that isn't connected: nothing sent, and the person may try again")
+    void serverDown() {
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(false);
+        ApprovedRun r = run();
+        assertThat(r.code()).isEqualTo("SERVER_DOWN");
+        assertThat(r.tryAgain()).isTrue();
+        assertThat(claims.get()).isZero();
+        nothingSent();
+    }
+
+    @Test
+    @DisplayName("a lost claim: nothing minted or sent, and the reserved counts are given back")
+    void claimLost() {
+        Hop hop = hop();
+        ApprovedRun r = orchestrator.runApproved(call(List.of("admin-quotes")), hop, claim(false));
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.NOT_CLAIMED);
+        assertThat(r.claimed()).isFalse();
+        nothingSent();
+        assertThat(hop.dispatched()).isFalse();
+        verify(facts).finish(hop);
+    }
+
+    @Test
+    @DisplayName("intent off, or no hold service: refused, nothing checked")
+    void intentOff() {
+        when(holds.isOn()).thenReturn(false);
+        assertThat(run().code()).isEqualTo("OFF");
+        verifyNoInteractions(agents, profiles, registryService, engine, minter, mcpClientService);
+    }
+
+    // ── After the claim: always an honest outcome ──────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("no delegation token (refused or none): FAILED, and nothing is sent")
+    void noToken() {
+        when(minter.mintForHop(any(), any(), any(), any(), any(), anyInt()))
+                .thenThrow(new StsMintException("revoked session"));
+        ApprovedRun r = run();
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.FAILED);
+        assertThat(r.code()).isEqualTo("NO_TOKEN");
+        doReturn(null).when(minter).mintForHop(any(), any(), any(), any(), any(), anyInt());
+        assertThat(run().code()).isEqualTo("NO_TOKEN");
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("the tool's own error is FAILED with its text (outside content not marked); no clear answer is "
+            + "OUTCOME_UNKNOWN; a server gone at the last moment is FAILED, not sent")
+    void honestOutcomes() {
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any())).thenReturn(
+                new McpSchema.CallToolResult(List.of(new McpSchema.TextContent("Invalid API call")), true));
+        Hop hop = hop();
+        ApprovedRun failed = orchestrator.runApproved(call(List.of("admin-quotes")), hop, claim(true));
+        assertThat(failed.outcome()).isEqualTo(ApprovedRun.Outcome.FAILED);
+        assertThat(failed.code()).isEqualTo("TOOL_ERROR");
+        assertThat(failed.result().error()).isTrue();
+        assertThat(failed.result().summary()).isEqualTo("Invalid API call");
+        assertThat(hop.resultOk()).isFalse();
+
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+                .thenThrow(new RuntimeException("read timed out"));
+        Hop unknown = hop();
+        ApprovedRun u = orchestrator.runApproved(call(List.of("admin-quotes")), unknown, claim(true));
+        assertThat(u.outcome()).isEqualTo(ApprovedRun.Outcome.OUTCOME_UNKNOWN);
+        assertThat(unknown.dispatched()).isTrue();
+
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true, false);
+        ApprovedRun notSent = run();
+        assertThat(notSent.outcome()).isEqualTo(ApprovedRun.Outcome.FAILED);
+        assertThat(notSent.code()).isEqualTo("NOT_SENT");
+    }
+}

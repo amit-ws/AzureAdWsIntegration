@@ -1868,6 +1868,72 @@ public class GatewayAuditService {
                                 .build());
         }
 
+        /**
+         * Intent-authZ MVP, piece 8: a step held for the person's approval, reused, refused or expired. Written to the
+         * gateway audit log only. The payload names the hold, never the call's arguments or the person's words.
+         */
+        @Async("auditExecutor")
+        public void auditIntentHold(AuditEventType type, String tenant, String traceId, String correlationId,
+                        String sessionId, String agentName, String capabilityName, String capabilityType,
+                        String serverName, String protocol, Integer errorCode,
+                        java.util.Map<String, Object> payload, String comment,
+                        LocalDateTime firedAt, Integer eventSequence) {
+                persist(GatewayAuditLog.builder()
+                                .eventType(type)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.DENIED)
+                                .severity(type == AuditEventType.INTENT_HOLD_REUSED ? AuditSeverity.INFO : AuditSeverity.WARN)
+                                .wsTenantName(tenant)
+                                .traceId(traceId)
+                                .correlationId(correlationId != null ? correlationId : generateCorrelationId())
+                                .sessionId(sessionId)
+                                .agentName(agentName)
+                                .capabilityName(capabilityName)
+                                .capabilityType(capabilityType)
+                                .serverName(serverName)
+                                .protocol(protocol != null ? protocol : "MCP")
+                                .protocolMethod("intent/hold")
+                                .errorCode(errorCode)
+                                .requestPayload(toJson(payload))
+                                .comment(comment)
+                                .timestamp(firedAt)
+                                .eventSequence(eventSequence)
+                                .build());
+        }
+
+        /**
+         * Intent-authZ MVP, piece 9: the person's answer to a hold (approve, decline, continue, stop), an answer that was
+         * refused, or the one run of an approved call. Written to the gateway audit log under the hold's tenant and the
+         * held step's trace, naming the person who answered. The payload holds ids, codes and flags only: never argument
+         * values, what the person typed, rule ids or the person's words.
+         */
+        @Async("auditExecutor")
+        public void auditIntentApproval(AuditEventType type, AuditStatus status, String tenant, String traceId,
+                        String correlationId, String userIdentity, String authIdentity, String capabilityName,
+                        String serverName, java.util.Map<String, Object> payload, String comment,
+                        LocalDateTime firedAt) {
+                persist(GatewayAuditLog.builder()
+                                .eventType(type)
+                                .module(AuditModule.INTENT)
+                                .status(status)
+                                .severity(status == AuditStatus.SUCCESS ? AuditSeverity.INFO : AuditSeverity.WARN)
+                                .wsTenantName(tenant)
+                                .traceId(traceId)
+                                .correlationId(correlationId != null ? correlationId : generateCorrelationId())
+                                .userIdentity(userIdentity)
+                                .authIdentity(authIdentity)
+                                .tokenType(authIdentity != null ? "HUMAN_DELEGATED" : null)
+                                .capabilityName(capabilityName)
+                                .capabilityType(capabilityName != null ? "TOOL" : null)
+                                .serverName(serverName)
+                                .protocol("MCP")
+                                .protocolMethod("intent/approval")
+                                .requestPayload(toJson(payload))
+                                .comment(comment)
+                                .timestamp(firedAt)
+                                .build());
+        }
+
         @Async("auditExecutor")
         public void auditCapabilityAccessDenied(String sessionId, String correlationId,
                         String agentName, String capabilityName, String capabilityType,

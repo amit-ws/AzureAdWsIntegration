@@ -1,0 +1,113 @@
+package com.ws.wsAgenticSecurityGateway.intent.repository;
+
+import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Holds (intent-authZ MVP, piece 8). Every status change is one guarded update that only the caller who wins can make
+ * (it returns 1); leaving PENDING always frees the task's "continue?" slot. The changes that act on a person's answer
+ * also require the expiry the caller verified in the sealed bytes, so an edited expiry column can't let a hold run.
+ */
+public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UUID> {
+
+    /** The hold for this call in this task, whatever its status (unique). */
+    Optional<IntentHoldEntity> findByTaskIdAndCallMac(UUID taskId, String callMac);
+
+    /** The task's waiting "continue?" question, even if past its expiry (unique while waiting: slot 1). */
+    Optional<IntentHoldEntity> findByTaskIdAndBudgetSlot(UUID taskId, Integer budgetSlot);
+
+    /** How many holds of a kind and status a task has that are not yet past their expiry. */
+    long countByTaskIdAndKindAndStatusAndExpiresAtAfter(UUID taskId, String kind, String status, LocalDateTime now);
+
+    /** How many holds of a kind a task has had in all, whatever their status. */
+    long countByTaskIdAndKind(UUID taskId, String kind);
+
+    /** Waiting holds past their expiry, oldest first (for the sweep). */
+    List<IntentHoldEntity> findTop200ByStatusAndExpiresAtLessThanEqualOrderByExpiresAtAsc(String status,
+                                                                                        LocalDateTime now);
+
+    /** A person's holds in one status that are not yet past their expiry, oldest first (for the approvals panel). */
+    List<IntentHoldEntity> findByWsTenantNameAndOwnerSubAndStatusAndExpiresAtAfterOrderByCreatedAtAsc(
+            String tenant, String ownerSub, String status, LocalDateTime now);
+
+    /** PENDING to EXECUTING, only before the verified expiry: the one approval that may run it (piece 9). */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'EXECUTING', h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.budgetSlot = NULL, h.version = h.version + 1 "
+            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.expiresAt = :exp AND h.expiresAt > :at")
+    int markExecuting(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at,
+                      @Param("exp") LocalDateTime exp);
+
+    /** EXECUTING to DONE, FAILED or OUTCOME_UNKNOWN (piece 9). */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = :status, h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.version = h.version + 1 WHERE h.id = :id AND h.status = 'EXECUTING'")
+    int markFinished(@Param("id") UUID id, @Param("status") String status, @Param("reason") String reason,
+                     @Param("at") LocalDateTime at);
+
+    /** PENDING to REJECTED or CANCELLED by the person, only before the verified expiry (piece 9). */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = :status, h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.budgetSlot = NULL, h.version = h.version + 1 "
+            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.expiresAt = :exp AND h.expiresAt > :at")
+    int markClosed(@Param("id") UUID id, @Param("status") String status, @Param("reason") String reason,
+                   @Param("at") LocalDateTime at, @Param("exp") LocalDateTime exp);
+
+    /**
+     * Continue on a "continue?" question that carries no call: PENDING to DONE, only for such a question and only
+     * before the verified expiry (piece 9). A held call never becomes DONE without running.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'DONE', h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.budgetSlot = NULL, h.version = h.version + 1 "
+            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.kind = 'BUDGET' AND h.callMac IS NULL "
+            + "AND h.expiresAt = :exp AND h.expiresAt > :at")
+    int markContinued(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at,
+                      @Param("exp") LocalDateTime exp);
+
+    /** PENDING to EXPIRED, only once actually past its expiry. */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'EXPIRED', h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.budgetSlot = NULL, h.version = h.version + 1 "
+            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.expiresAt <= :at")
+    int markExpired(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at);
+
+    /** Every waiting hold of a task to CANCELLED (the request was stopped). Returns how many. */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'CANCELLED', h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.budgetSlot = NULL, h.version = h.version + 1 WHERE h.taskId = :taskId AND h.status = 'PENDING'")
+    int markCancelledForTask(@Param("taskId") UUID taskId, @Param("reason") String reason,
+                             @Param("at") LocalDateTime at);
+
+    /**
+     * Holds that were running when the gateway stopped: whether they ran is unknown. Only runs that started before
+     * this boot ({@code bootedAt}), so a run started since then is never touched. Returns how many.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'OUTCOME_UNKNOWN', h.statusReason = :reason, "
+            + "h.statusChangedAt = :at, h.version = h.version + 1 "
+            + "WHERE h.status = 'EXECUTING' AND h.statusChangedAt < :bootedAt")
+    int markUnknownAfterRestart(@Param("reason") String reason, @Param("at") LocalDateTime at,
+                                @Param("bootedAt") LocalDateTime bootedAt);
+
+    /** How many of the two unique keys exist (2 when the table was created correctly). */
+    @Query(value = "select count(*) from pg_constraint where conname in ('uk_intent_hold_call','uk_intent_hold_budget') "
+            + "and conrelid = to_regclass('ws_agentic_security.intent_hold')", nativeQuery = true)
+    long countHoldConstraints();
+}

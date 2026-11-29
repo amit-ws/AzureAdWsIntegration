@@ -1,0 +1,215 @@
+package com.ws.wsAgenticSecurityGateway.intent.controller;
+
+import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.DelegatingJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
+import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldStore;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import com.ws.wsAgenticSecurityGateway.orchestration.HopOrchestrator;
+import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * The approvals API's wiring (intent-authZ MVP, piece 9): it exists only while intent is on (off, the path is unmapped,
+ * as before), and its HTTP replies carry the guard's and the service's answers exactly: the step-up challenge on a 401,
+ * Retry-After on a 503, plain-words errors.
+ */
+class ApprovalWiringTest {
+
+    // ── Which beans exist ──────────────────────────────────────────────────────────────────────────────────
+
+    private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withUserConfiguration(ApprovalController.class, ApprovalGuard.class, ApprovalService.class)
+            .withBean("delegatingJwtDecoder", DelegatingJwtDecoder.class, () -> mock(DelegatingJwtDecoder.class))
+            .withBean(StsJwtDecoder.class, () -> mock(StsJwtDecoder.class))
+            .withBean(AuthConfigService.class, () -> mock(AuthConfigService.class))
+            .withBean(IntentProperties.class, IntentProperties::new)
+            .withBean(TokenClassificationService.class, () -> mock(TokenClassificationService.class))
+            .withBean(AgentRegistryService.class, () -> mock(AgentRegistryService.class))
+            .withBean(StsRevocationService.class, () -> mock(StsRevocationService.class))
+            .withBean(GatewayAuthConfigRepository.class, () -> mock(GatewayAuthConfigRepository.class))
+            .withBean(HoldStore.class, () -> mock(HoldStore.class))
+            .withBean(HoldService.class, () -> mock(HoldService.class))
+            .withBean(TaskStore.class, () -> mock(TaskStore.class))
+            .withBean(TaskStateRegistry.class, () -> mock(TaskStateRegistry.class))
+            .withBean(HopOrchestrator.class, () -> mock(HopOrchestrator.class))
+            .withBean(GatewayAuditService.class, () -> mock(GatewayAuditService.class));
+
+    @Test
+    @DisplayName("intent off (or unset): no approvals controller, guard or service")
+    void offMeansNoApi() {
+        runner.run(ctx -> assertThat(ctx).doesNotHaveBean(ApprovalController.class)
+                .doesNotHaveBean(ApprovalGuard.class).doesNotHaveBean(ApprovalService.class));
+        runner.withPropertyValues("ws.gateway.intent.enabled=false").run(ctx -> assertThat(ctx)
+                .doesNotHaveBean(ApprovalController.class).doesNotHaveBean(ApprovalService.class));
+    }
+
+    @Test
+    @DisplayName("intent on: all three, with the guard on the identity provider's own decoder")
+    void onMeansTheApi() {
+        runner.withPropertyValues("ws.gateway.intent.enabled=true").run(ctx -> {
+            assertThat(ctx).hasNotFailed().hasSingleBean(ApprovalController.class).hasSingleBean(ApprovalGuard.class)
+                    .hasSingleBean(ApprovalService.class);
+        });
+    }
+
+    @Test
+    @DisplayName("the switch is read the way the intent settings read it: on, yes and 1 mean on; off, no, 0 mean off")
+    void switchSpellings() {
+        for (String on : new String[]{"on", "yes", "1", "TRUE"}) {
+            runner.withPropertyValues("ws.gateway.intent.enabled=" + on).run(ctx -> assertThat(ctx).as(on)
+                    .hasNotFailed().hasSingleBean(ApprovalController.class).hasSingleBean(ApprovalService.class));
+        }
+        for (String off : new String[]{"off", "no", "0", "false", "maybe"}) {
+            runner.withPropertyValues("ws.gateway.intent.enabled=" + off).run(ctx -> assertThat(ctx).as(off)
+                    .doesNotHaveBean(ApprovalController.class).doesNotHaveBean(ApprovalService.class));
+        }
+    }
+
+    // ── The HTTP replies (intent on) ───────────────────────────────────────────────────────────────────────
+
+    private final ApprovalGuard guard = mock(ApprovalGuard.class);
+    private final ApprovalService service = mock(ApprovalService.class);
+    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new ApprovalController(guard, service)).build();
+    private final ApprovalGuard.Person person = new ApprovalGuard.Person("sub", "iss", "t", "amit", null);
+
+    private static ApprovalService.Reply reply(int status, Object... kv) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            body.put((String) kv[i], kv[i + 1]);
+        }
+        return new ApprovalService.Reply(status, body, status == 503 ? 5 : null);
+    }
+
+    @Test
+    @DisplayName("a refused sign-in: its status, the step-up challenge, and 'sign in again' on a 401; recorded for answers")
+    void refusedSignIn() throws Exception {
+        ApprovalGuard.Refusal stale = new ApprovalGuard.Refusal(401, "STALE_SIGN_IN", "Please sign in again.",
+                "Bearer error=\"insufficient_user_authentication\", max_age=\"300\"", person);
+        when(guard.check(any(), eq(true), any())).thenReturn(new ApprovalGuard.Result(null, stale));
+        mvc.perform(post("/api/approvals/abc/approve").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("WWW-Authenticate",
+                        "Bearer error=\"insufficient_user_authentication\", max_age=\"300\""))
+                .andExpect(jsonPath("$.error").value("Please sign in again."))
+                .andExpect(jsonPath("$.signInAgain").value(true));
+        verify(service).recordRefusedSignIn(stale, "APPROVE", "abc");
+        verify(service, never()).approve(any(), any(), any(), any());
+
+        ApprovalGuard.Refusal header = new ApprovalGuard.Refusal(400, "TENANT_HEADER", "No tenant header.", null, null);
+        when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(null, header));
+        mvc.perform(get("/api/approvals")).andExpect(status().isBadRequest())
+                .andExpect(header().doesNotExist("WWW-Authenticate"))
+                .andExpect(jsonPath("$.signInAgain").doesNotExist());
+        verify(service, never()).list(any(), any());
+    }
+
+    @Test
+    @DisplayName("every route reaches its answer with the guard's person; answers need a recent sign-in, reads don't")
+    void routes() throws Exception {
+        when(guard.check(any(), anyBoolean(), any())).thenReturn(new ApprovalGuard.Result(person, null));
+        when(service.list(eq(person), any())).thenReturn(reply(200, "approvals", List.of()));
+        when(service.status(eq(person), eq("h1"), any())).thenReturn(reply(200, "status", "waiting"));
+        when(service.approve(eq(person), eq("h1"), eq("10"), any())).thenReturn(reply(200, "outcome", "done"));
+        when(service.decline(eq(person), eq("h1"), any())).thenReturn(reply(200, "outcome", "declined"));
+        when(service.continueRequest(eq(person), eq("h1"), isNull(), any())).thenReturn(reply(503, "error", "busy",
+                "tryAgain", true));
+        when(service.stop(eq(person), eq("h1"), any())).thenReturn(reply(409, "error", "Use Decline for this one."));
+
+        mvc.perform(get("/api/approvals")).andExpect(status().isOk()).andExpect(jsonPath("$.approvals").isArray());
+        mvc.perform(get("/api/approvals/h1")).andExpect(jsonPath("$.status").value("waiting"));
+        mvc.perform(post("/api/approvals/h1/approve").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"retyped\":\"10\"}")).andExpect(jsonPath("$.outcome").value("done"));
+        mvc.perform(post("/api/approvals/h1/reject").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(jsonPath("$.outcome").value("declined"));
+        mvc.perform(post("/api/approvals/h1/continue").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isServiceUnavailable()).andExpect(header().string("Retry-After", "5"));
+        mvc.perform(post("/api/approvals/h1/stop")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("Use Decline for this one."));
+
+        verify(guard, org.mockito.Mockito.times(2)).check(any(), eq(false), any());
+        verify(guard, org.mockito.Mockito.times(4)).check(any(), eq(true), any());
+    }
+
+    @Test
+    @DisplayName("a re-typed value that isn't text is a bad request, and nothing is answered")
+    void retypedMustBeText() throws Exception {
+        when(guard.check(any(), anyBoolean(), any())).thenReturn(new ApprovalGuard.Result(person, null));
+        mvc.perform(post("/api/approvals/h1/approve").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"retyped\":10}")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("The re-typed value must be text."));
+        verify(service, never()).approve(any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("bad JSON and unexpected errors answer in plain words, never with an exception's own text")
+    void plainErrors() throws Exception {
+        when(guard.check(any(), anyBoolean(), any())).thenReturn(new ApprovalGuard.Result(person, null));
+        mvc.perform(post("/api/approvals/h1/approve").contentType(MediaType.APPLICATION_JSON).content("{not json"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("The request body isn't valid JSON."));
+        when(service.list(any(), any())).thenThrow(new IllegalStateException("internal detail jdbc:postgresql"));
+        String body = mvc.perform(get("/api/approvals")).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.error").value("Something went wrong on the gateway. Refresh to see where this "
+                        + "stands.")).andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain("internal detail").doesNotContain("postgresql");
+    }
+
+    // ── The running application with intent off ───────────────────────────────────────────────────────────
+
+    @Nested
+    @SpringBootTest(properties = "ws.gateway.intent.enabled=false")
+    @AutoConfigureMockMvc
+    class IntentOff {
+
+        @Autowired
+        private MockMvc app;
+
+        @Test
+        @DisplayName("intent off, in the running application: the approvals path isn't there, as before")
+        void notMapped() throws Exception {
+            int list = app.perform(get("/api/approvals")).andReturn().getResponse().getStatus();
+            int approve = app.perform(post("/api/approvals/" + java.util.UUID.randomUUID() + "/approve")
+                    .contentType(MediaType.APPLICATION_JSON).content("{}")).andReturn().getResponse().getStatus();
+            assertThat(list).isEqualTo(404);
+            assertThat(approve).isIn(404, 405);
+        }
+    }
+}

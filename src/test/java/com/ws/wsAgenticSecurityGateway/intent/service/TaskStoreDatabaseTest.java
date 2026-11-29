@@ -31,9 +31,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * one-task-per-turn key is enforced by the database, and the stop query works.
  *
  * <p>Runs against the local Postgres like the application test does. It uses its own tenant name and deletes every
- * row it creates.
+ * row it creates. Intent is pinned off, so an exported WS_INTENT_ENABLED can't start this context with intent on
+ * (whose startup would touch a running gateway's rows in the shared database).
  */
-@SpringBootTest
+@SpringBootTest(properties = "ws.gateway.intent.enabled=false")
 class TaskStoreDatabaseTest {
 
     private static final String WORDS = "share me aaa news — and its price, please";

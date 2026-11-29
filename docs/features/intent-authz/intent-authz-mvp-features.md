@@ -5,15 +5,16 @@ for demos and conversations. It grows after every piece we build. Build status a
 [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md); this file is the "what can I tell people" view.
 
 **In one line (when finished):** the gateway knows what the person actually asked for, and checks every agent's
-every call against it. *(Today, after piece 6: it knows, and every agent step carries the request; the checking starts
-in piece 7.)*
+every call against it. *(Today, after piece 9: it knows, every agent step carries the request, every step is checked
+against it, a step that needs a person waits for one, and the person's yes runs it exactly once; the rules that act on
+the checks come in piece 12.)*
 
 **The story in plain words** (for admins and product people): think of the gateway as a **front desk** and the AI
 agents as **contractors**. You tell the front desk what you want. A small AI on your own machine writes it down as a
 **request note**, and plain code double-checks the note. Every pass the front desk hands a contractor carries a
 **tamper-proof work-order number** pointing to that note, and it follows the work from contractor to contractor.
-Next, the front desk will check every job against the note (piece 7), and call you before anything risky happens
-(pieces 8–9).
+The front desk checks every job against the note (piece 7), holds anything risky until you've said yes (piece 8),
+and when you say yes it does that exact job once, after checking everything again (piece 9).
 
 ## Demo lines (one sentence each, all true today)
 - "The gateway doesn't just know **who** you are; it knows **what you asked for**."
@@ -22,6 +23,9 @@ Next, the front desk will check every job against the note (piece 7), and call y
 - "An agent can't put words in your mouth: only what you type in the console can start a request."
 - "A tool nobody has labelled isn't trusted; the gateway asks a person."
 - "Anything that isn't a clear yes stops the call."
+- "When a step needs you, it waits for you, and no agent can get it done another way in the meantime."
+- "Your yes runs the exact action you saw, once, and the result comes to you, not to the agent."
+- "Only you can answer, with a fresh sign-in; an agent acting for you can't approve its own request."
 - "Switch it off and the gateway behaves exactly as before."
 
 ---
@@ -129,6 +133,85 @@ Next, the front desk will check every job against the note (piece 7), and call y
 - **With the switch off, tokens and receipts are exactly as before** (tested).
 - **Proven live** on the Tesla message: one task, and the same task id inside all 4 agent tokens (console → advisor → news agent and price tool → news tool), and inside the tokens the agents handed back.
 
+### 7. Every step is checked against your request (piece 7)
+*In plain words: at every step any agent takes, the gateway asks "is this what the person asked for?" and writes down the answer: the right company, a read or an order or a send, repeating or not, how many steps so far.*
+- **Every step, every kind:** agent-to-agent calls, tool calls, prompts and resources, at all four of the gateway's decision points.
+- **"Is this company in your request?"** Names are compared ignoring case and spacing ("tsla", " TSLA " are TSLA), and lists are checked item by item ("TSLA,F" is caught because of F).
+- **Open requests have a fair limit:** if you named no company ("what's moving in EV stocks?"), agents may look up to 10 different companies; the 11th is flagged. A step that adds two new companies when only one slot is left is refused whole, and refused steps use up no room.
+- **Orders must match what you said:** the company you named, the side (buy/sell) and the quantity, compared by meaning (10 and 10.0 are the same; "ten" or a missing quantity doesn't pass).
+- **Sends go only where you said:** "me" means your own email; anyone else is flagged, and their address never appears in the reason.
+- **Look-alike addresses don't fool it:** `pat@gmaıl.com` (with a Turkish dotless ı) looks like `pat@gmail.com` but is a different mailbox; the gateway treats any such look-alike character as "not your recipient" (found and fixed in review).
+- **A crafted number can't hurt the gateway:** amounts are read only as plain numbers, so a trick value like `1e999999999` is just "a different quantity" instead of filling memory (found and fixed in review).
+- **Research stays research:** an order during a research request is flagged "your request was research-only"; any order or send is marked as needing your confirmation.
+- **Loops are spotted:** the same agent sending the exact same call a 6th time is flagged, even if it changes a number's form (50 vs 50.0) to dodge it.
+- **A step allowance that grows with your request:** 30 steps per company you named, up to 100; open or fallback requests get 100. When it's used up, the step is flagged "this request needs more lookups"; **Continue** (piece 9) grows it, it never just ends the request.
+- **Only steps that really happen count:** a step that is denied, held, or fails before it's sent gives its count back, so a refusal never eats into the allowance or the loop count. A step that reached the server counts even if the server then failed.
+- **Internet text is remembered:** once an agent has read news in this request, every later step knows it, so an approval card warns "This was asked for after the assistant read outside content, such as news" (piece 9).
+- **Unreviewed tools are flagged,** and so is a tool whose review no longer matches it (its inputs were renamed), with one warning in the log. For such a tool the gateway doesn't guess at its values; it asks a person instead.
+- **Reasons say what really happened:** "tried to place an order for NVDA" for an order, "tried to look up F" for a look-up.
+- **The owner is the real person:** each agent step is checked against the person at the start of the delegation chain, the same person who made the request.
+- **A plain reason for every step,** e.g. "the assistant tried to look up F; your request named TSLA". It shows only company codes, buy/sell and numbers, never your words or anyone's email.
+- **Can't be faked:** nothing from outside the gateway can pose as one of these facts. Names starting with "intent" are reserved and removed from anything a caller sends, and an admin can't register a custom attribute with such a name.
+- **Fails safe:** if anything goes wrong while checking, the step counts as having no valid task, which the rules will refuse. It never lets a step through by accident.
+- **Decides nothing yet:** every step is still decided by today's policies; the rules that turn these answers into "deny" or "ask a person" come in piece 12. With the switch off, nothing changes.
+- **Recorded with every decision,** so support can see exactly why a step would be stopped, plus one log line per step (never your words).
+- **Proven live** on the Tesla message: all 4 steps checked against the one task, each "valid, on task, a read", numbered 1 to 4 of 30 allowed, with your words nowhere in the recorded facts.
+
+
+### 8. Risky steps wait for you (piece 8)
+*In plain words: when a rule says "ask the person first", the gateway doesn't run the step. It keeps an exact, sealed copy for you to decide on, and tells the agent to wait. Nothing hangs.*
+- **Nothing runs without you:** a step that needs your OK is never sent. The agent is told "held for the person's approval", with a reference number.
+- **The exact action is kept:** the tool and its exact inputs, sealed so nobody can change them before you decide. Piece 9 shows it to you and runs it once if you approve.
+- **No duplicate cards:** the same action asked again, by the same agent or another, gets the same reference. Small differences in how it's written ("tsla" or "TSLA", 10 or 10.0, "me" or your own address, an extra input the tool doesn't have) count as the same action, so declining once covers them all.
+- **No way around a waiting approval:** once an action waits for you, it only runs through your approval. An agent can't get it done through another agent whose own rules allow it. Proven live: the advisor asked the market-data agent for the held price, and the gateway refused it with the same reference.
+- **"Continue?" only ever means "more lookups":** when a request has used its step allowance, you get one "this request needs more lookups — continue?" question. If anything else needs your OK too (an order, a send, a tool nobody reviewed, an administrator's approval rule), you get that action's own card instead. So clicking Continue can never approve something you didn't see.
+- **One question at a time:** while "continue?" waits, other over-allowance steps wait too, with no extra cards. If nobody answers in time, the question closes and the next step can ask again, even after a gateway restart.
+- **Fair limits:** at most 3 actions wait for you at once in a request, and at most 20 are held in all, so a misbehaving agent can't flood you with cards. The "continue?" question doesn't count, so the allowance never ends a request on its own. Inputs over 64 KB aren't held.
+- **Agent-to-agent steps aren't held yet:** they're refused. A step over the allowance still raises the "continue?" question.
+- **Expires on its own:** an approval waits 10 minutes, then it's marked "nobody approved in time" and never runs.
+- **Tamper-evident:** every held action is sealed with a key used for nothing else. Edited directly in the database without that key, it no longer counts as valid and can't run, and nothing an agent sends can ever produce a valid seal. Its inputs are stored only encrypted.
+- **A stopped request asks nothing more:** when a request is stopped (an agent stuck repeating itself), its waiting cards are withdrawn, and a step that was being decided at that moment is refused instead of raising a new card.
+- **Rule names that look like the gateway's own are refused:** an administrator can't name a rule "intent-…", so no rule can pass as the gateway's own budget check.
+- **Honest replies:** "waiting" only while a card really waits for you; every other refusal says plainly that the step wasn't run. Replies never show rule names or input values.
+- **Fails safe:** if anything goes wrong while holding or checking, the step is refused, never run.
+- **Recorded:** every outcome (held, reused, refused, expired) has an audit row naming the hold, never your words or the inputs.
+- **With the switch off, nothing changes** (tested at all four decision points).
+- **Hardened in review:** two rounds of independent reviews found and fixed, among others: an administrator's approval rule could have turned into the generic "continue?" card; an allowed copy of a held action could have run alongside its approval; the waiting question lived only in memory; the seal could have been forged from an agent's own arguments; a stopped request could still raise a card.
+- **Proven live** on the Tesla message with a temporary "ask first" rule on the price lookup: the lookup was held, the advisor told you it was "pending approval", a second agent's try at the same lookup was refused with the same reference, nothing reached Alpha Vantage, and the hold expired on time.
+
+### 9. You answer, and a yes runs once (piece 9)
+*In plain words: you see each waiting action with its exact inputs and say yes or no. A yes runs that exact action once, after the gateway checks everything again, and the result comes to you, not to the agent.*
+- **An approvals page in the console** lists what waits for you: what it is, why you're asked, the exact inputs, any warning, and how long it still waits.
+- **Only you can answer.** The gateway reads your own console sign-in itself. An agent's own pass, or a pass the gateway issued to an agent acting for you, can't answer, and neither can another app, another tenant or someone else's account. A held action of someone else simply isn't found.
+- **A recent sign-in for every answer:** Approve, Decline, Continue and Stop need a sign-in from the last 5 minutes. After that the page asks you to sign in again, and Keycloak asks for your password even if you're still signed in. Signing in as someone else changes nothing. Looking at the list needs no fresh sign-in.
+- **Checked again before it runs,** on the held record itself: the agent is still allowed and may still use the tool, the tool is still the same one, your request is still valid and the step still fits it, the rules allow it or ask only what you just answered, and the service is connected. If anything fails, nothing runs and the action keeps waiting, so you can try again or decline.
+- **Exactly once, whatever happens:** only one answer can start the run. Two clicks, Approve and Decline at the same moment, or Approve in the last second before it expires: one wins. A run that started always ends as done, failed, or "unknown" when the service gave no clear answer, and it never runs again. A run cut off by a gateway restart is marked unknown at the next start.
+- **Exactly what you saw:** the held inputs, unchanged, with the service's own credentials, never the agent's. An action that used the agent's own sign-in to a service can't run from here; the card says so and offers Decline.
+- **Honest outcomes:** if the tool itself reports an error, you see "it ran, but the service reported a problem" and its text, not "done".
+- **The result comes to you, not the agent:** it shows on the approvals page only, never in the chat and never to an agent, and it isn't stored. An agent that asks for the same action again is told it was already handled.
+- **Decline means never:** a declined action never runs, and an agent's retry is told you declined it.
+- **Continue and Stop:** Continue on "this request needs more lookups" gives another allowance, and runs the lookup that went over (if that lookup can no longer run, Continue still answers the question). Stop ends the request: nothing more runs for it, and its waiting actions are withdrawn.
+- **Re-type to confirm when it matters:** if an order or a send was asked for after the assistant read outside content (like news), or your request couldn't be read with confidence, you type the amount or recipient again. A different value, an amount like "1e1", or a look-alike address is refused, and nothing runs. *(Tested; it goes live with piece 10's order and send tools.)*
+- **Recorded:** who answered, what, how long after signing in, and what happened, linked to the original request's trail; never the inputs, what you typed or the result. The run's own records (the re-check's decision, the delegation token with your request sealed in, the tool call) sit on the same trail.
+- **Fails safe:** anything unexpected refuses, and the action keeps waiting until you answer or it expires.
+- **With the switch off,** the approvals page and API don't exist, and nothing else changes.
+- **Found and fixed while testing:** answering or expiring a "continue?" question didn't clear the gateway's in-memory note that a question was waiting (it compared ids as objects, not values); the approvals page's "sign in again" link was redrawn every second, so a click could miss it; and the approvals API now always answers in JSON.
+- **Hardened in review** (5 independent reviewers, each finding checked by a skeptic; 9 real, 11 refuted). Fixed:
+  - writing the page's address differently (`//approvals.html`) skipped its protection against being shown inside another site's page;
+  - a connection that dropped mid-answer was reported as "nothing was changed", though the action may already have run. The page now says so and checks;
+  - the approvals API was missing when the switch was written "on" or "yes" instead of "true";
+  - after some refusals the page removed every button, Decline included, and a refresh didn't bring them back;
+  - a card could show "expired" while its approval was running;
+  - a card for an action that can't run here hid its inputs;
+  - the record said "re-typed" when nothing needed re-typing;
+  - an unexpected error answered with internal text.
+- **Proven live** on the Tesla message with a temporary "ask first" rule on the price lookup:
+  - Approve ran the held lookup once and showed you the real quote (TSLA $400.00, +5.22%); approving again was refused.
+  - A second held lookup was declined and never ran.
+  - A third, answered after the 5-minute window, was refused ("sign in again"); after a fresh sign-in it ran once.
+  - Exactly two price calls reached Alpha Vantage, one per approval; the held calls themselves never did.
+  - Your words appeared nowhere in the gateway's log, and a run's records were complete and in order.
+
 ## Honest limits (and when they're addressed)
 | Limit | What it means today | When |
 |---|---|---|
@@ -139,16 +222,25 @@ Next, the front desk will check every job against the note (piece 7), and call y
 | Approving agent-to-agent skill calls | An "ask" on a skill call is a refusal for now (tool calls can be approved) | After the MVP |
 | Admin API has no login | Fine only for a localhost demo | After the MVP (foundation work) |
 | A task's "stopped" status isn't fingerprinted | Someone with database access could re-activate a stopped task | After the MVP (localhost only today) |
-| One gateway copy | Per-task memory lives in one process | After the MVP |
+| One gateway copy | Per-task memory and the hold lock live in one process (the database still keeps one hold per action and one waiting question per request) | After the MVP |
 | Alpha Vantage free key | 1 request per second and 25 per day, so live news calls are often rate-limited | Piece 10: the demo's news comes from a fixture tool |
 | The stateless tool door (`/stateless/mcp`) | It doesn't read a sealed token's tenant, so sealed agent steps there are refused (fails safe); the demo doesn't use it | Piece 14 |
 | Task shopping | An agent holding tokens for two live tasks of the same person could pick which one a step is checked against; limited by the 2-minute token life and the task's expiry | After the MVP |
+| Step counts live in memory | A gateway restart resets a running request's counts (loop, steps, companies); its outside-content flag is assumed "read" to stay safe | After the MVP |
+| Custom attributes can override built-in facts | An admin-registered custom attribute (for example from a request header) can still replace a built-in value like "root verified"; intent's own facts are protected | After the MVP (foundation work) |
 | The on/off switch is set per start | A gateway started without `WS_INTENT_ENABLED=true` runs with intent off (the startup log says so) | Demo checklist; a fixed setting after the MVP |
+| The approvals page is plain | A bare page in its own tab; the chat doesn't show waiting cards and nothing notifies you | Piece 13 |
+| A result is shown once | It isn't stored; if the page loses an answer, only the action's status can be read again | Piece 13: recent outcomes |
+| Continue and Stop live | The "continue?" question appears only once piece 12 adds the budget rule (tests cover both today) | Piece 12 |
+| Same-machine cookie | A program on this Mac that steals the console's cookie could answer while your sign-in is recent | After the MVP (console on its own host name) |
+| Tool responses in the debug log | The gateway's tool library logs every tool's full response at debug level (set before intent existed), approved runs included | One line: set `io.modelcontextprotocol` to INFO |
+| Encryption key on this Mac | No key is set, so the gateway uses its built-in key from the code: the encryption and the seal protect nothing against someone who has both the source code and the database. The startup log warns about it | Before any real deployment: set the key (and re-enter the stored server keys) |
+| Decision records keep call inputs | The gateway's existing decision records still store each call's inputs in plain, as they did before | After the MVP: hide them while intent is on |
+| A declined or expired action stays blocked | That exact action can't run again in the same request, even if the rules later allow it; a new message starts a new request | By design |
+| Rule names starting with "intent-" | Refused for administrators' rules, even with the switch off (like custom attribute names starting with "intent") | By design |
+| The dashboard's direct tool endpoint | `/api/mcp/servers/{server}/tools/{tool}` runs a tool with no checks at all (the admin API has no login) | Piece 14 turns it off while intent is on |
 
 ## Still to build
-- **7. Check every step:** compare each call with the task. This includes the call allowance (a "continue?" check-in, never a hard stop).
-- **8. Hold:** risky calls wait, nothing hangs.
-- **9. Approve or reject, and run once.**
 - **10. Demo tools:** paper broker, news with one planted line, an outbox that never sends.
 - **11. Agent modes:** an over-eager advisor, plus attack switches.
 - **12. Rules.**

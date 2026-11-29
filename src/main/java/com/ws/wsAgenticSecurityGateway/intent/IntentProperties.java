@@ -39,6 +39,36 @@ public class IntentProperties {
      */
     private String frontDoorAzp = "agent-console";
 
+    /**
+     * Loop: how many times the same agent may send the exact same call in one task. The next identical call is a loop
+     * (the only rule that ends a request).
+     */
+    private int loopCap = 5;
+
+    /** Open task (the person named no company): at most this many different companies may be looked up. */
+    private int openTargetLimit = 10;
+
+    /** Step allowance: this many steps per company the person named (at least one), up to {@link #maxCalls}. */
+    private int perTargetCalls = 30;
+
+    /** Step allowance ceiling; an open or fallback task gets this allowance. Continue adds another allowance. */
+    private int maxCalls = 100;
+
+    /** Hold: at most this many held calls may wait for the person in one task (the "continue?" question is extra). */
+    private int maxPendingHoldsPerTask = 3;
+
+    /** Hold: at most this many holds in one task in all, whatever their status (a declined one doesn't free a place). */
+    private int maxHoldsPerTask = 20;
+
+    /** Hold: a held call's arguments may be at most this many bytes (canonical JSON); a card must show them all. */
+    private int maxHeldArgsBytes = 65536;
+
+    /**
+     * Approvals (piece 9): every answer (Approve, Decline, Continue, Stop) needs a sign-in at most this old. A refreshed
+     * token keeps its sign-in time, so only a new sign-in counts. Between 30 seconds and 15 minutes.
+     */
+    private Duration approvalLoginMaxAge = Duration.ofMinutes(5);
+
     /** Capture: the local model that writes the task from the person's words. */
     private Capture capture = new Capture();
 

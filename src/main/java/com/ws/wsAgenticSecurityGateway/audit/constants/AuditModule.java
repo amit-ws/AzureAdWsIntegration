@@ -21,5 +21,8 @@ public enum AuditModule {
 
     AUTH_CONFIG,
 
-    SYSTEM
+    SYSTEM,
+
+    /** Intent-authZ MVP: task-aware authorization (holds). */
+    INTENT
 }

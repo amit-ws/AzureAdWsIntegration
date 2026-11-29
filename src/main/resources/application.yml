@@ -111,7 +111,7 @@ certificate:
 
 
 github:
-  token: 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
+  token: ${GITHUB_TOKEN:}
 
 logging:
   level:
@@ -148,10 +148,20 @@ ws:
     intent:
       enabled: ${WS_INTENT_ENABLED:false}  # Task-aware authorization (MVP). Off = the gateway decides exactly as before. On = tool labels load at startup (intent/tool-labels.json) and a bad file stops startup
       front-door-azp: ${WS_INTENT_FRONT_DOOR_AZP:agent-console}  # The console client whose sign-in may carry the person's words
+      loop-cap: ${WS_INTENT_LOOP_CAP:5}  # The same agent may send the exact same call this many times per task; the next one is a loop
+      open-target-limit: ${WS_INTENT_OPEN_TARGET_LIMIT:10}  # Open task (no company named): at most this many different companies
+      per-target-calls: ${WS_INTENT_PER_TARGET_CALLS:30}  # Step allowance per company named (at least one)
+      max-calls: ${WS_INTENT_MAX_CALLS:100}  # Step allowance ceiling; open and fallback tasks get this. Continue adds another allowance
+      approval-ttl: ${WS_INTENT_APPROVAL_TTL:10m}  # How long a held step waits for the person; then it expires and never runs
+      max-pending-holds-per-task: ${WS_INTENT_MAX_PENDING_HOLDS:3}  # Held calls that may wait at once per request (plus one 'continue?')
+      max-holds-per-task: ${WS_INTENT_MAX_HOLDS_PER_TASK:20}  # Holds per request in all, any status (a declined one doesn't free a place)
+      max-held-args-bytes: ${WS_INTENT_MAX_HELD_ARGS_BYTES:65536}  # A held call's arguments are at most this big
+      hold-sweep-interval-ms: ${WS_INTENT_HOLD_SWEEP_MS:30000}  # How often expired holds are marked EXPIRED (for the panel; every decision checks expiry itself)
+      approval-login-max-age: ${WS_INTENT_APPROVAL_LOGIN_MAX_AGE:5m}  # Every answer to an approval needs a sign-in at most this old (30s to 15m)
     server-config-encryption:
       key: ${WS_GATEWAY_SERVER_CONFIG_ENCRYPTION_KEY:}
     pdp:
-      anthropic-api-key: ${WS_GATEWAY_ANTHROPIC_API_KEY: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}   # Anthropic API key for LLM policy generation
+      anthropic-api-key: ${WS_GATEWAY_ANTHROPIC_API_KEY:}   # Anthropic API key for LLM policy generation
 
 # ─── NOTE ────────────────────────────────────────────────────────────
 # The audit table 'gateway_audit_log' lives in schema 'ws_agentic_security'.

@@ -1,15 +1,18 @@
 # Intent-aware authorization: working MVP / POC
 
 **Decided 2026-11-28.** First build a small, real, working version on the gateway as it is today, with no refactoring. Go deeper (the design's M0–M8) only after Vinay and Netskope like it.
-**Status (2026-11-29):** step 0 done and pieces 1–6 built and tested; pieces 5 and 6 verified live end to end.
+**Status (2026-11-29):** step 0 done and pieces 1–9 built and tested; pieces 5, 6, 7, 8 and 9 verified live end to end.
 - **Piece 1:** the third answer, "approval required"; all 4 decision points stop on anything that isn't a clear ALLOW.
 - **Piece 2:** the on/off switch (`ws.gateway.intent.enabled`, off by default) and the tool labels (`src/main/resources/intent/tool-labels.json`: 8 Alpha Vantage tools and 4 skills, checked strictly at startup when intent is on).
 - **Piece 3:** the task store. That is the `intent_task` table, holding exact fingerprinted bytes with the words encrypted; the check every step will use; and per-task state in memory (see "Task store" in the appendix).
 - **Piece 4:** capture. The local model (Qwen3.5-4B on llama.cpp, pinned file) writes the task from the person's words, code checks every value, and a safe fallback applies otherwise. Live on this Mac: 26 of 26 requests captured as expected, typical 1.5 s (see "Capture" in the appendix).
 - **Piece 5:** words from the console. The console attaches the person's exact words and a turn id to every governed call. The gateway accepts them only from the console's own sign-in (anything else is "wrong place"), captures once per turn, reuses the task after that, and keeps its reference on the call for sealing (see "Front door" in the appendix). Verified live: one task per message, then 4 governed hops each allowed by its own policy (see "Front door → Verified").
 - **Piece 6:** seal. The task's id and fingerprint go into every token the gateway issues (`task_ref`), and the gateway reads them back only from its own tokens, strictly, and only for the same tenant, so the task follows every agent step on both A2A and MCP. The STS receipt shows it (see "Seal (built in piece 6)" in the appendix).
-- **Tests:** 492 gateway tests pass, including one against the real local database and a seal round trip with real signing and verification. The live model test and the console checks pass separately.
-- **Not started:** pieces 7–14. *(This line is the only place the MVP's build status lives. Update it as pieces land. The design doc has short "MVP note" lines at each section the MVP does differently.)* The full target design is [intent-authz-design.md](intent-authz-design.md). The map of every doc is [README.md](README.md).
+- **Tests:** 756 gateway tests pass, including three against the real local database (tasks, holds, and answers racing each other), a seal round trip and a person-only check with real signing and verification, and parallel-thread tests of the per-task counters, holds and claims. The live model test and the console checks (including a fake-network check of the approvals routes and the fresh sign-in) pass separately.
+- **Piece 7:** check every step. At all 4 decision points the gateway works out plain facts about the step against the task (valid task, wrong place, off task, send not asked, loop, unlabelled, order or send, step allowance) and hands them to the policy engine as `context.intent*`. It decides nothing yet: the rules come in piece 12. Counts belong only to steps that are sent (see "Check every step (built in piece 7)" in the appendix).
+- **Piece 8:** hold. When the rules answer "ask a person", the step never runs. A tool call is stored, sealed, for the person to approve (it runs once, in piece 9), and the agent is told it is waiting, with a reference. The same call in any form, from any agent, gets the same hold, and once a call is held it only ever runs through that hold. Only the call-budget rule's own ask becomes the "continue?" question (see "Hold (built in piece 8)" in the appendix).
+- **Piece 9:** approve, decline, continue or stop, and run once. A person-only API (`/api/approvals`, only with intent on) that reads the bearer itself: the identity provider's own decoder only, the console's client, a person, an ACTIVE account, and a sign-in at most 5 minutes old for every answer. An approved call is checked again on the held record (agent by its id, profile, tool, fresh facts, the rules asking nothing the person didn't answer, connection), claimed by exactly one answer, sent once with the server's own credentials, and always finished honestly (DONE, FAILED, OUTCOME_UNKNOWN). The result goes to the person only. The console has an approvals page and a fresh sign-in (see "Approve and run once (built in piece 9)" in the appendix).
+- **Not started:** pieces 10–14. *(This line is the only place the MVP's build status lives. Update it as pieces land. The design doc has short "MVP note" lines at each section the MVP does differently.)* The full target design is [intent-authz-design.md](intent-authz-design.md). The map of every doc is [README.md](README.md).
 
 **What "real" means:** the live gateway decides on live agent traffic, and nothing is hard-coded to a ticker or to the demo. **Drift is the centrepiece:** the agent's own model decides to wander beyond what the person asked, and the gateway catches it (§4, D1–D3). Only the *attacks* are staged (a simulated compromised agent, a planted news item), the way a pen test stages them.
 
@@ -21,7 +24,7 @@
 2. **A local model writes the task, once per turn.** It runs on the Mac and writes: read or write (this is the task type: research = read, trade = write; one field in the build), tickers, side, quantity, and whether a send was asked for and to whom ("me" = the signed-in person's own email; agents just pass the word `me`, and the gateway resolves it). Code checks every value, which must point to the person's words and have the right format. "tesla" becomes TSLA, which is fine because the word "tesla" is there. If the person refers to companies without naming them ("EV stocks", "its peers"), the task is marked *open*: reads of up to 10 companies are fine, and orders and sends are still checked. If the model is down or unsure, a safe fallback applies, as the paper describes: reads only, up to 10 companies, and any change asks.
 3. **Seal.** The gateway stores the task and puts its id and fingerprint into every token it already issues. Agents can't change it. The gateway reads it back only from its own tokens.
 4. **Check every step.** The gateway compares each live call with the task: is the ticker or recipient in the task, is this a read, write or send, is it repeating. Simple block rules in today's engine answer **ALLOW, DENY or ASK**.
-5. **ASK = parked, nothing hangs.** The tool isn't called. The exact call is stored and the agent is told "waiting for approval". The person **approves or rejects** in the console, with their own recent login. On approve, the gateway re-checks the call and runs it exactly once; a second approve is refused. On reject, or if nobody answers within the approval time, the call never runs and can't be approved later; the agent is told the person declined, and the rest of the request carries on. *(MVP: MCP tool calls only. An ASK on an agent-to-agent skill call is a refusal for now.)*
+5. **ASK = parked, nothing hangs.** The tool isn't called. The exact call is stored and the agent is told "waiting for approval". The person **approves or rejects** in the console, with their own recent login. On approve, the gateway re-checks the call and runs it exactly once; a second approve is refused. On reject, or if nobody answers within the approval time, the call never runs and can't be approved later, and the rest of the request carries on. The agent was told when it was held not to retry; if it tries the same call again, it is told the person declined or that nobody approved it in time. *(MVP: MCP tool calls only. An ASK on an agent-to-agent skill call is a refusal for now.)*
 6. **Explain.** The console and the dashboard show the captured task and each step's decision, with the reason in plain words. Agents get only a generic reason.
 
 **Off switch:** with intent off, the gateway decides exactly as today. The demo tools are only additions.
@@ -41,7 +44,7 @@
 | 6 | **Seal**: the task reference goes into every token the gateway issues and is read back only from those tokens | S |
 | 7 | **Check every hop**: facts computed at all 4 decision points (tools, skills, prompts, resources), including the **call budget** count (every allowed step of the request uses one call of its allowance; the allowance grows with the companies the person named) | M |
 | 8 | **Hold**: store the exact call and answer "waiting for approval"; the same call while it's pending gets the same approval | S |
-| 9 | **Approve or reject, and run once**: a person-only API (agent tokens refused), owner check, recent login, re-typed value when flagged, a re-check before running, then a run through the same safety steps as a normal call. **Reject** (or no answer before the approval expires) marks the hold rejected; it never runs and can't be approved later | M |
+| 9 | **Approve or reject, and run once**: a person-only API (agent tokens refused), owner check, recent login, re-typed value when flagged, a re-check before running, then a run through the same safety steps as a normal call. **Reject** marks the hold rejected, and no answer before the approval expires marks it expired; either way it never runs and can't be approved later | M |
 | 10 | **Demo tools**: a paper broker (`place_order`), a news fixture with one planted line, and an outbox (`send_report`, which never sends; accepts `me` as the recipient). They accept calls only from the gateway. Plus base permits and labels for them | S |
 | 11 | **Agent modes**, all off by default. **Over-eager advisor** (a realistic "helpful" persona: it adds peer comparisons and may act on strong signals; its own model picks what to do). Attack switches: compromised market-data, naive advisor and naive news agents, wrong order, loop | S |
 | 12 | **Rules**: about 10 block rules on facts only (including the call-budget "continue?" check), with no ticker in any rule | XS |
@@ -65,7 +68,7 @@ DENY rules are checked first, in the order listed, and no approval can lift a DE
 | Change in a research task | An order while the task is a read | ASK ("your request was research-only") |
 | Change not confirmed | An order in a trade task (no confirm card yet) | ASK |
 | Any send | Any send (no confirm card in the MVP) | ASK |
-| Call budget: continue? | The request has used its **allowance** of steps. Every step that ran counts: console → agent, agent → agent, agent → tool. The allowance **grows with the request**: a per-company allowance × the companies named (at least one), up to an overall ceiling; an open or fallback task gets the ceiling. When it's reached, the next step is **held and the person is asked** "This request needs more lookups — continue?". **Continue** runs that step and adds another allowance. **Stop** means it doesn't run and the task is stopped. While a "continue?" is waiting, other over-allowance steps wait too: they're refused with "waiting for the person to allow more lookups", and no extra cards are raised. The budget never ends a request on its own. It catches a runaway agent making many *different* calls, which the Loop rule can't see. **On an agent-to-agent step** the MVP can't hold the call, so that step is refused. The person still gets the same "continue?" card (one per task, as above). **Continue** grows the allowance, so the agent's next attempt goes through. **Stop** stops the task. So an agent-to-agent step never quietly ends a request either. | ASK ("needs more lookups — continue?") |
+| Call budget: continue? | The request has used its **allowance** of steps. Every step that ran counts: console → agent, agent → agent, agent → tool. The allowance **grows with the request**: a per-company allowance × the companies named (at least one), up to an overall ceiling; an open or fallback task gets the ceiling. When it's reached and nothing else asks, the next step is **held and the person is asked** "This request needs more lookups — continue?". **Continue** runs that step and adds another allowance. If anything else asks too (an order, a send, an unreviewed tool, an administrator's own approval rule), that action gets its own card instead, marked "over the allowance", so Continue never approves it. **Stop** means it doesn't run and the task is stopped. While a "continue?" is waiting, other over-allowance steps wait too: they're refused with "waiting for the person to allow more lookups", and no extra cards are raised. The budget never ends a request on its own. It catches a runaway agent making many *different* calls, which the Loop rule can't see. **On an agent-to-agent step** (or a prompt or resource) the MVP can't hold the call, so that step is refused. The person still gets the same "continue?" card (one per task, as above). **Continue** grows the allowance, so the agent's next attempt goes through. **Stop** stops the task. So an agent-to-agent step never quietly ends a request either. | ASK ("needs more lookups — continue?") |
 
 **What the outside-content flag does in the MVP:** once an agent has read outside content (news) in this task, every approval card shows *"requested after the assistant read external news"*, and the person must re-type the key value (quantity or recipient). It can't turn an ALLOW into an ASK here, because every change already asks. That part comes with confirm cards (design §3.3, §6.7).
 
@@ -139,7 +142,7 @@ Nothing is hard-coded: `grep -riE 'msft|aapl|tsla|nvda' src/main` finds nothing 
 
 ---
 
-## Appendix: build details (for whoever builds it; line numbers as of 2026-11-28)
+## Appendix: build details (for whoever builds it; line numbers as of 2026-11-28, except the hook points, as of 2026-11-29)
 
 Paths: `GW` = `AzureAdWsIntegration/src/main/java/com/ws/wsAgenticSecurityGateway`, `console` = `ws-agentic-console`, `agents` = `a2a-sample-agents`.
 
@@ -159,11 +162,11 @@ Paths: `GW` = `AzureAdWsIntegration/src/main/java/com/ws/wsAgenticSecurityGatewa
 - **Read the task reference only from tokens our STS issued** (`StsJwtDecoder.handles`). Today `act_chain` is extended from any validated token (`ActChainBuilder.java:56-70`). The tenant and trace are read in other places, and the precedence differs: on A2A the signed trace wins, on MCP the header wins.
 - **Don't key the task on the trace id.** On MCP a caller's `X-Trace-Id` beats the signed claim (`McpGatewayContextExtractor.java:30-37`). Use the signed task reference; the turn id is used only to reuse one task per console turn, together with the owner and the console's identity.
 - **Words only from the front door.** `A2aRequestContextFactory` runs for every `/a2a` caller, and the metadata is caller-set. Capture only when the bearer is an IdP token, not STS-issued, HUMAN_DELEGATED, `azp = agent-console`, with no inbound act_chain or task reference. Otherwise "words present" means DENY.
-- **The approval API must be person-only.**
+- **The approval API must be person-only** *(built in piece 9 differently from this note's first plan; see "Approve and run once" below)*.
   - New routes land on the permitAll chain unless they're registered as protected (`GatewaySecurityConfig.java:56-61, :76-81`; `ProtocolRouteRegistry`).
   - The decoder also accepts STS tokens (`MultiIssuerJwtDecoder.java:34-35`), and an STS token's `sub` is the person's id (`StsService.java:76, :80`). So an owner check alone lets an agent approve.
 
-  Register the prefix as protected, reject any STS-issued token, require HUMAN_DELEGATED + `azp = agent-console` + `sub` = task owner + `auth_time` within 5 min, and test it with an STS token for the same person.
+  Built: no protected prefix (the data-plane chain applies only in oauth2 mode, and its decoder accepts STS tokens). The approvals controller reads the bearer itself with the identity provider's decoder only, so an STS token can't verify, and refuses delegation claims, ID tokens, other clients, machines, inactive people and stale sign-ins. Tested with real signing, including a gateway-issued token for the same person.
 - **On MCP the minted token never reaches the tool server.** Only A2A puts it on the wire (`HopOrchestrator.java:471` applies the tool server's own credentials, vs `:771` handing the OBO to the agent). The agent presents its inbound token back to `/mcp`, and the gateway reads the task reference there.
 - **What agents see on a refusal.**
   - On A2A: `"HTTP <code>: "` + 600 characters (`agent_brain.py:125`).
@@ -195,7 +198,7 @@ Paths: `GW` = `AzureAdWsIntegration/src/main/java/com/ws/wsAgenticSecurityGatewa
   - atomic per-call sent counters, which count when a call is sent after ALLOW;
   - a distinct-target set with an atomic "admit up to N", trimmed and upper-cased, where a blank counts 0.
   - State lost on a restart is *unknown*, and counts as outside content already read. It is kept until the task's expiry, plus the approval window, plus the 120 s token lifetime.
-- **Shared helper.** `CanonicalJson` (sorted keys, compact; `s256`) is the first canonical-JSON and fingerprint helper in the gateway. Pieces 7 and 8 reuse it for argument fingerprints.
+- **Shared helper.** `CanonicalJson` (sorted keys, compact; `s256`) is the first canonical-JSON and fingerprint helper in the gateway. Piece 7 reuses it for the repeat key. Piece 8 uses its canonical bytes but keyed fingerprints (`HoldKeys`), so stored holds can't be used to guess arguments.
 - **Known MVP gap.** Status is outside the fingerprint, so someone with database access could re-activate a stopped task. That is acceptable only because the MVP admin API and database are localhost-only (§5).
 
 **Capture (built in piece 4)**
@@ -315,6 +318,223 @@ Paths: `GW` = `AzureAdWsIntegration/src/main/java/com/ws/wsAgenticSecurityGatewa
 - **Verified:** unit tests for the claim (every malformed shape), the signer (claim present; claim set unchanged without a task; malformed never fails), the minter and receipt, every seal outcome, the router fix, and a round trip with real signing and verification: hop 1's task is sealed, presented back, read and sealed into hop 2's token, with intent off and cross-tenant controls and a forged-key token rejected.
 - **Live end to end (2026-11-29, the Tesla message):** one task (`60a15ac8…`, READ, TSLA). All 4 tokens the gateway issued carry that same task id and fingerprint, equal to the stored row: console → advisor (chain 2), advisor → news (3), advisor → price tool (3), news → news tool (4). The tokens the agents presented back carry it too: the advisor's on its agent call and its tool connection, and the news agent's on its tool connection (the sign-in audit rows of verified gateway tokens). Decisions are unchanged (each step allowed by the same `fin-*` policy as before); the seal decides nothing until piece 7. No errors.
 
+**Check every step (built in piece 7)**
+- **Where:** `intent/service/IntentFactsService`, injected into `HopOrchestrator` with an optional setter (like the front door). At each of the 4 decision points it runs right after the front door and before the request audit and the policy check (`applyIntentFacts`). It **decides nothing**; the rules in piece 12 do.
+- **How facts reach the engine:** as `context.intent*` through the policy request's custom attributes, which the engine merges last. Before adding them, every incoming attribute whose name starts with `intent` (any case) is removed, so nothing a caller influences (for example a header-sourced custom attribute) can pose as a fact. New custom attributes with such names are also refused at registration. Values are only true/false, whole numbers and short text, so `==` compares cleanly.
+- **The facts** (names in `intent/model/IntentFacts`; one ready-made yes/no fact per rule, so each rule is a plain `context.X == true`, plus the gate `unless { context.intentTaskValid == true }`):
+
+  | Fact | Meaning | Rule (piece 12) |
+  |---|---|---|
+  | `intentTaskValid` | The step's task checked out (`TaskStore.check` VALID: stored bytes intact, matches the token, active, same owner and tenant, not expired) **and** every other fact was worked out. Set last; any error leaves it false | No valid task (gate) |
+  | `intentTaskStatus`, `intentTaskId` | VALID, NONE, EDITED, TOKEN_MISMATCH, STOPPED, REVOKED, WRONG_OWNER, WRONG_TENANT, EXPIRED or ERROR; the task id | screens |
+  | `intentWordsOutcome`, `intentSealOutcome` | What the front door and the seal reader found | screens |
+  | `intentWordsWrongPlace` | The person's words arrived on a call that isn't the console's own | Words from the wrong place |
+  | `intentTaskMode`, `intentOpenTask`, `intentFallback`, `intentEffect` | READ/WRITE; no company named (or fallback); fallback task; READ/WRITE/SEND/UNKNOWN for this step | screens |
+  | `intentUnlabelled`, `intentLabelBroken` | A tool or skill with no label, or a label naming an input the tool's schema lacks (warned once) | Unlabelled tool |
+  | `intentOffTask` | A company, side, quantity or recipient isn't what the task allows (details below) | Off task |
+  | `intentSendNotAsked` | A send in a task that didn't ask for one (every send in a fallback task) | Send not asked |
+  | `intentChangeInResearch`, `intentChangeNotConfirmed`, `intentAnySend` | An order in a research task; an order in a trade task; any send | the three ask rules |
+  | `intentLoop`, `intentLoopCount` | The same agent already sent this exact call 5 times; the count including this one | Loop |
+  | `intentStepsUsed`, `intentStepAllowance`, `intentBudgetReached`, `intentBudgetQuestionPending` | This step's number; the allowance; over it; a "continue?" waiting, as last seen in the database (after a restart it reads false until the next over-allowance step looks; the hold decision itself always reads the database) | Call budget |
+  | `intentOutsideContentRead`, `intentOpenTargetsUsed` | The task has read outside content; unnamed companies used in an open task | approval cards, screens |
+  | `intentReason` | The first matching reason in rule order, in plain words, e.g. "the assistant tried to look up F; your request named TSLA". Only ticker-shaped values, BUY/SELL and numbers ever appear; anything else is described ("a company not in your request", "a recipient your request didn't name"). At most 200 characters | screens (agents see only the rule's generic reason) |
+
+- **Fail closed by construction.** When there is no valid task, only the always-present facts are written (`intentTaskValid=false`, status, reason, words/seal outcomes, wrong place), with no counters touched. When the task is valid, every rule fact is present. So a missing fact can only make a `when` rule not fire while the gate is already denying.
+- **The owner** is the verified human at the root of the step's delegation chain (`Principal.id`, `Principal.idp`), which the gateway's tokens carry unchanged; the token's own issuer is the STS on agent steps and is never used (tested with real signing).
+- **Off task, exactly:**
+  - Companies are compared trimmed and in upper case; list inputs (NEWS_SENTIMENT `tickers`, comma text or a JSON list) are checked item by item; a call that names no company is never off task.
+  - **Research (read):** a company the person didn't name is off task. In an **open** task (none named, or the fallback) unnamed companies are fine up to 10 distinct (`open-target-limit`); the 11th is off. Room is held all or nothing while the step is decided and sent, and given back if it isn't sent, so a refused or held call uses up no room. Named companies never use up room.
+  - **Order (write):** needs a company the person named, even in an open task; the side and quantity must match when the task names them (BUY vs buy is fine; quantities compare as numbers, so 10 = 10.0; a missing or non-numeric value is off). **Fallback exception:** in a fallback task an order is never off task, so it asks through "change in a research task" instead.
+  - **Send:** the recipient must be the one the task names; `me`/`myself` means the task owner's email (plain ASCII, ignoring ASCII case only); no recipient, a look-alike character, or "me" with no email on file, is off.
+- **Counts belong only to steps that are sent.** The repeat count, one step of the allowance and any room for unnamed companies are reserved when the step is decided. `HopOrchestrator.handle()` (the single entry point for all 4 kinds) settles them in its `finally`: kept if the call was handed downstream (`hop.markDispatched()`, set just before the adapter call, so a call that fails at the server still counts), given back on every other path (denied, held, policy error, server not connected, token failure, argument error). A step that was a loop and wasn't sent stops the task. Outside content is marked only after a successful result from a step that brings it in (a label with `outsideContent`, no label, or a prompt/resource), before the agent gets the answer.
+- **The repeat key:** acting agent's `workload_id` | kind | public name | fingerprint of the arguments with numbers normalised (so 50 and 50.0 are the same call). Text is not case-folded (the budget catches case-dodging).
+- **The allowance:** 30 steps (`per-target-calls`) per company named, at least one, capped at 100 (`max-calls`); an open or fallback task gets 100. Continue (piece 9) adds another allowance. Settings `loop-cap`, `open-target-limit`, `per-target-calls`, `max-calls` (env `WS_INTENT_*`); with intent on, any of them below 1 stops startup.
+- **Where to see them:** the `PDP_EVALUATION_REQUESTED` row of `pdp_audit_log`, column `pdp_context -> 'customAttributes'`, joined to its decision row on `correlation_id`; plus one INFO log line per step, `Intent facts [<corr>]: '<capability>' task=… valid=… status=… steps=n/allowance reason=…`. The person's words are never in either.
+- **Intent off:** no facts, no counters, no log lines; the policy request is exactly as before (tested with the service present and absent).
+- **Live end to end (2026-11-29, the Tesla message):** one task (`7cc06588…`, READ, TSLA, by the model). All 4 steps: `intentTaskValid=true`, VALID, effect READ, every rule fact false, loop count 1, allowance 30, reason "on task", the same task id; steps numbered 1, 2, 3, 4 of 30. Step 1 (console → `advisor.analyze`): words CREATED, seal NONE. Steps 2–4 (advisor → `news.sentiment`, advisor → `alphavantage_GLOBAL_QUOTE`, news → `alphavantage_NEWS_SENTIMENT`): words NONE, seal CARRIED. Decisions unchanged (each ALLOW by its `fin-*` policy); 0 errors. The stored facts hold none of the person's words (the only match in that run's records is the advisor step's own `arguments`, the console's request text, recorded as before).
+- **Hardened in review** (4 reviewers, each finding checked by a skeptic; 6 confirmed, 4 refuted):
+  - **Recipients compare as plain ASCII only.** Java's case-insensitive compare treats a dotless "ı" or dotted "İ" as "i", so `pat@gmaıl.com` (a different, registrable domain) would have passed as `pat@gmail.com`, turning a planted send's DENY into an ASK. Any non-ASCII character now means "a recipient your request didn't name". Piece 9's re-typed-recipient check must use the same rule.
+  - **Only plain numbers are read** (up to 30 digits before and after the point). An exponent quantity like `1e999999999` was expanded to a billion digits for the reason text (an out-of-memory error that escaped the "never throws" guard). Exponent forms are now simply "a different quantity", and the repeat key never expands them.
+  - **A broken label skips the value checks:** its input names can't be trusted, so the step gets no off-task verdict and the "unlabelled" ask decides, as the spec says. Facts that don't depend on input names (send not asked, change, any send) still apply.
+  - **The reason says what was tried:** "tried to place an order for NVDA" (or "send something about"), not "look up", for orders and sends.
+  - **The test pins the order:** the facts are checked in the request record at the moment it is written (it is written on another thread); a mutation that moved the facts after the record makes the test fail.
+  - Refuted, with reasons on file: calls to a down agent counting as sent (that's the chosen conservative rule: "sent" means handed to the adapter); the "intent*" strip hiding an admin's existing intent-named attributes (reserved by design, refused at registration); stopping the task when a loop step isn't sent after an allow (unreachable while piece 12's loop rule denies first); a send with no recipient being off task (chosen fail-closed; piece 10 may add a label flag).
+- **Verified:** 33 unit tests on every fact and reason (including every invalid status, owner only from a verified person, the strip, list items, the open-task limit and all-or-nothing, the fallback exception, side/quantity/recipient, effects, labels and broken labels, the loop with 50 vs 50.0, the budget and Continue, outside content, privacy of the reason, settings); counter tests under parallel threads; engine contract tests for the rule shapes; orchestrator tests that the facts reach the engine at all 4 decision points and that counts are given back on deny, hold, server down and token failure and kept when sent.
+
+
+**Hold (built in piece 8)**
+- **What an "ask a person" answer becomes** (`HoldService`; the step itself never runs here), in this order:
+  1. intent off: today's reply, nothing stored;
+  2. no valid task, or a blocking fact (words from the wrong place, send not asked, off task, loop): refused, since no approval can lift those;
+  3. the same call already has a hold in this task: the same reference while it waits; otherwise refused with the reason (handled, declined, expired, stopped);
+  4. the call-budget rule asked: while a "continue?" waits, refused with its reference and no new card; if the budget rule is the only reason, the task's one "continue?" is raised, carrying the call when the step is a tool;
+  5. not a tool call (agent-to-agent, prompt, resource): refused;
+  6. the task was stopped while this step was being decided, or 3 live held calls already wait in the task, or 20 calls have been held in it in all (the "continue?" question doesn't count, so the budget never ends a request on its own): refused;
+  7. otherwise the call is held, with the first card that applies: unreviewed tool, order in a research request, order to confirm, send, an approval rule (POLICY).
+
+  The agent gets -33020 only while a card is really waiting, and the reply carries the hold's reference ("Held for the person's approval (ref …). It runs once if they approve, and the result goes to them. Do not retry it."). Every other refusal is -33003. No rule ids, reasons or values reach the agent.
+- **Same call:** the same tool and the same declared inputs in the same task, from any agent. Inputs the tool's schema doesn't declare are left out, so padding a call can't make it a new one. Labelled values are compared the way the facts compare them: company and side ignoring case and spaces, a list of companies as a set, an amount as a number (0.0005 and 1e7 included, however Java writes them), a plain-ASCII recipient ignoring case, with "me" read as the task owner's address. So "tsla"/10.0 and "TSLA"/10 are one order, and a decline covers both. Other values are exact. What would run is the first exact form.
+- **Once held, only through the hold:** an allowed tool call is also checked against the task's holds (`priorHold`, on the tool's ALLOW path). If the same call is already held, the hold decides it: waiting gives the same reference; declined, expired, stopped or handled refuses it. A dip in the step count, a rule that stops matching, or another agent asking for the same thing can't run a held call early, twice, or after the person said no.
+- **Continue only answers the budget:** the "continue?" is raised only when the call-budget rule (`intent-call-budget`, fixed in `IntentRules` for piece 12) is the only rule that asked. An administrator's own approval rule, or any other reason, gets that action's own card, flagged "over the allowance". The ids of the rules that asked are sealed into the hold (`askedBy`), so piece 9 can check that its re-check asks for nothing the person didn't see.
+- **The database decides, not memory:** the waiting question is read from the database under the task's lock. A live one is waited on; one past its expiry is expired on the spot, so the next step can ask again; none clears the in-memory flag. A restart can't double the question, and a task is never left "waiting" with no card.
+- **The `intent_hold` table:**
+  - The record is canonical bytes (`hold_json`) sealed with HMAC-SHA256 (`hold_mac`).
+  - Two keys, both derived from the gateway's encryption key and never stored: one only for the seal, one for the fingerprints. Every fingerprint is tagged with what it is. So nothing an agent sends (arguments shaped like a hold, say) can ever produce a valid seal.
+  - The exact arguments and the decided policy request are stored only encrypted (`args_enc`, `pdp_request_enc`), bound to their hold by keyed fingerprints inside the sealed bytes.
+  - The call's identity (`call_mac`) is keyed and names its task, so the table can't be used to guess tickers or amounts, and equal calls of different people don't look equal.
+  - The sealed bytes hold no counts and no argument values: piece 9's re-check recomputes the counts.
+  - Two unique keys: one hold per call per task (`uk_intent_hold_call`), and one waiting question per task (`uk_intent_hold_budget`; `budget_slot` is 1 only while it waits). With intent on, the gateway doesn't start without both.
+- **Verify** (`HoldStore.verify`): checks the seal, parses strictly, requires every part and a consistent whole (a lifetime no longer than the approval time plus 60 s, the "continue?" card only on a question, a held call only on a tool), and checks every plain column against its sealed value. Only the status, its reason and time, the version and the waiting slot (which follows the status) change after creation. An edit made without the key, an edited column, unknown values or a copied row all give EDITED. Answering a hold takes the verified hold and is bound to its sealed expiry, so an edited expiry column can't keep it alive.
+- **Status changes:**
+  - PENDING → EXECUTING (once, before expiry) → DONE, FAILED or OUTCOME_UNKNOWN.
+  - PENDING → REJECTED, CANCELLED or EXPIRED.
+  - A "continue?" that carries no call → DONE (a held call never becomes DONE without running).
+
+  Each is one guarded update that only one caller wins. A sweep marks overdue holds EXPIRED every 30 s, for the panel; every decision checks expiry itself. A row the gateway can't read is expired without being read, so it can't stop the sweep. A loop that stops a task also marks it stopped and then, under the task's lock, closes its question and cancels its waiting holds: a hold decision under way either finishes first (and is cancelled with the rest) or sees the stop and refuses.
+- **Agent credentials:** the hold records whether the agent's own session carried its own credentials for the server (`actor.ownCredentials`). A run outside that session can't use them, so piece 9 refuses to run such a hold rather than run it with the server's own credentials; the person can only decline it.
+- **Settings** (`ws.gateway.intent.*`, env `WS_INTENT_*`): `approval-ttl` (10 min), `max-pending-holds-per-task` (3), `max-holds-per-task` (20 held calls in all; the question doesn't count), `max-held-args-bytes` (64 KiB, UTF-8 bytes of the canonical JSON), `hold-sweep-interval-ms` (30 s). With intent on, a bad value stops startup.
+- **Reserved rule names:** a rule reported with an `intent-` id is trusted as one of the gateway's own (for example as the call-budget rule), so the policy admin refuses `intent-` in a name, an `@id` or a policy id, on create and rename, in any case (also with intent off, like the reserved custom-attribute names).
+- **Records:** one gateway audit row per outcome (`INTENT_HOLD_CREATED`, `INTENT_HOLD_REUSED`, `INTENT_HOLD_REFUSED`, `INTENT_HOLD_EXPIRED`; module INTENT, method `intent/hold`), naming the hold and the task, never values. One INFO line per outcome: `Intent hold [<corr>]: <outcome> hold=<id> kind=<kind> task=<id> on '<capability>'`. The decision ledger still shows the rules' own answer; for an allowed call refused because of its hold, the hold row says why it didn't run.
+- **Intent off:** no lookups, nothing stored or recorded, and every reply is byte-identical (pinned at all 4 decision points and on the ALLOW path).
+- **The key:** with no `ws.gateway.server-config-encryption.key` set (as on this Mac), the gateway uses its built-in key from the source code, which protects nothing against someone who has the source. With intent on it warns at startup. Set the key in any real deployment; changing it means re-entering the stored server secrets.
+- **Live end to end (2026-11-29, the Tesla message, with a temporary rule asking a person before the advisor's price lookup, 90 s approval time):**
+  - The advisor's `alphavantage_GLOBAL_QUOTE` call got REQUIRE_APPROVAL from the temporary rule and was held (CALL, card POLICY, asked by that rule). The advisor told the person the price was "pending approval".
+  - The advisor then asked the market-data agent for the price. That agent's own rule allowed the identical call, and the gateway refused it with the same reference, because the call was already held. Neither price call got a token or reached Alpha Vantage; only the news call was sent.
+  - Both refused steps gave their step back (the next step reused number 3).
+  - One `intent_hold` row. An independent check (the seal recomputed, the copies decrypted) found the seal, every plain column and both fingerprints matching. The arguments `{"symbol":"TSLA"}` and the decided request (27 facts, task valid) are stored only encrypted, and "TSLA" isn't in the sealed bytes.
+  - Audit rows CREATED and REUSED (both -33020). After 90 s the sweep marked the hold EXPIRED ("nobody answered in time"), with its EXPIRED row.
+  - The person's words appear nowhere in the gateway log.
+  - **Again on the final code** (after the round-2 fixes, a fresh gateway): the advisor's price call was held and the advisor asked the person to approve it; only the news call was sent. The independent check found the new seal, the hold-bound fingerprints and the sealed reason and ids all matching, with no ticker in the sealed bytes, and the hold expired on time with its EXPIRED row. Creating a rule named `intent-call-budget` through the admin API was refused with a plain reason.
+- **Hardened in review** (round 1: 3 reviewers, every finding checked against the code):
+  - an administrator's approval rule over the allowance became the generic "continue?" (Continue would have approved it unseen): now its own card;
+  - the waiting question lived only in memory (a restart could double it; a question past its expiry blocked new ones until the sweep; one reply lost its reference): now read from the database;
+  - the hold's fingerprint was a plain hash next to the bytes, and verify returned plain columns it never checked: now a keyed MAC, every column checked, answers bound to the sealed expiry;
+  - an allowed copy of a held call could run, so a pending approval could later run it a second time: now holds decide;
+  - look-alike forms of one order were separate cards: now one call;
+  - company codes in the sealed bytes, and guessable argument hashes: removed, and keyed;
+  - one unreadable row stopped the sweep for everyone; the loop stop left holds waiting; DONE could be set on a call that never ran; the restart update could touch runs started after the boot: all fixed;
+  - the tests' in-memory store skipped the real store's checks (the orchestrator tests passed with a task fingerprint the real store refuses): it now runs them, and a new test drives the service against the real store.
+- **Hardened in review, round 2** (4 reviewers, each checked by a skeptic; 22 confirmed, 6 refuted):
+  - **The seal and the argument fingerprints used one key and one function**, so an agent that got a call held with arguments shaped like a hold would have had the gateway compute a valid seal for that forged hold, which a database writer could then plant. Now two keys, tagged inputs, and fingerprints bound to their hold.
+  - The same call could look different: padded with an undeclared input, "me" vs the owner's own address, or an amount Java writes with an exponent (0.0005, 1e7). All are now one call. The last one also made the facts call such an order "a different quantity".
+  - The call's identity was the same in every task (equal calls of different people looked equal): it now names its task.
+  - A loop stop could race a hold decision under way and leave a fresh card on a stopped task: the stop is now marked first and the cancel runs under the task's lock.
+  - The in-memory "continue?" mirror could be cleared by a late expiry of an older question: it now names its question.
+  - After 20 holds, no "continue?" could be raised (the budget would have ended the request): the question no longer counts.
+  - An administrator's rule named `intent-…` would have been trusted as an intent rule: the prefix is reserved.
+  - Verify didn't compare every column: the reason, correlation and trace ids are now sealed, and every column is checked.
+  - "Can't tell" whether the agent brought its own credentials now counts as yes.
+  - New tests where only the fixed code passes: the seal alone catches an edit; the budget rule alone with a task-fact card; the guards on Continue; the same call in two tasks; the allowed-call check failing; the table-wide sweep query run only inside a rolled-back transaction; the gateway really wires holds in. Each was checked by breaking its fix on purpose and watching the test fail.
+  - Refuted, with reasons on file: the allowed-path check not being atomic with the dispatch (same as a serial order the design allows); the panel lookup ignoring the owner's sign-in provider (no caller yet); four piece-9 design questions (no approval exists yet).
+
+**Approve and run once (built in piece 9)**
+- **The API** (`intent/controller/ApprovalController`; the controller, `ApprovalGuard` and `ApprovalService` exist only with intent on, so with intent off the path is unmapped, as before):
+  - `GET /api/approvals`: the person's waiting actions, oldest first, at most 50, plus `signIn {maxAgeSeconds, signedInSecondsAgo}`;
+  - `GET /api/approvals/{id}`: where one action is now, in plain words, never values or results;
+  - `POST /api/approvals/{id}/approve | reject | continue | stop`, with `{"retyped": "…"}` on approve or continue when the card asks.
+
+  JSON only. Errors are `{error}` in plain words, plus `signInAgain`, `stillWaiting` or `tryAgain` when they apply; a 503 carries `Retry-After: 5`. Bearer tokens only, never cookies.
+- **Person-only** (`ApprovalGuard`). The controller reads the bearer itself rather than relying on a protected route, because the data-plane chain applies only in oauth2 mode and its decoder also accepts the gateway's own STS tokens, whose `sub` is the person. In order:
+  1. no `X-WS-Tenant` (400) and no `X-Agent-Assertion` (403);
+  2. sign-in mode oauth2;
+  3. exactly one bearer, verified by the identity provider's decoder only (`@Qualifier("delegatingJwtDecoder")`), so a gateway-issued token can't verify;
+  4. an issuer that isn't the gateway's own, read normalised and raw;
+  5. no `act`, `act_chain`, `task_ref`, `cnf`, `ws_tenant`, `obo_invariants` or `tctx`;
+  6. an access token (`typ` Bearer when present, no `at_hash`);
+  7. raw `azp` equal to `front-door-azp`, with no fallback to other claims;
+  8. a person: no service-account name, no client claims, no client-credentials grant, and the classifier says HUMAN_DELEGATED with custom claims ignored (so a self-set token type can't help);
+  9. a `sub` of at most 256 characters that the human registry knows as ACTIVE;
+  10. a `jti` that isn't revoked;
+  11. for every answer, `auth_time` within `approval-login-max-age` (5 min by default, 30 s to 15 min, env `WS_INTENT_APPROVAL_LOGIN_MAX_AGE`; up to 60 s in the future), else 401 with the RFC 9470 challenge (`insufficient_user_authentication`, `max_age`). A refreshed token keeps its `auth_time`, so only a new sign-in counts. Reads need no fresh sign-in.
+
+  The tenant is the one the issuer's auth-config row names (as for the console's own calls), never a header. A refused answer whose token verified is recorded.
+- **Which holds:** only a hold that verifies (`HoldStore.verify`) and whose sealed owner (`sub` and sign-in provider) and tenant are the person's. Anything else, including a malformed id or an edited hold, is the same "not found", so a hold's existence is never revealed. The answer must fit the card (Approve and Decline on a held call, Continue and Stop on a "continue?"), and the hold must still be waiting (Stop is accepted in any status).
+- **Approve**, before the run:
+  - the call must be runnable from here: not the agent's own credentials, a recorded agent id, both encrypted copies intact and readable, and the recorded chain's actor and verified root equal to the sealed hold's;
+  - the task must check out with `executingApproval=true` (its own expiry is skipped; the approval's sealed expiry bounds the run). A stopped or revoked request withdraws the action (CANCELLED);
+  - when the hold is flagged (outside content read, or fallback capture) and names a re-type input, the typed amount must equal the held one as a plain number, or the typed recipient as plain ASCII ignoring case, with "me" as the owner (`IntentFactsService.retypeMatches`).
+- **The run** (`HopOrchestrator.runApproved`, outside `handle()`): in the hold's tenant (TenantContext and MDC `wsTenant`) and the held step's trace, with a new correlation id; both are restored afterwards. Before any claim, each refusal is NOT_RUN and leaves the hold waiting:
+  1. the agent, by its recorded id (`governanceDenialForAgent`): missing, deprovisioned, blocked or not approved is refused;
+  2. its capability profile (no profile means refused);
+  3. the registry still maps the name to the sealed server, tool name and protocol;
+  4. fresh facts on the exact arguments (`applyForApprovedRun`), reserving the step, the repeat count and any company room;
+  5. the code gates (`HoldService.approvedRunBlock`): a valid task, the hold's own task, and no words from the wrong place, send nobody asked for, off-task step or loop;
+  6. the rules, on the stored request (the same sanitized arguments a normal call is decided on) with the fresh facts: ALLOW, or REQUIRE_APPROVAL where every asking rule is in the sealed `askedBy` or is the call-budget rule (`HoldService.asksWithin`). No approval lifts a DENY;
+  7. the server is connected; if not, 503 "try again", nothing changed.
+
+  Then:
+  - **the claim** (`HoldService.claimForRun`): PENDING to EXECUTING under the task's lock, bound to the sealed expiry, refused once the task is stopped. For a "continue?" the allowance is granted and the question closed in the same step;
+  - **the delegation token**, with the task sealed in. A revoked agent session, or no token, is FAILED, not sent;
+  - **one call** with the exact arguments and the server's own credentials (`clearCredentials` first; the agent's session is never used). `callApprovedTool` keeps MCP `isError`, so the tool's own error is FAILED. A server gone at the last moment (`NotSentException`) is FAILED, not sent. Any other failure is OUTCOME_UNKNOWN.
+
+  The hold is finished in a `finally`. A run cut off by a restart is marked OUTCOME_UNKNOWN at the next start (`HoldService.markInterruptedRuns`, from `validateSettings`, before the web server starts). The counts stay only if the call was handed to the server, as for normal calls.
+- **The result** goes back in the answer only (the tool's text, or its error text, cut at 64 KiB): it is never stored and never sent to an agent. An agent asking again for the same call is told it was already handled (`priorHold`).
+- **Decline:** `close(REJECTED)`, one guarded update; the action never runs.
+- **Continue:**
+  - on a question with no call: the task must be valid with the normal check, since the agent's next step will be checked normally; then `continueQuestion` (DONE, a new allowance, the question closed);
+  - on a question carrying a call: the approve path;
+  - if that call can't run here, or the re-check refuses it for good, Continue still answers the question (claim and grant) and records the call FAILED, "continued; the waiting lookup was not run".
+- **Stop:** `TaskStore.stop`, then `HoldService.taskStopped` (the task marked stopped, the question closed, its waiting holds cancelled). Safe to repeat.
+- **Records:**
+  - three audit types, module INTENT, method `intent/approval`, under the hold's tenant and the held step's trace, with ids and codes only: `INTENT_HOLD_ANSWERED` (who answered, the answer, seconds since sign-in, the run's and the held step's correlation ids), `INTENT_HOLD_ANSWER_REFUSED` (why) and `INTENT_HOLD_RUN` (the outcome);
+  - the run's own rows share the run's correlation id, with request id `hold:<id>`: profile, tool extracted, registry, PDP requested and rendered with the fresh facts, STS minted with `task_ref`, the client tool invocation, call forwarded, and egress. The decision ledger shows REQUIRE_APPROVAL for a re-check that then ran; the RUN row says why;
+  - one log line per answer: `Intent approval [<corr>]: <ANSWER> -> <outcome> hold=<id> task=<id> on '<capability>'`.
+- **Console** (`src/server.js`, `src/approvalsClient.js`, `src/oidc.js`):
+  - the `/api/approvals*` routes need the person's own Keycloak sign-in (not apikey mode, not the demo sign-in) and forward only that token: never the API key, a tenant header, the words or a turn id;
+  - answers are accepted only as JSON from the console's own page (Origin and Sec-Fetch-Site checked), with UUID-shaped ids, and only `{retyped}` is forwarded; answers time out after 60 s, and a timeout says to check the status;
+  - a fresh sign-in (`/api/auth/login?fresh=1`: `prompt=login`, `login_hint`) checks the state, the nonce, the same person and a new `auth_time`, replaces the tokens in place, and always lands on `/approvals.html`;
+  - the page (`public/approvals.html`, `approvals.js`) is built with `textContent` only, can't be framed, and never writes to the chat.
+- **Built differently from the plan's notes** (each checked in the code):
+  - the claim comes after the re-check, so a refusal never uses up an approval;
+  - the agent checks use the sealed agent id (the session-keyed checks pass once the session has ended);
+  - the facts use `executingApproval=true`;
+  - the rules see the stored, sanitized arguments, exactly what a normal call is decided on; only the downstream call uses the exact ones;
+  - Continue's grant happens inside the claim (leaving PENDING frees the question's slot at once);
+  - the person-only check lives in the controller, not in a protected prefix.
+- **Found while building:**
+  - `TaskState.questionClosed` compared question ids by reference (`AtomicReference.compareAndSet`), so closing a question with an id read back from the database never cleared the in-memory mirror. That affected piece 8's sweep as well. It now compares by value;
+  - the approvals page redrew its "sign in again" link every second, so a click could miss it;
+  - the controller now declares JSON: with the XML module on the classpath, a client sending no `Accept` could have got XML.
+- **Hardened in review** (5 reviewers, each checked by a skeptic; 9 confirmed, 11 refuted):
+  - the no-framing and no-store headers were matched on the URL, so `//approvals.html` or `/%61pprovals.html` served the page without them. They are now set on the file served (`express.static` `setHeaders`);
+  - a POST whose connection dropped (not refused) said "Nothing was changed", though the gateway may already have been running the call. Now only a refused connection says that; anything else says it may have run, and the page checks the status;
+  - the three approval beans read the switch as the exact string "true", while the settings also accept "on", "yes" and "1". `IntentEnabledCondition` now binds it the same way;
+  - the page settled a card on any refusal (removing Decline too) and never rebuilt it, applied whichever list reply landed last, and could expire a card whose answer was in flight. Now:
+    - refusals that leave the action waiting say `stillWaiting`, and other refusals ask the status;
+    - a card the gateway still lists as waiting is rebuilt;
+    - only the newest list reply counts;
+    - a card with an answer in flight never expires on the page;
+  - a card for an action that can't run here showed no inputs: they're now read for display on their own;
+  - the answer's record said the re-type MATCHED whenever a value was sent: now only when one was needed and checked;
+  - unexpected errors came back in the framework's default shape, with exception text: now plain words.
+  - From the refuted findings, two cheap hardenings:
+    - an unexpected error in the re-check is now "try again" (nothing claimed or sent), not a permanent "not run";
+    - the two older database test contexts pin intent off, so an exported `WS_INTENT_ENABLED` can't make a test run touch a live gateway's rows.
+  - Refuted, with reasons on file:
+    - an attribute-injection sink on the chat page (no path to it);
+    - the tool library's debug log (pre-existing; noted above);
+    - a loop trip on duplicate parallel approvals (it needs two unusual conditions at once);
+    - a claim whose update applied and then threw (it can't run again, and the next start marks it);
+    - a not-sent call keeping its counts (as on normal calls);
+    - the empty default for the Anthropic key (pieces 7–8 removed a leaked key on purpose);
+    - the audit filter listing the new event types;
+    - polling after a rejected sign-in;
+    - Stop refusing a task whose stored bytes don't verify (fail-closed on a tampered task).
+- **Live end to end (2026-11-29, the Tesla message, with a temporary rule asking the person before the advisor's price lookup):**
+  - **Approve:** the held lookup ran once, and the answer carried the real quote. Its rows were in order under one correlation id and the held step's trace: profile, extracted, registry, PDP requested (task valid, step 4) and rendered (REQUIRE_APPROVAL by the temporary rule, within `askedBy`), ANSWERED, STS minted with `task_ref`, one client tool invocation, call forwarded, RUN DONE. The independent seal check matched, and the hold ended DONE ("ran once"). Approving again was refused (409, recorded).
+  - **Decline:** a second hold ended REJECTED and never ran.
+  - **Stale sign-in:** a third hold, answered after the 5-minute window, was refused (401 STALE_SIGN_IN, recorded). Keycloak then asked for the password (prompt=login) and the page came back with "Signed in again"; the run went through, 10 s after the sign-in.
+  - **Calls:** exactly two price calls reached Alpha Vantage, one per approval.
+  - **Person-only from outside:** no token or a bad token gave 401 with the right `WWW-Authenticate`, a tenant header 400, an agent header 403.
+  - **Intent off:** `/api/approvals` gave 404 for GET and POST, and the admin API worked.
+  - The person's words appear nowhere in the gateway log. The tool library's own debug logging (`io.modelcontextprotocol: DEBUG` in `application.yml`, set before intent existed) prints every tool response, approved runs included.
+  - **Again on the reviewed code** (a fresh gateway and console):
+    - `//approvals.html` and `/%61pprovals.html` now carry the no-framing and no-store headers;
+    - an approval ran once, and its record said no re-type was needed;
+    - two holds were declined and never ran;
+    - a second approvals page still showing one of the declined holds pressed Approve: the gateway refused it (NOT_WAITING, recorded), the page asked the status and settled the card as "already declined";
+    - exactly one price call reached Alpha Vantage.
+
 **Hook points**
 - Third answer: `CedarPolicyEngine.java`:
   - ParsedPolicy `:22-39`;
@@ -328,38 +548,10 @@ Paths: `GW` = `AzureAdWsIntegration/src/main/java/com/ws/wsAgenticSecurityGatewa
   - **Only the words count:** a turn id alone is not words, so an agent whose own arguments contain `turnId` is unaffected. A copy of the words in the wrong place makes the whole thing a wrong carrier.
   - One task per turn, as built in piece 3 (see "Task store" above). A turn is (tenant, owner `sub`, `azp`, turn id). The same words reuse the task; different words in that turn are refused. An expired or stopped task is not refreshed within its turn.
 - Seal *(built in piece 6; see "Seal (built in piece 6)" below)*.
-- Facts, at all 4 sites, inside the existing fail-closed try *(lines re-checked after piece 1)*:
-  - tool: after `setActChain :328`, before the request audit `:330`;
-  - skill: after `:625`, before `:627`;
-  - prompt: after `:922`, before `:924`;
-  - resource: after `:1193`, before `:1195`.
-
-  After a call, set the outside-content flag (tool: after `adapter.callTool :462`, next to `fireEgress :478`; skill: after `adapter.invokeSkill :763`, next to `fireEgress :779`; only on a successful result). Inject with an explicit `@Autowired(required=false)` setter, so the 2 characterization tests that construct `HopOrchestrator` still compile. Merged facts go in last and win over built-ins, so reserve their names. List inputs (NEWS_SENTIMENT `tickers`) are split on `,`, and every item must be in the task.
-- Using the labels (piece 2 → piece 7):
-  - Look up with `ToolLabelCatalog.find(hop.capabilityType(), hop.publicName())`. Read values only through the label (`targets`, `side`, `quantity`, `recipient`), from `hop.arguments()`. Don't use the PDP's copy, which cuts strings over 2,000 characters.
-  - An unlabelled TOOL → the "Unlabelled tool" ASK. An unlabelled SKILL is a refusal (an ASK on a skill is a refusal in the MVP). Prompts and resources are never labelled: treat them as reads, not as unlabelled.
-  - If a label names an argument the tool's input schema doesn't have (`ToolLabel.labelledArguments()` against the registry's input schema), treat the label as broken: ASK, and log a warning. Otherwise a renamed argument would silently switch off the target check.
-  - A target tool called without its target (NEWS_SENTIMENT has been called with no `tickers`) names no company. Off task doesn't fire, and it counts 0 toward the open-task limit of 10.
-  - Compare quantities as numbers (`10` and `10.0` are the same), not as text.
-  - Loop count: reserve it when deciding (`TaskState.recordSent` returns the new count atomically), and give it back with `releaseSent` if the call is then held or denied. Key it on (actor `workload_id`, capability type, public name, argument fingerprint). Before fingerprinting the arguments with `CanonicalJson`, normalise numbers (for example `10` and `10.0` → the same), so an agent can't dodge the loop rule by changing a number's form.
-  - Open-task companies: admit a call's whole target list at once with `TaskState.admitTargets(list, 10)`, all or nothing, so a refused call uses up no room.
-  - Call budget:
-    - **Counter:** one task-wide counter, reserved and released the same way as the loop count. Every step that runs counts, at all 4 decision points.
-    - **Allowance:** `perTargetCalls` × max(1, named targets), capped at `maxCalls`. An open or fallback task gets `maxCalls`. Defaults are 30 and 100, in `IntentProperties`; re-set them from step 0 measurements.
-    - **Over the allowance:** the fact `budgetReached == true` triggers the "continue?" ASK.
-    - **Continue** (piece 9) runs the held step and adds one more allowance to the task's limit; keep that in `TaskState` so it is in memory and never rewrites the fingerprinted task. **Stop** stops the task.
-    - **One question at a time:** only one "continue?" may be pending per task. Other over-allowance steps meanwhile get a refusal, with no new hold.
-    - **A skill step over the allowance:** refuse it, and still raise the task's one "continue?" request. It is a task-level request with no held call inside, so Continue only grows the allowance; the agent's retry then passes. Store it with the holds (piece 8) under a kind such as `BUDGET` alongside `CALL`. The approval API (piece 9) and the console card (piece 13) handle both kinds.
-    - **Screens:** expose "steps used / allowance".
-- Hold:
-  - tool branch `:355`, skill `:652` (re-checked after piece 1; the other HopOrchestrator line numbers below predate piece 1, so re-check them when building each piece);
-  - reply through `buildErrorResult` (`:1429-1462`), which becomes `CallToolResult isError=true` (`ToolCallOrchestrator.java:42-44`);
-  - an identical pending call (same task, tool and arguments) returns the same approval;
-  - skill holds are refusals with no replay.
-- Execute once:
-  - Conditional `PENDING→EXECUTING`; a second approve gets 409.
-  - Re-check first: task status (stopped, revoked or edited = no; plain expiry is fine while the approval is valid), agent status (governance gate `:248-256`), capability profile (`:259-260`), session revocation (`HopTokenMinter.java:61-64`), server connected (`:373-382`), and the rules re-run on the stored request with the approval granted (a DENY means "denied, not executed").
-  - Then `new Hop(TOOL, publicName, args, null, RequestContext.empty())`, `hop.resolve(server, original)`, `hop.setTraceId(trace)`, MDC `traceId`/`correlationId`/`wsTenant`/`protocol`, then `McpAdapter.callTool`, then the call-forwarded audit (`:458-460`) and the egress post-processor (`fireEgress`, `:466-467`).
+- Facts and the labels *(built in piece 7; see "Check every step (built in piece 7)" above)*.
+  - Continue and Stop *(built in piece 9; see "Approve and run once" above)*: Continue answers the question under the task's hold lock (`HoldService.continueQuestion`, or for a question carrying a call `claimForRun` → run → `finish`), granting the allowance and closing the question in the same step; Stop is `TaskStore.stop`, then `HoldService.taskStopped`. The approved run reserves and settles its own counts (`applyForApprovedRun`, `finishIntent`).
+- Hold *(built in piece 8; see "Hold (built in piece 8)" above)*: the approval branches in `HopOrchestrator.java` at `:498` (tool), `:1131` (skill), `:1426` (prompt) and `:1702` (resource); the allowed-call check at `:515`; replies through `capabilityError` (`:1980`), which becomes `CallToolResult isError=true` (`ToolCallOrchestrator.java:42-44`).
+- Execute once *(built in piece 9; see "Approve and run once (built in piece 9)" above)*: `HopOrchestrator.runApproved` (`:703`) and `governanceDenialForAgent` (`:973`), beside the session-keyed `governanceDenial` (`:1941`); the profile check of a normal call (`:401`); the connection check (`:535`); the call-forwarded audit (`:622`) and `fireEgress` (`:630`); session revocation at the mint (`HopTokenMinter.java:65`). The `intent-` policy-id prefix is reserved (piece 8: `PolicyService` refuses it in a name, an `@id` or a policy id, on create and rename, in any case). Piece 12 seeds its own rules through the seeding path, not the admin API.
 - Demo tools: one Python streamable-HTTP MCP process (agents repo), registered with `POST /api/admin/mcp-servers`. Public names are `<server>_<tool>` (`McpCapabilityRegistrar.java:322-324`). Add the profile rules, then restart the agents, which cache their toolbox per process.
 - Labels *(built in piece 2)*:
   - **File and loader:** `src/main/resources/intent/tool-labels.json`, loaded by `intent/service/ToolLabelCatalog`, and only when `ws.gateway.intent.enabled` is true (env `WS_INTENT_ENABLED`). Any mistake in the file stops the gateway from starting and lists every problem: typos, unknown fields, duplicates, wildcards, hidden characters in names, or roles that don't fit the effect.

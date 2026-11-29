@@ -1,0 +1,198 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * An in-memory hold store with the real table's two rules (one hold per call per task; at most one waiting
+ * "continue?" per task) and the real store's checks on every new hold ({@link HoldStore#validate}). For the hold
+ * service and orchestrator tests; the real store has its own unit and database tests, and {@code HoldFlowTest} runs
+ * the hold service against it.
+ */
+public class FakeHoldStore extends HoldStore {
+
+    public final Map<UUID, StoredHold> rows = new ConcurrentHashMap<>();
+    public final List<NewHold> created = Collections.synchronizedList(new ArrayList<>());
+    public volatile RuntimeException failCreate;
+    public volatile RuntimeException failFind;
+    public volatile RuntimeException failChange;
+    public volatile int restartMarks;
+    private final IntentProperties properties;
+
+    public FakeHoldStore(IntentProperties properties) {
+        super(null, null, null, properties);
+        this.properties = properties;
+    }
+
+    @Override
+    public synchronized Created create(NewHold h, Instant now) {
+        if (failCreate != null) {
+            throw failCreate;
+        }
+        HoldStore.validate(h);
+        if (h.hasCall()) {
+            Optional<StoredHold> same = rows.values().stream()
+                    .filter(r -> r.taskId().equals(h.taskId()) && h.callMac().equals(r.callMac())).findFirst();
+            if (same.isPresent()) {
+                return new Created(same.get(), false);
+            }
+        }
+        if (h.kind() == HoldKind.BUDGET) {
+            Optional<StoredHold> waiting = pendingQuestion(h.taskId());
+            if (waiting.isPresent()) {
+                return new Created(waiting.get(), false);
+            }
+        }
+        created.add(h);
+        StoredHold s = new StoredHold(UUID.randomUUID(), h.kind(), h.card(), HoldStatus.PENDING, h.taskId(),
+                h.callMac(), h.publicName(), h.tenant(), now.plus(properties.getApprovalTtl()), null);
+        rows.put(s.id(), s);
+        return new Created(s, true);
+    }
+
+    @Override
+    public Optional<StoredHold> findForCall(UUID taskId, String callMac) {
+        if (failFind != null) {
+            throw failFind;
+        }
+        return rows.values().stream().filter(r -> r.taskId().equals(taskId) && callMac.equals(r.callMac()))
+                .findFirst();
+    }
+
+    /** Like the real slot: the task's PENDING question, even past its expiry. */
+    @Override
+    public Optional<StoredHold> pendingQuestion(UUID taskId) {
+        return rows.values().stream().filter(r -> r.taskId().equals(taskId) && r.kind() == HoldKind.BUDGET
+                && r.status() == HoldStatus.PENDING).findFirst();
+    }
+
+    @Override
+    public long pendingCallCount(UUID taskId, Instant now) {
+        return rows.values().stream().filter(r -> r.taskId().equals(taskId) && r.kind() == HoldKind.CALL
+                && r.pendingAt(now)).count();
+    }
+
+    @Override
+    public long callHoldCount(UUID taskId) {
+        return rows.values().stream().filter(r -> r.taskId().equals(taskId) && r.kind() == HoldKind.CALL).count();
+    }
+
+    @Override
+    public List<StoredHold> expiredPending(Instant now) {
+        return rows.values().stream().filter(r -> r.status() == HoldStatus.PENDING && !now.isBefore(r.expiresAt()))
+                .toList();
+    }
+
+    @Override
+    public synchronized boolean expire(UUID id, String reason, Instant now) {
+        StoredHold r = rows.get(id);
+        if (r == null || r.status() != HoldStatus.PENDING || now.isBefore(r.expiresAt())) {
+            return false;
+        }
+        rows.put(id, with(r, HoldStatus.EXPIRED, r.expiresAt()));
+        return true;
+    }
+
+    @Override
+    public synchronized int cancelPendingForTask(UUID taskId, String reason, Instant now) {
+        int n = 0;
+        for (StoredHold r : List.copyOf(rows.values())) {
+            if (r.taskId().equals(taskId) && r.status() == HoldStatus.PENDING) {
+                rows.put(r.id(), with(r, HoldStatus.CANCELLED, r.expiresAt()));
+                n++;
+            }
+        }
+        return n;
+    }
+
+    // ── Answers (piece 9): the same guards as the real updates ─────────────────────────────────────────
+
+    @Override
+    public synchronized boolean startExecuting(HoldCheck check, String reason, Instant now) {
+        return move(check, HoldStatus.EXECUTING, now);
+    }
+
+    @Override
+    public synchronized boolean close(HoldCheck check, HoldStatus status, String reason, Instant now) {
+        if (status != HoldStatus.REJECTED && status != HoldStatus.CANCELLED) {
+            throw new IllegalArgumentException("A waiting hold is closed as REJECTED or CANCELLED");
+        }
+        return move(check, status, now);
+    }
+
+    @Override
+    public synchronized boolean continueWithoutCall(HoldCheck check, String reason, Instant now) {
+        StoredHold r = check != null && check.hold() != null ? rows.get(check.hold().id()) : null;
+        if (r == null || r.kind() != HoldKind.BUDGET || r.callMac() != null) {
+            throw new IllegalArgumentException("Only a \"continue?\" question with no call is answered without running");
+        }
+        return move(check, HoldStatus.DONE, now);
+    }
+
+    @Override
+    public synchronized boolean finish(UUID id, HoldStatus status, String reason, Instant now) {
+        if (status == null || !status.isRunResult()) {
+            throw new IllegalArgumentException("A run finishes as DONE, FAILED or OUTCOME_UNKNOWN");
+        }
+        StoredHold r = rows.get(id);
+        if (r == null || r.status() != HoldStatus.EXECUTING) {
+            return false;
+        }
+        rows.put(id, with(r, status, r.expiresAt()));
+        return true;
+    }
+
+    /** Every running hold (this store keeps no start times): marked OUTCOME_UNKNOWN, counted in restartMarks. */
+    @Override
+    public synchronized int markUnknownAfterRestart(String reason, Instant now, Instant bootedAt) {
+        restartMarks++;
+        if (failChange != null) {
+            throw failChange;
+        }
+        int n = 0;
+        for (StoredHold r : List.copyOf(rows.values())) {
+            if (r.status() == HoldStatus.EXECUTING) {
+                rows.put(r.id(), with(r, HoldStatus.OUTCOME_UNKNOWN, r.expiresAt()));
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** PENDING to another status, only before the expiry: one caller wins. */
+    private boolean move(HoldCheck check, HoldStatus to, Instant now) {
+        if (failChange != null) {
+            throw failChange;
+        }
+        StoredHold r = check != null && check.hold() != null ? rows.get(check.hold().id()) : null;
+        if (r == null || r.status() != HoldStatus.PENDING || !now.isBefore(r.expiresAt())) {
+            return false;
+        }
+        rows.put(r.id(), with(r, to, r.expiresAt()));
+        return true;
+    }
+
+    /** Test helper: change a hold's status (and optionally its expiry). */
+    public void set(UUID id, HoldStatus status, Instant expiresAt) {
+        StoredHold r = rows.get(id);
+        rows.put(id, with(r, status, expiresAt != null ? expiresAt : r.expiresAt()));
+    }
+
+    private static StoredHold with(StoredHold r, HoldStatus status, Instant expiresAt) {
+        return new StoredHold(r.id(), r.kind(), r.card(), status, r.taskId(), r.callMac(), r.publicName(), r.tenant(),
+                expiresAt, r.envelope());
+    }
+}

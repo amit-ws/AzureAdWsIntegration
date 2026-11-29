@@ -1,0 +1,290 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.DelegatingJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
+import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Component;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Who may answer an approval (intent-authZ MVP, piece 9): only the person, signed in to the console with their own
+ * identity-provider sign-in, never an agent. It reads the bearer token itself, so it doesn't depend on any route
+ * being registered as protected, and it fails closed in every sign-in mode.
+ *
+ * <p>The person passes only if all of these hold, in this order:
+ * <ol>
+ *   <li>no tenant header (the tenant comes only from the sign-in) and no agent assertion header;</li>
+ *   <li>the gateway is in sign-in (oauth2) mode;</li>
+ *   <li>exactly one bearer token, verified by the identity-provider decoder only, so a token the gateway issued to an
+ *       agent can't verify;</li>
+ *   <li>an issuer that isn't the gateway's own;</li>
+ *   <li>no delegation or gateway claims (an agent's token for the same person carries them);</li>
+ *   <li>an access token, not an ID token;</li>
+ *   <li>issued to the console's own client ({@code azp}, no fallback to other claims);</li>
+ *   <li>a person, not a machine (no service-account or client-credentials markers, and classified as a person);</li>
+ *   <li>a person id the gateway knows as ACTIVE;</li>
+ *   <li>a token that isn't revoked;</li>
+ *   <li>for an answer, a sign-in at most {@code approval-login-max-age} old (RFC 9470 step-up otherwise).</li>
+ * </ol>
+ * The tenant is the one the issuer's sign-in settings name (as for the console's own calls). It never logs the
+ * token, its claims' values, or anything the person typed.
+ */
+@Slf4j
+@Component
+@Conditional(IntentEnabledCondition.class)
+public class ApprovalGuard {
+
+    static final String TENANT_HEADER = "X-WS-Tenant";
+    static final String AGENT_ASSERTION_HEADER = "X-Agent-Assertion";
+    /** Claims only a delegated or gateway-issued token carries. */
+    static final List<String> DELEGATION_CLAIMS = List.of("act", "act_chain", "task_ref", "cnf", "ws_tenant",
+            "obo_invariants", "tctx");
+    /** Claims only a machine's (client-credentials) token carries. */
+    static final List<String> CLIENT_CLAIMS = List.of("client_id", "clientId", "clientHost", "clientAddress");
+    static final long FUTURE_SKEW_SECONDS = 60;
+    static final int MAX_SUB = 256;
+
+    static final String NOT_A_PERSON = "Approvals need your own sign-in from the console.";
+    static final String STALE_SIGN_IN = "Please sign in again to answer: answers need a recent sign-in.";
+
+    private static final Pattern BEARER = Pattern.compile("(?i)^Bearer ([A-Za-z0-9._~+/=-]+)$");
+
+    private final DelegatingJwtDecoder idpDecoder;
+    private final StsJwtDecoder stsDecoder;
+    private final AuthConfigService authConfig;
+    private final IntentProperties properties;
+    private final TokenClassificationService classifier;
+    private final AgentRegistryService registry;
+    private final StsRevocationService revocation;
+    private final GatewayAuthConfigRepository authConfigRepository;
+    private final AtomicBoolean warnedNoSignInTime = new AtomicBoolean();
+
+    /** The person who may answer: their id, sign-in provider (as the task sealed it), tenant, name and sign-in time. */
+    public record Person(String sub, String iss, String tenant, String username, Instant authTime) {
+    }
+
+    /**
+     * Why someone may not answer.
+     *
+     * @param status          the HTTP status to answer with
+     * @param why             a short code for the records
+     * @param message         plain words for the caller
+     * @param wwwAuthenticate the WWW-Authenticate header for a 401, else null
+     * @param seen            who the verified token names, when it verified (for the records), else null
+     */
+    public record Refusal(int status, String why, String message, String wwwAuthenticate, Person seen) {
+    }
+
+    /** Either the person or why not. */
+    public record Result(Person person, Refusal refusal) {
+        public boolean ok() {
+            return person != null;
+        }
+    }
+
+    public ApprovalGuard(@Qualifier("delegatingJwtDecoder") DelegatingJwtDecoder idpDecoder, StsJwtDecoder stsDecoder,
+                         AuthConfigService authConfig, IntentProperties properties,
+                         TokenClassificationService classifier, AgentRegistryService registry,
+                         StsRevocationService revocation, GatewayAuthConfigRepository authConfigRepository) {
+        this.idpDecoder = idpDecoder;
+        this.stsDecoder = stsDecoder;
+        this.authConfig = authConfig;
+        this.properties = properties;
+        this.classifier = classifier;
+        this.registry = registry;
+        this.revocation = revocation;
+        this.authConfigRepository = authConfigRepository;
+    }
+
+    /**
+     * Checks the caller.
+     *
+     * @param request   the HTTP request
+     * @param answering true for an answer (Approve, Decline, Continue, Stop): a recent sign-in is required
+     * @param now       the time of the check
+     */
+    public Result check(HttpServletRequest request, boolean answering, Instant now) {
+        if (request.getHeader(TENANT_HEADER) != null) {
+            return refuse(400, "TENANT_HEADER", "Approvals take the tenant from your sign-in; don't send a tenant "
+                    + "header.", null, null, "a tenant header was sent");
+        }
+        if (request.getHeader(AGENT_ASSERTION_HEADER) != null) {
+            return refuse(403, "AGENT_HEADER", NOT_A_PERSON, null, null, "an agent assertion header was sent");
+        }
+        if (!"oauth2".equalsIgnoreCase(authConfig.getEffectiveMode())) {
+            return refuse(403, "SIGN_IN_OFF", "Sign-in is off on the gateway, so approvals are off.", null, null,
+                    "the gateway isn't in sign-in mode");
+        }
+        List<String> auth = request.getHeaders("Authorization") != null
+                ? Collections.list(request.getHeaders("Authorization")) : List.of();
+        Matcher bearer = auth.size() == 1 ? BEARER.matcher(auth.get(0).trim()) : null;
+        if (bearer == null || !bearer.matches()) {
+            return refuse(401, "NO_TOKEN", "Sign in to answer approvals.", "Bearer", null,
+                    auth.isEmpty() ? "no bearer token" : "not exactly one bearer token");
+        }
+
+        Jwt jwt;
+        try {
+            jwt = idpDecoder.decode(bearer.group(1)); // the identity provider's keys only: never the gateway's own
+        } catch (RuntimeException e) {
+            return refuse(401, "BAD_TOKEN", "Your sign-in isn't valid any more. Please sign in again.",
+                    "Bearer error=\"invalid_token\"", null, "the token didn't verify (" + e.getClass().getSimpleName()
+                            + ")");
+        }
+
+        String iss = issuer(jwt);
+        String rawIss = text(jwt.getClaims().get("iss"));
+        if (iss == null || stsDecoder.handles(iss) || stsDecoder.handles(rawIss)) {
+            return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, null, "the issuer is missing or the gateway's own");
+        }
+        String sub = jwt.getSubject();
+        String username = text(jwt.getClaims().get("preferred_username"));
+        String tenant = tenantFor(iss);
+        Person seen = sub != null && !sub.isBlank() && sub.length() <= MAX_SUB
+                ? new Person(sub, iss, tenant, username, null) : null;
+
+        for (String claim : DELEGATION_CLAIMS) {
+            if (jwt.getClaims().containsKey(claim)) {
+                return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, seen, "the token carries a delegation claim");
+            }
+        }
+        Object typ = jwt.getClaims().get("typ");
+        if ((typ != null && !"Bearer".equalsIgnoreCase(String.valueOf(typ))) || jwt.getClaims().containsKey("at_hash")) {
+            return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, seen, "not an access token");
+        }
+        String console = properties.getFrontDoorAzp();
+        if (console == null || console.isBlank() || !console.equals(jwt.getClaims().get("azp"))) {
+            return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, seen, "not the console's client");
+        }
+        if (!isPerson(jwt, username)) {
+            return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, seen, "a machine's token");
+        }
+        if (seen == null) {
+            return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, null, "no usable person id");
+        }
+        if (!"ACTIVE".equals(registry.getHumanStatus(sub))) {
+            return refuse(403, "NOT_ACTIVE", "Your account isn't active on the gateway, so you can't answer approvals.",
+                    null, seen, "the person isn't ACTIVE");
+        }
+        if (revocation.isRevoked(jwt.getId())) {
+            return refuse(401, "REVOKED", "Your sign-in was revoked. Please sign in again.",
+                    "Bearer error=\"invalid_token\"", seen, "the token was revoked");
+        }
+
+        Instant authTime = signInTime(jwt);
+        Person person = new Person(sub, iss, tenant, username, authTime);
+        if (answering) {
+            if (authTime == null) {
+                if (warnedNoSignInTime.compareAndSet(false, true)) {
+                    log.warn("Approvals: the console's sign-in carries no sign-in time (auth_time), so no answer can be "
+                            + "accepted. Give the console's Keycloak client the 'basic' scope.");
+                }
+                return stepUp(person, "NO_SIGN_IN_TIME", "the token has no sign-in time");
+            }
+            if (authTime.isAfter(now.plusSeconds(FUTURE_SKEW_SECONDS))) {
+                return stepUp(person, "STALE_SIGN_IN", "the sign-in time is in the future");
+            }
+            if (Duration.between(authTime, now).compareTo(maxAge()) > 0) {
+                return stepUp(person, "STALE_SIGN_IN", "the sign-in is older than allowed");
+            }
+        }
+        return new Result(person, null);
+    }
+
+    /** How old a sign-in may be for an answer. */
+    public Duration maxAge() {
+        Duration d = properties.getApprovalLoginMaxAge();
+        return d != null ? d : Duration.ofMinutes(5);
+    }
+
+    /** How long ago the person signed in, in whole seconds, or null when the token doesn't say. */
+    public static Long signedInSecondsAgo(Person p, Instant now) {
+        return p.authTime() != null ? Math.max(0, Duration.between(p.authTime(), now).getSeconds()) : null;
+    }
+
+    private Result stepUp(Person person, String why, String detail) {
+        String header = "Bearer error=\"insufficient_user_authentication\", "
+                + "error_description=\"A more recent sign-in is required\", max_age=\"" + maxAge().getSeconds() + "\"";
+        return refuse(401, why, STALE_SIGN_IN, header, person, detail);
+    }
+
+    private boolean isPerson(Jwt jwt, String username) {
+        if (username != null && username.toLowerCase(Locale.ROOT).startsWith("service-account-")) {
+            return false;
+        }
+        for (String claim : CLIENT_CLAIMS) {
+            if (jwt.getClaims().containsKey(claim)) {
+                return false;
+            }
+        }
+        for (String claim : new String[]{"gty", "grant_type"}) {
+            Object grant = jwt.getClaims().get(claim);
+            if (grant != null && "client_credentials".equalsIgnoreCase(String.valueOf(grant).trim())) {
+                return false;
+            }
+        }
+        // No custom claims: a self-set token-type claim can't make a machine look like a person.
+        TokenClassificationService.ClassificationResult kind =
+                classifier.classifyFromJwtSignals(new HashMap<>(jwt.getClaims()), null);
+        return kind != null && TokenClassificationService.TOKEN_TYPE_HUMAN.equals(kind.tokenType());
+    }
+
+    /** The tenant the issuer's sign-in settings name, as for the console's own calls; "default" when none. */
+    private String tenantFor(String iss) {
+        try {
+            return authConfigRepository.findFirstByIssuerUri(iss)
+                    .map(c -> c.getWsTenantName())
+                    .filter(name -> name != null && !name.isBlank())
+                    .orElse(TenantResolver.DEFAULT_TENANT);
+        } catch (RuntimeException e) {
+            return TenantResolver.DEFAULT_TENANT;
+        }
+    }
+
+    /** The issuer exactly as the front door recorded it when it sealed the task's owner. */
+    private static String issuer(Jwt jwt) {
+        try {
+            return jwt.getIssuer() != null ? jwt.getIssuer().toString() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static Instant signInTime(Jwt jwt) {
+        try {
+            return jwt.getClaims().get("auth_time") != null ? jwt.getClaimAsInstant("auth_time") : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String text(Object value) {
+        return value != null ? String.valueOf(value) : null;
+    }
+
+    private static Result refuse(int status, String why, String message, String header, Person seen, String detail) {
+        log.warn("Approvals: refused ({}): {}", why, detail);
+        return new Result(null, new Refusal(status, why, message, header, seen));
+    }
+}

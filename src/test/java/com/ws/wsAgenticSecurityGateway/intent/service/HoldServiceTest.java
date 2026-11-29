@@ -1,0 +1,1197 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldRequest;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
+import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * Holding a step for the person's approval (intent-authZ MVP, piece 8): what an "ask a person" answer becomes, in
+ * order, and the guarantees around it. A step is never run here; the same call gets the same hold, in any form and
+ * from any agent; only the budget rule's own "ask" becomes the "continue?" question, and the database (not memory)
+ * says whether one is waiting; a failure refuses the step; the person's words and argument values never appear.
+ */
+class HoldServiceTest {
+
+    private static final String TENANT = "amitdev.local";
+    private static final String SUB = "person-sub";
+    private static final String IDP = "http://localhost:8180/realms/ws-gateway";
+    private static final String S256 = CanonicalJson.s256("the task's canonical bytes");
+    private static final String QUOTE = "alphavantage_GLOBAL_QUOTE";
+    private static final String ORDER = "broker_place_order";
+    private static final String SEND = "outbox_send_report";
+    private static final String SEARCH = "github_search";
+
+    private IntentProperties props;
+    private FakeHoldStore store;
+    private TaskStateRegistry registry;
+    private ToolLabelCatalog labels;
+    private HoldKeys keys;
+    private GatewayAuditService audit;
+    private HoldService service;
+    private UUID taskId;
+    private TaskState state;
+    private TaskEnvelope envelope;
+    private ListAppender<ILoggingEvent> logs;
+
+    @BeforeEach
+    void setUp() {
+        props = new IntentProperties();
+        props.setEnabled(true);
+        store = new FakeHoldStore(props);
+        registry = new TaskStateRegistry(props);
+        labels = mock(ToolLabelCatalog.class);
+        when(labels.find(any(), anyString())).thenReturn(Optional.empty());
+        when(labels.find(CapabilityType.TOOL, QUOTE)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, QUOTE,
+                ToolEffect.READ, "symbol", false, null, null, null, false, "n")));
+        when(labels.find(CapabilityType.TOOL, ORDER)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, ORDER,
+                ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n")));
+        when(labels.find(CapabilityType.TOOL, SEND)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, SEND,
+                ToolEffect.SEND, null, false, null, null, "to", false, "n")));
+        keys = new HoldKeys(new SecretCryptoService("test-only-key-material"), props);
+        audit = mock(GatewayAuditService.class);
+        service = new HoldService(props, store, keys, registry, labels, audit);
+        newTask();
+
+        logs = new ListAppender<>();
+        logs.start();
+        ((Logger) LoggerFactory.getLogger(HoldService.class)).addAppender(logs);
+    }
+
+    @AfterEach
+    void tearDown() {
+        ((Logger) LoggerFactory.getLogger(HoldService.class)).detachAppender(logs);
+        Thread.interrupted(); // never leak an interrupt into the next test
+    }
+
+    private void newTask() {
+        taskId = UUID.randomUUID();
+        long exp = Instant.now().getEpochSecond() + 900;
+        state = registry.register(taskId, Instant.ofEpochSecond(exp));
+        TaskSpec spec = new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        envelope = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", "person@example.com"), "turn", "w", spec,
+                exp - 900, exp);
+    }
+
+    // ── Builders ───────────────────────────────────────────────────────────────────────────────────────────
+
+    private Hop hop(CapabilityType type, String name, Map<String, Object> args) {
+        Hop h = new Hop(type, name, args, type == CapabilityType.RESOURCE ? "file://x" : null, RequestContext.empty());
+        h.resolve("server", name);
+        h.setTraceId("trace-1");
+        h.setTaskRef(new TaskRef(taskId, S256));
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Set.of(), false, false, name,
+                envelope));
+        return h;
+    }
+
+    private static Map<String, Object> args(Object... kv) {
+        Map<String, Object> m = new HashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put((String) kv[i], kv[i + 1]);
+        }
+        return m;
+    }
+
+    /** A valid task's facts, plus the given ones set true. */
+    private Map<String, Object> facts(String... trueFacts) {
+        Map<String, Object> f = new HashMap<>();
+        f.put(IntentFacts.ON, true);
+        f.put(IntentFacts.TASK_VALID, true);
+        f.put(IntentFacts.TASK_ID, taskId.toString());
+        f.put(IntentFacts.EFFECT, "READ");
+        f.put(IntentFacts.REASON, "on task");
+        for (String name : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.SEND_NOT_ASKED, IntentFacts.OFF_TASK,
+                IntentFacts.LOOP, IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_RESEARCH,
+                IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.ANY_SEND, IntentFacts.BUDGET_REACHED,
+                IntentFacts.OUTSIDE_CONTENT_READ, IntentFacts.FALLBACK, IntentFacts.LABEL_BROKEN)) {
+            f.put(name, false);
+        }
+        for (String t : trueFacts) {
+            f.put(t, true);
+        }
+        return f;
+    }
+
+    private HoldRequest request(Hop hop, Map<String, Object> facts, String... askedBy) {
+        return request(hop, facts, chain("advisor"), false, askedBy);
+    }
+
+    private HoldRequest request(Hop hop, Map<String, Object> facts, ActChain chain, boolean ownCredentials,
+                                String... askedBy) {
+        PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
+                .resourceName(hop.publicName()).customAttributes(facts).build();
+        Set<String> asked = askedBy.length == 0 ? Set.of("ask-rule") : Set.of(askedBy);
+        return new HoldRequest(hop, chain, TENANT, "MCP", null, "session-1", "corr-1", "advisor", pdp,
+                PolicyEvaluationResult.requireApproval(asked, 1L), 3, ownCredentials, null);
+    }
+
+    private HoldRequest allowed(Hop hop) {
+        PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
+                .resourceName(hop.publicName()).customAttributes(facts()).build();
+        return new HoldRequest(hop, chain("advisor"), TENANT, "MCP", null, "session-1", "corr-2", "advisor", pdp,
+                PolicyEvaluationResult.allow(Set.of("permit"), 1L), 4, false, null);
+    }
+
+    private static ActChain chain(String actor) {
+        return new ActChain(List.of(Principal.human(SUB, "person", IDP, true),
+                Principal.agent("id-" + actor, actor, "KEYCLOAK", true)));
+    }
+
+    /** A tool call an administrator's approval rule asked for. */
+    private HoldOutcome holdTool(String name, Map<String, Object> args, String... trueFacts) {
+        return service.hold(request(hop(CapabilityType.TOOL, name, args), facts(trueFacts)));
+    }
+
+    /** A step over the allowance, asked for by the call-budget rule alone. */
+    private HoldOutcome overBudget(CapabilityType type, String name, Map<String, Object> args) {
+        return service.hold(request(hop(type, name, args), facts(IntentFacts.BUDGET_REACHED), IntentRules.CALL_BUDGET));
+    }
+
+    private NewHold lastCreated() {
+        return store.created.get(store.created.size() - 1);
+    }
+
+    // ── Off, no task, blocking facts ──────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("intent off: today's reply, nothing stored, nothing recorded or logged")
+    void intentOff() {
+        props.setEnabled(false);
+        HoldOutcome o = holdTool(QUOTE, args("symbol", "TSLA"), IntentFacts.UNLABELLED);
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.OFF);
+        assertThat(o.waiting()).isTrue();
+        assertThat(o.detail()).isNull();
+        assertThat(service.priorHold(allowed(hop(CapabilityType.TOOL, QUOTE, args())))).isEmpty();
+        assertThat(store.created).isEmpty();
+        verifyNoInteractions(audit);
+        assertThat(logs.list).isEmpty();
+    }
+
+    @Test
+    @DisplayName("no valid task to hold against: refused (-33003), nothing stored")
+    void noTask() {
+        List<HoldRequest> cases = new ArrayList<>();
+        Hop noReservation = hop(CapabilityType.TOOL, QUOTE, args());
+        noReservation.setIntentReservation(null);
+        cases.add(request(noReservation, facts()));
+        Map<String, Object> invalid = facts();
+        invalid.put(IntentFacts.TASK_VALID, false);
+        cases.add(request(hop(CapabilityType.TOOL, QUOTE, args()), invalid));
+        Map<String, Object> otherTask = facts();
+        otherTask.put(IntentFacts.TASK_ID, UUID.randomUUID().toString());
+        cases.add(request(hop(CapabilityType.TOOL, QUOTE, args()), otherTask));
+        Hop h = hop(CapabilityType.TOOL, QUOTE, args());
+        cases.add(new HoldRequest(h, chain("advisor"), "other.tenant", "MCP", null, "s", "c", "a",
+                request(h, facts()).pdpRequest(), PolicyEvaluationResult.requireApproval(Set.of("x"), 1L), 1, false,
+                null));
+        cases.add(new HoldRequest(h, chain("advisor"), TENANT, "MCP", null, "s", "c", "a",
+                request(h, facts()).pdpRequest(), PolicyEvaluationResult.allow(Set.of("p"), 1L), 1, false, null));
+        for (HoldRequest q : cases) {
+            HoldOutcome o = service.hold(q);
+            assertThat(o.result()).isEqualTo(HoldOutcome.Result.NO_TASK);
+            assertThat(o.waiting()).isFalse();
+        }
+        assertThat(store.created).isEmpty();
+    }
+
+    @Test
+    @DisplayName("a blocking fact (wrong place, send not asked, off task, loop): refused, no approval can lift it")
+    void denyFacts() {
+        for (String f : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.SEND_NOT_ASKED, IntentFacts.OFF_TASK,
+                IntentFacts.LOOP)) {
+            HoldOutcome o = holdTool(ORDER, args("symbol", "F"), f, IntentFacts.CHANGE_IN_RESEARCH);
+            assertThat(o.result()).as(f).isEqualTo(HoldOutcome.Result.DENY_FACT);
+            assertThat(o.waiting()).isFalse();
+        }
+        assertThat(store.created).isEmpty();
+    }
+
+    // ── Holding a call ────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("the card is the first reason to ask: unreviewed > order in research > order > send > an approval rule")
+    void cardPrecedence() {
+        Map<String[], HoldCard> cases = new LinkedHashMap<>();
+        cases.put(new String[]{IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_RESEARCH}, HoldCard.UNLABELLED);
+        cases.put(new String[]{IntentFacts.CHANGE_IN_RESEARCH}, HoldCard.CHANGE_IN_RESEARCH);
+        cases.put(new String[]{IntentFacts.CHANGE_NOT_CONFIRMED}, HoldCard.CHANGE_NOT_CONFIRMED);
+        cases.put(new String[]{IntentFacts.ANY_SEND}, HoldCard.SEND);
+        cases.put(new String[]{}, HoldCard.POLICY);
+        int i = 0;
+        for (Map.Entry<String[], HoldCard> c : cases.entrySet()) {
+            newTask();
+            HoldOutcome o = holdTool(SEARCH, args("q", "x", "n", i++), c.getKey());
+            assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+            assertThat(lastCreated().card()).isEqualTo(c.getValue());
+            assertThat(lastCreated().kind()).isEqualTo(HoldKind.CALL);
+            assertThat(lastCreated().asks()).last().isEqualTo("POLICY"); // the administrator's rule is always listed
+        }
+        assertThat(lastCreated().reason()).isEqualTo(HoldService.POLICY_REASON);
+    }
+
+    @Test
+    @DisplayName("a held call: waiting (-33020), its reference in the reply; no rule id, reason or argument value")
+    void heldReply() {
+        HoldOutcome o = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 7777),
+                IntentFacts.CHANGE_IN_RESEARCH);
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(o.waiting()).isTrue();
+        assertThat(o.holdId()).isNotNull();
+        assertThat(o.detail()).contains("ref " + o.holdId()).contains("Do not retry it")
+                .doesNotContain("ask-rule").doesNotContain("7777").doesNotContain("research");
+        NewHold held = store.created.get(0);
+        assertThat(held.retypeArg()).isEqualTo("quantity");
+        assertThat(held.argsJson()).isEqualTo("{\"quantity\":7777,\"side\":\"BUY\",\"symbol\":\"TSLA\"}");
+        assertThat(held.askedBy()).containsExactly("ask-rule");
+        assertThat(held.tenant()).isEqualTo(TENANT);
+        assertThat(held.ownerSub()).isEqualTo(SUB);
+        assertThat(held.actorKey()).isEqualTo(IntentFactsService.actorKey(chain("advisor")));
+        assertThat(held.ownCredentials()).isFalse();
+        assertThat(held.callMac()).hasSize(43);
+        verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_CREATED), eq(TENANT), eq("trace-1"), eq("corr-1"),
+                eq("session-1"), eq("advisor"), eq(ORDER), eq("TOOL"), eq("server"), eq("MCP"), eq(-33020), any(),
+                any(), any(), eq(3));
+    }
+
+    @Test
+    @DisplayName("whether the agent brought its own server credentials is kept on the hold (piece 9 must not swap them)")
+    void ownCredentialsKept() {
+        service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts(), chain("advisor"), true));
+        assertThat(store.created.get(0).ownCredentials()).isTrue();
+    }
+
+    @Test
+    @DisplayName("the same call again, from any agent: the same hold, no new card; other arguments: a new hold")
+    void sameCallSameHold() {
+        HoldOutcome first = holdTool(QUOTE, args("symbol", "TSLA"));
+        HoldOutcome again = holdTool(QUOTE, args("symbol", "TSLA"));
+        HoldOutcome otherAgent = service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts(),
+                chain("market-data"), false));
+        assertThat(again.result()).isEqualTo(HoldOutcome.Result.SAME);
+        assertThat(otherAgent.result()).isEqualTo(HoldOutcome.Result.SAME);
+        assertThat(again.holdId()).isEqualTo(first.holdId()).isEqualTo(otherAgent.holdId());
+        assertThat(again.waiting()).isTrue();
+        assertThat(store.created).hasSize(1);
+        verify(audit, org.mockito.Mockito.times(2)).auditIntentHold(eq(AuditEventType.INTENT_HOLD_REUSED), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), eq(-33020), any(), any(), any(), any());
+        assertThat(holdTool(QUOTE, args("symbol", "F")).holdId()).isNotEqualTo(first.holdId());
+    }
+
+    @Test
+    @DisplayName("look-alike forms of one call are one call: labelled values as the facts compare them, numbers by value")
+    void lookAlikesAreOneCall() {
+        UUID order = holdTool(ORDER, args("symbol", "tsla", "side", "buy", "quantity", 10.0),
+                IntentFacts.CHANGE_IN_RESEARCH).holdId();
+        for (Map<String, Object> form : List.of(args("symbol", " TSLA ", "side", "BUY", "quantity", 10),
+                args("symbol", "TSLA", "side", "Buy", "quantity", "10"))) {
+            HoldOutcome o = holdTool(ORDER, form, IntentFacts.CHANGE_IN_RESEARCH);
+            assertThat(o.result()).as(form.toString()).isEqualTo(HoldOutcome.Result.SAME);
+            assertThat(o.holdId()).isEqualTo(order);
+        }
+        assertThat(holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 11),
+                IntentFacts.CHANGE_IN_RESEARCH).holdId()).isNotEqualTo(order);
+        assertThat(store.created.get(0).argsJson()).contains("\"tsla\"").contains("10.0"); // what runs: the exact form
+
+        UUID search = holdTool(SEARCH, args("q", "Apple", "n", 10)).holdId();
+        assertThat(holdTool(SEARCH, args("q", "Apple", "n", 10.0)).holdId()).isEqualTo(search);
+        assertThat(holdTool(SEARCH, args("q", "apple", "n", 10)).holdId()).as("unlabelled text is exact")
+                .isNotEqualTo(search);
+    }
+
+    @Test
+    @DisplayName("the same call after it was handled, declined, stopped or expired: never asked again (-33003)")
+    void finishedHoldsNotAskedAgain() {
+        Map<HoldStatus, HoldOutcome.Result> cases = Map.of(
+                HoldStatus.DONE, HoldOutcome.Result.ALREADY_HANDLED,
+                HoldStatus.EXECUTING, HoldOutcome.Result.ALREADY_HANDLED,
+                HoldStatus.FAILED, HoldOutcome.Result.ALREADY_HANDLED,
+                HoldStatus.OUTCOME_UNKNOWN, HoldOutcome.Result.ALREADY_HANDLED,
+                HoldStatus.REJECTED, HoldOutcome.Result.DECLINED,
+                HoldStatus.CANCELLED, HoldOutcome.Result.CANCELLED,
+                HoldStatus.EXPIRED, HoldOutcome.Result.EXPIRED);
+        cases.forEach((status, expected) -> {
+            newTask();
+            HoldOutcome first = holdTool(QUOTE, args("symbol", "TSLA"));
+            store.set(first.holdId(), status, null);
+            HoldOutcome again = holdTool(QUOTE, args("symbol", "TSLA"));
+            assertThat(again.result()).as(status.name()).isEqualTo(expected);
+            assertThat(again.holdId()).isEqualTo(first.holdId());
+            assertThat(again.waiting()).isFalse();
+            assertThat(again.detail()).contains("ref " + first.holdId());
+        });
+    }
+
+    @Test
+    @DisplayName("the same call while its hold is past its expiry: expired now, and refused")
+    void pendingPastExpiry() {
+        HoldOutcome first = holdTool(QUOTE, args("symbol", "TSLA"));
+        store.set(first.holdId(), HoldStatus.PENDING, Instant.now().minusSeconds(1));
+        HoldOutcome again = holdTool(QUOTE, args("symbol", "TSLA"));
+        assertThat(again.result()).isEqualTo(HoldOutcome.Result.EXPIRED);
+        assertThat(store.rows.get(first.holdId()).status()).isEqualTo(HoldStatus.EXPIRED);
+        verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_EXPIRED), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("at most 3 held calls wait per request; holds past their expiry don't count; the 4th live one is refused")
+    void cap() {
+        List<UUID> ids = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            HoldOutcome o = holdTool(SEARCH, args("q", "C" + i));
+            assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+            ids.add(o.holdId());
+        }
+        HoldOutcome fourth = holdTool(SEARCH, args("q", "C3"));
+        assertThat(fourth.result()).isEqualTo(HoldOutcome.Result.CAP_REACHED);
+        assertThat(fourth.waiting()).isFalse();
+
+        store.set(ids.get(0), HoldStatus.PENDING, Instant.now().minusSeconds(1)); // overdue, not yet swept
+        assertThat(holdTool(SEARCH, args("q", "C3")).result()).isEqualTo(HoldOutcome.Result.HELD);
+    }
+
+    @Test
+    @DisplayName("a limit on held calls per request in all (declined ones keep their place); 'continue?' is exempt")
+    void lifetimeLimit() {
+        props.setMaxHoldsPerTask(5);
+        for (int i = 0; i < 5; i++) {
+            HoldOutcome o = holdTool(SEARCH, args("q", "L" + i));
+            assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+            store.set(o.holdId(), HoldStatus.REJECTED, null);
+        }
+        HoldOutcome sixth = holdTool(SEARCH, args("q", "L5"));
+        assertThat(sixth.result()).isEqualTo(HoldOutcome.Result.HOLD_LIMIT);
+        assertThat(sixth.waiting()).isFalse();
+        assertThat(overBudget(CapabilityType.SKILL, "news.sentiment", args("input", "x")).result())
+                .as("the budget never ends a request on its own").isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+        assertThat(state.budgetQuestionPending()).isTrue();
+    }
+
+    @Test
+    @DisplayName("arguments over 64 KiB (UTF-8 bytes of the canonical JSON) are refused before anything is stored")
+    void tooLarge() {
+        // {"symbol":"<value>"} has 13 bytes around the value.
+        assertThat(holdTool(SEARCH, args("symbol", "x".repeat(65_523))).result()).isEqualTo(HoldOutcome.Result.HELD);
+        newTask();
+        assertThat(holdTool(SEARCH, args("symbol", "x".repeat(65_524))).result())
+                .isEqualTo(HoldOutcome.Result.TOO_LARGE);
+        assertThat(holdTool(SEARCH, args("symbol", "é".repeat(32_762))).result()).as("bytes, not characters")
+                .isEqualTo(HoldOutcome.Result.TOO_LARGE);
+        assertThat(store.created).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("an agent-to-agent step, prompt or resource can't be held in the MVP: refused (-33003)")
+    void notHoldable() {
+        for (CapabilityType type : List.of(CapabilityType.SKILL, CapabilityType.PROMPT, CapabilityType.RESOURCE)) {
+            HoldOutcome o = service.hold(request(hop(type, "x", args("input", "y")), facts(IntentFacts.UNLABELLED)));
+            assertThat(o.result()).as(type.name()).isEqualTo(HoldOutcome.Result.NOT_HOLDABLE);
+            assertThat(o.waiting()).isFalse();
+        }
+        assertThat(store.created).isEmpty();
+    }
+
+    // ── The "continue?" question ──────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("over the allowance, asked by the budget rule alone: one 'continue?', carrying the tool call")
+    void budgetToolStep() {
+        HoldOutcome o = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+        assertThat(o.waiting()).isTrue();
+        assertThat(o.detail()).contains("asked whether to continue").contains("this call runs once");
+        assertThat(state.budgetQuestionPending()).isTrue();
+        NewHold q = store.created.get(0);
+        assertThat(q.kind()).isEqualTo(HoldKind.BUDGET);
+        assertThat(q.card()).isEqualTo(HoldCard.BUDGET);
+        assertThat(q.hasCall()).isTrue();
+        assertThat(q.askedBy()).containsExactly(IntentRules.CALL_BUDGET);
+
+        HoldOutcome next = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F"));
+        assertThat(next.result()).isEqualTo(HoldOutcome.Result.BUDGET_WAITING);
+        assertThat(next.holdId()).isEqualTo(o.holdId());
+        assertThat(next.waiting()).isTrue();
+        assertThat(next.detail()).isEqualTo("Waiting for the person to allow more lookups (ref " + o.holdId()
+                + "). This step was not run.");
+        assertThat(store.created).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("over the allowance on an agent-to-agent step, prompt or resource: refused, the question still raised")
+    void budgetNonToolSteps() {
+        for (CapabilityType type : List.of(CapabilityType.SKILL, CapabilityType.PROMPT, CapabilityType.RESOURCE)) {
+            newTask();
+            HoldOutcome o = overBudget(type, "x", args("input", "sentinel request text"));
+            assertThat(o.result()).as(type.name()).isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+            assertThat(o.waiting()).isTrue();
+            assertThat(o.detail()).contains("This step was not run");
+            assertThat(lastCreated().hasCall()).isFalse();
+            assertThat(lastCreated().argsJson()).isNull();
+            assertThat(lastCreated().capabilityType()).isEqualTo(type.name());
+        }
+    }
+
+    @Test
+    @DisplayName("over the allowance with an order: the order's own card, so Continue can never run an order")
+    void budgetWithOrder() {
+        HoldOutcome o = service.hold(request(hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY",
+                "quantity", 1)), facts(IntentFacts.BUDGET_REACHED, IntentFacts.CHANGE_IN_RESEARCH),
+                IntentRules.CALL_BUDGET, "intent-order-in-research"));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(store.created.get(0).card()).isEqualTo(HoldCard.CHANGE_IN_RESEARCH);
+        assertThat(store.created.get(0).flags().budgetReached()).isTrue();
+        assertThat(state.budgetQuestionPending()).isFalse();
+    }
+
+    @Test
+    @DisplayName("over the allowance but another rule (an administrator's or another intent rule) asked: its own card")
+    void otherRuleOverBudget() {
+        for (String[] askedBy : List.of(new String[]{"admin-quote-rule"},
+                new String[]{IntentRules.CALL_BUDGET, "admin-quote-rule"}, new String[]{IntentRules.CALL_BUDGET,
+                        "intent-some-other-rule"})) {
+            newTask();
+            HoldOutcome o = service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")),
+                    facts(IntentFacts.BUDGET_REACHED), askedBy));
+            assertThat(o.result()).as(List.of(askedBy).toString()).isEqualTo(HoldOutcome.Result.HELD);
+            assertThat(lastCreated().kind()).isEqualTo(HoldKind.CALL);
+            assertThat(lastCreated().card()).isEqualTo(HoldCard.POLICY);
+            assertThat(lastCreated().flags().budgetReached()).isTrue();
+            assertThat(lastCreated().askedBy()).containsExactlyElementsOf(List.of(askedBy).stream().sorted().toList());
+            assertThat(state.budgetQuestionPending()).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("the budget rule's id with the budget not reached, or no rule id at all: an approval-rule card")
+    void oddAskers() {
+        service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts(), IntentRules.CALL_BUDGET));
+        assertThat(lastCreated().card()).isEqualTo(HoldCard.POLICY);
+        newTask();
+        Hop h = hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"));
+        PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().customAttributes(facts(IntentFacts.BUDGET_REACHED))
+                .build();
+        service.hold(new HoldRequest(h, chain("advisor"), TENANT, "MCP", null, "s", "c", "a", pdp,
+                PolicyEvaluationResult.requireApproval(Set.of(), 1L), 1, false, null));
+        assertThat(lastCreated().kind()).isEqualTo(HoldKind.CALL);
+        assertThat(lastCreated().card()).isEqualTo(HoldCard.POLICY);
+    }
+
+    @Test
+    @DisplayName("if the 'continue?' can't be stored, the question is closed again (never stuck waiting)")
+    void budgetStoreFailure() {
+        store.failCreate = new IllegalStateException("db down");
+        HoldOutcome o = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.NOT_HELD);
+        assertThat(o.waiting()).isFalse();
+        assertThat(state.budgetQuestionPending()).isFalse();
+    }
+
+    @Test
+    @DisplayName("memory says 'waiting' but the database has no question: a new question, never -33020 with no card")
+    void flagWithoutRow() {
+        state.questionOpened(UUID.randomUUID());
+        HoldOutcome o = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F"));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+        assertThat(o.holdId()).isNotNull();
+        assertThat(store.created).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("after a restart (memory empty) a question still waiting in the database is waited on, not doubled")
+    void restartedWithLiveQuestion() {
+        UUID q = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")).holdId();
+        state.clearQuestion(); // what a restart loses
+        HoldOutcome o = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F"));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.BUDGET_WAITING);
+        assertThat(o.holdId()).isEqualTo(q);
+        assertThat(state.budgetQuestionPending()).isTrue();
+        assertThat(store.created).hasSize(1);
+
+        state.clearQuestion();
+        HoldOutcome order = service.hold(request(hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY",
+                "quantity", 1)), facts(IntentFacts.BUDGET_REACHED, IntentFacts.CHANGE_IN_RESEARCH),
+                IntentRules.CALL_BUDGET, "intent-order-in-research"));
+        assertThat(order.result()).as("no extra card while the question waits")
+                .isEqualTo(HoldOutcome.Result.BUDGET_WAITING);
+        assertThat(store.created).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("a question past its expiry (not yet swept) is expired on the spot, and the next step asks again")
+    void overdueQuestion() {
+        UUID q = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")).holdId();
+        store.set(q, HoldStatus.PENDING, Instant.now().minusSeconds(1));
+        HoldOutcome o = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F"));
+        assertThat(store.rows.get(q).status()).isEqualTo(HoldStatus.EXPIRED);
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+        assertThat(o.holdId()).isNotEqualTo(q);
+
+        newTask();
+        UUID q2 = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")).holdId();
+        state.clearQuestion();
+        store.set(q2, HoldStatus.PENDING, Instant.now().minusSeconds(1));
+        HoldOutcome afterRestart = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F"));
+        assertThat(afterRestart.result()).as("not 'nobody approved (ref old)'")
+                .isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+        assertThat(afterRestart.holdId()).isNotEqualTo(q2);
+    }
+
+    @Test
+    @DisplayName("the question's own call, retried after it expired: refused as expired, and the question closes")
+    void questionCallExpires() {
+        UUID q = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")).holdId();
+        store.set(q, HoldStatus.PENDING, Instant.now().minusSeconds(1));
+        HoldOutcome again = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"));
+        assertThat(again.result()).isEqualTo(HoldOutcome.Result.EXPIRED);
+        assertThat(state.budgetQuestionPending()).isFalse();
+        assertThat(overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F")).result())
+                .isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+    }
+
+    @RepeatedTest(5)
+    @DisplayName("16 agents over the allowance at once: exactly one 'continue?', the rest wait on it")
+    void budgetRace() throws Exception {
+        List<HoldOutcome> outcomes = race(16, () -> overBudget(CapabilityType.SKILL, "news.sentiment",
+                args("input", "x")));
+        HoldOutcome asked = outcomes.stream().filter(o -> o.result() == HoldOutcome.Result.BUDGET_ASKED).findFirst()
+                .orElseThrow();
+        assertThat(outcomes.stream().filter(o -> o.result() == HoldOutcome.Result.BUDGET_ASKED)).hasSize(1);
+        assertThat(outcomes.stream().filter(o -> o.result() == HoldOutcome.Result.BUDGET_WAITING))
+                .hasSize(15).allMatch(o -> asked.holdId().equals(o.holdId()));
+        assertThat(store.created).hasSize(1);
+    }
+
+    @RepeatedTest(5)
+    @DisplayName("16 copies of the same held call at once: one hold, and every copy gets its reference")
+    void sameCallRace() throws Exception {
+        List<HoldOutcome> outcomes = race(16, () -> holdTool(QUOTE, args("symbol", "TSLA")));
+        assertThat(store.created).hasSize(1);
+        UUID id = outcomes.get(0).holdId();
+        assertThat(outcomes).allMatch(o -> id.equals(o.holdId()) && o.waiting());
+    }
+
+    @RepeatedTest(3)
+    @DisplayName("16 different calls at once: the task's lock keeps the cap exact (3 held, 13 refused)")
+    void capRace() throws Exception {
+        FakeHoldStore slow = new FakeHoldStore(props) {
+            @Override
+            public long pendingCallCount(UUID task, Instant now) {
+                try {
+                    Thread.sleep(5);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.pendingCallCount(task, now);
+            }
+        };
+        service = new HoldService(props, slow, keys, registry, labels, audit);
+        AtomicInteger n = new AtomicInteger();
+        List<HoldOutcome> outcomes = race(16, () -> holdTool(SEARCH, args("q", "C" + n.getAndIncrement())));
+        assertThat(outcomes.stream().filter(o -> o.result() == HoldOutcome.Result.HELD)).hasSize(3);
+        assertThat(outcomes.stream().filter(o -> o.result() == HoldOutcome.Result.CAP_REACHED)).hasSize(13);
+        assertThat(slow.created).hasSize(3);
+    }
+
+    @Test
+    @DisplayName("if the task's lock can't be had within 2 seconds, or the thread is interrupted: refused, nothing stored")
+    void lockTimeoutAndInterrupt() throws Exception {
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            state.holdLock().lock();
+            held.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            } finally {
+                state.holdLock().unlock();
+            }
+        });
+        holder.start();
+        held.await();
+        long start = System.nanoTime();
+        HoldOutcome o = holdTool(QUOTE, args("symbol", "TSLA"));
+        long waitedMs = (System.nanoTime() - start) / 1_000_000;
+        release.countDown();
+        holder.join();
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.NOT_HELD);
+        assertThat(o.waiting()).isFalse();
+        assertThat(waitedMs).isGreaterThanOrEqualTo(1900);
+        assertThat(store.created).isEmpty();
+
+        Thread.currentThread().interrupt();
+        HoldOutcome interrupted = holdTool(QUOTE, args("symbol", "TSLA"));
+        assertThat(Thread.interrupted()).as("the interrupt is kept").isTrue();
+        assertThat(interrupted.result()).isEqualTo(HoldOutcome.Result.NOT_HELD);
+        assertThat(store.created).isEmpty();
+    }
+
+    // ── An allowed call that already has a hold ───────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("an allowed call that is already held runs only through its hold: waiting, declined, expired, handled")
+    void priorHold() {
+        Hop quote = hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"));
+        assertThat(service.priorHold(allowed(quote))).as("no hold: go ahead").isEmpty();
+
+        UUID id = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        Optional<HoldOutcome> waiting = service.priorHold(allowed(hop(CapabilityType.TOOL, QUOTE,
+                args("symbol", " tsla "))));
+        assertThat(waiting).hasValueSatisfying(o -> {
+            assertThat(o.result()).isEqualTo(HoldOutcome.Result.SAME);
+            assertThat(o.holdId()).isEqualTo(id);
+            assertThat(o.waiting()).isTrue();
+        });
+        Map<HoldStatus, HoldOutcome.Result> later = Map.of(HoldStatus.REJECTED, HoldOutcome.Result.DECLINED,
+                HoldStatus.EXPIRED, HoldOutcome.Result.EXPIRED, HoldStatus.DONE, HoldOutcome.Result.ALREADY_HANDLED);
+        later.forEach((status, expected) -> {
+            store.set(id, status, null);
+            assertThat(service.priorHold(allowed(quote))).as(status.name())
+                    .hasValueSatisfying(o -> assertThat(o.result()).isEqualTo(expected));
+        });
+        assertThat(service.priorHold(allowed(hop(CapabilityType.SKILL, "advisor.analyze", args())))).isEmpty();
+        assertThat(service.priorHold(allowed(hop(CapabilityType.TOOL, QUOTE, args("symbol", "F"))))).isEmpty();
+        verify(audit, atLeastOnce()).auditIntentHold(eq(AuditEventType.INTENT_HOLD_REUSED), any(), any(), eq("corr-2"),
+                any(), any(), eq(QUOTE), any(), any(), any(), eq(-33020), any(), any(), any(), eq(4));
+    }
+
+    @Test
+    @DisplayName("an allowed call with no valid task is not checked; a failed check refuses it (-33003)")
+    void priorHoldEdges() {
+        Hop noTask = hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"));
+        noTask.setIntentReservation(null);
+        assertThat(service.priorHold(allowed(noTask))).isEmpty();
+
+        store.failFind = new IllegalStateException("db down");
+        assertThat(service.priorHold(allowed(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")))))
+                .hasValueSatisfying(o -> {
+                    assertThat(o.result()).isEqualTo(HoldOutcome.Result.NOT_CHECKED);
+                    assertThat(o.waiting()).isFalse();
+                });
+    }
+
+    // ── Round-2 review: identity, the question's mirror, a stopped task ───────────────────────────────────
+
+    private HoldRequest withSchema(Hop hop, Map<String, Object> facts, String schema, String... askedBy) {
+        HoldRequest q = request(hop, facts, askedBy);
+        return new HoldRequest(q.hop(), q.chain(), q.tenant(), q.protocol(), q.agentId(), q.sessionId(),
+                q.correlationId(), q.clientName(), q.pdpRequest(), q.pdpResult(), q.seq(), q.ownCredentials(), schema);
+    }
+
+    @Test
+    @DisplayName("over the allowance, asked by the budget rule alone, but with a task-fact reason: that action's card")
+    void budgetRuleAloneWithAFactCard() {
+        for (String fact : List.of(IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_RESEARCH,
+                IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.ANY_SEND)) {
+            newTask();
+            HoldOutcome o = service.hold(request(hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY",
+                    "quantity", 1)), facts(IntentFacts.BUDGET_REACHED, fact), IntentRules.CALL_BUDGET));
+            assertThat(o.result()).as(fact).isEqualTo(HoldOutcome.Result.HELD);
+            assertThat(lastCreated().kind()).isEqualTo(HoldKind.CALL);
+            assertThat(lastCreated().card()).isNotEqualTo(HoldCard.BUDGET);
+            assertThat(lastCreated().flags().budgetReached()).isTrue();
+            assertThat(state.budgetQuestionPending()).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("a call's identity is keyed and belongs to its task: another key or another task gives another one")
+    void callIdentityKeyedAndPerTask() {
+        holdTool(QUOTE, args("symbol", "TSLA"));
+        String first = store.created.get(0).callMac();
+        FakeHoldStore otherKeyStore = new FakeHoldStore(props);
+        new HoldService(props, otherKeyStore, new HoldKeys(new SecretCryptoService("another-key"), props), registry,
+                labels, audit).hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts()));
+        assertThat(otherKeyStore.created.get(0).callMac()).isNotEqualTo(first)
+                .isNotEqualTo(CanonicalJson.s256("TSLA"));
+        newTask();
+        holdTool(QUOTE, args("symbol", "TSLA"));
+        assertThat(lastCreated().callMac()).as("the same call in another task").isNotEqualTo(first);
+    }
+
+    @Test
+    @DisplayName("inputs the tool doesn't declare can't make a different call; 'me' is the owner's own address")
+    void paddedAndAliasedCallsAreTheSameCall() {
+        String schema = "{\"type\":\"object\",\"properties\":{\"symbol\":{\"type\":\"string\"}}}";
+        UUID quote = service.hold(withSchema(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts(), schema))
+                .holdId();
+        HoldOutcome padded = service.hold(withSchema(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA", "_", 1)),
+                facts(), schema));
+        assertThat(padded.result()).isEqualTo(HoldOutcome.Result.SAME);
+        assertThat(padded.holdId()).isEqualTo(quote);
+        assertThat(holdTool(QUOTE, args("symbol", "TSLA", "_", 1)).holdId()).as("no schema: every input counts")
+                .isNotEqualTo(quote);
+
+        UUID send = holdTool(SEND, args("to", "me", "body", "x"), IntentFacts.ANY_SEND).holdId();
+        HoldOutcome own = holdTool(SEND, args("to", "Person@Example.com", "body", "x"), IntentFacts.ANY_SEND);
+        assertThat(own.result()).isEqualTo(HoldOutcome.Result.SAME);
+        assertThat(own.holdId()).isEqualTo(send);
+    }
+
+    @Test
+    @DisplayName("numbers Java writes with an exponent (0.0005, 1e7) are the same call as their plain forms")
+    void exponentNumbersAreTheSameCall() {
+        UUID small = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 0.0005),
+                IntentFacts.CHANGE_IN_RESEARCH).holdId();
+        assertThat(holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", "0.0005"),
+                IntentFacts.CHANGE_IN_RESEARCH).holdId()).isEqualTo(small);
+        UUID big = holdTool(SEARCH, args("n", 1e7)).holdId();
+        assertThat(holdTool(SEARCH, args("n", 10_000_000)).holdId()).isEqualTo(big);
+    }
+
+    @Test
+    @DisplayName("an allowed call whose check can't get the task's lock is refused, not let through")
+    void priorHoldWithoutTheLockRefuses() {
+        UUID id = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        store.set(id, HoldStatus.REJECTED, null);
+        Thread.currentThread().interrupt();
+        Optional<HoldOutcome> o = service.priorHold(allowed(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"))));
+        assertThat(Thread.interrupted()).isTrue();
+        assertThat(o).hasValueSatisfying(x -> {
+            assertThat(x.result()).isEqualTo(HoldOutcome.Result.NOT_CHECKED);
+            assertThat(x.waiting()).isFalse();
+        });
+    }
+
+    @Test
+    @DisplayName("memory says 'waiting' but the database has none: cleared on any over-allowance step, card or not")
+    void staleQuestionMirrorCleared() {
+        state.questionOpened(UUID.randomUUID());
+        HoldOutcome o = service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")),
+                facts(IntentFacts.BUDGET_REACHED), IntentRules.CALL_BUDGET, "admin-quote-rule"));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(state.budgetQuestionPending()).isFalse();
+    }
+
+    @Test
+    @DisplayName("another gateway copy left a question past its expiry in the slot: it is expired and asked again, once")
+    void retriesPastAnOverdueSlotOnce() {
+        UUID old = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")).holdId();
+        store.set(old, HoldStatus.PENDING, Instant.now().minusSeconds(1));
+        StoredHold overdue = store.rows.get(old);
+        java.util.concurrent.atomic.AtomicInteger creates = new java.util.concurrent.atomic.AtomicInteger();
+        FakeHoldStore racy = new FakeHoldStore(props) {
+            @Override
+            public Optional<StoredHold> pendingQuestion(UUID task) {
+                return Optional.empty(); // this copy didn't see it
+            }
+
+            @Override
+            public synchronized Created create(NewHold h, Instant now) {
+                if (creates.getAndIncrement() == 0) {
+                    return new Created(rows.get(overdue.id()), false); // the slot was taken by the overdue question
+                }
+                return super.create(h, now);
+            }
+        };
+        racy.rows.put(overdue.id(), overdue);
+        service = new HoldService(props, racy, keys, registry, labels, audit);
+        HoldOutcome o = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F"));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+        assertThat(o.holdId()).isNotEqualTo(old);
+        assertThat(racy.rows.get(old).status()).isEqualTo(HoldStatus.EXPIRED);
+        assertThat(creates.get()).isEqualTo(2);
+        assertThat(state.budgetQuestionPending()).isTrue();
+    }
+
+    @Test
+    @DisplayName("a late expiry of an old question never clears the mirror of the newer one")
+    void lateExpiryKeepsTheNewQuestion() {
+        UUID q1 = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")).holdId();
+        StoredHold first = store.rows.get(q1);
+        store.set(q1, HoldStatus.EXPIRED, null);
+        UUID q2 = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F")).holdId();
+        assertThat(q2).isNotEqualTo(q1);
+        FakeHoldStore stale = new FakeHoldStore(props) {
+            @Override
+            public List<StoredHold> expiredPending(Instant now) {
+                return List.of(first); // the sweep's snapshot from before q1 expired
+            }
+
+            @Override
+            public synchronized boolean expire(UUID id, String reason, Instant now) {
+                return true; // the sweep "wins" q1's expiry just now
+            }
+        };
+        new HoldService(props, stale, keys, registry, labels, audit).sweep();
+        assertThat(state.budgetQuestionPending()).as("q2 still waits").isTrue();
+    }
+
+    @Test
+    @DisplayName("a stopped task holds nothing more: an in-flight decision refuses, its holds are cancelled, the question closes")
+    void stoppedTask() {
+        UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        UUID question = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F")).holdId();
+        service.taskStopped(taskId, state, "stopped", Instant.now());
+        assertThat(state.isStopped()).isTrue();
+        assertThat(state.budgetQuestionPending()).isFalse();
+        assertThat(store.rows.get(held).status()).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(store.rows.get(question).status()).isEqualTo(HoldStatus.CANCELLED);
+
+        HoldOutcome late = holdTool(QUOTE, args("symbol", "GM"));
+        assertThat(late.result()).isEqualTo(HoldOutcome.Result.CANCELLED);
+        assertThat(late.waiting()).isFalse();
+        assertThat(late.detail()).isEqualTo(HoldService.STOPPED);
+        assertThat(service.priorHold(allowed(hop(CapabilityType.TOOL, QUOTE, args("symbol", "GM")))))
+                .hasValueSatisfying(o -> assertThat(o.result()).isEqualTo(HoldOutcome.Result.CANCELLED));
+        assertThat(store.created).hasSize(2);
+    }
+
+    // ── Never throws, never leaks ─────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("failures refuse the step and never escape: store, audit, unwritable arguments")
+    void neverThrows() {
+        store.failFind = new IllegalStateException("db down");
+        assertThat(holdTool(QUOTE, args("symbol", "TSLA")).result()).isEqualTo(HoldOutcome.Result.NOT_HELD);
+        store.failFind = null;
+
+        doThrow(new IllegalStateException("audit down")).when(audit).auditIntentHold(any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        assertThat(holdTool(QUOTE, args("symbol", "AAA")).result()).isEqualTo(HoldOutcome.Result.HELD);
+
+        Map<String, Object> weird = new HashMap<>();
+        weird.put("x", new Object());
+        assertThat(holdTool(SEARCH, weird).result()).isEqualTo(HoldOutcome.Result.NOT_HELD);
+        assertThat(service.hold(null).result()).isEqualTo(HoldOutcome.Result.NOT_HELD);
+    }
+
+    @Test
+    @DisplayName("the person's words and argument values never reach the logs or the audit record")
+    void privacy() {
+        service.hold(request(hop(CapabilityType.SKILL, "news.sentiment", args("input", "share me zz-sentinel-words")),
+                facts(IntentFacts.BUDGET_REACHED), IntentRules.CALL_BUDGET));
+        holdTool(ORDER, args("symbol", "ZZTICK", "quantity", "zz-secret-amount"), IntentFacts.CHANGE_IN_RESEARCH);
+        service.priorHold(allowed(hop(CapabilityType.TOOL, ORDER, args("symbol", "ZZTICK", "quantity",
+                "zz-secret-amount"))));
+        assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("zz-")
+                || e.getFormattedMessage().contains("ZZTICK"));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payloads = ArgumentCaptor.forClass(Map.class);
+        ArgumentCaptor<String> comments = ArgumentCaptor.forClass(String.class);
+        verify(audit, atLeastOnce()).auditIntentHold(any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), payloads.capture(), comments.capture(), any(), any());
+        assertThat(payloads.getAllValues().toString()).doesNotContain("zz-").doesNotContain("ZZTICK");
+        assertThat(comments.getAllValues().toString()).doesNotContain("zz-").doesNotContain("ZZTICK");
+    }
+
+    // ── Expiry sweep and settings ─────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("the sweep expires waiting holds past their time; an expired 'continue?' can be asked again")
+    void sweep() {
+        HoldOutcome call = holdTool(QUOTE, args("symbol", "TSLA"));
+        HoldOutcome budget = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F"));
+        assertThat(state.budgetQuestionPending()).isTrue();
+        store.set(call.holdId(), HoldStatus.PENDING, Instant.now().minusSeconds(1));
+        store.set(budget.holdId(), HoldStatus.PENDING, Instant.now().minusSeconds(1));
+
+        service.sweep();
+
+        assertThat(store.rows.get(call.holdId()).status()).isEqualTo(HoldStatus.EXPIRED);
+        assertThat(store.rows.get(budget.holdId()).status()).isEqualTo(HoldStatus.EXPIRED);
+        assertThat(state.budgetQuestionPending()).isFalse();
+        assertThat(overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "G")).result())
+                .isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+    }
+
+    @Test
+    @DisplayName("the sweep does nothing while intent is off")
+    void sweepOff() {
+        props.setEnabled(false);
+        FakeHoldStore watched = spy(store);
+        new HoldService(props, watched, keys, registry, labels, audit).sweep();
+        verify(watched, never()).expiredPending(any());
+    }
+
+    @Test
+    @DisplayName("with intent on, wrong hold settings stop startup; with intent off they aren't checked")
+    void settings() {
+        for (int c = 0; c < 4; c++) {
+            IntentProperties p = new IntentProperties();
+            p.setEnabled(true);
+            switch (c) {
+                case 0 -> p.setApprovalTtl(Duration.ofSeconds(5));
+                case 1 -> p.setMaxPendingHoldsPerTask(0);
+                case 2 -> p.setMaxHoldsPerTask(0);
+                default -> p.setMaxHeldArgsBytes(100);
+            }
+            HoldService s = new HoldService(p, store, keys, registry, labels, audit);
+            assertThatThrownBy(s::validateSettings).isInstanceOf(IllegalStateException.class);
+            p.setEnabled(false);
+            s.validateSettings();
+        }
+    }
+
+    // ── Answers (piece 9) ─────────────────────────────────────────────────────────────────────────────
+
+    private StoredHold waiting(HoldKind kind, String callMac) {
+        StoredHold h = new StoredHold(UUID.randomUUID(), kind, kind == HoldKind.BUDGET ? HoldCard.BUDGET
+                : HoldCard.POLICY, HoldStatus.PENDING, taskId, callMac, QUOTE, TENANT, Instant.now().plusSeconds(600),
+                null);
+        store.rows.put(h.id(), h);
+        return h;
+    }
+
+    private static HoldCheck verified(StoredHold h) {
+        return new HoldCheck(HoldCheck.Result.VALID, h);
+    }
+
+    @Test
+    @DisplayName("claiming a held call for its run: one answer wins, and it grants no allowance")
+    void claimCall() {
+        StoredHold h = waiting(HoldKind.CALL, "mac");
+        assertThat(service.claimForRun(verified(h), state, Instant.now())).isEqualTo(HoldService.Claim.WON);
+        assertThat(store.rows.get(h.id()).status()).isEqualTo(HoldStatus.EXECUTING);
+        assertThat(state.allowanceGrants()).isZero();
+        assertThat(service.claimForRun(verified(h), state, Instant.now())).isEqualTo(HoldService.Claim.LOST);
+    }
+
+    @Test
+    @DisplayName("claiming a 'continue?' that carries a call grants the allowance and closes the question right away")
+    void claimQuestion() {
+        StoredHold q = waiting(HoldKind.BUDGET, "mac");
+        state.questionOpened(q.id());
+        assertThat(service.claimForRun(verified(q), state, Instant.now())).isEqualTo(HoldService.Claim.WON);
+        assertThat(store.rows.get(q.id()).status()).isEqualTo(HoldStatus.EXECUTING);
+        assertThat(state.allowanceGrants()).isEqualTo(1);
+        assertThat(state.budgetQuestionPending()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a stopped request, a past expiry or a failed update never claims, and grants nothing")
+    void claimRefused() {
+        StoredHold h = waiting(HoldKind.CALL, "mac");
+        state.markStopped();
+        assertThat(service.claimForRun(verified(h), state, Instant.now())).isEqualTo(HoldService.Claim.STOPPED);
+        assertThat(store.rows.get(h.id()).status()).isEqualTo(HoldStatus.PENDING);
+
+        newTask();
+        StoredHold late = waiting(HoldKind.CALL, "mac2");
+        assertThat(service.claimForRun(verified(late), state, late.expiresAt())).isEqualTo(HoldService.Claim.LOST);
+
+        StoredHold broken = waiting(HoldKind.BUDGET, "mac3");
+        store.failChange = new IllegalStateException("database down");
+        assertThat(service.claimForRun(verified(broken), state, Instant.now())).isEqualTo(HoldService.Claim.LOST);
+        assertThat(state.allowanceGrants()).isZero();
+        store.failChange = null;
+        assertThat(service.claimForRun(null, state, Instant.now())).isEqualTo(HoldService.Claim.LOST);
+        assertThat(service.claimForRun(verified(broken), null, Instant.now())).isEqualTo(HoldService.Claim.LOST);
+        assertThat(store.rows.get(broken.id()).status()).isEqualTo(HoldStatus.PENDING);
+    }
+
+    @Test
+    @DisplayName("a busy request (its lock held over 2 seconds) answers BUSY and changes nothing")
+    void claimBusy() throws Exception {
+        StoredHold h = waiting(HoldKind.CALL, "mac");
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            state.holdLock().lock();
+            try {
+                locked.countDown();
+                release.await();
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            } finally {
+                state.holdLock().unlock();
+            }
+        });
+        holder.start();
+        locked.await();
+        try {
+            assertThat(service.claimForRun(verified(h), state, Instant.now())).isEqualTo(HoldService.Claim.BUSY);
+            assertThat(store.rows.get(h.id()).status()).isEqualTo(HoldStatus.PENDING);
+        } finally {
+            release.countDown();
+            holder.join();
+        }
+    }
+
+    @Test
+    @DisplayName("parallel claims of one hold: exactly one wins, the others lose")
+    void claimRace() throws Exception {
+        StoredHold h = waiting(HoldKind.CALL, "mac");
+        List<HoldService.Claim> claims = race(8, () -> service.claimForRun(verified(h), state, Instant.now()));
+        assertThat(claims).filteredOn(c -> c == HoldService.Claim.WON).hasSize(1);
+        assertThat(claims).filteredOn(c -> c != HoldService.Claim.WON).allMatch(c -> c == HoldService.Claim.LOST);
+    }
+
+    @Test
+    @DisplayName("Continue on a question with no call: DONE, one more allowance, the question closed; only once")
+    void continueQuestion() {
+        StoredHold q = waiting(HoldKind.BUDGET, null);
+        state.questionOpened(q.id());
+        assertThat(service.continueQuestion(verified(q), state, Instant.now())).isEqualTo(HoldService.Claim.WON);
+        assertThat(store.rows.get(q.id()).status()).isEqualTo(HoldStatus.DONE);
+        assertThat(state.allowanceGrants()).isEqualTo(1);
+        assertThat(state.budgetQuestionPending()).isFalse();
+        assertThat(service.continueQuestion(verified(q), state, Instant.now())).isEqualTo(HoldService.Claim.LOST);
+        assertThat(state.allowanceGrants()).isEqualTo(1);
+
+        StoredHold withCall = waiting(HoldKind.BUDGET, "mac");
+        assertThat(service.continueQuestion(verified(withCall), state, Instant.now()))
+                .as("a question carrying a call is answered by running it").isEqualTo(HoldService.Claim.LOST);
+        assertThat(store.rows.get(withCall.id()).status()).isEqualTo(HoldStatus.PENDING);
+    }
+
+    @Test
+    @DisplayName("an approved run is blocked by an invalid or different task, or a fact no approval can lift")
+    void approvedRunBlock() {
+        IntentReservation r = new IntentReservation(taskId, state, "k", true, Set.of(), false, false, QUOTE, envelope);
+        assertThat(HoldService.approvedRunBlock(facts(), taskId, r)).isNull();
+        assertThat(HoldService.approvedRunBlock(null, taskId, r)).isEqualTo("TASK");
+        assertThat(HoldService.approvedRunBlock(facts(), taskId, null)).isEqualTo("TASK");
+        assertThat(HoldService.approvedRunBlock(facts(), UUID.randomUUID(), r)).isEqualTo("TASK");
+        Map<String, Object> invalid = facts();
+        invalid.put(IntentFacts.TASK_VALID, false);
+        assertThat(HoldService.approvedRunBlock(invalid, taskId, r)).isEqualTo("TASK");
+        Map<String, Object> otherTask = facts();
+        otherTask.put(IntentFacts.TASK_ID, UUID.randomUUID().toString());
+        assertThat(HoldService.approvedRunBlock(otherTask, taskId, r)).isEqualTo("TASK");
+        assertThat(HoldService.approvedRunBlock(facts(IntentFacts.WORDS_WRONG_PLACE), taskId, r))
+                .isEqualTo("WORDS_WRONG_PLACE");
+        assertThat(HoldService.approvedRunBlock(facts(IntentFacts.SEND_NOT_ASKED), taskId, r))
+                .isEqualTo("SEND_NOT_ASKED");
+        assertThat(HoldService.approvedRunBlock(facts(IntentFacts.OFF_TASK), taskId, r)).isEqualTo("OFF_TASK");
+        assertThat(HoldService.approvedRunBlock(facts(IntentFacts.LOOP), taskId, r)).isEqualTo("LOOP");
+        assertThat(HoldService.approvedRunBlock(facts(IntentFacts.UNLABELLED, IntentFacts.CHANGE_NOT_CONFIRMED,
+                IntentFacts.ANY_SEND, IntentFacts.BUDGET_REACHED), taskId, r))
+                .as("reasons to ask are for the rules, not blocks").isNull();
+    }
+
+    @Test
+    @DisplayName("a re-check may ask only what the person answered for this hold, or the call budget again")
+    void asksWithin() {
+        assertThat(HoldService.asksWithin(List.of("admin-quotes"), Set.of("admin-quotes"))).isTrue();
+        assertThat(HoldService.asksWithin(List.of("admin-quotes"), Set.of("admin-quotes", IntentRules.CALL_BUDGET)))
+                .isTrue();
+        assertThat(HoldService.asksWithin(List.of(), Set.of(IntentRules.CALL_BUDGET))).isTrue();
+        assertThat(HoldService.asksWithin(List.of("admin-quotes"), Set.of("admin-orders"))).isFalse();
+        assertThat(HoldService.asksWithin(List.of("admin-quotes"), Set.of("admin-quotes", "admin-orders"))).isFalse();
+        assertThat(HoldService.asksWithin(List.of("admin-quotes"), Set.of())).isFalse();
+        assertThat(HoldService.asksWithin(List.of("admin-quotes"), null)).isFalse();
+        assertThat(HoldService.asksWithin(null, Set.of("admin-quotes"))).isFalse();
+    }
+
+    @Test
+    @DisplayName("a sign-in age outside 30s to 15m stops startup; a good start marks the runs the last stop interrupted, "
+            + "and never fails on it")
+    void loginAgeAndInterruptedRuns() {
+        for (Duration bad : Arrays.asList(Duration.ofSeconds(10), Duration.ofMinutes(16), null)) {
+            IntentProperties p = new IntentProperties();
+            p.setEnabled(true);
+            p.setApprovalLoginMaxAge(bad);
+            HoldService s = new HoldService(p, store, keys, registry, labels, audit);
+            assertThatThrownBy(s::validateSettings).as(String.valueOf(bad)).isInstanceOf(IllegalStateException.class);
+        }
+        assertThat(store.restartMarks).isZero();
+
+        StoredHold running = waiting(HoldKind.CALL, "mac");
+        store.set(running.id(), HoldStatus.EXECUTING, null);
+        service.validateSettings();
+        assertThat(store.restartMarks).isEqualTo(1);
+        assertThat(store.rows.get(running.id()).status()).isEqualTo(HoldStatus.OUTCOME_UNKNOWN);
+
+        store.failChange = new IllegalStateException("database down");
+        service.validateSettings();
+        assertThat(store.restartMarks).isEqualTo(2);
+        store.failChange = null;
+
+        props.setEnabled(false);
+        service.validateSettings();
+        assertThat(store.restartMarks).as("intent off: nothing touched").isEqualTo(2);
+    }
+
+    private static <T> List<T> race(int threads, Callable<T> job) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<T>> futures = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            futures.add(pool.submit(() -> {
+                start.await();
+                return job.call();
+            }));
+        }
+        start.countDown();
+        List<T> out = new ArrayList<>();
+        for (Future<T> f : futures) {
+            out.add(f.get());
+        }
+        pool.shutdown();
+        return out;
+    }
+}

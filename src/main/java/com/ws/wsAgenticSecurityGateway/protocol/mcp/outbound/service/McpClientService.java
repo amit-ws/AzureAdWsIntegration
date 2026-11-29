@@ -210,6 +210,16 @@ public class McpClientService {
 
     public List<McpSchema.Content> callTool(String correlationId, String serverName, String toolName, JsonNode input,
                                              LocalDateTime firedAt, Integer eventSequence) {
+        return callToolResult(correlationId, serverName, toolName, input, firedAt, eventSequence).content();
+    }
+
+    /**
+     * The tool call with the server's whole answer, including whether the tool itself reported an error
+     * ({@code isError}); intent-authZ piece 9 runs approved calls through this. Same logs, audit and exceptions as
+     * {@link #callTool}, which returns this answer's content.
+     */
+    public McpSchema.CallToolResult callToolResult(String correlationId, String serverName, String toolName,
+                                                   JsonNode input, LocalDateTime firedAt, Integer eventSequence) {
         log.info("Calling tool '{}' on server '{}'", toolName, serverName);
         long start = System.currentTimeMillis();
 
@@ -225,7 +235,8 @@ public class McpClientService {
         McpSchema.CallToolRequest request = new McpSchema.CallToolRequest(toolName, args);
 
         try {
-            List<McpSchema.Content> result = client.callTool(request).content();
+            McpSchema.CallToolResult answer = client.callTool(request);
+            List<McpSchema.Content> result = answer.content();
             long duration = System.currentTimeMillis() - start;
 
             log.info("Tool '{}' executed successfully, returned {} content item(s)",
@@ -245,7 +256,7 @@ public class McpClientService {
 
             auditService.auditClientToolInvocation(session.getSessionId(), correlationId, serverName, toolName, args, result, duration, firedAt, eventSequence);
 
-            return result;
+            return answer;
         } catch (Exception e) {
             long duration = System.currentTimeMillis() - start;
             auditService.auditClientToolInvocationFailed(

@@ -1,0 +1,827 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureDefaults;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
+import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
+import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
+
+/**
+ * Checks every step against the person's task (intent-authZ MVP, piece 7). At each of the four decision points, just
+ * before the policy check, it works out plain facts about the step: is there a valid task, is this company in the
+ * request, is it a read, an order or a send, is it repeating, how much of the allowance is used. The facts reach the
+ * policy engine as {@code context.intent*} (see {@link IntentFacts}) and are stored with the decision.
+ *
+ * <p>It decides nothing itself: the rules written on these facts (piece 12) do. It is built so a missing or failed fact
+ * can never let a step through that a present fact would stop:
+ * <ul>
+ *   <li>{@code intentTaskValid} is true only when the task checked out and every other fact was worked out; any error
+ *       gives a step with no valid task, which the gate denies;</li>
+ *   <li>every other rule fact is always present whenever the task is valid;</li>
+ *   <li>incoming attributes starting with "intent" are removed first, so nothing a caller controls can pose as a
+ *       fact.</li>
+ * </ul>
+ *
+ * <p>Repeat counts, steps of the allowance and room for unnamed companies are reserved when a step is decided and
+ * belong only to steps that are really sent: {@link #finish(Hop)} keeps them for a sent step and gives them back for one
+ * that was held, denied or failed before sending.
+ *
+ * <p>With intent off it does nothing at all. It never throws, and never logs or stores the person's words.
+ */
+@Slf4j
+@Service
+public class IntentFactsService {
+
+    static final int MAX_REASON = 200;
+    static final int MAX_LISTED = 3;
+    static final String ON_TASK = "on task";
+    static final String WRONG_PLACE_REASON = "the person's words came from somewhere other than the console";
+    private static final String NO_COMPANY = "a company not in your request";
+    private static final Set<String> SELF = Set.of("me", "myself");
+    private static final Pattern PLAIN_NUMBER = Pattern.compile("[+-]?\\d{1,30}(\\.\\d{1,30})?");
+    private static final ObjectMapper SCHEMA_READER = new ObjectMapper();
+
+    private final IntentProperties properties;
+    private final TaskStore taskStore;
+    private final TaskStateRegistry states;
+    private final ToolLabelCatalog labels;
+    private final Pattern targetShape;
+    private final ObjectMapper json = new ObjectMapper();
+    private final Set<String> warnedBrokenLabels = ConcurrentHashMap.newKeySet();
+    private volatile HoldService holdService;
+
+    public IntentFactsService(IntentProperties properties, TaskStore taskStore, TaskStateRegistry states,
+                              ToolLabelCatalog labels) {
+        this.properties = properties;
+        this.taskStore = taskStore;
+        this.states = states;
+        this.labels = labels;
+        this.targetShape = compile(properties.getCapture() != null ? properties.getCapture().getTargetPattern() : null);
+    }
+
+    /** Piece 8: when a loop stops a task, its waiting holds are cancelled too. Optional, so tests can leave it out. */
+    @Autowired(required = false)
+    public void setHoldService(HoldService holdService) {
+        this.holdService = holdService;
+    }
+
+    /** With intent on, every count setting must be at least 1, or the gateway doesn't start (like a bad labels file). */
+    @PostConstruct
+    void validateSettings() {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        List<String> bad = new ArrayList<>();
+        if (properties.getLoopCap() < 1) {
+            bad.add("loop-cap");
+        }
+        if (properties.getOpenTargetLimit() < 1) {
+            bad.add("open-target-limit");
+        }
+        if (properties.getPerTargetCalls() < 1) {
+            bad.add("per-target-calls");
+        }
+        if (properties.getMaxCalls() < 1) {
+            bad.add("max-calls");
+        }
+        if (!bad.isEmpty()) {
+            throw new IllegalStateException("These ws.gateway.intent settings must be at least 1: " + bad);
+        }
+    }
+
+    /**
+     * Works out this step's facts and adds them to the policy request, before the request is recorded and evaluated.
+     *
+     * @param hop         the step, after the front door has run
+     * @param chain       the step's delegation chain (root first)
+     * @param tenant      the step's tenant, resolved as the policy check and the token minting resolve it
+     * @param request     the policy request for this step
+     * @param inputSchema the capability's registered input schema (JSON), or null
+     */
+    public void apply(Hop hop, ActChain chain, String tenant, PolicyEvaluationRequest request, String inputSchema) {
+        apply(hop, chain, tenant, request, inputSchema, false);
+    }
+
+    /**
+     * The same facts for a call the person approved (piece 9), worked out fresh on the exact arguments just before it
+     * runs, and reserving its step, repeat count and company room like any step. The only difference: the task's own
+     * lifetime isn't checked, because the approval's sealed expiry bounds the run (a five-minute order task would
+     * otherwise end inside its ten-minute approval). Every other task check still applies.
+     */
+    public void applyForApprovedRun(Hop hop, ActChain chain, String tenant, PolicyEvaluationRequest request,
+                                    String inputSchema) {
+        apply(hop, chain, tenant, request, inputSchema, true);
+    }
+
+    private void apply(Hop hop, ActChain chain, String tenant, PolicyEvaluationRequest request, String inputSchema,
+                       boolean executingApproval) {
+        if (!properties.isEnabled() || hop == null || request == null) {
+            return;
+        }
+        Map<String, Object> facts;
+        try {
+            facts = compute(hop, chain, tenant, inputSchema, executingApproval);
+        } catch (RuntimeException e) {
+            releaseQuietly(hop);
+            log.warn("Intent facts: couldn't check '{}' against the task ({}); it counts as having no valid task",
+                    hop.publicName(), e.getClass().getSimpleName());
+            facts = invalid(hop, "ERROR", "the task couldn't be checked",
+                    hop.taskRef() != null ? hop.taskRef().id() : null);
+        }
+        try {
+            Map<String, Object> merged = new HashMap<>();
+            if (request.getCustomAttributes() != null) {
+                merged.putAll(request.getCustomAttributes());
+            }
+            merged.keySet().removeIf(IntentFacts::isReserved);
+            merged.putAll(facts);
+            request.setCustomAttributes(merged);
+        } catch (RuntimeException e) {
+            // Without the facts the gate rule finds no valid task and denies; give back anything reserved.
+            releaseQuietly(hop);
+            log.warn("Intent facts: couldn't add the facts for '{}' ({})", hop.publicName(),
+                    e.getClass().getSimpleName());
+            return;
+        }
+        log.info("Intent facts [{}]: '{}' task={} valid={} status={} steps={}/{} reason={}",
+                MDC.get("correlationId"), hop.publicName(), facts.get(IntentFacts.TASK_ID),
+                facts.get(IntentFacts.TASK_VALID), facts.get(IntentFacts.TASK_STATUS),
+                facts.getOrDefault(IntentFacts.STEPS_USED, "-"), facts.getOrDefault(IntentFacts.STEP_ALLOWANCE, "-"),
+                facts.get(IntentFacts.REASON));
+    }
+
+    /**
+     * After the step is over (called once from the orchestrator's single exit): a sent step keeps its counts, and a
+     * successful one that brought in outside content marks the task; a step that wasn't sent gives everything back,
+     * and if it was a loop the task is stopped. Never throws.
+     */
+    public void finish(Hop hop) {
+        IntentReservation r = hop != null ? hop.intentReservation() : null;
+        if (r == null) {
+            return;
+        }
+        try {
+            if (hop.dispatched()) {
+                if (r.commit() && hop.resultOk() && r.marksOutsideContent()) {
+                    r.state().markOutsideContentRead(r.source());
+                }
+            } else if (r.release() && r.loop()) {
+                Instant now = Instant.now();
+                if (taskStore.stop(r.taskId(), "loop", now)) {
+                    stopped(r, now);
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Intent facts: couldn't settle the counts for '{}' ({})", hop.publicName(),
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * A stopped task asks nothing more: no new hold may be created for it, its "continue?" question is closed and its
+     * waiting holds are cancelled (by the hold service, under the task's lock, so a hold decision already under way
+     * either finishes before the cancel or sees the stop).
+     */
+    private void stopped(IntentReservation r, Instant now) {
+        HoldService holds = holdService;
+        if (holds != null) {
+            holds.taskStopped(r.taskId(), r.state(), "the request was stopped: a step repeated too often", now);
+        } else {
+            r.state().markStopped();
+            r.state().clearQuestion();
+        }
+    }
+
+    // ── Working out the facts ────────────────────────────────────────────────────────────────────────────
+
+    private Map<String, Object> compute(Hop hop, ActChain chain, String tenant, String inputSchema,
+                                        boolean executingApproval) {
+        TaskRef ref = hop.taskRef();
+        if (ref == null) {
+            return invalid(hop, TaskCheck.Result.NONE.name(), noTaskReason(hop), null);
+        }
+        Principal root = chain != null ? chain.root() : null;
+        boolean verifiedPerson = root != null && root.type() == Principal.PrincipalType.HUMAN && root.verified();
+        TaskCheck check = taskStore.check(ref.id(), ref.s256(), verifiedPerson ? root.id() : null,
+                verifiedPerson ? root.idp() : null, tenant, Instant.now(), executingApproval);
+        if (check == null || !check.isValid() || check.task() == null || check.task().envelope() == null) {
+            TaskCheck.Result result = check != null && check.result() != null ? check.result() : TaskCheck.Result.NONE;
+            return invalid(hop, result.name(), statusReason(result), ref.id());
+        }
+        TaskEnvelope envelope = check.task().envelope();
+        TaskSpec spec = envelope.task();
+
+        // What this step is
+        CapabilityType type = hop.capabilityType();
+        boolean readByKind = type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE;
+        Optional<ToolLabel> label = readByKind ? Optional.empty() : labels.find(type, hop.publicName());
+        boolean broken = label.isPresent() && labelBroken(label.get(), inputSchema);
+        boolean unlabelled = !readByKind && (label.isEmpty() || broken);
+        ToolEffect effect = readByKind ? ToolEffect.READ : label.map(ToolLabel::effect).orElse(null);
+
+        // The task
+        boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
+        boolean open = spec.open() || fallback;
+        Set<String> named = upper(spec.targets() == null ? List.of()
+                : spec.targets().stream().map(TaskTarget::value).toList());
+        Set<String> called = label.isPresent() ? upper(label.get().targets(hop.arguments())) : Set.of();
+
+        // A broken label names inputs the tool doesn't have, so its value checks can't be trusted: skip them and let
+        // the "unlabelled" ask decide. Facts that don't depend on input names (send not asked, change, any send) stay.
+        OffTask off = label.isPresent() && effect != null && !broken
+                ? offTask(effect, label.get(), hop.arguments(), called, named, spec, envelope, open, fallback)
+                : OffTask.ON;
+
+        boolean sendNotAsked = effect == ToolEffect.SEND && !spec.sendAsked();
+        boolean changeInResearch = effect == ToolEffect.WRITE && spec.mode() == TaskMode.READ;
+        boolean changeNotConfirmed = effect == ToolEffect.WRITE && spec.mode() == TaskMode.WRITE;
+        boolean anySend = effect == ToolEffect.SEND;
+        String loopKey = loopKey(hop, chain);
+
+        // Reserve: room for unnamed companies (open task), the repeat count, one step. Given back if anything fails.
+        TaskState state = states.get(ref.id(), Instant.ofEpochSecond(envelope.exp()));
+        Set<String> held = Set.of();
+        boolean openRefused = false;
+        boolean loopReserved = false;
+        int loopCount;
+        int step;
+        try {
+            if (!off.off() && !off.toHold().isEmpty()) {
+                Set<String> got = state.reserveTargets(off.toHold(), properties.getOpenTargetLimit());
+                if (got == null) {
+                    openRefused = true;
+                } else {
+                    held = got;
+                }
+            }
+            loopCount = state.recordSent(loopKey);
+            loopReserved = true;
+            step = state.reserveStep();
+        } catch (RuntimeException e) {
+            if (loopReserved) {
+                state.releaseSent(loopKey);
+            }
+            if (!held.isEmpty()) {
+                state.releaseTargets(held);
+            }
+            throw e;
+        }
+        boolean loop = loopCount > properties.getLoopCap();
+        boolean marksOutsideContent = readByKind || label.isEmpty() || label.get().outsideContent();
+        IntentReservation reservation = new IntentReservation(ref.id(), state, loopKey, true, held, loop,
+                marksOutsideContent, hop.publicName(), envelope);
+
+        try {
+            boolean offTask = off.off() || openRefused;
+            String offWhy = openRefused
+                    ? "the request already looked up " + properties.getOpenTargetLimit()
+                    + " companies you didn't name"
+                    : off.why();
+            long allowance = allowance(named.size(), open, state.allowanceGrants());
+            boolean budgetReached = step > allowance;
+
+            Map<String, Object> facts = always(hop, TaskCheck.Result.VALID.name(), ref.id());
+            facts.put(IntentFacts.TASK_MODE, spec.mode() != null ? spec.mode().name() : "UNKNOWN");
+            facts.put(IntentFacts.OPEN_TASK, open);
+            facts.put(IntentFacts.FALLBACK, fallback);
+            facts.put(IntentFacts.EFFECT, effect != null ? effect.name() : "UNKNOWN");
+            facts.put(IntentFacts.UNLABELLED, unlabelled);
+            facts.put(IntentFacts.LABEL_BROKEN, broken);
+            facts.put(IntentFacts.OFF_TASK, offTask);
+            facts.put(IntentFacts.SEND_NOT_ASKED, sendNotAsked);
+            facts.put(IntentFacts.CHANGE_IN_RESEARCH, changeInResearch);
+            facts.put(IntentFacts.CHANGE_NOT_CONFIRMED, changeNotConfirmed);
+            facts.put(IntentFacts.ANY_SEND, anySend);
+            facts.put(IntentFacts.LOOP, loop);
+            facts.put(IntentFacts.LOOP_COUNT, (long) loopCount);
+            facts.put(IntentFacts.STEPS_USED, (long) step);
+            facts.put(IntentFacts.STEP_ALLOWANCE, allowance);
+            facts.put(IntentFacts.BUDGET_REACHED, budgetReached);
+            facts.put(IntentFacts.BUDGET_QUESTION_PENDING, state.budgetQuestionPending());
+            facts.put(IntentFacts.OUTSIDE_CONTENT_READ, state.outsideContentRead());
+            facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.targetsInUse());
+            facts.put(IntentFacts.REASON, cap(firstReason(hop, sendNotAsked, offTask, offWhy, loop, unlabelled, broken,
+                    changeInResearch, changeNotConfirmed, anySend, budgetReached)));
+            // Last: only now has every fact been worked out.
+            facts.put(IntentFacts.TASK_VALID, true);
+            hop.setIntentReservation(reservation);
+            return facts;
+        } catch (RuntimeException e) {
+            reservation.release();
+            throw e;
+        }
+    }
+
+    /** Off task, and the unnamed companies an open read must hold room for. */
+    record OffTask(boolean off, String why, Set<String> toHold) {
+        static final OffTask ON = new OffTask(false, null, Set.of());
+
+        static OffTask off(String why) {
+            return new OffTask(true, why, Set.of());
+        }
+    }
+
+    private OffTask offTask(ToolEffect effect, ToolLabel label, Map<String, Object> args, Set<String> called,
+                            Set<String> named, TaskSpec spec, TaskEnvelope envelope, boolean open, boolean fallback) {
+        Set<String> unnamed = new LinkedHashSet<>(called);
+        unnamed.removeAll(named);
+        switch (effect) {
+            case READ -> {
+                if (unnamed.isEmpty()) {
+                    return OffTask.ON;
+                }
+                return open ? new OffTask(false, null, unnamed) : OffTask.off(unnamedReason(effect, unnamed, named));
+            }
+            case WRITE -> {
+                if (fallback) {
+                    return OffTask.ON; // the person may have named it; the change rules ask instead
+                }
+                if (called.isEmpty()) {
+                    return OffTask.off("the order names no company from your request");
+                }
+                if (!unnamed.isEmpty()) {
+                    return OffTask.off(unnamedReason(effect, unnamed, named));
+                }
+                if (spec.side() != null && label.sideArg() != null) {
+                    Optional<String> side = label.side(args);
+                    if (side.isEmpty() || !side.get().equalsIgnoreCase(spec.side().value())) {
+                        return OffTask.off("the order's side (" + sideText(side) + ") differs from your request ("
+                                + spec.side().value() + ")");
+                    }
+                }
+                if (spec.quantity() != null && label.quantityArg() != null) {
+                    Optional<String> quantity = label.quantity(args);
+                    if (!sameNumber(quantity.orElse(null), spec.quantity().value())) {
+                        return OffTask.off("the order's quantity (" + numberText(quantity) + ") differs from your"
+                                + " request (" + spec.quantity().value() + ")");
+                    }
+                }
+                return OffTask.ON;
+            }
+            case SEND -> {
+                String asked = resolveRecipient(spec.recipient(), envelope);
+                String to = resolveRecipient(label.recipient(args).orElse(null), envelope);
+                if (!sameRecipient(asked, to)) {
+                    return OffTask.off("a recipient your request didn't name");
+                }
+                if (!unnamed.isEmpty()) {
+                    return OffTask.off(unnamedReason(effect, unnamed, named));
+                }
+                return OffTask.ON;
+            }
+            default -> {
+                return OffTask.ON;
+            }
+        }
+    }
+
+    private long allowance(int namedCount, boolean open, int grants) {
+        long max = properties.getMaxCalls();
+        long base = open ? max : Math.min(max, (long) properties.getPerTargetCalls() * Math.max(1, namedCount));
+        return base * (1L + Math.max(0, grants));
+    }
+
+    // ── Facts for a step with no valid task ─────────────────────────────────────────────────────────────
+
+    private Map<String, Object> invalid(Hop hop, String status, String reason, UUID taskId) {
+        Map<String, Object> facts = always(hop, status, taskId);
+        facts.put(IntentFacts.REASON, cap(wrongPlace(hop) ? WRONG_PLACE_REASON : reason));
+        facts.put(IntentFacts.TASK_VALID, false);
+        return facts;
+    }
+
+    /** The facts written on every step while intent is on. */
+    private Map<String, Object> always(Hop hop, String status, UUID taskId) {
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put(IntentFacts.ON, true);
+        facts.put(IntentFacts.TASK_STATUS, status);
+        if (taskId != null) {
+            facts.put(IntentFacts.TASK_ID, taskId.toString());
+        }
+        WordsOutcome words = hop.wordsOutcome();
+        SealOutcome seal = hop.sealOutcome();
+        facts.put(IntentFacts.WORDS_OUTCOME, words != null && words.outcome() != null
+                ? words.outcome().name() : "UNKNOWN");
+        facts.put(IntentFacts.SEAL_OUTCOME, seal != null && seal.outcome() != null ? seal.outcome().name() : "UNKNOWN");
+        facts.put(IntentFacts.WORDS_WRONG_PLACE, wrongPlace(hop));
+        return facts;
+    }
+
+    private static boolean wrongPlace(Hop hop) {
+        WordsOutcome words = hop.wordsOutcome();
+        return words != null && words.outcome() == WordsOutcome.Outcome.WRONG_PLACE;
+    }
+
+    // ── Reasons, in rule order; tickers, sides and numbers only, never the person's words ───────────────────
+
+    private String firstReason(Hop hop, boolean sendNotAsked, boolean offTask, String offWhy, boolean loop,
+                               boolean unlabelled, boolean broken, boolean changeInResearch,
+                               boolean changeNotConfirmed, boolean anySend, boolean budgetReached) {
+        if (wrongPlace(hop)) {
+            return WRONG_PLACE_REASON;
+        }
+        if (sendNotAsked) {
+            return "your request didn't ask to send anything";
+        }
+        if (offTask) {
+            return offWhy != null ? offWhy : "this step isn't part of your request";
+        }
+        if (loop) {
+            return "the same call was already made " + properties.getLoopCap() + " times";
+        }
+        if (unlabelled) {
+            return broken ? "this tool's review doesn't match the tool" : "this tool hasn't been reviewed";
+        }
+        if (changeInResearch) {
+            return "your request was research-only";
+        }
+        if (changeNotConfirmed) {
+            return "orders need your confirmation";
+        }
+        if (anySend) {
+            return "sends need your confirmation";
+        }
+        if (budgetReached) {
+            return "this request needs more lookups";
+        }
+        return ON_TASK;
+    }
+
+    private static String noTaskReason(Hop hop) {
+        SealOutcome seal = hop.sealOutcome();
+        if (seal != null && seal.outcome() != null) {
+            switch (seal.outcome()) {
+                case MISSING -> {
+                    return "this step's token carries no task";
+                }
+                case MALFORMED -> {
+                    return "this step's task reference is damaged";
+                }
+                case FOREIGN -> {
+                    return "a task reference came from outside the gateway";
+                }
+                case WRONG_TENANT -> {
+                    return "this step's task belongs to another tenant";
+                }
+                default -> {
+                }
+            }
+        }
+        WordsOutcome words = hop.wordsOutcome();
+        if (words != null && words.outcome() != null && words.outcome() != WordsOutcome.Outcome.NONE) {
+            return "no task could be made for your message";
+        }
+        return "this step isn't part of a request from the console";
+    }
+
+    private static String statusReason(TaskCheck.Result result) {
+        return switch (result) {
+            case VALID -> ON_TASK;
+            case NONE -> "the task wasn't found";
+            case EDITED -> "the stored task was changed after it was created";
+            case TOKEN_MISMATCH -> "the task in this step's token doesn't match the stored task";
+            case STOPPED -> "the task was stopped";
+            case REVOKED -> "the task was revoked";
+            case WRONG_OWNER -> "the task belongs to someone else";
+            case WRONG_TENANT -> "the task belongs to another tenant";
+            case EXPIRED -> "the task expired";
+        };
+    }
+
+    /** What the assistant tried with a company the person didn't name: a look-up, an order or a send. */
+    private String unnamedReason(ToolEffect effect, Collection<String> unnamed, Set<String> named) {
+        String tried = switch (effect) {
+            case WRITE -> "the assistant tried to place an order for ";
+            case SEND -> "the assistant tried to send something about ";
+            default -> "the assistant tried to look up ";
+        };
+        return tried + listed(unnamed) + "; your request named " + (named.isEmpty() ? "no company" : listed(named));
+    }
+
+    /** Up to three ticker-shaped values; anything else is described, never shown. */
+    private String listed(Collection<String> values) {
+        List<String> shown = new ArrayList<>();
+        boolean more = false;
+        for (Iterator<String> it = values.iterator(); it.hasNext(); ) {
+            String v = it.next();
+            if (shown.size() == MAX_LISTED || !targetShape.matcher(v).matches()) {
+                more = true;
+                continue;
+            }
+            shown.add(v);
+        }
+        if (shown.isEmpty()) {
+            return NO_COMPANY;
+        }
+        return String.join(", ", shown) + (more ? " and others" : "");
+    }
+
+    private static String sideText(Optional<String> side) {
+        return side.map(s -> s.toUpperCase(Locale.ROOT))
+                .filter(s -> s.equals("BUY") || s.equals("SELL"))
+                .orElse("a different side");
+    }
+
+    private static String numberText(Optional<String> quantity) {
+        BigDecimal n = number(quantity.orElse(null));
+        return n == null ? "a different quantity" : n.stripTrailingZeros().toPlainString();
+    }
+
+    private static String cap(String reason) {
+        return reason.length() <= MAX_REASON ? reason : reason.substring(0, MAX_REASON);
+    }
+
+    // ── Values ──────────────────────────────────────────────────────────────────────────────────────────────
+
+    private static Set<String> upper(Collection<String> values) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String v : values) {
+            String t = v == null ? "" : v.trim().toUpperCase(Locale.ROOT);
+            if (!t.isEmpty()) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    private static boolean sameNumber(String a, String b) {
+        BigDecimal x = number(a);
+        BigDecimal y = number(b);
+        return x != null && y != null && x.compareTo(y) == 0;
+    }
+
+    /**
+     * A plain decimal number (up to 30 digits before and after the point), or null. Exponent forms such as "1e9" are
+     * not read: expanding one can take gigabytes, and an honest amount is written plainly.
+     */
+    private static BigDecimal number(String text) {
+        if (text == null) {
+            return null;
+        }
+        String t = text.trim();
+        if (!PLAIN_NUMBER.matcher(t).matches()) {
+            return null;
+        }
+        try {
+            return new BigDecimal(t);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Two recipients are the same only as plain ASCII, ignoring ASCII case. Any other character (for example a dotless
+     * "ı", which Java's case-insensitive compare would treat as "i") means a different, look-alike address.
+     */
+    private static boolean sameRecipient(String a, String b) {
+        return a != null && b != null && isPlainAscii(a) && isPlainAscii(b)
+                && a.toLowerCase(Locale.ROOT).equals(b.toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean isPlainAscii(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x21 || c > 0x7E) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** "me" (or "myself") is the task's owner; any other value is taken as written. Null when unknown. */
+    private static String resolveRecipient(Object slotOrText, TaskEnvelope envelope) {
+        String text = slotOrText instanceof TaskSlot slot ? slot.value()
+                : slotOrText instanceof String s ? s : null;
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        String t = text.trim();
+        if (SELF.contains(t.toLowerCase(Locale.ROOT))) {
+            String email = envelope.owner() != null ? envelope.owner().email() : null;
+            return email == null || email.isBlank() ? null : email.trim();
+        }
+        return t;
+    }
+
+    // ── The label check ─────────────────────────────────────────────────────────────────────────────────────
+
+    /** A label naming an input the tool's schema doesn't have is broken (a renamed input would skip the checks). */
+    private boolean labelBroken(ToolLabel label, String inputSchema) {
+        List<String> needed = label.labelledArguments();
+        if (needed.isEmpty()) {
+            return false;
+        }
+        Set<String> inputs = schemaInputs(inputSchema);
+        boolean broken = inputs == null || !inputs.containsAll(needed);
+        if (broken && warnedBrokenLabels.add(label.type() + ":" + label.name())) {
+            log.warn("Intent label for '{}' names inputs the tool doesn't have ({}); the tool is treated as "
+                    + "unlabelled until the label is fixed", label.name(), needed);
+        }
+        return broken;
+    }
+
+    private Set<String> schemaInputs(String inputSchema) {
+        return schemaInputNames(inputSchema);
+    }
+
+    // ── The repeat count's key ──────────────────────────────────────────────────────────────────────────────
+
+    /** Same agent, same capability, same arguments (numbers compared by value, so 10 and 10.0 are the same call). */
+    private static String loopKey(Hop hop, ActChain chain) {
+        Object args = hop.capabilityType() == CapabilityType.RESOURCE
+                ? Map.of("uri", hop.resourceUri() != null ? hop.resourceUri() : "")
+                : hop.arguments() != null ? hop.arguments() : Map.of();
+        return actorKey(chain) + "|" + hop.capabilityType() + "|" + hop.publicName() + "|"
+                + CanonicalJson.s256(CanonicalJson.bytes(normalise(args)));
+    }
+
+    /**
+     * A tool call's arguments as a hold's identity sees them (piece 8): numbers by value and keys sorted, as for the
+     * repeat count, and the values the label gives a role compared the way the facts compare them: companies and the
+     * buy/sell side ignoring case and spaces (a list of companies as a sorted set), an amount as a number, a plain-ASCII
+     * recipient ignoring case. So "tsla"/10.0 and "TSLA"/10 are the same order, and a decline covers every such form.
+     * Every other value is exact. The exact arguments, not these, are what would run.
+     */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> holdIdentityArgs(Map<String, Object> args, ToolLabel label, Set<String> declaredInputs,
+                                                String ownerEmail) {
+        Map<String, Object> source = args != null ? args : Map.of();
+        Map<String, Object> out = (Map<String, Object>) normalise(source);
+        if (declaredInputs != null) {
+            out.keySet().retainAll(declaredInputs); // an input the tool doesn't declare can't make a different call
+        }
+        if (label == null) {
+            return out;
+        }
+        if (label.targetArg() != null && out.containsKey(label.targetArg())) {
+            List<String> targets = new ArrayList<>(upper(label.targets(source)));
+            targets.sort(null);
+            out.put(label.targetArg(), targets);
+        }
+        if (label.sideArg() != null && out.containsKey(label.sideArg())) {
+            label.side(source).ifPresent(side -> out.put(label.sideArg(), side.toUpperCase(Locale.ROOT)));
+        }
+        if (label.quantityArg() != null && out.containsKey(label.quantityArg())) {
+            label.quantity(source).ifPresent(q -> {
+                BigDecimal n = number(q);
+                out.put(label.quantityArg(), n != null ? n.stripTrailingZeros().toPlainString() : q);
+            });
+        }
+        if (label.recipientArg() != null && out.containsKey(label.recipientArg())) {
+            label.recipient(source).ifPresent(to -> {
+                String resolved = SELF.contains(to.toLowerCase(Locale.ROOT)) && ownerEmail != null
+                        && !ownerEmail.isBlank() ? ownerEmail.trim() : to;
+                out.put(label.recipientArg(), isPlainAscii(resolved) ? resolved.toLowerCase(Locale.ROOT) : resolved);
+            });
+        }
+        return out;
+    }
+
+    /**
+     * Whether what the person re-typed on a flagged card matches the held call (piece 9), compared the way the facts
+     * compare it: an order's amount as a plain number (no exponents or separators), a send's recipient as plain ASCII
+     * ignoring case, where "me" is the task's owner. Anything else never matches.
+     *
+     * @param effect    the held step's effect (WRITE or SEND)
+     * @param heldValue the held call's exact value of the re-typed input
+     * @param typed     what the person typed
+     * @param task      the held call's task (for "me")
+     */
+    static boolean retypeMatches(String effect, Object heldValue, String typed, TaskEnvelope task) {
+        String held = heldValue instanceof Number n ? plainNumber(n) : heldValue instanceof String s ? s : null;
+        if (held == null || typed == null || typed.isBlank()) {
+            return false;
+        }
+        if (ToolEffect.WRITE.name().equals(effect)) {
+            return sameNumber(held, typed);
+        }
+        if (ToolEffect.SEND.name().equals(effect) && task != null) {
+            return sameRecipient(resolveRecipient(held, task), resolveRecipient(typed, task));
+        }
+        return false;
+    }
+
+    /** The input names a tool's schema declares, or null when it has no readable schema. */
+    static Set<String> schemaInputNames(String inputSchema) {
+        if (inputSchema == null || inputSchema.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode properties = SCHEMA_READER.readTree(inputSchema).get("properties");
+            if (properties == null || !properties.isObject()) {
+                return null;
+            }
+            Set<String> names = new LinkedHashSet<>();
+            properties.fieldNames().forEachRemaining(names::add);
+            return names;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The acting agent's key: its workload id, else type:id, else "none". Shared with the hold. */
+    static String actorKey(ActChain chain) {
+        Principal actor = chain != null ? chain.actor() : null;
+        if (actor == null) {
+            return "none";
+        }
+        if (actor.workloadId() != null && !actor.workloadId().isBlank()) {
+            return actor.workloadId();
+        }
+        return actor.type() + ":" + actor.id();
+    }
+
+    private static Object normalise(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> out = new TreeMap<>();
+            map.forEach((k, v) -> out.put(String.valueOf(k), normalise(v)));
+            return out;
+        }
+        if (value instanceof Collection<?> items) {
+            List<Object> out = new ArrayList<>(items.size());
+            for (Object item : items) {
+                out.add(normalise(item));
+            }
+            return out;
+        }
+        if (value instanceof Number n) {
+            String plain = plainNumber(n);
+            BigDecimal d = number(plain);
+            return d != null ? d.stripTrailingZeros().toPlainString() : plain;
+        }
+        return value;
+    }
+
+    /**
+     * A number as plain decimal text. A double or float is written without an exponent (Java writes 0.0005 as
+     * "5.0E-4" and 1e7 as "1.0E7"), which is bounded by the type's range; any other number as Java writes it.
+     */
+    static String plainNumber(Number n) {
+        if ((n instanceof Double || n instanceof Float) && !Double.isNaN(n.doubleValue())
+                && !Double.isInfinite(n.doubleValue())) {
+            return new BigDecimal(n.toString()).stripTrailingZeros().toPlainString();
+        }
+        return n.toString();
+    }
+
+    private void releaseQuietly(Hop hop) {
+        try {
+            IntentReservation r = hop.intentReservation();
+            if (r != null) {
+                r.release();
+            }
+        } catch (RuntimeException ignored) {
+            // nothing more to give back
+        }
+    }
+
+    private static Pattern compile(String pattern) {
+        try {
+            return Pattern.compile(pattern != null ? pattern : IntentCaptureDefaults.TARGET_PATTERN);
+        } catch (RuntimeException e) {
+            return Pattern.compile(IntentCaptureDefaults.TARGET_PATTERN);
+        }
+    }
+}

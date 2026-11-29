@@ -46,6 +46,11 @@ public class TaskStateRegistry {
         });
     }
 
+    /** The task's state if this gateway has it; never creates state and never logs (for the hold sweep). */
+    public java.util.Optional<TaskState> find(UUID taskId) {
+        return taskId == null ? java.util.Optional.empty() : java.util.Optional.ofNullable(states.get(taskId));
+    }
+
     /** Drops every state whose keep-until time has come. Returns how many were dropped. */
     public int evictExpired(Instant now) {
         int dropped = 0;

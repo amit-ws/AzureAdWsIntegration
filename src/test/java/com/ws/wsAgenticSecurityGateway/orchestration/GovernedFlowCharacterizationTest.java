@@ -339,4 +339,419 @@ class GovernedFlowCharacterizationTest {
 
         verify(mcpClientService, never()).readResource(any(), any(), any(), any(), any());
     }
+
+    // ── Intent step facts (intent-authZ MVP, piece 7) ──────────────────────────────────────────────────
+
+    /** Intent on: a real facts service over a stubbed valid task, and a front door that puts the task on each hop. */
+    private com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry intentOn(
+            java.util.List<java.util.Map<String, Object>> evaluated) {
+        com.ws.wsAgenticSecurityGateway.intent.IntentProperties props =
+                new com.ws.wsAgenticSecurityGateway.intent.IntentProperties();
+        props.setEnabled(true);
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry =
+                new com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry(props);
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskStore store =
+                mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskStore.class);
+        long exp = java.time.Instant.now().getEpochSecond() + 900;
+        com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec spec = new com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec(
+                com.ws.wsAgenticSecurityGateway.intent.model.TaskMode.READ, true, java.util.List.of(), null, null, false,
+                null, new com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo(
+                        com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope env = new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(
+                1, TASK_ID.toString(), "tenant-x",
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.Owner("p", "idp", "agent-console", null),
+                "turn", "w", spec, exp - 900, exp);
+        when(store.check(any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(new com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck(
+                        com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck.Result.VALID,
+                        new com.ws.wsAgenticSecurityGateway.intent.model.StoredTask(TASK_ID, env, "ACTIVE", "t")));
+        registry.register(TASK_ID, java.time.Instant.ofEpochSecond(exp));
+        intentProps = props;
+        intentRegistry = registry;
+        intentLabels = mock(com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog.class);
+        hopOrchestrator.setIntentFactsService(new com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService(
+                props, store, registry, intentLabels));
+
+        com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder binder =
+                mock(com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            com.ws.wsAgenticSecurityGateway.orchestration.model.Hop h = inv.getArgument(0);
+            h.setTaskRef(new com.ws.wsAgenticSecurityGateway.intent.model.TaskRef(TASK_ID, TASK_S256));
+            return null;
+        }).when(binder).bind(any(), any(), any());
+        hopOrchestrator.setFrontDoorTaskBinder(binder);
+        when(auditService.resolveTenant(any())).thenReturn("tenant-x");
+
+        // Snapshot what the policy engine sees at the moment it evaluates (the request object is shared).
+        when(cedarPolicyEngine.evaluate(any(), any())).thenAnswer(inv -> {
+            PolicyEvaluationRequest r = inv.getArgument(1);
+            evaluated.add(r == null || r.getCustomAttributes() == null
+                    ? null : new java.util.HashMap<>(r.getCustomAttributes()));
+            return PolicyEvaluationResult.allow(Set.of("test-policy"), 1L);
+        });
+        return registry;
+    }
+
+    private static final java.util.UUID TASK_ID = java.util.UUID.randomUUID();
+    private static final String TASK_S256 = com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256("t");
+    private com.ws.wsAgenticSecurityGateway.intent.IntentProperties intentProps;
+    private com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry intentRegistry;
+    private com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog intentLabels;
+
+    private int stepsUsed(com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry) {
+        return registry.get(TASK_ID, java.time.Instant.now().plusSeconds(900)).stepsUsed();
+    }
+
+    private void givenSkill() {
+        when(registryService.lookupByPublicName("news.sentiment")).thenReturn(Optional.of(
+                CapabilityDescriptor.builder()
+                        .publicName("news.sentiment").originalName("sentiment").serverConfigName("news")
+                        .type(CapabilityDescriptor.CapabilityType.SKILL).build()));
+        when(policyContextBuilder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(PolicyEvaluationRequest.builder().agentName("advisor").build());
+    }
+
+    private com.ws.wsAgenticSecurityGateway.orchestration.model.Hop skillHop() {
+        return new com.ws.wsAgenticSecurityGateway.orchestration.model.Hop(
+                com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType.SKILL, "news.sentiment",
+                Map.of("input", "x"), null,
+                com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext.empty());
+    }
+
+    @Test
+    @DisplayName("intent facts reach the request record and the policy engine at all four decision points "
+            + "(tool, prompt, resource, skill), already in place when each is called")
+    void intentFacts_reachPolicyEngine_atAllFourSites() {
+        java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
+        intentOn(evaluated);
+        // The request record is written on another thread, so the facts must be in place when it is called:
+        // snapshot them at call time (the request object is shared and changed later).
+        java.util.List<java.util.Map<String, Object>> recorded = new java.util.ArrayList<>();
+        org.mockito.Mockito.doAnswer(inv -> {
+            Object r = inv.getArgument(6);
+            recorded.add(r instanceof PolicyEvaluationRequest p && p.getCustomAttributes() != null
+                    ? new java.util.HashMap<>(p.getCustomAttributes()) : null);
+            return null;
+        }).when(auditService).auditPdpEvaluationRequested(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any());
+        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(List.of());
+
+        givenTool();
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        givenPrompt();
+        try { orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()); } catch (RuntimeException ignored) { }
+        givenResource();
+        try { orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI); } catch (RuntimeException ignored) { }
+        givenSkill();
+        hopOrchestrator.handle(skillHop());
+
+        assertThat(evaluated).hasSize(4);
+        assertThat(recorded).hasSize(4);
+        for (java.util.List<java.util.Map<String, Object>> seen : List.of(evaluated, recorded)) {
+            for (java.util.Map<String, Object> facts : seen) {
+                assertThat(facts).containsEntry("intentOn", true).containsEntry("intentTaskValid", true)
+                        .containsEntry("intentTaskId", TASK_ID.toString()).containsKey("intentStepsUsed");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("intent: a denied step gives its count back, at every decision point")
+    void intentCounts_releasedOnDeny() {
+        java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
+        org.mockito.Mockito.doReturn(PolicyEvaluationResult.deny(Set.of("blocking-policy"), "not permitted", 1L))
+                .when(cedarPolicyEngine).evaluate(any(), any());
+
+        givenTool();
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        givenPrompt();
+        assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
+                .isInstanceOf(RuntimeException.class);
+        givenResource();
+        assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
+                .isInstanceOf(RuntimeException.class);
+        givenSkill();
+        hopOrchestrator.handle(skillHop());
+
+        assertThat(stepsUsed(registry)).isZero();
+    }
+
+    @Test
+    @DisplayName("intent: a held step (approval required) gives its count back")
+    void intentCounts_releasedOnHold() {
+        java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
+        org.mockito.Mockito.doReturn(PolicyEvaluationResult.requireApproval(Set.of("ask"), 1L))
+                .when(cedarPolicyEngine).evaluate(any(), any());
+        givenTool();
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        givenSkill();
+        hopOrchestrator.handle(skillHop());
+        assertThat(stepsUsed(registry)).isZero();
+    }
+
+    @Test
+    @DisplayName("intent: an allowed step that is never sent (server down, token failure) gives its count back")
+    void intentCounts_releasedWhenNotSent() {
+        java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
+        givenTool();
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(false);
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(stepsUsed(registry)).as("server not connected").isZero();
+
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        when(hopTokenMinter.mintForHop(any(), any(), any(), any(), any(), anyInt()))
+                .thenThrow(new StsMintException("no signing key"));
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(stepsUsed(registry)).as("token mint failed").isZero();
+    }
+
+    @Test
+    @DisplayName("intent: a sent step keeps its count, even when the server then fails")
+    void intentCounts_keptWhenSent() {
+        java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
+        givenTool();
+        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(List.of());
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(stepsUsed(registry)).isEqualTo(1);
+
+        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
+                .thenThrow(new RuntimeException("server error"));
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "y"));
+        assertThat(stepsUsed(registry)).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("intent off (service present): the policy request gets no facts, exactly as before")
+    void intentOff_noFacts() {
+        com.ws.wsAgenticSecurityGateway.intent.IntentProperties off =
+                new com.ws.wsAgenticSecurityGateway.intent.IntentProperties();
+        hopOrchestrator.setIntentFactsService(new com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService(
+                off, mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskStore.class),
+                new com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry(off),
+                mock(com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog.class)));
+        org.mockito.ArgumentCaptor<PolicyEvaluationRequest> request =
+                org.mockito.ArgumentCaptor.forClass(PolicyEvaluationRequest.class);
+        givenTool();
+        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(List.of());
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        verify(cedarPolicyEngine).evaluate(any(), request.capture());
+        assertThat(request.getValue().getCustomAttributes()).isNull();
+    }
+
+    // ── Holds (intent-authZ MVP, piece 8) ──────────────────────────────────────────────────────────────
+
+    private static final String OFF_TEXT = "[-33020] Waiting for approval: tool 'github_create_issue' on server "
+            + "'github' — A person must approve this action before it can run. Do not retry it.";
+
+    /** Intent on with holds: every step is answered "ask a person"; holds are kept in memory. */
+    private com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore holdsOn() {
+        intentOn(new java.util.ArrayList<>());
+        org.mockito.Mockito.doReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-rule"), 1L))
+                .when(cedarPolicyEngine).evaluate(any(), any());
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store =
+                new com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore(intentProps);
+        hopOrchestrator.setHoldService(new com.ws.wsAgenticSecurityGateway.intent.service.HoldService(intentProps,
+                store, keys(intentProps), intentRegistry, intentLabels, auditService));
+        return store;
+    }
+
+    private static com.ws.wsAgenticSecurityGateway.intent.service.HoldKeys keys(
+            com.ws.wsAgenticSecurityGateway.intent.IntentProperties props) {
+        return new com.ws.wsAgenticSecurityGateway.intent.service.HoldKeys(
+                new com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService("test-only-key-material"), props);
+    }
+
+    private void labelRead(com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType type, String name) {
+        when(intentLabels.find(type, name)).thenReturn(Optional.of(new com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel(
+                type, name, com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect.READ, null, false, null, null, null,
+                false, "test")));
+    }
+
+    private static String text(McpSchema.CallToolResult result) {
+        return ((McpSchema.TextContent) result.content().get(0)).text();
+    }
+
+    @Test
+    @DisplayName("hold: an 'ask a person' tool call is held (-33020 with its ref), never sent, its count given back; "
+            + "the same call again gets the same hold")
+    void hold_toolCall_heldOnce() {
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
+        givenTool();
+
+        McpSchema.CallToolResult first = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(first.isError()).isTrue();
+        assertThat(store.created).hasSize(1);
+        java.util.UUID id = store.rows.keySet().iterator().next();
+        assertThat(text(first)).startsWith("[-33020] Waiting for approval: tool 'github_create_issue' on server 'github'")
+                .contains("Held for the person's approval (ref " + id + ")").doesNotContain("ask-rule");
+        com.ws.wsAgenticSecurityGateway.intent.model.NewHold held = store.created.get(0);
+        assertThat(held.kind()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.HoldKind.CALL);
+        assertThat(held.card()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.HoldCard.UNLABELLED);
+        assertThat(held.publicName()).isEqualTo(TOOL_PUBLIC);
+        assertThat(held.originalName()).isEqualTo(TOOL_ORIGINAL);
+        assertThat(held.serverName()).isEqualTo(SERVER);
+        assertThat(held.argsJson()).isEqualTo("{\"title\":\"x\"}");
+        assertThat(held.pdpRequestJson()).contains("\"intentTaskValid\":true");
+        assertThat(stepsUsed(intentRegistry)).isZero();
+
+        McpSchema.CallToolResult again = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(text(again)).contains("-33020").contains("(ref " + id + ")");
+        assertThat(store.created).hasSize(1);
+        verify(auditService).auditIntentHold(eq(com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType.INTENT_HOLD_REUSED),
+                any(), any(), any(), any(), any(), eq(TOOL_PUBLIC), eq("TOOL"), eq(SERVER), any(), eq(-33020), any(),
+                any(), any(), any());
+
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "y"));
+        assertThat(store.created).hasSize(2);
+        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(hopTokenMinter, never()).mintForHop(any(), any(), any(), any(), any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("hold: agent-to-agent, prompt and resource steps can't be held yet: refused (-33003), never sent")
+    void hold_notHoldable() {
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
+        givenSkill();
+        com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult skill = hopOrchestrator.handle(skillHop());
+        assertThat(skill.error()).isTrue();
+        assertThat(skill.summary()).startsWith("[-33003]").contains("isn't available for this kind of step");
+
+        givenPrompt();
+        assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
+                .hasMessageStartingWith("[-33003]").hasMessageContaining("isn't available for this kind of step");
+        givenResource();
+        assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
+                .hasMessageStartingWith("[-33003]").hasMessageContaining("isn't available for this kind of step");
+
+        assertThat(store.created).isEmpty();
+        verify(mcpClientService, never()).getPrompt(any(), any(), any());
+        verify(mcpClientService, never()).readResource(any(), any(), any(), any(), any());
+        assertThat(stepsUsed(intentRegistry)).isZero();
+    }
+
+    @Test
+    @DisplayName("hold: over the allowance, one 'continue?' is raised (carrying a tool call); a later step waits on it")
+    void hold_budgetQuestion() {
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
+        org.mockito.Mockito.doReturn(PolicyEvaluationResult.requireApproval(
+                Set.of(com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.CALL_BUDGET), 1L))
+                .when(cedarPolicyEngine).evaluate(any(), any());
+        intentProps.setMaxCalls(1);
+        intentRegistry.get(TASK_ID, java.time.Instant.now()).reserveStep();
+        labelRead(com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType.TOOL, TOOL_PUBLIC);
+        labelRead(com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType.SKILL, "news.sentiment");
+        givenTool();
+
+        McpSchema.CallToolResult asked = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(text(asked)).startsWith("[-33020]").contains("asked whether to continue")
+                .contains("this call runs once");
+        assertThat(store.created).hasSize(1);
+        assertThat(store.created.get(0).kind()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.HoldKind.BUDGET);
+        assertThat(store.created.get(0).hasCall()).isTrue();
+        assertThat(intentRegistry.get(TASK_ID, java.time.Instant.now()).budgetQuestionPending()).isTrue();
+
+        givenSkill();
+        com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult waiting = hopOrchestrator.handle(skillHop());
+        assertThat(waiting.summary()).startsWith("[-33020]").contains("Waiting for the person to allow more lookups");
+        assertThat(store.created).hasSize(1);
+        assertThat(stepsUsed(intentRegistry)).isEqualTo(1);
+        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("hold: if the hold can't be stored, the step is refused (-33003) and never sent")
+    void hold_storeFailure_refused() {
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
+        store.failCreate = new IllegalStateException("db down");
+        givenTool();
+        McpSchema.CallToolResult result = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(text(result)).startsWith("[-33003] Policy decision: access denied")
+                .contains("couldn't be held for it, so it was not run").doesNotContain("db down");
+        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        assertThat(stepsUsed(intentRegistry)).isZero();
+    }
+
+    @Test
+    @DisplayName("hold: intent off, with or without the hold service, the agent gets exactly today's reply")
+    void hold_intentOff_exactlyAsBefore() {
+        when(cedarPolicyEngine.evaluate(any(), any()))
+                .thenReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-on-write"), 1L));
+        givenTool();
+        assertThat(text(orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x")))).isEqualTo(OFF_TEXT);
+
+        com.ws.wsAgenticSecurityGateway.intent.IntentProperties off =
+                new com.ws.wsAgenticSecurityGateway.intent.IntentProperties();
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store =
+                new com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore(off);
+        hopOrchestrator.setHoldService(new com.ws.wsAgenticSecurityGateway.intent.service.HoldService(off, store,
+                keys(off), new com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry(off),
+                mock(com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog.class), auditService));
+        assertThat(text(orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x")))).isEqualTo(OFF_TEXT);
+        givenSkill();
+        assertThat(hopOrchestrator.handle(skillHop()).summary()).isEqualTo("[-33020] Waiting for approval: skill "
+                + "'news.sentiment' on server 'news' — A person must approve this action before it can run. "
+                + "Do not retry it.");
+        givenPrompt();
+        assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
+                .hasMessage("[-33020] Waiting for approval: A person must approve this action before it can run. "
+                        + "Do not retry it.");
+        givenResource();
+        assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
+                .hasMessage("[-33020] Waiting for approval: A person must approve this action before it can run. "
+                        + "Do not retry it.");
+        assertThat(store.created).isEmpty();
+
+        org.mockito.Mockito.doReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L))
+                .when(cedarPolicyEngine).evaluate(any(), any());
+        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(List.of());
+        assertThat(orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x")).isError()).isFalse();
+        verify(auditService, never()).auditIntentHold(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any());
+        verify(mcpClientService).callTool(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("hold: an allowed call whose check against earlier answers fails is refused (-33003), never sent")
+    void hold_allowedCall_checkFails_refused() {
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
+        org.mockito.Mockito.doReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L))
+                .when(cedarPolicyEngine).evaluate(any(), any());
+        store.failFind = new IllegalStateException("db down");
+        givenTool();
+        McpSchema.CallToolResult result = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(text(result)).startsWith("[-33003]").contains("couldn't be checked against the person's earlier");
+        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        assertThat(stepsUsed(intentRegistry)).isZero();
+    }
+
+    @Test
+    @DisplayName("hold: once a call is held, the same call later allowed by the rules still runs only through its hold")
+    void hold_allowedLater_runsOnlyThroughItsHold() {
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
+        givenTool();
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        java.util.UUID id = store.rows.keySet().iterator().next();
+
+        org.mockito.Mockito.doReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L))
+                .when(cedarPolicyEngine).evaluate(any(), any());
+        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(List.of());
+        McpSchema.CallToolResult again = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(text(again)).startsWith("[-33020] Waiting for approval").contains("(ref " + id + ")");
+        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        assertThat(stepsUsed(intentRegistry)).isZero();
+
+        store.set(id, com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus.REJECTED, null);
+        assertThat(text(orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"))))
+                .startsWith("[-33003]").contains("The person declined this action (ref " + id + ")");
+        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+
+        assertThat(orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "y")).isError())
+                .as("a different call runs as usual").isFalse();
+        verify(mcpClientService).callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any());
+        assertThat(stepsUsed(intentRegistry)).isEqualTo(1);
+    }
 }

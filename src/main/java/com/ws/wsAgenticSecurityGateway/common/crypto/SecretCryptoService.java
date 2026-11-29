@@ -26,13 +26,16 @@ public class SecretCryptoService {
     private static final int IV_LENGTH_BYTES = 12;
 
     private final SecretKey secretKey;
+    private final boolean builtInKey;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public SecretCryptoService(
             @Value("${ws.gateway.server-config-encryption.key:}") String keyMaterial) {
         String effectiveKey = keyMaterial;
+        boolean fallback = false;
         if (effectiveKey == null || effectiveKey.isBlank()) {
             effectiveKey = Constant.ENCRYPTION_KEY;
+            fallback = true;
             log.warn("ws.gateway.server-config-encryption.key not set. Falling back to Constant.ENCRYPTION_KEY.");
         }
         if (effectiveKey == null || effectiveKey.isBlank()) {
@@ -42,7 +45,35 @@ public class SecretCryptoService {
         }
 
         this.secretKey = deriveKey(effectiveKey);
+        this.builtInKey = fallback;
         log.info("Server config crypto service initialized");
+    }
+
+    /**
+     * Whether no key was configured, so the built-in key from the source code is in use. Anyone with the source can
+     * then read what this service encrypts; a real deployment must set {@code ws.gateway.server-config-encryption.key}.
+     */
+    public boolean usesBuiltInKey() {
+        return builtInKey;
+    }
+
+    /**
+     * A separate key for one purpose, derived from this service's key (HMAC-SHA256 of the purpose), so a feature can
+     * sign or fingerprint its own records without ever using the encryption key itself. The same purpose always gives
+     * the same key.
+     */
+    public byte[] derivePurposeKey(String purpose) {
+        if (purpose == null || purpose.isBlank()) {
+            throw new IllegalArgumentException("A derived key needs a purpose");
+        }
+        ensureKeyAvailable();
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secretKey.getEncoded(), "HmacSHA256"));
+            return mac.doFinal(purpose.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to derive a key", e);
+        }
     }
 
     public boolean isEncryptedValue(String value) {

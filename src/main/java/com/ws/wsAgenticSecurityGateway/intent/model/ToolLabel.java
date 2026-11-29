@@ -95,9 +95,9 @@ public record ToolLabel(
     }
 
     /**
-     * The amount this call carries, as trimmed text (a number is given as its text, so {@code 10} → {@code "10"} and
-     * {@code 10.0} → {@code "10.0"}; compare amounts as numbers, not as text). Empty if the label names none or the
-     * call has none.
+     * The amount this call carries, as trimmed text (a decimal number is given as plain text with no exponent, so
+     * {@code 0.0005} → {@code "0.0005"} and {@code 10.0} → {@code "10"}; compare amounts as numbers, not as text). Empty
+     * if the label names none or the call has none.
      */
     public Optional<String> quantity(Map<String, Object> arguments) {
         return text(arguments, quantityArg);
@@ -116,7 +116,7 @@ public record ToolLabel(
         if (value == null) {
             return Optional.empty();
         }
-        String s = value.toString().trim();
+        String s = plainText(value);
         return s.isEmpty() ? Optional.empty() : Optional.of(s);
     }
 
@@ -139,5 +139,17 @@ public record ToolLabel(
         if (!s.isEmpty()) {
             out.add(s);
         }
+    }
+
+    /**
+     * A value as trimmed text; a double or float as plain decimal text, since Java writes 0.0005 as "5.0E-4" and 1e7 as
+     * "1.0E7" (bounded by the type's range).
+     */
+    private static String plainText(Object value) {
+        if ((value instanceof Double || value instanceof Float) && !Double.isNaN(((Number) value).doubleValue())
+                && !Double.isInfinite(((Number) value).doubleValue())) {
+            return new java.math.BigDecimal(value.toString()).stripTrailingZeros().toPlainString();
+        }
+        return value.toString().trim();
     }
 }

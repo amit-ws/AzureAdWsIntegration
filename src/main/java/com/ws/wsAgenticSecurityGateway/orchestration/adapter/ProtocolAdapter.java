@@ -25,6 +25,20 @@ public interface ProtocolAdapter {
                               LocalDateTime firedAt, int eventSequence);
 
     /**
+     * Invoke a tool call a person approved (intent-authZ piece 9): like {@link #callTool}, but a result the tool itself
+     * marks as an error comes back as an error result, so an approval is never reported as done when the tool
+     * refused. Throws {@link NotSentException} when the call certainly wasn't sent; any other failure means it may
+     * have run. Adapters that can't tell the tool's own errors apart just run {@link #callTool}.
+     */
+    default CapabilityResult callApprovedTool(Hop hop, JsonNode argsJson, String correlationId,
+                                              LocalDateTime firedAt, int eventSequence) {
+        if (!isTargetConnected(hop.serverName())) {
+            throw new NotSentException("the server isn't connected");
+        }
+        return callTool(hop, argsJson, correlationId, firedAt, eventSequence);
+    }
+
+    /**
      * Invoke a skill on the resolved downstream agent (A2A) — the agent→agent analogue of {@link #callTool}:
      * {@code argsJson} carries the skill input, and the returned payload carries the agent's task result. An
      * adapter whose protocol has no agent-skill concept (e.g. MCP) throws {@link UnsupportedOperationException}.
@@ -47,6 +61,15 @@ public interface ProtocolAdapter {
 
     /** Clears any credentials applied by {@link #applyCredentials(Hop, String)}. */
     void clearCredentials(String correlationId);
+
+    /**
+     * Whether {@link #applyCredentials(Hop, String)} would apply the caller's own credentials for this hop, without
+     * applying anything (intent-authZ piece 8 records this on a hold: a run outside the caller's session can't use
+     * them). Adapters without caller credentials say false.
+     */
+    default boolean carriesCallerCredentials(Hop hop) {
+        return false;
+    }
 
     /**
      * The protocol this adapter speaks ({@code "MCP"}, {@code "A2A"}). The spine tags each hop with it, so

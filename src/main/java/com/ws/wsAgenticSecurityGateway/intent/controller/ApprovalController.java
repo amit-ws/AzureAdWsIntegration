@@ -1,0 +1,189 @@
+package com.ws.wsAgenticSecurityGateway.intent.controller;
+
+import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
+import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
+import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * The person's approvals (intent-authZ MVP, piece 9): the list of waiting actions, one action's status, and the four
+ * answers. Only the person may call it, with their own console sign-in ({@link ApprovalGuard}), and every answer needs
+ * a recent sign-in. Exists only while intent is on: with intent off the path answers 404 as before.
+ *
+ * <ul>
+ *   <li>{@code GET /api/approvals}: the waiting actions;</li>
+ *   <li>{@code GET /api/approvals/{id}}: where one action is now;</li>
+ *   <li>{@code POST /api/approvals/{id}/approve} ({@code {"retyped": "..."}} when the card asks): run it once;</li>
+ *   <li>{@code POST /api/approvals/{id}/reject}: decline it;</li>
+ *   <li>{@code POST /api/approvals/{id}/continue}: allow more lookups (and run the waiting one);</li>
+ *   <li>{@code POST /api/approvals/{id}/stop}: stop the request.</li>
+ * </ul>
+ * Errors are {@code {"error": "plain words"}}, with {@code signInAgain}, {@code stillWaiting} or {@code tryAgain} when
+ * they apply. Bearer tokens only, never cookies.
+ */
+@Slf4j
+@RestController
+@RequestMapping(path = "/api/approvals", produces = MediaType.APPLICATION_JSON_VALUE)
+@Conditional(IntentEnabledCondition.class)
+public class ApprovalController {
+
+    private final ApprovalGuard guard;
+    private final ApprovalService approvals;
+
+    public ApprovalController(ApprovalGuard guard, ApprovalService approvals) {
+        this.guard = guard;
+        this.approvals = approvals;
+    }
+
+    @GetMapping
+    public ResponseEntity<Map<String, Object>> list(HttpServletRequest request) {
+        Instant now = Instant.now();
+        ApprovalGuard.Result who = guard.check(request, false, now);
+        if (!who.ok()) {
+            return refusal(who.refusal());
+        }
+        return reply(approvals.list(who.person(), now));
+    }
+
+    @GetMapping("/{id}")
+    public ResponseEntity<Map<String, Object>> status(@PathVariable("id") String id, HttpServletRequest request) {
+        Instant now = Instant.now();
+        ApprovalGuard.Result who = guard.check(request, false, now);
+        if (!who.ok()) {
+            return refusal(who.refusal());
+        }
+        return reply(approvals.status(who.person(), id, now));
+    }
+
+    @PostMapping("/{id}/approve")
+    public ResponseEntity<Map<String, Object>> approve(@PathVariable("id") String id,
+                                                       @RequestBody(required = false) Map<String, Object> body,
+                                                       HttpServletRequest request) {
+        Instant now = Instant.now();
+        ApprovalGuard.Result who = guard.check(request, true, now);
+        if (!who.ok()) {
+            approvals.recordRefusedSignIn(who.refusal(), "APPROVE", id);
+            return refusal(who.refusal());
+        }
+        String retyped = retyped(body);
+        if (retyped == null && body != null && body.get("retyped") != null) {
+            return badRequest();
+        }
+        return reply(approvals.approve(who.person(), id, retyped, now));
+    }
+
+    @PostMapping("/{id}/reject")
+    public ResponseEntity<Map<String, Object>> reject(@PathVariable("id") String id, HttpServletRequest request) {
+        Instant now = Instant.now();
+        ApprovalGuard.Result who = guard.check(request, true, now);
+        if (!who.ok()) {
+            approvals.recordRefusedSignIn(who.refusal(), "REJECT", id);
+            return refusal(who.refusal());
+        }
+        return reply(approvals.decline(who.person(), id, now));
+    }
+
+    @PostMapping("/{id}/continue")
+    public ResponseEntity<Map<String, Object>> continueRequest(@PathVariable("id") String id,
+                                                               @RequestBody(required = false) Map<String, Object> body,
+                                                               HttpServletRequest request) {
+        Instant now = Instant.now();
+        ApprovalGuard.Result who = guard.check(request, true, now);
+        if (!who.ok()) {
+            approvals.recordRefusedSignIn(who.refusal(), "CONTINUE", id);
+            return refusal(who.refusal());
+        }
+        String retyped = retyped(body);
+        if (retyped == null && body != null && body.get("retyped") != null) {
+            return badRequest();
+        }
+        return reply(approvals.continueRequest(who.person(), id, retyped, now));
+    }
+
+    @PostMapping("/{id}/stop")
+    public ResponseEntity<Map<String, Object>> stop(@PathVariable("id") String id, HttpServletRequest request) {
+        Instant now = Instant.now();
+        ApprovalGuard.Result who = guard.check(request, true, now);
+        if (!who.ok()) {
+            approvals.recordRefusedSignIn(who.refusal(), "STOP", id);
+            return refusal(who.refusal());
+        }
+        return reply(approvals.stop(who.person(), id, now));
+    }
+
+    // ── Errors in plain words, like every other reply (never an exception's own text) ──────────────────
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> unreadable(HttpMessageNotReadableException e) {
+        return plain(HttpStatus.BAD_REQUEST, "The request body isn't valid JSON.");
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<Map<String, Object>> notJson(HttpMediaTypeNotSupportedException e) {
+        return plain(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Send the answer as JSON.");
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Map<String, Object>> unexpected(Exception e) {
+        log.warn("Approvals: unexpected error ({})", e.getClass().getSimpleName());
+        return plain(HttpStatus.INTERNAL_SERVER_ERROR, "Something went wrong on the gateway. Refresh to see where this "
+                + "stands.");
+    }
+
+    private static ResponseEntity<Map<String, Object>> plain(HttpStatus status, String message) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", message);
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(body);
+    }
+
+    /** The re-typed value, when it's a string (of any length: the service checks it); null when absent or not text. */
+    private static String retyped(Map<String, Object> body) {
+        return body != null && body.get("retyped") instanceof String s ? s : null;
+    }
+
+    private static ResponseEntity<Map<String, Object>> badRequest() {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", "The re-typed value must be text.");
+        return ResponseEntity.badRequest().body(body);
+    }
+
+    private static ResponseEntity<Map<String, Object>> reply(ApprovalService.Reply r) {
+        ResponseEntity.BodyBuilder b = ResponseEntity.status(r.status());
+        if (r.retryAfter() != null) {
+            b.header(HttpHeaders.RETRY_AFTER, String.valueOf(r.retryAfter()));
+        }
+        return b.body(r.body());
+    }
+
+    private static ResponseEntity<Map<String, Object>> refusal(ApprovalGuard.Refusal r) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", r.message());
+        if (r.status() == 401) {
+            body.put("signInAgain", true);
+        }
+        ResponseEntity.BodyBuilder b = ResponseEntity.status(r.status());
+        if (r.wwwAuthenticate() != null) {
+            b.header(HttpHeaders.WWW_AUTHENTICATE, r.wwwAuthenticate());
+        }
+        return b.body(body);
+    }
+}

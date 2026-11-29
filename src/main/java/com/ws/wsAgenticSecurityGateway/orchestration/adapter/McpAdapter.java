@@ -79,6 +79,26 @@ public class McpAdapter implements ProtocolAdapter {
                 content != null ? content.size() : 0, typesOf(content));
     }
 
+    /**
+     * An approved call (intent-authZ piece 9): the same call and audit as {@link #callTool}, but a result the tool marks
+     * as an error ({@code isError}) comes back as an error result carrying the tool's own text.
+     */
+    @Override
+    public CapabilityResult callApprovedTool(Hop hop, JsonNode argsJson, String correlationId,
+                                             LocalDateTime firedAt, int eventSequence) {
+        if (!isTargetConnected(hop.serverName())) {
+            throw new NotSentException("the server isn't connected");
+        }
+        McpSchema.CallToolResult answer = mcpClientService.callToolResult(correlationId, hop.serverName(),
+                hop.originalName(), argsJson, firedAt, eventSequence);
+        List<McpSchema.Content> content = answer.content();
+        if (Boolean.TRUE.equals(answer.isError())) {
+            return CapabilityResult.error(fullText(content));
+        }
+        return CapabilityResult.ok(content, summarize(content), fullText(content),
+                content != null ? content.size() : 0, typesOf(content));
+    }
+
     @Override
     public CapabilityResult invokeSkill(Hop hop, JsonNode argsJson, String correlationId,
                                         LocalDateTime firedAt, int eventSequence) {
@@ -270,6 +290,23 @@ public class McpAdapter implements ProtocolAdapter {
             }
         } catch (Exception e) {
             log.debug("Could not resolve agent token from session: {}", e.getMessage());
+        }
+        return false;
+    }
+
+    @Override
+    public boolean carriesCallerCredentials(Hop hop) {
+        try {
+            if (sessionManager != null) {
+                ClientSession session = sessionManager.getCurrentSession();
+                if (session != null && session.hasTokens()) {
+                    Map<String, String> headers = buildOverrideHeaders(session.getTokens());
+                    return headers != null && !headers.isEmpty();
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Could not check the agent's session for its own credentials: {}", e.getMessage());
+            return true; // can't tell: treat it as the agent's own, so an approved run never swaps credentials
         }
         return false;
     }

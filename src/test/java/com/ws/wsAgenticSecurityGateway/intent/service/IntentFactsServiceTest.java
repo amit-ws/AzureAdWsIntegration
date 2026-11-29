@@ -1,0 +1,965 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
+import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
+import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * Checking every step against the person's task (intent-authZ MVP, piece 7): every fact the rules will use, and the
+ * guarantees around them. A missing or failed fact never lets a step through; counts belong only to steps that are
+ * sent; nothing a caller controls can pose as a fact; the person's words never appear.
+ */
+class IntentFactsServiceTest {
+
+    private static final String TENANT = "amitdev.local";
+    private static final String SUB = "person-sub";
+    private static final String IDP = "http://localhost:8180/realms/ws-gateway";
+    private static final String EMAIL = "person@example.com";
+    private static final String S256 = CanonicalJson.s256("the task's canonical bytes");
+
+    private static final String QUOTE = "alphavantage_GLOBAL_QUOTE";
+    private static final String NEWS = "alphavantage_NEWS_SENTIMENT";
+    private static final String MOVERS = "alphavantage_TOP_GAINERS_LOSERS";
+    private static final String ORDER = "broker_place_order";
+    private static final String SEND = "outbox_send_report";
+    private static final String SKILL = "news.sentiment";
+
+    private static final String QUOTE_SCHEMA = "{\"type\":\"object\",\"properties\":{\"symbol\":{\"type\":\"string\"}}}";
+    private static final String NEWS_SCHEMA = "{\"properties\":{\"tickers\":{},\"limit\":{},\"sort\":{}}}";
+    private static final String ORDER_SCHEMA = "{\"properties\":{\"symbol\":{},\"side\":{},\"quantity\":{}}}";
+    private static final String SEND_SCHEMA = "{\"properties\":{\"to\":{},\"body\":{}}}";
+
+    private final Map<String, ToolLabel> labels = Map.of(
+            QUOTE, new ToolLabel(CapabilityType.TOOL, QUOTE, ToolEffect.READ, "symbol", false, null, null, null, false, "n"),
+            NEWS, new ToolLabel(CapabilityType.TOOL, NEWS, ToolEffect.READ, "tickers", true, null, null, null, true, "n"),
+            MOVERS, new ToolLabel(CapabilityType.TOOL, MOVERS, ToolEffect.READ, null, false, null, null, null, false, "n"),
+            ORDER, new ToolLabel(CapabilityType.TOOL, ORDER, ToolEffect.WRITE, "symbol", false, "side", "quantity", null,
+                    false, "n"),
+            SEND, new ToolLabel(CapabilityType.TOOL, SEND, ToolEffect.SEND, null, false, null, null, "to", false, "n"),
+            SKILL, new ToolLabel(CapabilityType.SKILL, SKILL, ToolEffect.READ, null, false, null, null, null, true, "n"));
+
+    private IntentProperties props;
+    private TaskStore store;
+    private TaskStateRegistry registry;
+    private IntentFactsService service;
+    private UUID taskId;
+    private long exp;
+    private ListAppender<ILoggingEvent> logs;
+
+    @BeforeEach
+    void setUp() {
+        props = new IntentProperties();
+        props.setEnabled(true);
+        store = mock(TaskStore.class);
+        registry = new TaskStateRegistry(props);
+        ToolLabelCatalog catalog = mock(ToolLabelCatalog.class);
+        when(catalog.find(any(), anyString())).thenAnswer(inv -> {
+            ToolLabel l = labels.get(inv.<String>getArgument(1));
+            return l != null && l.type() == inv.getArgument(0) ? Optional.of(l) : Optional.empty();
+        });
+        service = new IntentFactsService(props, store, registry, catalog);
+        taskId = UUID.randomUUID();
+        exp = Instant.now().getEpochSecond() + 900;
+
+        logs = new ListAppender<>();
+        logs.start();
+        ((Logger) LoggerFactory.getLogger(IntentFactsService.class)).addAppender(logs);
+    }
+
+    @AfterEach
+    void tearDown() {
+        ((Logger) LoggerFactory.getLogger(IntentFactsService.class)).detachAppender(logs);
+    }
+
+    // ── Builders ───────────────────────────────────────────────────────────────────────────────────────────
+
+    private static CaptureInfo capture(CaptureMethod m) {
+        return new CaptureInfo(m, m == CaptureMethod.FALLBACK ? "model-down" : null, "m", "h", "p", "v");
+    }
+
+    private static TaskSpec research(String... tickers) {
+        return spec(TaskMode.READ, tickers.length == 0, null, null, false, null, CaptureMethod.MODEL, tickers);
+    }
+
+    private static TaskSpec spec(TaskMode mode, boolean open, String side, String quantity, boolean sendAsked,
+                                 String recipient, CaptureMethod method, String... tickers) {
+        List<TaskTarget> targets = new ArrayList<>();
+        for (String t : tickers) {
+            targets.add(new TaskTarget(t, 0, t.length(), TaskTarget.Provenance.LITERAL));
+        }
+        return new TaskSpec(mode, open, targets, side != null ? new TaskSlot(side, 0, 1) : null,
+                quantity != null ? new TaskSlot(quantity, 0, 1) : null, sendAsked,
+                recipient != null ? new TaskSlot(recipient, 0, 1) : null, capture(method));
+    }
+
+    private void givenTask(TaskSpec spec) {
+        givenTask(spec, EMAIL);
+    }
+
+    private void givenTask(TaskSpec spec, String ownerEmail) {
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", ownerEmail), "turn-1", "w", spec,
+                exp - 900, exp);
+        when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.VALID, new StoredTask(taskId, env, "ACTIVE", "trace")));
+        registry.register(taskId, Instant.ofEpochSecond(exp)); // what creating the task does
+    }
+
+    private Hop hop(CapabilityType type, String name, Map<String, Object> args) {
+        Hop h = new Hop(type, name, args, type == CapabilityType.RESOURCE ? "file://readme" : null,
+                RequestContext.empty());
+        h.setTaskRef(new TaskRef(taskId, S256));
+        h.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.NONE, null));
+        h.setSealOutcome(new SealOutcome(SealOutcome.Outcome.CARRIED, null, taskId));
+        return h;
+    }
+
+    private Hop tool(String name, Map<String, Object> args) {
+        return hop(CapabilityType.TOOL, name, args);
+    }
+
+    private static ActChain chain(String actor) {
+        return new ActChain(List.of(Principal.human(SUB, "person", IDP, true),
+                Principal.agent("id-" + actor, actor, "KEYCLOAK", true)));
+    }
+
+    private Map<String, Object> facts(Hop hop) {
+        return facts(hop, "advisor", schemaFor(hop.publicName()));
+    }
+
+    private Map<String, Object> facts(Hop hop, String actor, String schema) {
+        PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().build();
+        service.apply(hop, chain(actor), TENANT, request, schema);
+        return request.getCustomAttributes();
+    }
+
+    private static String schemaFor(String name) {
+        return switch (name) {
+            case QUOTE -> QUOTE_SCHEMA;
+            case NEWS -> NEWS_SCHEMA;
+            case ORDER -> ORDER_SCHEMA;
+            case SEND -> SEND_SCHEMA;
+            default -> null;
+        };
+    }
+
+    /** One step that is decided, sent, and comes back fine. */
+    private Map<String, Object> sent(Hop hop, String actor) {
+        Map<String, Object> f = facts(hop, actor, schemaFor(hop.publicName()));
+        hop.markDispatched();
+        hop.markResultOk(true);
+        service.finish(hop);
+        return f;
+    }
+
+    private TaskState state() {
+        return registry.get(taskId, Instant.ofEpochSecond(exp));
+    }
+
+    private static Map<String, Object> args(Object... kv) {
+        Map<String, Object> m = new HashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put((String) kv[i], kv[i + 1]);
+        }
+        return m;
+    }
+
+    // ── Intent off, no task, invalid task ─────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("intent off: no facts, the request is untouched, nothing is checked or counted")
+    void intentOff() {
+        props.setEnabled(false);
+        PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().build();
+        Hop h = tool(QUOTE, args("symbol", "TSLA"));
+        service.apply(h, chain("advisor"), TENANT, request, QUOTE_SCHEMA);
+        service.finish(h);
+        assertThat(request.getCustomAttributes()).isNull();
+        assertThat(h.intentReservation()).isNull();
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    @DisplayName("no task on the step: not valid, status NONE, a plain reason, nothing counted")
+    void noTask() {
+        Hop h = new Hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"), null, RequestContext.empty());
+        h.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.MISSING, null));
+        Map<String, Object> f = facts(h);
+        assertThat(f).containsEntry(IntentFacts.TASK_VALID, false).containsEntry(IntentFacts.TASK_STATUS, "NONE")
+                .containsEntry(IntentFacts.SEAL_OUTCOME, "MISSING").containsEntry(IntentFacts.WORDS_OUTCOME, "UNKNOWN")
+                .containsEntry(IntentFacts.REASON, "this step's token carries no task")
+                .doesNotContainKeys(IntentFacts.OFF_TASK, IntentFacts.STEPS_USED, IntentFacts.TASK_ID);
+        assertThat(registry.size()).isZero();
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    @DisplayName("every invalid task result: not valid, its status and reason, nothing counted")
+    void invalidResults() {
+        Map<TaskCheck.Result, String> reasons = Map.of(
+                TaskCheck.Result.EDITED, "the stored task was changed after it was created",
+                TaskCheck.Result.TOKEN_MISMATCH, "the task in this step's token doesn't match the stored task",
+                TaskCheck.Result.STOPPED, "the task was stopped",
+                TaskCheck.Result.REVOKED, "the task was revoked",
+                TaskCheck.Result.WRONG_OWNER, "the task belongs to someone else",
+                TaskCheck.Result.WRONG_TENANT, "the task belongs to another tenant",
+                TaskCheck.Result.EXPIRED, "the task expired",
+                TaskCheck.Result.NONE, "the task wasn't found");
+        reasons.forEach((result, reason) -> {
+            when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(TaskCheck.of(result));
+            Map<String, Object> f = facts(tool(QUOTE, args("symbol", "TSLA")));
+            assertThat(f).as(result.name()).containsEntry(IntentFacts.TASK_VALID, false)
+                    .containsEntry(IntentFacts.TASK_STATUS, result.name())
+                    .containsEntry(IntentFacts.TASK_ID, taskId.toString())
+                    .containsEntry(IntentFacts.REASON, reason)
+                    .doesNotContainKeys(IntentFacts.OFF_TASK, IntentFacts.STEPS_USED);
+        });
+        assertThat(registry.size()).isZero();
+    }
+
+    @Test
+    @DisplayName("the task check fails: status ERROR, not valid, nothing counted, never throws")
+    void checkThrows() {
+        when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean()))
+                .thenThrow(new IllegalStateException("db down"));
+        Hop h = tool(QUOTE, args("symbol", "TSLA"));
+        Map<String, Object> f = facts(h);
+        assertThat(f).containsEntry(IntentFacts.TASK_VALID, false).containsEntry(IntentFacts.TASK_STATUS, "ERROR")
+                .containsEntry(IntentFacts.REASON, "the task couldn't be checked");
+        assertThat(h.intentReservation()).isNull();
+        assertThat(registry.size()).isZero();
+    }
+
+    @Test
+    @DisplayName("the owner is checked only against a verified person at the root of the chain")
+    void ownerOnlyFromVerifiedPerson() {
+        givenTask(research("TSLA"));
+        ArgumentCaptor<String> sub = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> idp = ArgumentCaptor.forClass(String.class);
+        List<ActChain> chains = List.of(
+                chain("advisor"),
+                new ActChain(List.of(Principal.human(SUB, "person", IDP, false), Principal.agent("a", "advisor", "K", true))),
+                new ActChain(List.of(Principal.nhi("svc", true), Principal.agent("a", "advisor", "K", true))),
+                new ActChain(List.of()));
+        for (ActChain c : chains) {
+            service.apply(tool(QUOTE, args("symbol", "TSLA")), c, TENANT, PolicyEvaluationRequest.builder().build(),
+                    QUOTE_SCHEMA);
+        }
+        verify(store, times(4)).check(eq(taskId), eq(S256), sub.capture(), idp.capture(), eq(TENANT), any(),
+                eq(false));
+        assertThat(sub.getAllValues()).containsExactly(SUB, null, null, null);
+        assertThat(idp.getAllValues()).containsExactly(IDP, null, null, null);
+    }
+
+    // ── A valid, on-task step ─────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("an on-task read: valid, every rule fact present and false, 1 of 30 steps, reason 'on task'")
+    void onTaskRead() {
+        givenTask(research("TSLA"));
+        Map<String, Object> f = facts(tool(QUOTE, args("symbol", "TSLA")));
+        assertThat(f).containsEntry(IntentFacts.ON, true).containsEntry(IntentFacts.TASK_VALID, true)
+                .containsEntry(IntentFacts.TASK_STATUS, "VALID").containsEntry(IntentFacts.TASK_ID, taskId.toString())
+                .containsEntry(IntentFacts.TASK_MODE, "READ").containsEntry(IntentFacts.EFFECT, "READ")
+                .containsEntry(IntentFacts.SEAL_OUTCOME, "CARRIED").containsEntry(IntentFacts.WORDS_OUTCOME, "NONE")
+                .containsEntry(IntentFacts.OPEN_TASK, false).containsEntry(IntentFacts.FALLBACK, false)
+                .containsEntry(IntentFacts.LOOP_COUNT, 1L).containsEntry(IntentFacts.STEPS_USED, 1L)
+                .containsEntry(IntentFacts.STEP_ALLOWANCE, 30L).containsEntry(IntentFacts.OPEN_TARGETS_USED, 0L)
+                .containsEntry(IntentFacts.REASON, "on task");
+        for (String ruleFact : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.UNLABELLED, IntentFacts.LABEL_BROKEN,
+                IntentFacts.OFF_TASK, IntentFacts.SEND_NOT_ASKED, IntentFacts.CHANGE_IN_RESEARCH,
+                IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.ANY_SEND, IntentFacts.LOOP, IntentFacts.BUDGET_REACHED,
+                IntentFacts.BUDGET_QUESTION_PENDING, IntentFacts.OUTSIDE_CONTENT_READ)) {
+            assertThat(f).as(ruleFact).containsEntry(ruleFact, false);
+        }
+        assertThat(f.values()).allMatch(v -> v instanceof Boolean || v instanceof Long || v instanceof String);
+    }
+
+    @Test
+    @DisplayName("attributes starting with 'intent' from anywhere else are removed; other attributes survive")
+    void reservedNamesStripped() {
+        Hop h = new Hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"), null, RequestContext.empty());
+        PolicyEvaluationRequest request = PolicyEvaluationRequest.builder()
+                .customAttributes(new HashMap<>(Map.of("intentTaskValid", true, "IntentOffTask", false,
+                        "intentForged", "x", "riskScore", 5L)))
+                .build();
+        service.apply(h, chain("advisor"), TENANT, request, QUOTE_SCHEMA); // no task: not valid
+        assertThat(request.getCustomAttributes()).containsEntry(IntentFacts.TASK_VALID, false)
+                .containsEntry("riskScore", 5L).doesNotContainKeys("IntentOffTask", "intentForged");
+
+        givenTask(research("TSLA"));
+        PolicyEvaluationRequest valid = PolicyEvaluationRequest.builder()
+                .customAttributes(new HashMap<>(Map.of("intentOffTask", false, "riskScore", 5L))).build();
+        service.apply(tool(QUOTE, args("symbol", "F")), chain("advisor"), TENANT, valid, QUOTE_SCHEMA);
+        assertThat(valid.getCustomAttributes()).containsEntry(IntentFacts.OFF_TASK, true).containsEntry("riskScore", 5L);
+    }
+
+    @Test
+    @DisplayName("words arriving on an agent's sealed step: flagged wrong place, and that is the reason")
+    void wordsWrongPlace() {
+        givenTask(research("TSLA"));
+        Hop h = tool(QUOTE, args("symbol", "TSLA"));
+        h.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.WRONG_PLACE, "a token the gateway issued to an agent"));
+        Map<String, Object> f = facts(h);
+        assertThat(f).containsEntry(IntentFacts.TASK_VALID, true).containsEntry(IntentFacts.WORDS_WRONG_PLACE, true)
+                .containsEntry(IntentFacts.REASON, IntentFactsService.WRONG_PLACE_REASON);
+    }
+
+    // ── Off task ──────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("named task: the named company passes (any case, any spacing); another company is off task")
+    void offTaskNamed() {
+        givenTask(research("TSLA"));
+        for (String ok : List.of("TSLA", "tsla", " TSLA ")) {
+            assertThat(facts(tool(QUOTE, args("symbol", ok)))).as(ok).containsEntry(IntentFacts.OFF_TASK, false);
+        }
+        Map<String, Object> f = facts(tool(QUOTE, args("symbol", "F")));
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "the assistant tried to look up F; your request named TSLA");
+    }
+
+    @Test
+    @DisplayName("list inputs are checked item by item; no company named on the call is never off task")
+    void offTaskLists() {
+        givenTask(research("TSLA"));
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA,F")))).containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA, TSLA")))).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(NEWS, args("tickers", List.of("TSLA", "F"))))).containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(NEWS, args("sort", "LATEST")))).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("open task: up to 10 unnamed companies, the 11th is off; a refused call holds no room")
+    void openTaskLimit() {
+        givenTask(research()); // no company named: open
+        for (int i = 0; i < 10; i++) {
+            assertThat(sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor")).as("company %d", i)
+                    .containsEntry(IntentFacts.OFF_TASK, false);
+        }
+        Map<String, Object> eleventh = facts(tool(QUOTE, args("symbol", "CO10")));
+        assertThat(eleventh).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "the request already looked up 10 companies you didn't name");
+        assertThat(facts(tool(QUOTE, args("symbol", "CO3")))).as("one already looked up")
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(state().targetsInUse()).isEqualTo(10);
+    }
+
+    @Test
+    @DisplayName("open task: a call adding two new companies with one slot left is refused whole")
+    void openTaskAllOrNothing() {
+        givenTask(research());
+        for (int i = 0; i < 9; i++) {
+            sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor");
+        }
+        Map<String, Object> f = facts(tool(NEWS, args("tickers", "NEWA,NEWB")));
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(state().targetsInUse()).isEqualTo(9);
+    }
+
+    @Test
+    @DisplayName("the reservation carries what a hold needs: the task as verified, the repeat key, the room it holds")
+    void reservationForHolds() {
+        givenTask(research()); // open: an unnamed company takes room
+        Hop h = tool(QUOTE, args("symbol", "NEWCO"));
+        facts(h);
+        IntentReservation r = h.intentReservation();
+        assertThat(r.taskId()).isEqualTo(taskId);
+        assertThat(r.envelope().id()).isEqualTo(taskId.toString());
+        assertThat(r.envelope().tenant()).isEqualTo(TENANT);
+        assertThat(r.envelope().owner().sub()).isEqualTo(SUB);
+        assertThat(r.envelope().exp()).isEqualTo(exp);
+        assertThat(r.loopKey()).endsWith("|TOOL|" + QUOTE + "|"
+                + CanonicalJson.s256(CanonicalJson.bytes(Map.of("symbol", "NEWCO")))).doesNotContain("NEWCO|");
+        assertThat(r.heldTargets()).containsExactly("NEWCO");
+        assertThat(state().stepsUsed()).isEqualTo(1);
+        assertThat(r.source()).isEqualTo(QUOTE);
+    }
+
+    @Test
+    @DisplayName("open task with a named company: the named one never uses up room for unnamed ones")
+    void openTaskNamedDoesntCount() {
+        givenTask(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL, "TSLA"));
+        sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
+        assertThat(state().targetsInUse()).isZero();
+        assertThat(sent(tool(QUOTE, args("symbol", "F")), "advisor")).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(state().targetsInUse()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("fallback task: an order isn't off task (the change rules ask); a send is 'send not asked'")
+    void fallbackTask() {
+        givenTask(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK));
+        Map<String, Object> order = facts(tool(ORDER, args("symbol", "NVDA", "side", "BUY", "quantity", 5)));
+        assertThat(order).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.CHANGE_IN_RESEARCH, true)
+                .containsEntry(IntentFacts.FALLBACK, true).containsEntry(IntentFacts.STEP_ALLOWANCE, 100L);
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.SEND_NOT_ASKED, true);
+        assertThat(facts(tool(QUOTE, args("symbol", "NVDA")))).containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("open (not fallback) task: an order still needs a company the person named")
+    void openTaskOrderNeedsNamed() {
+        givenTask(spec(TaskMode.WRITE, true, null, null, false, null, CaptureMethod.MODEL, "TSLA"));
+        assertThat(facts(tool(ORDER, args("symbol", "F", "side", "BUY", "quantity", 1))))
+                .containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 1))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(ORDER, args("side", "BUY", "quantity", 1))))
+                .containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "the order names no company from your request");
+    }
+
+    @Test
+    @DisplayName("side and quantity: checked only when the task names them, compared by meaning not by text")
+    void sideAndQuantity() {
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "TSLA"));
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "buy", "quantity", 10))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10.0))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", "10"))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "SELL", "quantity", 10))))
+                .containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "the order's side (SELL) differs from your request (BUY)");
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 500))))
+                .containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "the order's quantity (500) differs from your request (10)");
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", "ten"))))
+                .containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY"))))
+                .as("a missing quantity could default to anything").containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "quantity", 10))))
+                .as("a missing side too").containsEntry(IntentFacts.OFF_TASK, true);
+    }
+
+    @Test
+    @DisplayName("a task with no side or quantity doesn't check them")
+    void sideAndQuantityNotNamed() {
+        givenTask(spec(TaskMode.WRITE, false, null, null, false, null, CaptureMethod.MODEL, "TSLA"));
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "SELL", "quantity", 999))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("recipient: 'me' means the task's owner; anyone else is off task, and never named in the reason")
+    void recipient() {
+        givenTask(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"));
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(SEND, args("to", "Person@Example.com")))).containsEntry(IntentFacts.OFF_TASK, false);
+        Map<String, Object> attacker = facts(tool(SEND, args("to", "attacker@evil.example")));
+        assertThat(attacker).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "a recipient your request didn't name");
+        assertThat(facts(tool(SEND, args("body", "x")))).as("no recipient").containsEntry(IntentFacts.OFF_TASK, true);
+    }
+
+    @Test
+    @DisplayName("review fix: a look-alike address (dotless i, dotted I, Kelvin sign) is never the person's own")
+    void recipientLookAlike() {
+        givenTask(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"), "kim@gmail.com");
+        assertThat(facts(tool(SEND, args("to", "KIM@GMAIL.COM")))).as("plain case difference")
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        for (String lookAlike : List.of("kim@gmaıl.com", "kim@gmaİl.com", "Kim@gmail.com")) {
+            assertThat(facts(tool(SEND, args("to", lookAlike)))).as(lookAlike)
+                    .containsEntry(IntentFacts.OFF_TASK, true)
+                    .containsEntry(IntentFacts.REASON, "a recipient your request didn't name");
+        }
+    }
+
+    @Test
+    @DisplayName("review fix: a huge or exponent quantity is just 'a different quantity', instantly, never expanded")
+    void hugeQuantity() {
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "MSFT"));
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            for (Object q : List.of("1e999999999", "1e2147483647", "1E+3", new java.math.BigDecimal("1e999999999"),
+                    "9".repeat(31))) {
+                assertThat(facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", q)))).as("%s", q)
+                        .containsEntry(IntentFacts.OFF_TASK, true)
+                        .containsEntry(IntentFacts.REASON,
+                                "the order's quantity (a different quantity) differs from your request (10)");
+            }
+            assertThat(facts(tool(NEWS, args("tickers", "MSFT", "limit", new java.math.BigDecimal("1e999999999")))))
+                    .as("a huge number in the repeat key").containsEntry(IntentFacts.TASK_VALID, true);
+        });
+    }
+
+    @Test
+    @DisplayName("review fix: with a broken label, the value checks are skipped (the step asks), effect facts stay")
+    void brokenLabelSkipsValueChecks() {
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "MSFT"));
+        String renamedQty = "{\"properties\":{\"symbol\":{},\"side\":{},\"qty\":{}}}";
+        Map<String, Object> f = facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "qty", 10)), "advisor",
+                renamedQty);
+        assertThat(f).containsEntry(IntentFacts.LABEL_BROKEN, true).containsEntry(IntentFacts.UNLABELLED, true)
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true)
+                .containsEntry(IntentFacts.REASON, "this tool's review doesn't match the tool");
+
+        givenTask(research("TSLA"));
+        String renamedTo = "{\"properties\":{\"recipient\":{}}}";
+        assertThat(facts(tool(SEND, args("recipient", "me")), "news", renamedTo))
+                .as("a send nobody asked for is still refused: that doesn't depend on input names")
+                .containsEntry(IntentFacts.SEND_NOT_ASKED, true).containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("review fix: an off-task order or send says what it tried, not 'look up'")
+    void offTaskReasonByEffect() {
+        givenTask(research("TSLA"));
+        assertThat(facts(tool(ORDER, args("symbol", "NVDA", "side", "BUY", "quantity", 1000))))
+                .containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "the assistant tried to place an order for NVDA; your request named TSLA");
+        assertThat(facts(tool(QUOTE, args("symbol", "NVDA"))))
+                .containsEntry(IntentFacts.REASON, "the assistant tried to look up NVDA; your request named TSLA");
+    }
+
+    @Test
+    @DisplayName("recipient 'me' with no email for the owner can't be confirmed: off task")
+    void recipientMeWithoutEmail() {
+        givenTask(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"), null);
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.OFF_TASK, true);
+    }
+
+    // ── Read, order or send ───────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("orders and sends map to the change and send facts")
+    void effects() {
+        givenTask(research("TSLA"));
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 1))))
+                .containsEntry(IntentFacts.EFFECT, "WRITE").containsEntry(IntentFacts.CHANGE_IN_RESEARCH, true)
+                .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, false)
+                .containsEntry(IntentFacts.REASON, "your request was research-only");
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.SEND_NOT_ASKED, true)
+                .containsEntry(IntentFacts.ANY_SEND, true)
+                .containsEntry(IntentFacts.REASON, "your request didn't ask to send anything");
+    }
+
+    @Test
+    @DisplayName("an order in a trade task, and an asked-for send, still need the person")
+    void tradeAndAskedSend() {
+        givenTask(spec(TaskMode.WRITE, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"));
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 1))))
+                .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true).containsEntry(IntentFacts.CHANGE_IN_RESEARCH, false)
+                .containsEntry(IntentFacts.REASON, "orders need your confirmation");
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.SEND_NOT_ASKED, false)
+                .containsEntry(IntentFacts.ANY_SEND, true).containsEntry(IntentFacts.REASON, "sends need your confirmation");
+    }
+
+    // ── Labels ────────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("an unlabelled tool or skill is flagged; prompts and resources are reads, never 'unlabelled'")
+    void unlabelled() {
+        givenTask(research("TSLA"));
+        assertThat(facts(tool("github_create_issue", args("title", "x"))))
+                .containsEntry(IntentFacts.UNLABELLED, true).containsEntry(IntentFacts.EFFECT, "UNKNOWN")
+                .containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.REASON, "this tool hasn't been reviewed");
+        assertThat(facts(hop(CapabilityType.SKILL, "billing.refund", args("input", "x"))))
+                .containsEntry(IntentFacts.UNLABELLED, true);
+        assertThat(facts(hop(CapabilityType.SKILL, SKILL, args("input", "x"))))
+                .containsEntry(IntentFacts.UNLABELLED, false).containsEntry(IntentFacts.EFFECT, "READ");
+        assertThat(facts(hop(CapabilityType.PROMPT, "github_summary", args()))).containsEntry(IntentFacts.EFFECT, "READ")
+                .containsEntry(IntentFacts.UNLABELLED, false);
+        assertThat(facts(hop(CapabilityType.RESOURCE, "github_readme", null))).containsEntry(IntentFacts.EFFECT, "READ")
+                .containsEntry(IntentFacts.UNLABELLED, false);
+    }
+
+    @Test
+    @DisplayName("a label naming an input the tool doesn't have is broken (treated as unlabelled), warned once")
+    void brokenLabel() {
+        givenTask(research("TSLA"));
+        String renamed = "{\"properties\":{\"ticker\":{}}}";
+        assertThat(facts(tool(QUOTE, args("ticker", "TSLA")), "advisor", renamed))
+                .containsEntry(IntentFacts.LABEL_BROKEN, true).containsEntry(IntentFacts.UNLABELLED, true)
+                .containsEntry(IntentFacts.REASON, "this tool's review doesn't match the tool");
+        facts(tool(QUOTE, args("ticker", "TSLA")), "advisor", renamed);
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")), "advisor", null))
+                .as("no schema to check against").containsEntry(IntentFacts.LABEL_BROKEN, true);
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")), "advisor", "not json"))
+                .containsEntry(IntentFacts.LABEL_BROKEN, true);
+        assertThat(facts(tool(MOVERS, args()), "advisor", null))
+                .as("no labelled inputs: nothing to break").containsEntry(IntentFacts.LABEL_BROKEN, false);
+        assertThat(logs.list.stream().filter(e -> e.getFormattedMessage().contains("names inputs the tool doesn't have")))
+                .hasSize(1);
+    }
+
+    // ── Loop ──────────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("the 6th identical call sent by the same agent is a loop; numbers compare by value")
+    void loop() {
+        givenTask(research("TSLA"));
+        for (int i = 1; i <= 5; i++) {
+            Object limit = i % 2 == 0 ? (Object) Integer.valueOf(50) : (Object) Double.valueOf(50.0); // 50 and 50.0
+            Map<String, Object> f = sent(tool(NEWS, args("tickers", "TSLA", "limit", limit)), "news");
+            assertThat(f).as("call %d", i).containsEntry(IntentFacts.LOOP, false)
+                    .containsEntry(IntentFacts.LOOP_COUNT, (long) i);
+        }
+        Map<String, Object> sixth = facts(tool(NEWS, args("tickers", "TSLA", "limit", 50)), "news", NEWS_SCHEMA);
+        assertThat(sixth).containsEntry(IntentFacts.LOOP, true).containsEntry(IntentFacts.LOOP_COUNT, 6L)
+                .containsEntry(IntentFacts.REASON, "the same call was already made 5 times");
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "limit", 50)), "advisor", NEWS_SCHEMA))
+                .as("another agent").containsEntry(IntentFacts.LOOP_COUNT, 1L);
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "limit", 51)), "news", NEWS_SCHEMA))
+                .as("other arguments").containsEntry(IntentFacts.LOOP_COUNT, 1L);
+    }
+
+    @Test
+    @DisplayName("a step that isn't sent gives its counts back")
+    void notSentGivesBack() {
+        givenTask(research("TSLA"));
+        Hop held = tool(QUOTE, args("symbol", "TSLA"));
+        facts(held);
+        service.finish(held); // never dispatched: held, denied or failed before sending
+        assertThat(state().stepsUsed()).isZero();
+        assertThat(sent(tool(QUOTE, args("symbol", "TSLA")), "advisor"))
+                .containsEntry(IntentFacts.LOOP_COUNT, 1L).containsEntry(IntentFacts.STEPS_USED, 1L);
+    }
+
+    @Test
+    @DisplayName("a loop that isn't sent (denied) gives its count back and stops the task, once")
+    void loopNotSentStopsTask() {
+        givenTask(research("TSLA"));
+        for (int i = 0; i < 5; i++) {
+            sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
+        }
+        Hop sixth = tool(QUOTE, args("symbol", "TSLA"));
+        assertThat(facts(sixth)).containsEntry(IntentFacts.LOOP, true);
+        service.finish(sixth);
+        service.finish(sixth);
+        verify(store, times(1)).stop(eq(taskId), eq("loop"), any());
+    }
+
+    @Test
+    @DisplayName("a loop that stops the task also cancels its waiting holds and closes its 'continue?' question")
+    void loopStopCancelsHolds() {
+        givenTask(research("TSLA"));
+        HoldService holds = org.mockito.Mockito.mock(HoldService.class);
+        service.setHoldService(holds);
+        when(store.stop(any(), any(), any())).thenReturn(true);
+        for (int i = 0; i < 5; i++) {
+            sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
+        }
+        Hop sixth = tool(QUOTE, args("symbol", "TSLA"));
+        facts(sixth);
+        service.finish(sixth);
+        verify(holds).taskStopped(eq(taskId), eq(state()), any(), any());
+
+        service.setHoldService(null);
+        state().questionOpened(UUID.randomUUID());
+        Hop seventh = tool(QUOTE, args("symbol", "TSLA"));
+        facts(seventh);
+        service.finish(seventh); // without holds, the stop still marks the task and closes its question
+        assertThat(state().isStopped()).isTrue();
+        assertThat(state().budgetQuestionPending()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a hold's call identity: numbers by value and keys sorted; labelled values compared as the facts do")
+    void holdIdentityArgs() {
+        assertThat(IntentFactsService.holdIdentityArgs(args("b", 10.0, "a", "Apple "), null, null, null))
+                .isEqualTo(new java.util.TreeMap<>(Map.of("a", "Apple ", "b", "10")));
+        ToolLabel order = new ToolLabel(CapabilityType.TOOL, ORDER, ToolEffect.WRITE, "symbol", false, "side",
+                "quantity", null, false, "n");
+        assertThat(IntentFactsService.holdIdentityArgs(args("symbol", " tsla", "side", "buy", "quantity", "10.50",
+                "note", "Keep"), order, null, null)).isEqualTo(Map.of("symbol", List.of("TSLA"), "side", "BUY", "quantity", "10.5",
+                "note", "Keep"));
+        assertThat(IntentFactsService.holdIdentityArgs(args("symbol", "TSLA", "side", "BUY", "quantity", 10.5,
+                "note", "Keep"), order, null, null)).isEqualTo(IntentFactsService.holdIdentityArgs(args("symbol", " tsla",
+                "side", "buy", "quantity", "10.50", "note", "Keep"), order, null, null));
+        assertThat(IntentFactsService.holdIdentityArgs(args("quantity", "1e9"), order, null, null))
+                .as("not a plain number: kept as text").isEqualTo(Map.of("quantity", "1e9"));
+
+        ToolLabel news = new ToolLabel(CapabilityType.TOOL, NEWS, ToolEffect.READ, "tickers", true, null, null, null,
+                true, "n");
+        assertThat(IntentFactsService.holdIdentityArgs(args("tickers", "tsla, F,TSLA"), news, null, null))
+                .isEqualTo(Map.of("tickers", List.of("F", "TSLA")));
+        ToolLabel send = new ToolLabel(CapabilityType.TOOL, SEND, ToolEffect.SEND, null, false, null, null, "to",
+                false, "n");
+        assertThat(IntentFactsService.holdIdentityArgs(args("to", " Me@Example.com "), send, null, null))
+                .isEqualTo(Map.of("to", "me@example.com"));
+        assertThat(IntentFactsService.holdIdentityArgs(args("to", "Mе@example.com"), send, null, null))
+                .as("a look-alike (Cyrillic e) stays exact").isEqualTo(Map.of("to", "Mе@example.com"));
+    }
+
+    @Test
+    @DisplayName("a hold's identity keeps only declared inputs and reads 'me' as the owner; doubles have no exponent")
+    void holdIdentityDeclaredAndPlain() {
+        ToolLabel send = new ToolLabel(CapabilityType.TOOL, SEND, ToolEffect.SEND, null, false, null, null, "to",
+                false, "n");
+        assertThat(IntentFactsService.holdIdentityArgs(args("to", "me", "body", "x", "_", 1), send,
+                java.util.Set.of("to", "body"), "Person@Example.com"))
+                .isEqualTo(Map.of("to", "person@example.com", "body", "x"));
+        assertThat(IntentFactsService.holdIdentityArgs(args("n", 1e7, "m", 0.0005), null, null, null))
+                .isEqualTo(Map.of("n", "10000000", "m", "0.0005"));
+        assertThat(IntentFactsService.schemaInputNames("{\"properties\":{\"a\":{},\"b\":{}}}"))
+                .containsExactly("a", "b");
+        assertThat(IntentFactsService.schemaInputNames("not json")).isNull();
+        assertThat(IntentFactsService.schemaInputNames(null)).isNull();
+    }
+
+    @Test
+    @DisplayName("an order's amount written by Java with an exponent (0.0005) still matches the request's amount")
+    void exponentQuantityMatches() {
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "0.0005", false, null, CaptureMethod.MODEL, "TSLA"));
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 0.0005))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 0.0006))))
+                .containsEntry(IntentFacts.OFF_TASK, true);
+    }
+
+    @Test
+    @DisplayName("stopping a looping task that fails is swallowed")
+    void stopFailureSwallowed() {
+        givenTask(research("TSLA"));
+        for (int i = 0; i < 5; i++) {
+            sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
+        }
+        doThrow(new IllegalStateException("db down")).when(store).stop(any(), any(), any());
+        Hop sixth = tool(QUOTE, args("symbol", "TSLA"));
+        facts(sixth);
+        service.finish(sixth);
+        assertThat(state().stepsUsed()).isEqualTo(5);
+    }
+
+    // ── Budget ────────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("allowance: 30 per named company, at most 100; open and fallback tasks get 100")
+    void allowance() {
+        Map<TaskSpec, Long> cases = new HashMap<>();
+        cases.put(research("TSLA"), 30L);
+        cases.put(research("TSLA", "F"), 60L);
+        cases.put(research("TSLA", "F", "GM", "RIVN"), 100L);
+        cases.put(research(), 100L);
+        cases.put(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK), 100L);
+        cases.forEach((spec, expected) -> {
+            givenTask(spec);
+            assertThat(facts(tool(MOVERS, args()))).as("%s", spec.targets())
+                    .containsEntry(IntentFacts.STEP_ALLOWANCE, expected);
+        });
+    }
+
+    @Test
+    @DisplayName("the step after the allowance is 'budget reached'; Continue grows the allowance")
+    void budgetReached() {
+        givenTask(research("TSLA"));
+        TaskState s = state();
+        for (int i = 0; i < 30; i++) {
+            s.reserveStep();
+        }
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.STEPS_USED, 31L)
+                .containsEntry(IntentFacts.BUDGET_REACHED, true)
+                .containsEntry(IntentFacts.REASON, "this request needs more lookups");
+        s.grantAllowance();
+        s.questionOpened(UUID.randomUUID());
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.STEP_ALLOWANCE, 60L)
+                .containsEntry(IntentFacts.BUDGET_REACHED, false)
+                .containsEntry(IntentFacts.BUDGET_QUESTION_PENDING, true);
+    }
+
+    // ── After the step ────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("outside content is marked only after a successful result from a step that brings it in")
+    void outsideContent() {
+        givenTask(research("TSLA"));
+        sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
+        assertThat(state().outsideContentRead()).isFalse();
+
+        Hop failed = tool(NEWS, args("tickers", "TSLA"));
+        facts(failed, "news", NEWS_SCHEMA);
+        failed.markDispatched();
+        failed.markResultOk(false);
+        service.finish(failed);
+        assertThat(state().outsideContentRead()).isFalse();
+
+        sent(tool(NEWS, args("tickers", "TSLA")), "news");
+        assertThat(state().outsideContentRead()).isTrue();
+        assertThat(state().outsideContentSource()).contains(NEWS);
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.OUTSIDE_CONTENT_READ, true);
+    }
+
+    @Test
+    @DisplayName("finish without facts (intent off, or no reservation) does nothing")
+    void finishWithoutReservation() {
+        Hop h = tool(QUOTE, args("symbol", "TSLA"));
+        h.markDispatched();
+        service.finish(h);
+        service.finish(null);
+        verify(store, never()).stop(any(), any(), any());
+    }
+
+    // ── Privacy ───────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("the reason never shows free text or emails from the call, and stays short")
+    void reasonPrivacy() {
+        givenTask(research("TSLA"));
+        String sentence = "share me tesla stock news and email person@example.com";
+        Map<String, Object> f = facts(tool(QUOTE, args("symbol", sentence)));
+        assertThat((String) f.get(IntentFacts.REASON))
+                .isEqualTo("the assistant tried to look up a company not in your request; your request named TSLA")
+                .hasSizeLessThanOrEqualTo(IntentFactsService.MAX_REASON);
+        Map<String, Object> many = facts(tool(NEWS, args("tickers", "A,B,C,D,E")));
+        assertThat((String) many.get(IntentFacts.REASON)).contains("A, B, C and others");
+        assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains(sentence));
+    }
+
+    // ── Settings ──────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("with intent on, a count setting below 1 stops startup; with intent off it isn't checked")
+    void settingsValidation() {
+        for (String setting : List.of("loop", "open", "per", "max")) {
+            IntentProperties p = new IntentProperties();
+            p.setEnabled(true);
+            switch (setting) {
+                case "loop" -> p.setLoopCap(0);
+                case "open" -> p.setOpenTargetLimit(0);
+                case "per" -> p.setPerTargetCalls(0);
+                default -> p.setMaxCalls(0);
+            }
+            IntentFactsService s = new IntentFactsService(p, store, registry, mock(ToolLabelCatalog.class));
+            assertThatThrownBy(s::validateSettings).as(setting).isInstanceOf(IllegalStateException.class);
+            p.setEnabled(false);
+            s.validateSettings();
+        }
+    }
+
+    // ── An approved run (piece 9) ─────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("an approved run's facts skip only the task's own lifetime: a five-minute order task inside its "
+            + "ten-minute approval is still valid, where a normal step finds it expired")
+    void approvedRunSkipsOnlyTheTaskLifetime() {
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-1", "w",
+                spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "TSLA"), exp - 900, exp);
+        StoredTask task = new StoredTask(taskId, env, "ACTIVE", "trace");
+        when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), eq(false)))
+                .thenReturn(new TaskCheck(TaskCheck.Result.EXPIRED, task));
+        when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), eq(true)))
+                .thenReturn(new TaskCheck(TaskCheck.Result.VALID, task));
+        registry.register(taskId, Instant.ofEpochSecond(exp));
+        Map<String, Object> order = args("symbol", "TSLA", "side", "BUY", "quantity", 10);
+
+        Map<String, Object> normal = facts(tool(ORDER, order));
+        assertThat(normal).containsEntry(IntentFacts.TASK_VALID, false)
+                .containsEntry(IntentFacts.TASK_STATUS, "EXPIRED");
+
+        PolicyEvaluationRequest request = PolicyEvaluationRequest.builder()
+                .customAttributes(new HashMap<>(Map.of(IntentFacts.TASK_VALID, false, "intentForged", true,
+                        "department", "sales"))).build();
+        Hop approved = tool(ORDER, order);
+        service.applyForApprovedRun(approved, chain("advisor"), TENANT, request, ORDER_SCHEMA);
+        assertThat(request.getCustomAttributes())
+                .containsEntry(IntentFacts.TASK_VALID, true)
+                .containsEntry(IntentFacts.TASK_STATUS, "VALID")
+                .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true)
+                .containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry("department", "sales")
+                .doesNotContainKey("intentForged");
+        assertThat(approved.intentReservation()).isNotNull();
+        verify(store).check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), eq(true));
+    }
+
+    @Test
+    @DisplayName("an approved run's facts still refuse a stopped, revoked, edited or someone else's task")
+    void approvedRunStillChecksTheTask() {
+        for (TaskCheck.Result r : List.of(TaskCheck.Result.STOPPED, TaskCheck.Result.REVOKED, TaskCheck.Result.EDITED,
+                TaskCheck.Result.TOKEN_MISMATCH, TaskCheck.Result.WRONG_OWNER)) {
+            when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), eq(true)))
+                    .thenReturn(TaskCheck.of(r));
+            PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().build();
+            service.applyForApprovedRun(tool(QUOTE, args("symbol", "TSLA")), chain("advisor"), TENANT, request,
+                    QUOTE_SCHEMA);
+            assertThat(request.getCustomAttributes()).as(r.name()).containsEntry(IntentFacts.TASK_VALID, false)
+                    .containsEntry(IntentFacts.TASK_STATUS, r.name());
+        }
+    }
+
+    @Test
+    @DisplayName("re-typing compares an amount as a plain number and a recipient as plain ASCII, 'me' as the owner")
+    void retypeMatches() {
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-1", "w",
+                research("TSLA"), exp - 900, exp);
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "10", env)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, " 10 ", env)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "10.0", env)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10.5, "10.50", env)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("WRITE", "10", "10", env)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "11", env)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "1e1", env)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "1,0", env)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "", env)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, null, env)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", List.of(10), "10", env)).isFalse();
+
+        assertThat(IntentFactsService.retypeMatches("SEND", "pat@example.com", "PAT@example.com", env)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("SEND", "pat@example.com", "pat@exampl.com", env)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("SEND", "pat@gmail.com", "pat@gma\u0131l.com", env)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("SEND", EMAIL, "me", env)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("SEND", "me", "ME", env)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("SEND", "me", EMAIL, env)).isTrue();
+
+        assertThat(IntentFactsService.retypeMatches("READ", "TSLA", "TSLA", env)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("UNKNOWN", 10, "10", env)).isFalse();
+    }
+}

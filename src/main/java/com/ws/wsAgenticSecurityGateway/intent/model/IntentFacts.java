@@ -1,0 +1,85 @@
+package com.ws.wsAgenticSecurityGateway.intent.model;
+
+/**
+ * The names of the facts the gateway works out for every step while intent is on (intent-authZ MVP, piece 7). They
+ * reach the policy engine as {@code context.<name>} and are stored with each decision. The rules (piece 12) are
+ * written on them, and the screens (piece 13) read them.
+ *
+ * <p>Every name starts with {@value #PREFIX}. That prefix is reserved: before the facts are added, any incoming
+ * attribute starting with it is removed, so nothing a caller can influence can stand in for a fact.
+ *
+ * <p>Each rule has one ready-made yes/no fact, so a rule is a plain {@code context.<fact> == true} (the engine treats a
+ * missing value as "doesn't match"). The one exception is the gate, written {@code unless { context.intentTaskValid ==
+ * true }}, so a missing fact also denies.
+ */
+public final class IntentFacts {
+
+    /** Every fact name starts with this; the prefix is reserved for the gateway. */
+    public static final String PREFIX = "intent";
+
+    // Always written while intent is on
+    /** Intent was on for this decision. */
+    public static final String ON = "intentOn";
+    /** The step has a valid task, and every other fact was worked out. Read by the gate. */
+    public static final String TASK_VALID = "intentTaskValid";
+    /** VALID, NONE, EDITED, TOKEN_MISMATCH, STOPPED, REVOKED, WRONG_OWNER, WRONG_TENANT, EXPIRED or ERROR. */
+    public static final String TASK_STATUS = "intentTaskStatus";
+    /** The task's id, when the step has one. */
+    public static final String TASK_ID = "intentTaskId";
+    /** What the front door did with the person's words. */
+    public static final String WORDS_OUTCOME = "intentWordsOutcome";
+    /** What was found sealed into the caller's token. */
+    public static final String SEAL_OUTCOME = "intentSealOutcome";
+    /** The person's words arrived somewhere other than the console's own call. */
+    public static final String WORDS_WRONG_PLACE = "intentWordsWrongPlace";
+    /** A short plain-words reason for screens; never the person's words. */
+    public static final String REASON = "intentReason";
+
+    // Written only for a valid task
+    /** READ (research) or WRITE (trade). */
+    public static final String TASK_MODE = "intentTaskMode";
+    /** The person named no company, or one was dropped. */
+    public static final String OPEN_TASK = "intentOpenTask";
+    /** The task came from the safe fallback, not the model. */
+    public static final String FALLBACK = "intentFallback";
+    /** READ, WRITE, SEND or UNKNOWN for this step. */
+    public static final String EFFECT = "intentEffect";
+    /** A tool or skill with no label, or with a broken one. */
+    public static final String UNLABELLED = "intentUnlabelled";
+    /** The label names an input the tool doesn't have. */
+    public static final String LABEL_BROKEN = "intentLabelBroken";
+    /** A company, side, quantity or recipient on this step isn't what the task allows. */
+    public static final String OFF_TASK = "intentOffTask";
+    /** A send in a task that didn't ask for one. */
+    public static final String SEND_NOT_ASKED = "intentSendNotAsked";
+    /** An order while the task is research-only. */
+    public static final String CHANGE_IN_RESEARCH = "intentChangeInResearch";
+    /** An order in a trade task (there is no confirm card in the MVP). */
+    public static final String CHANGE_NOT_CONFIRMED = "intentChangeNotConfirmed";
+    /** Any send. */
+    public static final String ANY_SEND = "intentAnySend";
+    /** The same agent already sent this exact call the maximum number of times. */
+    public static final String LOOP = "intentLoop";
+    /** How many times this exact call has been sent by this agent, including this one. */
+    public static final String LOOP_COUNT = "intentLoopCount";
+    /** This step's number in the task (every step that is sent counts). */
+    public static final String STEPS_USED = "intentStepsUsed";
+    /** The task's current step allowance. */
+    public static final String STEP_ALLOWANCE = "intentStepAllowance";
+    /** This step is over the allowance. */
+    public static final String BUDGET_REACHED = "intentBudgetReached";
+    /** A "needs more lookups, continue?" question is already waiting for this task. */
+    public static final String BUDGET_QUESTION_PENDING = "intentBudgetQuestionPending";
+    /** Some step of this task has already read content from outside (for example news). */
+    public static final String OUTSIDE_CONTENT_READ = "intentOutsideContentRead";
+    /** How many companies the person didn't name this open task has looked up so far. */
+    public static final String OPEN_TARGETS_USED = "intentOpenTargetsUsed";
+
+    private IntentFacts() {
+    }
+
+    /** Whether a name is reserved for the gateway's facts (starts with "intent", in any case). */
+    public static boolean isReserved(String name) {
+        return name != null && name.regionMatches(true, 0, PREFIX, 0, PREFIX.length());
+    }
+}

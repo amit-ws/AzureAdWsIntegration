@@ -295,12 +295,26 @@ public class CustomAttributeService {
         cacheTimestamp = 0;
     }
 
+    /**
+     * Names starting with "intent" (any case) are reserved for the facts the gateway works out for task-aware
+     * authorization, so a custom attribute can never stand in for one. Null when the name is allowed.
+     */
+    static String reservedNameError(String name) {
+        return com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts.isReserved(name)
+                ? "attributeName can't start with \"intent\": those names are reserved by the gateway"
+                : null;
+    }
+
     private String validate(GatewayCustomAttributeEntity attr, boolean isUpdate) {
         if (attr.getAttributeName() == null || attr.getAttributeName().isBlank()) {
             return "attributeName is required";
         }
         if (!VALID_ATTR_NAME.matcher(attr.getAttributeName()).matches()) {
             return "attributeName must be alphanumeric with underscores, starting with a letter (e.g., 'riskScore', 'department_code')";
+        }
+        String reserved = reservedNameError(attr.getAttributeName());
+        if (reserved != null) {
+            return reserved;
         }
         if (!isUpdate && repository.existsByAttributeNameAndWsTenantName(attr.getAttributeName(), TenantContext.get())) {
             return "Attribute '" + attr.getAttributeName() + "' already exists";

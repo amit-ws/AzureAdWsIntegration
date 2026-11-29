@@ -104,5 +104,16 @@ public enum AuditEventType {
 
     SYSTEM_STARTUP,
     SYSTEM_SHUTDOWN,
-    SYSTEM_ERROR
+    SYSTEM_ERROR,
+
+    // Intent-authZ MVP, piece 8: steps held for a person's approval (gateway_audit_log only)
+    INTENT_HOLD_CREATED,
+    INTENT_HOLD_REUSED,
+    INTENT_HOLD_REFUSED,
+    INTENT_HOLD_EXPIRED,
+
+    // Intent-authZ MVP, piece 9: the person's answers, and the one run of an approved call
+    INTENT_HOLD_ANSWERED,
+    INTENT_HOLD_ANSWER_REFUSED,
+    INTENT_HOLD_RUN
 }

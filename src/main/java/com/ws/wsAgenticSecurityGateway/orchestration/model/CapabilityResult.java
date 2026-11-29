@@ -17,7 +17,8 @@ package com.ws.wsAgenticSecurityGateway.orchestration.model;
  * @param itemTypes comma-joined content kinds (e.g. {@code "TEXT,IMAGE"}) for in-flight display
  * @param payload   the adapter's wire-specific result; opaque to the spine, mapped by the inbound facade
  * @param fullText  the FULL, untruncated response text for egress post-processing (classifier input only —
- *                  never surfaced on any wire response); {@code ""} for errors
+ *                  never surfaced on any wire response); {@code ""} for errors. Also returned to the person for a call
+ *                  they approved (intent-authZ piece 9), never to an agent
  */
 public record CapabilityResult(boolean error, String summary, int itemCount, String itemTypes, Object payload,
                                String fullText) {

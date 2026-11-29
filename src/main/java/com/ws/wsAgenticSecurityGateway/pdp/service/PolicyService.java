@@ -255,6 +255,11 @@ public class PolicyService {
         if (validationError != null) {
             return PolicyCreationResult.error("Invalid Cedar policy syntax: " + validationError);
         }
+        String reserved = reservedNameError(dto.getPolicyName(), extractCedarId(dto.getPolicyText()),
+                dto.getCedarPolicyId());
+        if (reserved != null) {
+            return PolicyCreationResult.error(reserved);
+        }
 
         String tenant = TenantContext.get();
         if (repository.findByPolicyNameAndWsTenantName(dto.getPolicyName(), tenant).isPresent()) {
@@ -325,6 +330,11 @@ public class PolicyService {
             if (validationError != null) {
                 return PolicyCreationResult.error("Invalid Cedar policy syntax: " + validationError);
             }
+        }
+        String reserved = reservedNameError(dto.getPolicyName(),
+                dto.getPolicyText() != null ? extractCedarId(dto.getPolicyText()) : null, dto.getCedarPolicyId());
+        if (reserved != null) {
+            return PolicyCreationResult.error(reserved);
         }
 
         GatewayPolicyEntity entity = existing.get();
@@ -451,6 +461,22 @@ public class PolicyService {
             if (trimmed.contains("permit")) return "PERMIT";
         }
         return "PERMIT";
+    }
+
+    /**
+     * Names and ids starting with "intent-" belong to the gateway's own intent rules (intent-authZ): a rule reported
+     * with such an id is trusted as one of them (for example as the call-budget rule), so an administrator's rule may
+     * not take one, by its name, its {@code @id} or its policy id, ignoring case. Null when the names are fine.
+     */
+    static String reservedNameError(String... names) {
+        for (String name : names) {
+            if (name != null && com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.isIntentRule(
+                    name.trim().toLowerCase(java.util.Locale.ROOT))) {
+                return "Names and ids starting with '" + com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.PREFIX
+                        + "' are reserved for the gateway's own rules. Choose another name.";
+            }
+        }
+        return null;
     }
 
     public record PolicyCreationResult(boolean success, GatewayPolicyEntity policy, String error) {

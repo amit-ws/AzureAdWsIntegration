@@ -1,0 +1,967 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.orchestration.HopOrchestrator;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedCall;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedRun;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
+import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+
+/**
+ * The person's answers to held actions (intent-authZ MVP, piece 9): the approvals list, an action's status, and
+ * Approve, Decline, Continue and Stop. Only ever called for a person {@link ApprovalGuard} let through.
+ *
+ * <p>Every answer acts only on a hold that verifies (its seal, its encrypted copies) and belongs to this person and
+ * tenant; any other id gets the same "not found", so a hold's existence is never revealed. A refused answer changes
+ * nothing: the action keeps waiting until it's answered or expires. An approved call is re-checked from scratch before
+ * it runs ({@link HopOrchestrator#runApproved}), claimed by one answer only, and finished whatever happens, so it runs at
+ * most once. Its result goes back to the person only (never stored, never sent to an agent).
+ *
+ * <p>Continue answers the "need more lookups?" question: it grants another allowance, and runs the call that went over
+ * when one is waiting with it (if that call can no longer run, the question is still answered). Stop ends the request:
+ * nothing more runs for it, and its waiting actions are withdrawn.
+ *
+ * <p>It never logs or records argument values, what the person typed, results, rule ids or the person's words.
+ */
+@Slf4j
+@Service
+@Conditional(IntentEnabledCondition.class)
+public class ApprovalService {
+
+    static final int MAX_LIST = 50;
+    static final int MAX_RESULT_CHARS = 65536;
+    static final int MAX_RETYPED = 320;
+    static final int RETRY_AFTER_SECONDS = 5;
+
+    static final String NOT_FOUND = "This approval wasn't found.";
+    static final String EXPIRED = "This approval expired, so it won't run.";
+    static final String BUSY = "This request is busy right now. Nothing was changed; try again in a moment.";
+    static final String STOPPED = "This request was stopped, so this won't run.";
+    static final String NOT_CHECKED = "This request can't be checked any more, so nothing was changed.";
+    static final String USE_CONTINUE = "Answer this one with Continue or Stop.";
+    static final String USE_APPROVE = "Answer this one with Approve or Decline.";
+    static final String USE_DECLINE = "Use Decline for this one.";
+    static final String DECLINED = "Declined. It won't run.";
+    static final String CONTINUED = "More lookups are allowed. Ask the assistant to carry on.";
+    static final String STOPPED_NOW = "Stopped. Nothing more will run for this request.";
+    static final String RUN_FAILED_BEFORE_SENDING = "Approved, but not sent: the run failed before sending.";
+    static final String RUN_NO_CLEAR_ANSWER = "No clear answer from the service: it may or may not have run.";
+
+    private static final ObjectMapper READER = new ObjectMapper();
+
+    private final HoldStore store;
+    private final HoldService holds;
+    private final TaskStore tasks;
+    private final TaskStateRegistry states;
+    private final HopOrchestrator orchestrator;
+    private final GatewayAuditService audit;
+    private final IntentProperties properties;
+
+    /** A reply: the HTTP status, the body, and the Retry-After seconds (or null). */
+    public record Reply(int status, Map<String, Object> body, Integer retryAfter) {
+    }
+
+    /** A verified hold that belongs to the person asking. */
+    record Owned(HoldCheck check, StoredHold hold, HoldEnvelope env) {
+    }
+
+    /** What running the hold's call needs, from its verified copies, or why it can't run from here. */
+    record Prepared(Map<String, Object> args, PolicyEvaluationRequest request, ActChain chain, UUID agentId,
+                    String cannot) {
+        static Prepared cannot(String why) {
+            return new Prepared(null, null, null, null, why);
+        }
+    }
+
+    /** How a run went: the claim, the run, and (once claimed) the status the hold was finished with. */
+    record Ran(HoldService.Claim claim, ApprovedRun run, HoldStatus finished) {
+    }
+
+    public ApprovalService(HoldStore store, HoldService holds, TaskStore tasks, TaskStateRegistry states,
+                           HopOrchestrator orchestrator, GatewayAuditService audit, IntentProperties properties) {
+        this.store = store;
+        this.holds = holds;
+        this.tasks = tasks;
+        this.states = states;
+        this.orchestrator = orchestrator;
+        this.audit = audit;
+        this.properties = properties;
+    }
+
+    // ── Reading ──────────────────────────────────────────────────────────────────────────────────────────
+
+    /** The person's waiting actions, oldest first (at most 50), and how long their sign-in still allows answers. */
+    public Reply list(ApprovalGuard.Person p, Instant now) {
+        List<Map<String, Object>> cards = new ArrayList<>();
+        for (StoredHold row : store.pendingForOwner(p.tenant(), p.sub(), now)) {
+            if (cards.size() >= MAX_LIST) {
+                break;
+            }
+            Owned o = owned(p, store.verify(row.id()));
+            if (o != null && o.hold().pendingAt(now)) {
+                cards.add(card(o));
+            }
+        }
+        Map<String, Object> signIn = new LinkedHashMap<>();
+        signIn.put("maxAgeSeconds", maxLoginAgeSeconds());
+        signIn.put("signedInSecondsAgo", ApprovalGuard.signedInSecondsAgo(p, now));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("signIn", signIn);
+        body.put("approvals", cards);
+        return ok(body);
+    }
+
+    /** Where one of the person's actions is now (for a page whose answer got lost). Never values or results. */
+    public Reply status(ApprovalGuard.Person p, String id, Instant now) {
+        Owned o = owned(p, id);
+        if (o == null) {
+            return error(404, NOT_FOUND);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", o.hold().id().toString());
+        body.put("ref", ref(o.hold().id()));
+        body.put("kind", o.hold().kind() == HoldKind.BUDGET ? "continue" : "action");
+        body.put("status", statusWord(o.hold(), now));
+        body.put("message", statusMessage(o, now));
+        return ok(body);
+    }
+
+    // ── Answers ──────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Approve a held action: re-checked, then run once. */
+    public Reply approve(ApprovalGuard.Person p, String id, String retyped, Instant now) {
+        String answer = "APPROVE";
+        Owned o = owned(p, id);
+        if (o == null) {
+            return refused(p, null, answer, 404, "NOT_FOUND", NOT_FOUND);
+        }
+        if (o.hold().kind() != HoldKind.CALL) {
+            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", USE_CONTINUE);
+        }
+        Reply notWaiting = notWaiting(p, o, answer, now);
+        if (notWaiting != null) {
+            return notWaiting;
+        }
+        Prepared r = prepare(o);
+        if (r.cannot() != null) {
+            return refusedWaiting(p, o, answer, 409, "CANNOT_RUN", r.cannot() + " You can decline it.");
+        }
+        TaskCheck t = tasks.check(o.hold().taskId(), o.env().task().s256(), o.env().owner().sub(),
+                o.env().owner().idp(), o.env().tenant(), now, true);
+        Reply ended = requestEnded(p, o, answer, t, now);
+        if (ended != null) {
+            return ended;
+        }
+        Reply retype = retype(p, o, answer, r, retyped, t.task().envelope());
+        if (retype != null) {
+            return retype;
+        }
+        Ran ran = runHeld(p, o, r, t, answer, needsRetype(o.env()));
+        if (ran.claim() == HoldService.Claim.WON) {
+            Map<String, Object> body = runBody(ran);
+            body.put("ref", ref(o.hold().id()));
+            return ok(body);
+        }
+        return notRunReply(p, o, answer, ran, now);
+    }
+
+    /** Decline a held action: it never runs. */
+    public Reply decline(ApprovalGuard.Person p, String id, Instant now) {
+        String answer = "REJECT";
+        Owned o = owned(p, id);
+        if (o == null) {
+            return refused(p, null, answer, 404, "NOT_FOUND", NOT_FOUND);
+        }
+        if (o.hold().kind() != HoldKind.CALL) {
+            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", USE_CONTINUE);
+        }
+        Reply notWaiting = notWaiting(p, o, answer, now);
+        if (notWaiting != null) {
+            return notWaiting;
+        }
+        boolean closed;
+        try {
+            closed = store.close(o.check(), HoldStatus.REJECTED, "declined by the person", now);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: couldn't decline hold {} ({})", o.hold().id(), e.getClass().getSimpleName());
+            return error(503, BUSY, true, true);
+        }
+        if (!closed) {
+            return afterLost(p, o, answer, now);
+        }
+        answered(p, o, answer, null, null, Map.of());
+        logAnswer(null, answer, "DECLINED", o);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", "declined");
+        body.put("message", DECLINED);
+        body.put("ref", ref(o.hold().id()));
+        return ok(body);
+    }
+
+    /**
+     * Continue a request that needs more lookups: grants another allowance, and runs the call that went over when one
+     * is waiting with the question. If that call can no longer run, the question is still answered.
+     */
+    public Reply continueRequest(ApprovalGuard.Person p, String id, String retyped, Instant now) {
+        String answer = "CONTINUE";
+        Owned o = owned(p, id);
+        if (o == null) {
+            return refused(p, null, answer, 404, "NOT_FOUND", NOT_FOUND);
+        }
+        if (o.hold().kind() != HoldKind.BUDGET) {
+            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", USE_APPROVE);
+        }
+        Reply notWaiting = notWaiting(p, o, answer, now);
+        if (notWaiting != null) {
+            return notWaiting;
+        }
+        if (o.env().call() == null) {
+            return continueQuestion(p, o, now);
+        }
+        TaskCheck t = tasks.check(o.hold().taskId(), o.env().task().s256(), o.env().owner().sub(),
+                o.env().owner().idp(), o.env().tenant(), now, true);
+        Reply ended = requestEnded(p, o, answer, t, now);
+        if (ended != null) {
+            return ended;
+        }
+        Prepared r = prepare(o);
+        if (r.cannot() != null) {
+            return continueWithoutRun(p, o, t, r.cannot(), now);
+        }
+        Reply retype = retype(p, o, answer, r, retyped, t.task().envelope());
+        if (retype != null) {
+            return retype;
+        }
+        Ran ran = runHeld(p, o, r, t, answer, needsRetype(o.env()));
+        if (ran.claim() == HoldService.Claim.WON) {
+            Map<String, Object> body = runBody(ran);
+            Object ranWord = body.remove("outcome");
+            body.put("outcome", "continued");
+            body.put("ran", ranWord);
+            body.put("message", "More lookups are allowed. " + body.get("message"));
+            body.put("ref", ref(o.hold().id()));
+            return ok(body);
+        }
+        if (ran.run() != null && ran.run().outcome() == ApprovedRun.Outcome.NOT_RUN && !ran.run().tryAgain()) {
+            return continueWithoutRun(p, o, t, ran.run().reason(), Instant.now());
+        }
+        return notRunReply(p, o, answer, ran, now);
+    }
+
+    /** Stop the request: nothing more runs for it, and its waiting actions are withdrawn. Safe to repeat. */
+    public Reply stop(ApprovalGuard.Person p, String id, Instant now) {
+        String answer = "STOP";
+        Owned o = owned(p, id);
+        if (o == null) {
+            return refused(p, null, answer, 404, "NOT_FOUND", NOT_FOUND);
+        }
+        if (o.hold().kind() != HoldKind.BUDGET) {
+            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", USE_DECLINE);
+        }
+        UUID taskId = o.hold().taskId();
+        TaskCheck t = tasks.check(taskId, o.env().task().s256(), o.env().owner().sub(), o.env().owner().idp(),
+                o.env().tenant(), now, true);
+        TaskCheck.Result result = t != null ? t.result() : TaskCheck.Result.NONE;
+        if (result != TaskCheck.Result.VALID && result != TaskCheck.Result.STOPPED
+                && result != TaskCheck.Result.REVOKED) {
+            return refusedWaiting(p, o, answer, 409, "REQUEST_ENDED", NOT_CHECKED);
+        }
+        TaskState state = t.task() != null && t.task().envelope() != null
+                ? states.get(taskId, Instant.ofEpochSecond(t.task().envelope().exp()))
+                : states.find(taskId).orElse(null);
+        boolean stoppedNow;
+        try {
+            stoppedNow = tasks.stop(taskId, "stopped by the person", now);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: couldn't stop task {} ({})", taskId, e.getClass().getSimpleName());
+            return error(503, BUSY, false, true);
+        }
+        holds.taskStopped(taskId, state, "the person stopped this request", now);
+        answered(p, o, answer, null, null, Map.of("requestStopped", stoppedNow));
+        logAnswer(null, answer, "STOPPED", o);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", "stopped");
+        body.put("message", STOPPED_NOW);
+        body.put("ref", ref(o.hold().id()));
+        return ok(body);
+    }
+
+    /** Records an answer the person check refused, when the token itself verified (so the refusal is someone's). */
+    public void recordRefusedSignIn(ApprovalGuard.Refusal refusal, String answer, String id) {
+        if (refusal == null || refusal.seen() == null) {
+            return;
+        }
+        UUID holdId = parse(id);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("holdId", holdId != null ? holdId.toString() : null);
+        payload.put("answer", answer);
+        payload.put("why", refusal.why());
+        recordQuietly(AuditEventType.INTENT_HOLD_ANSWER_REFUSED, AuditStatus.DENIED, refusal.seen().tenant(), null,
+                null, refusal.seen(), null, null, payload, refusal.message());
+    }
+
+    // ── Continue, the parts ──────────────────────────────────────────────────────────────────────────────
+
+    /** Continue on a question that carries no call: the allowance is granted, and the agent's next step goes on. */
+    private Reply continueQuestion(ApprovalGuard.Person p, Owned o, Instant now) {
+        String answer = "CONTINUE";
+        TaskCheck t = tasks.check(o.hold().taskId(), o.env().task().s256(), o.env().owner().sub(),
+                o.env().owner().idp(), o.env().tenant(), now, false);
+        if (t == null || !t.isValid()) {
+            TaskCheck.Result result = t != null ? t.result() : TaskCheck.Result.NONE;
+            if (result == TaskCheck.Result.EXPIRED) {
+                return refusedWaiting(p, o, answer, 410, "REQUEST_ENDED", "This request has ended, so continuing "
+                        + "won't help.");
+            }
+            return requestEnded(p, o, answer, t, now);
+        }
+        TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(t.task().envelope().exp()));
+        HoldService.Claim claim = holds.continueQuestion(o.check(), state, now);
+        if (claim != HoldService.Claim.WON) {
+            return claimLost(p, o, answer, claim, now);
+        }
+        answered(p, o, answer, null, null, Map.of("ran", "NO_CALL"));
+        logAnswer(null, answer, "CONTINUED", o);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", "continued");
+        body.put("ran", null);
+        body.put("message", CONTINUED);
+        body.put("result", null);
+        body.put("ref", ref(o.hold().id()));
+        return ok(body);
+    }
+
+    /**
+     * Continue when the call waiting with the question can't run (here, or any more): the question is still answered
+     * (the allowance granted), and the call is recorded as not run. Nothing is sent.
+     */
+    private Reply continueWithoutRun(ApprovalGuard.Person p, Owned o, TaskCheck t, String why, Instant now) {
+        String answer = "CONTINUE";
+        TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(t.task().envelope().exp()));
+        HoldService.Claim claim = holds.claimForRun(o.check(), state, now);
+        if (claim != HoldService.Claim.WON) {
+            return claimLost(p, o, answer, claim, now);
+        }
+        finishQuietly(o.hold().id(), HoldStatus.FAILED, "continued; the waiting lookup was not run", now);
+        answered(p, o, answer, null, null, Map.of("ran", "NOT_RUN"));
+        ranRecord(o, "NOT_RUN", null);
+        logAnswer(null, answer, "CONTINUED_NOT_RUN", o);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", "continued");
+        body.put("ran", "not_run");
+        body.put("message", "More lookups are allowed, but the waiting lookup wasn't run. " + why);
+        body.put("result", null);
+        body.put("ref", ref(o.hold().id()));
+        return ok(body);
+    }
+
+    // ── Running ──────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Runs the hold's call through the orchestrator, which re-checks it and claims the hold only right before sending.
+     * Once claimed, the hold is finished here whatever happens: DONE, FAILED, or OUTCOME_UNKNOWN when it may have run.
+     */
+    private Ran runHeld(ApprovalGuard.Person p, Owned o, Prepared r, TaskCheck t, String answer,
+                        boolean retypeChecked) {
+        HoldEnvelope env = o.env();
+        TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(t.task().envelope().exp()));
+        Hop hop = new Hop(CapabilityType.TOOL, env.capability().publicName(), r.args(), null, RequestContext.empty());
+        ApprovedCall call = new ApprovedCall(o.hold().id(), env.tenant(), new TaskRef(o.hold().taskId(),
+                env.task().s256()), env.capability().publicName(), env.capability().server(),
+                env.capability().original(), env.capability().protocol(), r.agentId(), env.actor().sessionId(),
+                r.chain(), r.request(), env.askedBy(), env.traceId(), env.correlationId());
+        AtomicReference<HoldService.Claim> claimed = new AtomicReference<>();
+        BooleanSupplier claim = () -> {
+            HoldService.Claim c = holds.claimForRun(o.check(), state, Instant.now());
+            claimed.set(c);
+            if (c == HoldService.Claim.WON) {
+                // Inside the run: the run's correlation id and trace are on the thread.
+                answered(p, o, answer, MDC.get("correlationId"), MDC.get("traceId"),
+                        Map.of("retype", retypeChecked ? "MATCHED" : "NOT_NEEDED"));
+            }
+            return c == HoldService.Claim.WON;
+        };
+        ApprovedRun run = null;
+        HoldStatus finished = null;
+        try {
+            run = orchestrator.runApproved(call, hop, claim);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: the run of hold {} failed ({})", o.hold().id(), e.getClass().getSimpleName());
+        } finally {
+            if (claimed.get() == HoldService.Claim.WON) {
+                finished = finishRun(o, run, hop.dispatched());
+                logAnswer(run != null ? run.correlationId() : null, answer, finished.name(), o);
+            }
+        }
+        return new Ran(claimed.get(), run, finished);
+    }
+
+    /** Finishes a claimed hold with its run's outcome, and records the run. Never throws. */
+    private HoldStatus finishRun(Owned o, ApprovedRun run, boolean dispatched) {
+        HoldStatus status;
+        String reason;
+        if (run != null && run.claimed()) {
+            status = switch (run.outcome()) {
+                case DONE -> HoldStatus.DONE;
+                case FAILED -> HoldStatus.FAILED;
+                default -> HoldStatus.OUTCOME_UNKNOWN;
+            };
+            reason = switch (run.code() != null ? run.code() : "") {
+                case "DONE" -> "ran once";
+                case "TOOL_ERROR" -> "ran, but the service reported a problem";
+                case "NO_TOKEN" -> "approved, but not sent: the delegation token couldn't be issued";
+                case "NOT_SENT" -> "approved, but not sent: the service wasn't connected";
+                default -> "no clear answer from the service; it may or may not have run";
+            };
+        } else if (dispatched) {
+            status = HoldStatus.OUTCOME_UNKNOWN;
+            reason = "no clear answer from the service; it may or may not have run";
+        } else {
+            status = HoldStatus.FAILED;
+            reason = "approved, but not sent: the run failed before sending";
+        }
+        finishQuietly(o.hold().id(), status, reason, Instant.now());
+        ranRecord(o, status.name(), run);
+        return status;
+    }
+
+    private void finishQuietly(UUID holdId, HoldStatus status, String reason, Instant now) {
+        try {
+            if (!store.finish(holdId, status, reason, now)) {
+                log.warn("Intent approval: hold {} wasn't running any more when its run finished", holdId);
+            }
+        } catch (RuntimeException e) {
+            // The person still gets the outcome; the row stays running, can't run again, and the next start marks it.
+            log.warn("Intent approval: couldn't record the end of hold {}'s run ({})", holdId,
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /** The reply body of a claimed run: what happened, and the result for the person (never for an agent). */
+    private static Map<String, Object> runBody(Ran ran) {
+        ApprovedRun run = ran.run();
+        HoldStatus finished = ran.finished() != null ? ran.finished() : HoldStatus.OUTCOME_UNKNOWN;
+        String outcome = switch (finished) {
+            case DONE -> "done";
+            case FAILED -> "failed";
+            default -> "unknown";
+        };
+        String message = run != null && run.claimed() ? run.reason()
+                : finished == HoldStatus.FAILED ? RUN_FAILED_BEFORE_SENDING : RUN_NO_CLEAR_ANSWER;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", outcome);
+        body.put("message", message);
+        body.put("result", resultFor(run));
+        return body;
+    }
+
+    /** The tool's text for the person: its answer, or its own error text; cut at 64 KiB. Null when nothing came back. */
+    static Map<String, Object> resultFor(ApprovedRun run) {
+        CapabilityResult result = run != null ? run.result() : null;
+        if (result == null) {
+            return null;
+        }
+        String text = result.error() ? result.summary() : result.fullText();
+        if (text == null) {
+            return null;
+        }
+        boolean truncated = text.length() > MAX_RESULT_CHARS;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("text", truncated ? text.substring(0, MAX_RESULT_CHARS) : text);
+        out.put("truncated", truncated);
+        return out;
+    }
+
+    /** A run that wasn't claimed: nothing was sent, and the hold is as it was (or another answer won). */
+    private Reply notRunReply(ApprovalGuard.Person p, Owned o, String answer, Ran ran, Instant now) {
+        ApprovedRun run = ran.run();
+        if (ran.claim() == null) {
+            if (run != null && run.outcome() == ApprovedRun.Outcome.NOT_RUN) {
+                if (run.tryAgain()) {
+                    recordRefused(p, o, answer, "NOT_RUN_" + run.code(), run.reason());
+                    return error(503, run.reason(), true, true);
+                }
+                return refusedWaiting(p, o, answer, 409, "NOT_RUN_" + run.code(), run.reason());
+            }
+            // The run failed before its claim: nothing was sent and the hold still waits.
+            return refusedWaiting(p, o, answer, 409, "CHECK_ERROR", "This action couldn't be checked again, so it "
+                    + "didn't run. It's still waiting.");
+        }
+        return claimLost(p, o, answer, ran.claim(), now);
+    }
+
+    private Reply claimLost(ApprovalGuard.Person p, Owned o, String answer, HoldService.Claim claim, Instant now) {
+        if (claim == HoldService.Claim.BUSY) {
+            recordRefused(p, o, answer, "BUSY", BUSY);
+            return error(503, BUSY, true, true);
+        }
+        if (claim == HoldService.Claim.STOPPED) {
+            return refused(p, o, answer, 409, "REQUEST_ENDED", STOPPED);
+        }
+        return afterLost(p, o, answer, now);
+    }
+
+    /** Another answer, or the expiry, won: say where the hold is now. */
+    private Reply afterLost(ApprovalGuard.Person p, Owned o, String answer, Instant now) {
+        Owned fresh = owned(p, store.verify(o.hold().id()));
+        if (fresh == null) {
+            return refused(p, o, answer, 404, "LOST", NOT_FOUND);
+        }
+        Reply notWaiting = notWaiting(p, fresh, answer, now);
+        if (notWaiting != null) {
+            return notWaiting;
+        }
+        return refusedWaiting(p, o, answer, 409, "LOST", "Another answer to this is being handled. Refresh to see it.");
+    }
+
+    // ── Checks ───────────────────────────────────────────────────────────────────────────────────────────
+
+    /** The hold, when it verifies and belongs to this person and tenant; otherwise null (one "not found" for all). */
+    private Owned owned(ApprovalGuard.Person p, String id) {
+        UUID holdId = parse(id);
+        return holdId != null ? owned(p, store.verify(holdId)) : null;
+    }
+
+    private static Owned owned(ApprovalGuard.Person p, HoldCheck check) {
+        if (check == null || !check.isValid() || check.hold() == null || check.hold().envelope() == null) {
+            return null;
+        }
+        HoldEnvelope env = check.hold().envelope();
+        if (!p.sub().equals(env.owner().sub()) || !p.iss().equals(env.owner().idp())
+                || !p.tenant().equals(env.tenant())) {
+            return null;
+        }
+        return new Owned(check, check.hold(), env);
+    }
+
+    /** Null while the hold waits; otherwise the answer for a hold that's no longer waiting. */
+    private Reply notWaiting(ApprovalGuard.Person p, Owned o, String answer, Instant now) {
+        StoredHold h = o.hold();
+        if (h.pendingAt(now)) {
+            return null;
+        }
+        return switch (h.status()) {
+            case PENDING, EXPIRED -> refused(p, o, answer, 410, "EXPIRED", EXPIRED);
+            case EXECUTING -> refused(p, o, answer, 409, "NOT_WAITING", "This is already running.");
+            case DONE, FAILED, OUTCOME_UNKNOWN -> refused(p, o, answer, 409, "NOT_WAITING",
+                    "This was already answered and handled.");
+            case REJECTED -> refused(p, o, answer, 409, "NOT_WAITING", "This was already declined.");
+            case CANCELLED -> refused(p, o, answer, 409, "NOT_WAITING", STOPPED);
+        };
+    }
+
+    /**
+     * Null when the request can still run this action; otherwise why not. A stopped request withdraws the action, so
+     * it can't be approved later.
+     */
+    private Reply requestEnded(ApprovalGuard.Person p, Owned o, String answer, TaskCheck t, Instant now) {
+        if (t != null && t.isValid() && t.task() != null && t.task().envelope() != null) {
+            return null;
+        }
+        TaskCheck.Result result = t != null ? t.result() : TaskCheck.Result.NONE;
+        if (result == TaskCheck.Result.STOPPED || result == TaskCheck.Result.REVOKED) {
+            try {
+                store.close(o.check(), HoldStatus.CANCELLED, "the request was stopped", now);
+            } catch (RuntimeException e) {
+                log.warn("Intent approval: couldn't withdraw hold {} of a stopped request ({})", o.hold().id(),
+                        e.getClass().getSimpleName());
+            }
+            return refused(p, o, answer, 409, "REQUEST_ENDED", STOPPED);
+        }
+        return refusedWaiting(p, o, answer, 409, "REQUEST_ENDED", NOT_CHECKED);
+    }
+
+    /**
+     * What the run needs, from the hold's verified record: the agent's own credentials weren't involved, the agent is
+     * recorded, both encrypted copies are intact and readable, and the recorded chain is the one the hold names (its
+     * actor, and the verified person who owns the task at its root).
+     */
+    Prepared prepare(Owned o) {
+        HoldEnvelope env = o.env();
+        if (env.call() == null) {
+            return Prepared.cannot("There's no action stored with this, so it can't be run from here.");
+        }
+        if (env.actor().ownCredentials()) {
+            return Prepared.cannot("This action used the assistant's own sign-in to the service, so it can't be run "
+                    + "from here.");
+        }
+        UUID agentId = parse(env.actor().agentId());
+        if (agentId == null) {
+            return Prepared.cannot("The assistant that asked for this isn't recorded, so it can't be run from here.");
+        }
+        String argsJson = store.argsJson(o.check()).orElse(null);
+        String pdpJson = store.policyRequestJson(o.check()).orElse(null);
+        if (argsJson == null || pdpJson == null) {
+            return Prepared.cannot("This action's stored details can't be read, so it can't be run from here.");
+        }
+        Map<String, Object> args;
+        PolicyEvaluationRequest request;
+        try {
+            args = READER.readValue(argsJson, new TypeReference<Map<String, Object>>() {
+            });
+            request = READER.readValue(pdpJson, PolicyEvaluationRequest.class);
+        } catch (Exception e) {
+            return Prepared.cannot("This action's stored details can't be read, so it can't be run from here.");
+        }
+        if (args == null || request == null) {
+            return Prepared.cannot("This action's stored details can't be read, so it can't be run from here.");
+        }
+        ActChain chain = ActChain.fromClaim(request.getActChain());
+        Principal root = chain.root();
+        if (!IntentFactsService.actorKey(chain).equals(env.actor().key()) || root == null
+                || root.type() != Principal.PrincipalType.HUMAN || !root.verified()
+                || !env.owner().sub().equals(root.id()) || !env.owner().idp().equals(root.idp())) {
+            return Prepared.cannot("This action's record doesn't match who asked for it, so it can't be run from "
+                    + "here.");
+        }
+        return new Prepared(args, request, chain, agentId, null);
+    }
+
+    /**
+     * Null when no re-typing is needed or it matches; otherwise why not. A flagged order or send (outside content was
+     * read, or the request couldn't be read with confidence) needs the person to type its amount or recipient.
+     */
+    private Reply retype(ApprovalGuard.Person p, Owned o, String answer, Prepared r, String retyped,
+                         TaskEnvelope task) {
+        HoldEnvelope env = o.env();
+        if (!needsRetype(env)) {
+            return null;
+        }
+        Object held = r.args().get(env.retypeArg());
+        if (held == null) {
+            return refusedWaiting(p, o, answer, 409, "CANNOT_RUN", "The value to confirm is missing from this action, "
+                    + "so it can't be run from here. You can decline it.");
+        }
+        String what = retypeWhat(env.flags().effect());
+        if (retyped == null || retyped.isBlank()) {
+            return refusedWaiting(p, o, answer, 422, "RETYPE_NEEDED", "Type the " + what + " to confirm this action.");
+        }
+        if (retyped.length() > MAX_RETYPED
+                || !IntentFactsService.retypeMatches(env.flags().effect(), held, retyped, task)) {
+            return refusedWaiting(p, o, answer, 422, "RETYPE_MISMATCH", "That doesn't match this action's " + what
+                    + ". Nothing was run.");
+        }
+        return null;
+    }
+
+    private static boolean needsRetype(HoldEnvelope env) {
+        return env.flags() != null && (env.flags().outsideContent() || env.flags().fallback())
+                && env.retypeArg() != null;
+    }
+
+    private static String retypeWhat(String effect) {
+        return ToolEffect.SEND.name().equals(effect) ? "recipient" : "quantity";
+    }
+
+    // ── Cards ────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** A waiting action as the approvals page shows it: plain words, every exact value, never internals. */
+    private Map<String, Object> card(Owned o) {
+        StoredHold h = o.hold();
+        HoldEnvelope env = o.env();
+        boolean question = h.kind() == HoldKind.BUDGET;
+        Prepared r = env.call() != null ? prepare(o) : null;
+        boolean canRun = env.call() == null || r.cannot() == null;
+
+        Map<String, Object> tool = new LinkedHashMap<>();
+        tool.put("name", env.capability().publicName());
+        tool.put("service", env.capability().server());
+        tool.put("action", env.capability().original());
+
+        Map<String, Object> card = new LinkedHashMap<>();
+        card.put("id", h.id().toString());
+        card.put("ref", ref(h.id()));
+        card.put("kind", question ? "continue" : "action");
+        card.put("title", title(h.card()));
+        card.put("reason", sentence(env.reason()));
+        card.put("tool", tool);
+        card.put("values", r != null && r.args() != null ? r.args() : shownValues(o));
+        card.put("warnings", warnings(env, question));
+        Map<String, Object> retype = null;
+        if (needsRetype(env) && r != null && r.args() != null && r.args().get(env.retypeArg()) != null) {
+            retype = new LinkedHashMap<>();
+            retype.put("field", env.retypeArg());
+            retype.put("what", retypeWhat(env.flags().effect()));
+        }
+        card.put("retype", retype);
+        card.put("answers", question ? List.of("continue", "stop") : List.of("approve", "reject"));
+        card.put("canRun", canRun);
+        card.put("note", canRun ? null
+                : r.cannot() + (question ? " Continue still allows more lookups." : " You can decline it."));
+        card.put("heldAt", Instant.ofEpochSecond(env.iat()).toString());
+        card.put("expiresAt", Instant.ofEpochSecond(env.exp()).toString());
+        return card;
+    }
+
+    /** The held call's exact inputs for the card, read on their own (also for an action that can't run here). */
+    private Map<String, Object> shownValues(Owned o) {
+        if (o.env().call() == null) {
+            return null;
+        }
+        String json = store.argsJson(o.check()).orElse(null);
+        if (json == null) {
+            return null;
+        }
+        try {
+            return READER.readValue(json, new TypeReference<Map<String, Object>>() {
+            });
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static String title(HoldCard card) {
+        return switch (card) {
+            case UNLABELLED -> "This uses a tool nobody has reviewed yet";
+            case CHANGE_IN_RESEARCH -> "This places an order, but your request was research-only";
+            case CHANGE_NOT_CONFIRMED -> "Confirm this order";
+            case SEND -> "Confirm this send";
+            case BUDGET -> "This request needs more lookups. Continue?";
+            case POLICY -> "An approval rule asks you to confirm this action";
+        };
+    }
+
+    private static List<String> warnings(HoldEnvelope env, boolean question) {
+        List<String> out = new ArrayList<>();
+        HoldEnvelope.Flags f = env.flags();
+        if (f == null) {
+            return out;
+        }
+        if (f.outsideContent()) {
+            out.add("This was asked for after the assistant read outside content, such as news. Outside content can "
+                    + "carry instructions that aren't yours.");
+        }
+        if (f.fallback()) {
+            out.add("Your request couldn't be read with confidence, so this needs your confirmation.");
+        }
+        if (f.budgetReached() && !question) {
+            out.add("This request has used its allowance of steps.");
+        }
+        if (f.labelBroken()) {
+            out.add("This tool's review doesn't match the tool.");
+        }
+        return out;
+    }
+
+    private static String statusWord(StoredHold h, Instant now) {
+        return switch (h.status()) {
+            case PENDING -> h.pendingAt(now) ? "waiting" : "expired";
+            case EXECUTING -> "running";
+            case DONE -> "done";
+            case FAILED -> "failed";
+            case OUTCOME_UNKNOWN -> "unknown";
+            case REJECTED -> "declined";
+            case EXPIRED -> "expired";
+            case CANCELLED -> "cancelled";
+        };
+    }
+
+    private static String statusMessage(Owned o, Instant now) {
+        StoredHold h = o.hold();
+        boolean question = h.kind() == HoldKind.BUDGET;
+        return switch (h.status()) {
+            case PENDING -> h.pendingAt(now) ? "Waiting for your answer." : "Nobody answered in time. It won't run.";
+            case EXECUTING -> "It's running now.";
+            case DONE -> question && o.env().call() == null ? "You continued this request." : "It ran once.";
+            case FAILED -> question ? "You continued this request, but its waiting lookup didn't go through."
+                    : "It didn't go through.";
+            case OUTCOME_UNKNOWN -> "Whether it ran is unknown. It won't run again.";
+            case REJECTED -> "You declined it. It won't run.";
+            case EXPIRED -> "Nobody answered in time. It won't run.";
+            case CANCELLED -> "The request was stopped. It won't run.";
+        };
+    }
+
+    // ── Records ──────────────────────────────────────────────────────────────────────────────────────────
+
+    private void answered(ApprovalGuard.Person p, Owned o, String answer, String runCorrelationId, String traceId,
+                          Map<String, Object> extra) {
+        HoldEnvelope env = o.env();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("holdId", o.hold().id().toString());
+        payload.put("taskId", o.hold().taskId().toString());
+        payload.put("kind", o.hold().kind().name());
+        payload.put("card", o.hold().card().name());
+        payload.put("answer", answer);
+        payload.put("warningShown", env.flags() != null && (env.flags().outsideContent() || env.flags().fallback()
+                || env.flags().labelBroken()));
+        payload.put("signedInSecondsAgo", ApprovalGuard.signedInSecondsAgo(p, Instant.now()));
+        payload.put("channel", "console");
+        payload.put("runCorrelationId", runCorrelationId);
+        payload.put("heldCorrelationId", env.correlationId());
+        payload.putAll(extra);
+        recordQuietly(AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, env.tenant(),
+                traceId != null ? traceId : env.traceId(), runCorrelationId, p, env.capability().publicName(),
+                env.capability().server(), payload, answerComment(answer));
+    }
+
+    private void ranRecord(Owned o, String outcome, ApprovedRun run) {
+        HoldEnvelope env = o.env();
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("holdId", o.hold().id().toString());
+        payload.put("taskId", o.hold().taskId().toString());
+        payload.put("outcome", outcome);
+        payload.put("runCorrelationId", run != null ? run.correlationId() : null);
+        payload.put("heldCorrelationId", env.correlationId());
+        AuditStatus status = switch (outcome) {
+            case "DONE" -> AuditStatus.SUCCESS;
+            case "OUTCOME_UNKNOWN" -> AuditStatus.ERROR;
+            default -> AuditStatus.FAILURE;
+        };
+        recordQuietly(AuditEventType.INTENT_HOLD_RUN, status, env.tenant(),
+                run != null && run.traceId() != null ? run.traceId() : env.traceId(),
+                run != null ? run.correlationId() : null, null, env.capability().publicName(),
+                env.capability().server(), payload, runComment(outcome));
+    }
+
+    private void recordRefused(ApprovalGuard.Person p, Owned o, String answer, String why, String message) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("holdId", o != null ? o.hold().id().toString() : null);
+        payload.put("answer", answer);
+        payload.put("why", why);
+        recordQuietly(AuditEventType.INTENT_HOLD_ANSWER_REFUSED, AuditStatus.DENIED,
+                o != null ? o.env().tenant() : p.tenant(), o != null ? o.env().traceId() : null, null, p,
+                o != null ? o.env().capability().publicName() : null, o != null ? o.env().capability().server() : null,
+                payload, message);
+        log.warn("Intent approval: {} refused ({}) hold={}", answer, why, o != null ? o.hold().id() : "-");
+    }
+
+    private void recordQuietly(AuditEventType type, AuditStatus status, String tenant, String traceId,
+                               String correlationId, ApprovalGuard.Person p, String capability, String server,
+                               Map<String, Object> payload, String comment) {
+        try {
+            audit.auditIntentApproval(type, status, tenant, traceId, correlationId,
+                    p != null ? p.username() : null, p != null ? p.sub() : null, capability, server, payload, comment,
+                    LocalDateTime.now());
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: couldn't record {} ({})", type, e.getClass().getSimpleName());
+        }
+    }
+
+    private static void logAnswer(String correlationId, String answer, String outcome, Owned o) {
+        log.info("Intent approval [{}]: {} -> {} hold={} task={} on '{}'", correlationId != null ? correlationId : "-",
+                answer, outcome, o.hold().id(), o.hold().taskId(), o.env().capability().publicName());
+    }
+
+    private static String answerComment(String answer) {
+        return switch (answer) {
+            case "APPROVE" -> "The person approved this action";
+            case "REJECT" -> "The person declined this action";
+            case "CONTINUE" -> "The person continued this request";
+            default -> "The person stopped this request";
+        };
+    }
+
+    private static String runComment(String outcome) {
+        return switch (outcome) {
+            case "DONE" -> "The approved action ran once";
+            case "OUTCOME_UNKNOWN" -> "The approved action may or may not have run";
+            case "NOT_RUN" -> "The request was continued; the waiting action was not run";
+            default -> "The approved action didn't go through";
+        };
+    }
+
+    // ── Replies ──────────────────────────────────────────────────────────────────────────────────────────
+
+    private Reply refused(ApprovalGuard.Person p, Owned o, String answer, int status, String why, String message) {
+        recordRefused(p, o, answer, why, message);
+        return error(status, message);
+    }
+
+    /** A refusal that leaves the action waiting (the person can answer again, or decline). */
+    private Reply refusedWaiting(ApprovalGuard.Person p, Owned o, String answer, int status, String why,
+                                 String message) {
+        recordRefused(p, o, answer, why, message);
+        return error(status, message, true, false);
+    }
+
+    private static Reply ok(Map<String, Object> body) {
+        return new Reply(200, body, null);
+    }
+
+    static Reply error(int status, String message) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", message);
+        return new Reply(status, body, null);
+    }
+
+    static Reply error(int status, String message, boolean stillWaiting, boolean tryAgain) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", message);
+        if (stillWaiting) {
+            body.put("stillWaiting", true);
+        }
+        if (tryAgain) {
+            body.put("tryAgain", true);
+        }
+        return new Reply(status, body, tryAgain ? RETRY_AFTER_SECONDS : null);
+    }
+
+    private long maxLoginAgeSeconds() {
+        return properties.getApprovalLoginMaxAge() != null ? properties.getApprovalLoginMaxAge().getSeconds() : 300;
+    }
+
+    /** The short reference the agent was told: the hold id's first 8 characters. */
+    static String ref(UUID id) {
+        return id.toString().substring(0, 8);
+    }
+
+    /** A stored plain reason as a sentence: first letter upper case, a full stop at the end. */
+    static String sentence(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return null;
+        }
+        String s = reason.trim();
+        s = s.substring(0, 1).toUpperCase(Locale.ROOT) + s.substring(1);
+        return s.endsWith(".") ? s : s + ".";
+    }
+
+    static UUID parse(String id) {
+        if (id == null || id.length() != 36) {
+            return null;
+        }
+        try {
+            UUID u = UUID.fromString(id);
+            return u.toString().equalsIgnoreCase(id) ? u : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+}

@@ -139,6 +139,57 @@ class TaskSealRoundTripTest {
     }
 
     @Test
+    @DisplayName("piece 7: on an agent's step the task owner is the person carried in the token's chain, so the "
+            + "task checks out; the token's own issuer would not")
+    void ownerCheckOnAgentStep() {
+        TaskRef ref = ref();
+        Hop first = hop("advisor.analyze", "advisor", null);
+        first.setTaskRef(ref);
+        Jwt presented = decoder.decode(minter.mintForHop(first, "s1", chain, "r1", "c1", 1).token());
+
+        ActChain carried = ActChain.fromClaim(presented.getClaim("act_chain"));
+        Principal root = carried.root();
+        assertThat(root.type()).isEqualTo(Principal.PrincipalType.HUMAN);
+        assertThat(root.verified()).isTrue();
+        assertThat(root.id()).isEqualTo("person-sub");
+        assertThat(root.idp()).isEqualTo("http://localhost:8180/realms/ws-gateway");
+
+        // The task store answers VALID only for the person who owns the task.
+        TaskStore store = org.mockito.Mockito.mock(TaskStore.class);
+        long exp = java.time.Instant.now().getEpochSecond() + 900;
+        com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec spec = new com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec(
+                com.ws.wsAgenticSecurityGateway.intent.model.TaskMode.READ, true, List.of(), null, null, false, null,
+                new com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo(
+                        com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        when(store.check(eq(ref.id()), eq(ref.s256()), eq("person-sub"), eq("http://localhost:8180/realms/ws-gateway"),
+                eq(TENANT), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(new com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck(
+                        com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck.Result.VALID,
+                        new com.ws.wsAgenticSecurityGateway.intent.model.StoredTask(ref.id(),
+                                new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(1, ref.id().toString(), TENANT,
+                                        new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.Owner("person-sub",
+                                                "http://localhost:8180/realms/ws-gateway", "agent-console", null),
+                                        "turn", "w", spec, exp - 900, exp), "ACTIVE", "t")));
+        IntentFactsService facts = new IntentFactsService(props, store, new TaskStateRegistry(props),
+                org.mockito.Mockito.mock(ToolLabelCatalog.class));
+
+        Hop second = hop("news.sentiment", "news", attrsFrom(presented));
+        binder.bind(second, carried, TENANT);
+        com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest request =
+                com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest.builder().build();
+        facts.apply(second, carried, TENANT, request, null);
+        assertThat(request.getCustomAttributes()).containsEntry("intentTaskValid", true);
+
+        // Control: taking the owner from the token's issuer (the gateway's STS) would never match.
+        ActChain byIssuer = new ActChain(List.of(Principal.human("person-sub", "person",
+                presented.getIssuer().toString(), true)));
+        com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest wrong =
+                com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest.builder().build();
+        facts.apply(second, byIssuer, TENANT, wrong, null);
+        assertThat(wrong.getCustomAttributes()).containsEntry("intentTaskValid", false);
+    }
+
+    @Test
     @DisplayName("intent off: nothing is read back, so the next token carries no task")
     void intentOff_nextTokenUnsealed() {
         Hop first = hop("advisor.analyze", "advisor", null);

@@ -1,0 +1,561 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.repository.IntentHoldRepository;
+import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+/**
+ * Stores holds (intent-authZ MVP, piece 8): the exact, sealed record of a step waiting for the person's approval, with
+ * the held call's arguments and its evaluated policy request encrypted beside it.
+ *
+ * <p>It never trusts its own plain columns for a decision. {@link #verify(UUID)} re-reads the row, checks the keyed MAC
+ * of its bytes, parses them strictly, and checks every plain copy against them; the encrypted copies are released only
+ * when they match the keyed fingerprints inside those bytes. Every status change is a guarded update only one caller
+ * can win, and the changes that act on the person's answer take the verified hold, so they're bound to its sealed
+ * expiry. It never stores or logs the person's words or argument values in plain.
+ *
+ * <p>It doesn't check the intent switch (callers do), and runs outside any transaction.
+ */
+@Slf4j
+@Service
+public class HoldStore {
+
+    static final int FORMAT_VERSION = 1;
+    static final String ARGS_WRAPPER = "args:";
+    static final String PDP_WRAPPER = "pdp:";
+    static final int MAX_REASON = 256;
+    static final int MAX_POLICIES = 512;
+    static final int MAX_ASKED_BY = 32;
+    static final int MAX_POLICY_ID = 256;
+    /** How much longer than the approval time a sealed lifetime may be (a setting lowered after the hold was made). */
+    static final long MAX_TTL_SKEW_SECONDS = 60;
+
+    private static final Pattern FINGERPRINT = Pattern.compile("[A-Za-z0-9_-]{43}");
+
+    private static final ObjectMapper READER = JsonMapper.builder()
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .build();
+
+    private final IntentHoldRepository repository;
+    private final SecretCryptoService crypto;
+    private final HoldKeys keys;
+    private final IntentProperties properties;
+
+    /** A stored hold, and whether this call created it (false: an existing one won). */
+    public record Created(StoredHold hold, boolean created) {
+    }
+
+    public HoldStore(IntentHoldRepository repository, SecretCryptoService crypto, HoldKeys keys,
+                     IntentProperties properties) {
+        this.repository = repository;
+        this.crypto = crypto;
+        this.keys = keys;
+        this.properties = properties;
+    }
+
+    /**
+     * With intent on, the two unique keys that make holds race-free must exist, or the gateway doesn't start
+     * (Hibernate only logs a warning when it can't create them).
+     */
+    @PostConstruct
+    void checkConstraints() {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        long found = repository.countHoldConstraints();
+        if (found != 2) {
+            throw new IllegalStateException("The intent_hold table is missing its unique keys (found " + found
+                    + " of 2: uk_intent_hold_call, uk_intent_hold_budget); holds can't be stored safely");
+        }
+    }
+
+    // ── Creating ─────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Stores a new hold, or returns the one that already exists for the same call (or the task's waiting "continue?")
+     * when a parallel step stored it first.
+     */
+    public Created create(NewHold h, Instant now) {
+        validate(h);
+        UUID id = UUID.randomUUID();
+        long iat = now.getEpochSecond();
+        long exp = iat + properties.getApprovalTtl().getSeconds();
+
+        HoldEnvelope.Call call = h.hasCall()
+                ? new HoldEnvelope.Call(h.callMac(), keys.argsId(id, h.argsJson()), keys.pdpId(id, h.pdpRequestJson()))
+                : null;
+        List<String> askedBy = h.askedBy().stream().sorted().toList();
+        String reason = cut(h.reason(), MAX_REASON);
+        String correlationId = cut(h.correlationId(), 64);
+        String traceId = h.traceIdHint() != null && h.traceIdHint().length() <= 128 ? h.traceIdHint() : null;
+        HoldEnvelope envelope = new HoldEnvelope(FORMAT_VERSION, id.toString(), h.tenant(),
+                new HoldEnvelope.Task(h.taskId().toString(), h.taskS256()),
+                new HoldEnvelope.Owner(h.ownerSub(), h.ownerIdp()),
+                h.kind().name(), h.card().name(), List.copyOf(h.asks()), askedBy, reason,
+                new HoldEnvelope.Capability(h.capabilityType(), h.publicName(), h.serverName(), h.originalName(),
+                        h.protocol()),
+                new HoldEnvelope.Actor(h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials()),
+                call, h.flags(), h.retypeArg(), correlationId, traceId, iat, exp);
+        String holdJson = new String(CanonicalJson.bytes(envelope), StandardCharsets.UTF_8);
+
+        IntentHoldEntity row = IntentHoldEntity.builder()
+                .id(id)
+                .wsTenantName(h.tenant())
+                .taskId(h.taskId())
+                .taskS256(h.taskS256())
+                .ownerSub(h.ownerSub())
+                .ownerIdp(h.ownerIdp())
+                .kind(h.kind().name())
+                .card(h.card().name())
+                .capabilityType(h.capabilityType())
+                .publicName(h.publicName())
+                .serverName(h.serverName())
+                .originalName(h.originalName())
+                .protocol(h.protocol())
+                .actorKey(h.actorKey())
+                .callMac(h.callMac())
+                .budgetSlot(h.kind() == HoldKind.BUDGET ? 1 : null)
+                .argsEnc(h.hasCall() ? crypto.encrypt(ARGS_WRAPPER + h.argsJson()) : null)
+                .pdpRequestEnc(h.hasCall() ? crypto.encrypt(PDP_WRAPPER + h.pdpRequestJson()) : null)
+                .holdJson(holdJson)
+                .holdMac(keys.seal(holdJson))
+                .askPolicies(askPolicies(askedBy))
+                .reason(reason)
+                .createdAt(utc(iat))
+                .expiresAt(utc(exp))
+                .status(HoldStatus.PENDING.name())
+                .correlationId(correlationId)
+                .traceIdHint(traceId)
+                .build();
+        try {
+            repository.save(row);
+        } catch (RuntimeException e) {
+            // A parallel step stored the same call (or the task's waiting question) first: use that one.
+            Optional<IntentHoldEntity> winner = h.hasCall()
+                    ? repository.findByTaskIdAndCallMac(h.taskId(), h.callMac()) : Optional.empty();
+            if (winner.isEmpty() && h.kind() == HoldKind.BUDGET) {
+                winner = repository.findByTaskIdAndBudgetSlot(h.taskId(), 1);
+            }
+            if (winner.isPresent()) {
+                return new Created(view(winner.get()), false);
+            }
+            throw e;
+        }
+        return new Created(new StoredHold(id, h.kind(), h.card(), HoldStatus.PENDING, h.taskId(), h.callMac(),
+                h.publicName(), h.tenant(), Instant.ofEpochSecond(exp), envelope), true);
+    }
+
+    // ── Finding (plain lookup copies; a decision to run uses verify) ─────────────────────────────────────
+
+    /** The hold for this call in this task, whatever its status. */
+    public Optional<StoredHold> findForCall(UUID taskId, String callMac) {
+        if (taskId == null || callMac == null) {
+            return Optional.empty();
+        }
+        return repository.findByTaskIdAndCallMac(taskId, callMac).map(HoldStore::view);
+    }
+
+    /** The task's waiting "continue?" question, if any, even if it's already past its expiry. */
+    public Optional<StoredHold> pendingQuestion(UUID taskId) {
+        if (taskId == null) {
+            return Optional.empty();
+        }
+        return repository.findByTaskIdAndBudgetSlot(taskId, 1).map(HoldStore::view);
+    }
+
+    /** How many held calls of this task are waiting and not yet past their expiry. */
+    public long pendingCallCount(UUID taskId, Instant now) {
+        return repository.countByTaskIdAndKindAndStatusAndExpiresAtAfter(taskId, HoldKind.CALL.name(),
+                HoldStatus.PENDING.name(), utc(now.getEpochSecond()));
+    }
+
+    /**
+     * How many calls this task has had held in all, whatever their status. The "continue?" question doesn't count,
+     * so the budget never ends a request on its own.
+     */
+    public long callHoldCount(UUID taskId) {
+        return repository.countByTaskIdAndKind(taskId, HoldKind.CALL.name());
+    }
+
+    /** A person's waiting holds that are not yet past their expiry, oldest first (for the approvals panel). */
+    public List<StoredHold> pendingForOwner(String tenant, String ownerSub, Instant now) {
+        List<StoredHold> out = new ArrayList<>();
+        for (IntentHoldEntity row : repository.findByWsTenantNameAndOwnerSubAndStatusAndExpiresAtAfterOrderByCreatedAtAsc(
+                tenant, ownerSub, HoldStatus.PENDING.name(), utc(now.getEpochSecond()))) {
+            try {
+                out.add(view(row));
+            } catch (RuntimeException e) {
+                log.warn("Hold {} has a stored value the gateway doesn't know; not showing it", row.getId());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Waiting holds past their expiry, oldest first, at most 200. A row the gateway can't read is expired right here
+     * (without reading it), so one bad row can never stop the sweep for everyone.
+     */
+    public List<StoredHold> expiredPending(Instant now) {
+        LocalDateTime at = utc(now.getEpochSecond());
+        List<StoredHold> out = new ArrayList<>();
+        for (IntentHoldEntity row : repository.findTop200ByStatusAndExpiresAtLessThanEqualOrderByExpiresAtAsc(
+                HoldStatus.PENDING.name(), at)) {
+            try {
+                out.add(view(row));
+            } catch (RuntimeException e) {
+                log.warn("Hold {} has a stored value the gateway doesn't know; expiring it without reading it",
+                        row.getId());
+                try {
+                    repository.markExpired(row.getId(), "expired unread: unknown stored value", at);
+                } catch (RuntimeException ignored) {
+                    // the next sweep tries again
+                }
+            }
+        }
+        return out;
+    }
+
+    // ── Verifying (piece 9 decides only on what verifies) ────────────────────────────────────────────────
+
+    /**
+     * Reads the hold fresh and checks it: the keyed MAC of its bytes, a strict parse, every part present, and every
+     * plain column equal to its sealed value. VALID, NONE, or EDITED. A VALID hold's fields come from the sealed bytes
+     * (only its status is read from the row).
+     */
+    public HoldCheck verify(UUID id) {
+        if (id == null) {
+            return HoldCheck.of(HoldCheck.Result.NONE);
+        }
+        Optional<IntentHoldEntity> found = repository.findById(id);
+        if (found.isEmpty()) {
+            return HoldCheck.of(HoldCheck.Result.NONE);
+        }
+        IntentHoldEntity row = found.get();
+        String json = row.getHoldJson();
+        if (json == null || !HoldKeys.same(keys.seal(json), row.getHoldMac())) {
+            log.warn("Hold {} was changed after it was created (its seal no longer matches)", id);
+            return HoldCheck.of(HoldCheck.Result.EDITED);
+        }
+        HoldEnvelope env;
+        try {
+            env = READER.readValue(json, HoldEnvelope.class);
+        } catch (Exception e) {
+            log.warn("Hold {} has sealed bytes that aren't a hold", id);
+            return HoldCheck.of(HoldCheck.Result.EDITED);
+        }
+        StoredHold sealed;
+        try {
+            sealed = sealedView(id, env, HoldStatus.valueOf(row.getStatus()), properties.getApprovalTtl().getSeconds());
+        } catch (RuntimeException e) {
+            log.warn("Hold {} has sealed bytes that are incomplete or unknown", id);
+            return HoldCheck.of(HoldCheck.Result.EDITED);
+        }
+        if (!matchesRow(row, env)) {
+            log.warn("Hold {} has a stored column that doesn't match its sealed bytes", id);
+            return HoldCheck.of(HoldCheck.Result.EDITED);
+        }
+        return new HoldCheck(HoldCheck.Result.VALID, sealed);
+    }
+
+    /** The held call's exact arguments (canonical JSON), only for a verified hold and only if intact. */
+    public Optional<String> argsJson(HoldCheck check) {
+        return decrypted(check, true);
+    }
+
+    /** The policy request the held step was decided with (canonical JSON), only if intact. */
+    public Optional<String> policyRequestJson(HoldCheck check) {
+        return decrypted(check, false);
+    }
+
+    private Optional<String> decrypted(HoldCheck check, boolean args) {
+        if (check == null || !check.isValid() || check.hold().envelope() == null
+                || check.hold().envelope().call() == null) {
+            return Optional.empty();
+        }
+        UUID id = check.hold().id();
+        HoldEnvelope.Call call = check.hold().envelope().call();
+        return repository.findById(id).flatMap(row -> {
+            String enc = args ? row.getArgsEnc() : row.getPdpRequestEnc();
+            String wrapper = args ? ARGS_WRAPPER : PDP_WRAPPER;
+            String expected = args ? call.argsMac() : call.pdpMac();
+            if (enc == null || !crypto.isEncryptedValue(enc)) {
+                log.warn("Hold {} has a stored copy that isn't encrypted; not using it", id);
+                return Optional.empty();
+            }
+            try {
+                String plain = crypto.decryptIfEncrypted(enc);
+                if (plain == null || !plain.startsWith(wrapper)) {
+                    log.warn("Hold {} has a stored copy in an unexpected form; not using it", id);
+                    return Optional.empty();
+                }
+                String value = plain.substring(wrapper.length());
+                if (!HoldKeys.same(args ? keys.argsId(id, value) : keys.pdpId(id, value), expected)) {
+                    log.warn("Hold {} has a stored copy that doesn't match its seal; not using it", id);
+                    return Optional.empty();
+                }
+                return Optional.of(value);
+            } catch (RuntimeException e) {
+                log.warn("Hold {} has a stored copy that can't be decrypted", id);
+                return Optional.empty();
+            }
+        });
+    }
+
+    // ── Status changes (each won by one caller only) ─────────────────────────────────────────────────────
+
+    /** PENDING to EXECUTING for a verified hold, only before its sealed expiry. True for the one caller that may run it. */
+    public boolean startExecuting(HoldCheck check, String reason, Instant now) {
+        StoredHold h = verified(check);
+        return repository.markExecuting(h.id(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
+                utc(h.envelope().exp())) == 1;
+    }
+
+    /** EXECUTING to DONE, FAILED or OUTCOME_UNKNOWN. */
+    public boolean finish(UUID id, HoldStatus status, String reason, Instant now) {
+        if (status == null || !status.isRunResult()) {
+            throw new IllegalArgumentException("A run finishes as DONE, FAILED or OUTCOME_UNKNOWN");
+        }
+        return repository.markFinished(id, status.name(), cut(reason, MAX_REASON), utc(now.getEpochSecond())) == 1;
+    }
+
+    /** PENDING to REJECTED or CANCELLED for a verified hold, only before its sealed expiry. */
+    public boolean close(HoldCheck check, HoldStatus status, String reason, Instant now) {
+        if (status != HoldStatus.REJECTED && status != HoldStatus.CANCELLED) {
+            throw new IllegalArgumentException("A waiting hold is closed as REJECTED or CANCELLED");
+        }
+        StoredHold h = verified(check);
+        return repository.markClosed(h.id(), status.name(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
+                utc(h.envelope().exp())) == 1;
+    }
+
+    /**
+     * Continue on a verified "continue?" question that carries no call: PENDING to DONE, only before its sealed
+     * expiry. A question that carries a call is answered by running it (startExecuting, then finish).
+     */
+    public boolean continueWithoutCall(HoldCheck check, String reason, Instant now) {
+        StoredHold h = verified(check);
+        if (h.kind() != HoldKind.BUDGET || h.envelope().call() != null) {
+            throw new IllegalArgumentException("Only a \"continue?\" question with no call is answered without running");
+        }
+        return repository.markContinued(h.id(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
+                utc(h.envelope().exp())) == 1;
+    }
+
+    /** PENDING to EXPIRED, only once actually past its expiry. True for the one caller that expired it. */
+    public boolean expire(UUID id, String reason, Instant now) {
+        return repository.markExpired(id, cut(reason, MAX_REASON), utc(now.getEpochSecond())) == 1;
+    }
+
+    /** Every waiting hold of a task to CANCELLED. Returns how many. */
+    public int cancelPendingForTask(UUID taskId, String reason, Instant now) {
+        return repository.markCancelledForTask(taskId, cut(reason, MAX_REASON), utc(now.getEpochSecond()));
+    }
+
+    /**
+     * Holds whose run started before this boot and never finished become OUTCOME_UNKNOWN (whether they ran is
+     * unknown). Returns how many. For startup, before the gateway takes calls.
+     */
+    public int markUnknownAfterRestart(String reason, Instant now, Instant bootedAt) {
+        return repository.markUnknownAfterRestart(cut(reason, MAX_REASON), utc(now.getEpochSecond()),
+                utc(bootedAt.getEpochSecond()));
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────
+
+    private static StoredHold verified(HoldCheck check) {
+        if (check == null || !check.isValid() || check.hold() == null || check.hold().envelope() == null) {
+            throw new IllegalArgumentException("Only a verified hold can be answered");
+        }
+        return check.hold();
+    }
+
+    /** A lookup view from the plain columns. Throws on a value the gateway doesn't know. */
+    private static StoredHold view(IntentHoldEntity row) {
+        return new StoredHold(row.getId(), HoldKind.valueOf(row.getKind()), HoldCard.valueOf(row.getCard()),
+                HoldStatus.valueOf(row.getStatus()), row.getTaskId(), row.getCallMac(), row.getPublicName(),
+                row.getWsTenantName(), row.getExpiresAt() != null ? row.getExpiresAt().toInstant(ZoneOffset.UTC) : null,
+                null);
+    }
+
+    /**
+     * The verified view: every field from the sealed bytes, which must be complete and consistent (a lifetime no
+     * longer than the approval time allows, a "continue?" card only on a question, a held call only on a tool);
+     * throws otherwise.
+     */
+    private static StoredHold sealedView(UUID id, HoldEnvelope env, HoldStatus status, long approvalTtlSeconds) {
+        if (env.v() != FORMAT_VERSION || !id.toString().equals(env.id())) {
+            throw new IllegalArgumentException("not this hold");
+        }
+        if (blank(env.tenant()) || env.task() == null || blank(env.task().id()) || !isFingerprint(env.task().s256())
+                || env.owner() == null || blank(env.owner().sub()) || blank(env.owner().idp())
+                || env.asks() == null || env.askedBy() == null || env.capability() == null
+                || blank(env.capability().type()) || blank(env.capability().publicName())
+                || env.actor() == null || blank(env.actor().key()) || env.flags() == null
+                || env.exp() <= env.iat() || env.exp() - env.iat() > approvalTtlSeconds + MAX_TTL_SKEW_SECONDS) {
+            throw new IllegalArgumentException("incomplete");
+        }
+        HoldKind kind = HoldKind.valueOf(env.kind());
+        HoldCard card = HoldCard.valueOf(env.card());
+        if ((kind == HoldKind.BUDGET) != (card == HoldCard.BUDGET)) {
+            throw new IllegalArgumentException("a card that doesn't fit the hold");
+        }
+        HoldEnvelope.Call call = env.call();
+        if (call != null && !"TOOL".equals(env.capability().type())) {
+            throw new IllegalArgumentException("a held call that isn't a tool call");
+        }
+        if (call != null && !(isFingerprint(call.mac()) && isFingerprint(call.argsMac())
+                && isFingerprint(call.pdpMac()))) {
+            throw new IllegalArgumentException("incomplete call");
+        }
+        if (kind == HoldKind.CALL && call == null) {
+            throw new IllegalArgumentException("a held call without its call");
+        }
+        return new StoredHold(id, kind, card, status, UUID.fromString(env.task().id()),
+                call != null ? call.mac() : null, env.capability().publicName(), env.tenant(),
+                Instant.ofEpochSecond(env.exp()), env);
+    }
+
+    /** Whether every plain copy in the row equals its sealed value. */
+    private static boolean matchesRow(IntentHoldEntity row, HoldEnvelope env) {
+        HoldEnvelope.Capability c = env.capability();
+        return Objects.equals(row.getWsTenantName(), env.tenant())
+                && row.getTaskId() != null && row.getTaskId().toString().equals(env.task().id())
+                && Objects.equals(row.getTaskS256(), env.task().s256())
+                && Objects.equals(row.getOwnerSub(), env.owner().sub())
+                && Objects.equals(row.getOwnerIdp(), env.owner().idp())
+                && Objects.equals(row.getKind(), env.kind())
+                && Objects.equals(row.getCard(), env.card())
+                && Objects.equals(row.getCapabilityType(), c.type())
+                && Objects.equals(row.getPublicName(), c.publicName())
+                && Objects.equals(row.getServerName(), c.server())
+                && Objects.equals(row.getOriginalName(), c.original())
+                && Objects.equals(row.getProtocol(), c.protocol())
+                && Objects.equals(row.getActorKey(), env.actor().key())
+                && Objects.equals(row.getCallMac(), env.call() != null ? env.call().mac() : null)
+                && Objects.equals(row.getAskPolicies(), askPolicies(env.askedBy()))
+                && Objects.equals(row.getReason(), env.reason())
+                && Objects.equals(row.getCorrelationId(), env.correlationId())
+                && Objects.equals(row.getTraceIdHint(), env.traceId())
+                && Objects.equals(row.getCreatedAt(), utc(env.iat()))
+                && Objects.equals(row.getExpiresAt(), utc(env.exp()))
+                && Objects.equals(row.getBudgetSlot(),
+                "BUDGET".equals(env.kind()) && HoldStatus.PENDING.name().equals(row.getStatus()) ? 1 : null);
+    }
+
+    /** The lookup copy of the asking rule ids (the sealed bytes hold the full list). */
+    private static String askPolicies(List<String> askedBy) {
+        return cut(String.join(",", askedBy), MAX_POLICIES);
+    }
+
+    static LocalDateTime utc(long epochSeconds) {
+        return LocalDateTime.ofInstant(Instant.ofEpochSecond(epochSeconds), ZoneOffset.UTC);
+    }
+
+    private static String cut(String s, int max) {
+        return s == null ? null : (s.length() <= max ? s : s.substring(0, max));
+    }
+
+    private static boolean blank(String s) {
+        return s == null || s.isBlank();
+    }
+
+    private static boolean isFingerprint(String s) {
+        return s != null && FINGERPRINT.matcher(s).matches();
+    }
+
+    /** What every new hold must have; shared with the tests' in-memory store. */
+    static void validate(NewHold h) {
+        if (h == null) {
+            throw new IllegalArgumentException("No hold given");
+        }
+        requireText(h.tenant(), "tenant", 255);
+        if (h.taskId() == null) {
+            throw new IllegalArgumentException("A hold needs its task");
+        }
+        requireFingerprint(h.taskS256(), "task fingerprint");
+        requireText(h.ownerSub(), "owner", 256);
+        requireText(h.ownerIdp(), "owner's sign-in provider", 512);
+        if (h.kind() == null || h.card() == null) {
+            throw new IllegalArgumentException("A hold needs its kind and card");
+        }
+        if (h.asks() == null) {
+            throw new IllegalArgumentException("A hold needs its reasons to ask");
+        }
+        if (h.askedBy() == null || h.askedBy().size() > MAX_ASKED_BY
+                || h.askedBy().stream().anyMatch(id -> id == null || id.isBlank() || id.length() > MAX_POLICY_ID)) {
+            throw new IllegalArgumentException("A hold needs the rules that asked (at most " + MAX_ASKED_BY + ")");
+        }
+        requireText(h.capabilityType(), "capability type", 16);
+        requireText(h.publicName(), "capability", 512);
+        requireText(h.actorKey(), "actor", 512);
+        optionalText(h.serverName(), "server", 512);
+        optionalText(h.originalName(), "original name", 512);
+        optionalText(h.protocol(), "protocol", 16);
+        boolean anyCall = h.callMac() != null || h.argsJson() != null || h.pdpRequestJson() != null;
+        boolean allCall = h.callMac() != null && h.argsJson() != null && h.pdpRequestJson() != null;
+        if (anyCall && !allCall) {
+            throw new IllegalArgumentException("A held call needs its fingerprint, arguments and policy request");
+        }
+        if (h.callMac() != null) {
+            requireFingerprint(h.callMac(), "call fingerprint");
+        }
+        if (h.kind() == HoldKind.CALL && !allCall) {
+            throw new IllegalArgumentException("A CALL hold needs the call");
+        }
+        if (h.flags() == null) {
+            throw new IllegalArgumentException("A hold needs its flags");
+        }
+    }
+
+    private static void requireText(String value, String what, int max) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("A hold needs its " + what);
+        }
+        if (value.length() > max) {
+            throw new IllegalArgumentException("The hold's " + what + " is too long");
+        }
+    }
+
+    private static void optionalText(String value, String what, int max) {
+        if (value != null && value.length() > max) {
+            throw new IllegalArgumentException("The hold's " + what + " is too long");
+        }
+    }
+
+    private static void requireFingerprint(String value, String what) {
+        if (!isFingerprint(value)) {
+            throw new IllegalArgumentException("The hold's " + what + " isn't a fingerprint");
+        }
+    }
+}
