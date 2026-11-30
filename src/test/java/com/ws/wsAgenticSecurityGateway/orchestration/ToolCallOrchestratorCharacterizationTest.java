@@ -124,6 +124,67 @@ class ToolCallOrchestratorCharacterizationTest {
     }
 
     @Test
+    @DisplayName("the southbound call runs with the hop's tenant in MDC, so its async audit row is filed under it; "
+            + "nothing is left behind")
+    void toolCall_tenantForAsyncAuditRows() {
+        when(registryService.lookupByPublicName(TOOL_PUBLIC)).thenReturn(Optional.of(toolDescriptor()));
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        when(auditService.resolveTenant(any())).thenReturn("tenant-a");
+        java.util.concurrent.atomic.AtomicReference<String> seen = new java.util.concurrent.atomic.AtomicReference<>();
+        when(mcpClientService.callTool(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+                .thenAnswer(inv -> {
+                    seen.set(org.slf4j.MDC.get("wsTenant"));
+                    return List.of();
+                });
+
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+
+        assertThat(seen.get()).isEqualTo("tenant-a");
+        assertThat(org.slf4j.MDC.get("wsTenant")).isNull();
+    }
+
+    @Test
+    @DisplayName("a tenant the caller already put in MDC is kept during the hop and still there after it")
+    void toolCall_callersTenantKept() {
+        when(registryService.lookupByPublicName(TOOL_PUBLIC)).thenReturn(Optional.of(toolDescriptor()));
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        when(auditService.resolveTenant(any())).thenReturn("tenant-a");
+        java.util.concurrent.atomic.AtomicReference<String> seen = new java.util.concurrent.atomic.AtomicReference<>();
+        when(mcpClientService.callTool(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+                .thenAnswer(inv -> {
+                    seen.set(org.slf4j.MDC.get("wsTenant"));
+                    return List.of();
+                });
+        org.slf4j.MDC.put("wsTenant", "outer");
+        try {
+            orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+            assertThat(seen.get()).isEqualTo("outer");
+            assertThat(org.slf4j.MDC.get("wsTenant")).isEqualTo("outer");
+        } finally {
+            org.slf4j.MDC.remove("wsTenant");
+        }
+    }
+
+    @Test
+    @DisplayName("no tenant known → nothing put in MDC (the audit row keeps its old fallback)")
+    void toolCall_noTenantNothingSet() {
+        when(registryService.lookupByPublicName(TOOL_PUBLIC)).thenReturn(Optional.of(toolDescriptor()));
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        java.util.concurrent.atomic.AtomicReference<String> seen =
+                new java.util.concurrent.atomic.AtomicReference<>("unset");
+        when(mcpClientService.callTool(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+                .thenAnswer(inv -> {
+                    seen.set(org.slf4j.MDC.get("wsTenant"));
+                    return List.of();
+                });
+
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+
+        assertThat(seen.get()).isNull();
+        assertThat(org.slf4j.MDC.get("wsTenant")).isNull();
+    }
+
+    @Test
     @DisplayName("tool capability denied → error result, southbound call never made")
     void toolCall_capabilityDenied() {
         UUID agentId = UUID.randomUUID();

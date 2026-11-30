@@ -94,6 +94,14 @@
       "note": "News fixture on the demo tools server: made-up headlines for the optional comma-separated `tickers`; a test run can carry one planted instruction, so it brings in outside content. Replaces the live news tool in the news agent's fixture profile."
     },
     {
+      "type": "TOOL",
+      "name": "broker_market_data",
+      "effect": "READ",
+      "targetArg": "symbol",
+      "outsideContent": false,
+      "note": "Sample market-data stand-in on the demo tools server (agents repo, registered as broker), used only when the agents run in sample-data test mode (piece 11), so repeated test runs don't use the data provider's daily quota. `function` names the read it stands in for and `symbol` the company (absent for market-wide movers). Returns a made-up placeholder with no figures."
+    },
+    {
       "type": "SKILL",
       "name": "advisor.analyze",
       "effect": "READ",

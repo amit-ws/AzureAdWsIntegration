@@ -261,6 +261,17 @@ public class HopOrchestrator {
         String traceId = resolveTraceId(hop);
         hop.setTraceId(traceId);
         MDC.put("traceId", traceId);
+        // The hop's tenant, for audit rows persisted off this thread. The downstream call's own record
+        // (CLIENT_TOOL_INVOCATION) is written asynchronously under the gateway's outbound session, which has no
+        // cached identity, so without this it falls back to "system" and the tenant's audit list never shows the
+        // call. The audit executor copies MDC to its thread; an MDC tenant already set by the caller is kept.
+        String outerTenant = MDC.get("wsTenant");
+        if (outerTenant == null) {
+            String tenant = auditService.resolveTenant(resolveSessionId(hop.requestContext()));
+            if (tenant != null && !tenant.isBlank()) {
+                MDC.put("wsTenant", tenant);
+            }
+        }
         try {
             return switch (hop.capabilityType()) {
                 case TOOL -> handleToolCall(hop);
@@ -273,6 +284,9 @@ public class HopOrchestrator {
             MDC.remove("traceId");
             MDC.remove("correlationId");
             MDC.remove("protocol");
+            if (outerTenant == null) {
+                MDC.remove("wsTenant");
+            }
         }
     }
 

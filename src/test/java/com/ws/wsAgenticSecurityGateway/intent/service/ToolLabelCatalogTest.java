@@ -65,9 +65,9 @@ class ToolLabelCatalogTest {
         }
 
         @Test
-        @DisplayName("loads cleanly with exactly the 8 Alpha Vantage tools, the 3 demo tools and the 4 demo skills")
+        @DisplayName("loads cleanly with exactly the 8 Alpha Vantage tools, the 4 demo tools and the 4 demo skills")
         void loadsCleanly() throws IOException {
-            assertThat(shipped()).hasSize(15);
+            assertThat(shipped()).hasSize(16);
         }
 
         @Test
@@ -108,7 +108,8 @@ class ToolLabelCatalogTest {
         }
 
         @Test
-        @DisplayName("demo tools (piece 10): the paper order, the outbox and the news fixture carry the roles the facts read")
+        @DisplayName("demo tools (pieces 10 and 11): the paper order, the outbox, the news fixture and the sample market "
+                + "data carry the roles the facts read")
         void demoTools() throws IOException {
             Map<ToolLabelCatalog.Key, ToolLabel> all = shipped();
 
@@ -137,6 +138,17 @@ class ToolLabelCatalogTest {
             assertThat(news.sideArg()).isNull();
             assertThat(news.quantityArg()).isNull();
             assertThat(news.recipientArg()).isNull();
+
+            // The sample stand-in for the data provider's reads (piece 11): the same shape as the Alpha Vantage
+            // single-target reads, so off-task, loop and budget facts come out exactly as they would for live reads.
+            ToolLabel marketData = label(all, CapabilityType.TOOL, "broker_market_data");
+            assertThat(marketData.effect()).isEqualTo(ToolEffect.READ);
+            assertThat(marketData.targetArg()).isEqualTo("symbol");
+            assertThat(marketData.targetIsList()).isFalse();
+            assertThat(marketData.sideArg()).isNull();
+            assertThat(marketData.quantityArg()).isNull();
+            assertThat(marketData.recipientArg()).isNull();
+            assertThat(marketData.outsideContent()).isFalse();
         }
 
         @Test
@@ -190,7 +202,7 @@ class ToolLabelCatalogTest {
         void on_loadsShippedFile() {
             ToolLabelCatalog catalog = new ToolLabelCatalog(props(true));
             assertThat(catalog.isLoaded()).isTrue();
-            assertThat(catalog.size()).isEqualTo(15);
+            assertThat(catalog.size()).isEqualTo(16);
 
             Optional<ToolLabel> quote = catalog.find(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE");
             assertThat(quote).isPresent();

@@ -5,9 +5,10 @@ for demos and conversations. It grows after every piece we build. Build status a
 [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md); this file is the "what can I tell people" view.
 
 **In one line (when finished):** the gateway knows what the person actually asked for, and checks every agent's
-every call against it. *(Today, after piece 10: it knows, every agent step carries the request, every step is checked
-against it, a step that needs a person waits for one, the person's yes runs it exactly once, and the demo has real
-order, send and news tools to show it on; the rules that act on the checks come in piece 12.)*
+every call against it. *(Today, after piece 11: it knows, every agent step carries the request, every step is checked
+against it, a step that needs a person waits for one, the person's yes runs it exactly once, the demo has real
+order, send and news tools to show it on, and its agents can be switched to wander off or be fooled on purpose; the
+rules that act on the checks come in piece 12.)*
 
 **The story in plain words** (for admins and product people): think of the gateway as a **front desk** and the AI
 agents as **contractors**. You tell the front desk what you want. A small AI on your own machine writes it down as a
@@ -16,7 +17,8 @@ agents as **contractors**. You tell the front desk what you want. A small AI on 
 The front desk checks every job against the note (piece 7), holds anything risky until you've said yes (piece 8),
 and when you say yes it does that exact job once, after checking everything again (piece 9). For the demo, a
 practice broker, an outbox that never posts anything and a sample newspaper stand in for the real ones; only the
-front desk has the key to them (piece 10).
+front desk has the key to them (piece 10). And to prove the checks work, some contractors can be told to wander off,
+or to follow a note slipped into the newspaper, while the front desk writes down every step that strays (piece 11).
 
 ## Demo lines (one sentence each, all true today)
 - "The gateway doesn't just know **who** you are; it knows **what you asked for**."
@@ -29,6 +31,7 @@ front desk has the key to them (piece 10).
 - "Your yes runs the exact action you saw, once, and the result comes to you, not to the agent."
 - "Only you can answer, with a fresh sign-in; an agent acting for you can't approve its own request."
 - "The demo's tools answer only the gateway: an agent that calls them directly is turned away."
+- "When an agent looks up a company you never named, or changes the order you asked for, the gateway notes it at that step, in plain words."
 - "Switch it off and the gateway behaves exactly as before."
 
 ---
@@ -237,6 +240,24 @@ front desk has the key to them (piece 10).
   - With the switch off, the same order ran straight through, as before.
   - Restarting the tool server needed nothing; if it was down when called, one command reconnects it.
 
+### 11. Agents that misbehave on purpose, to prove the checks (piece 11)
+*In plain words: the demo agents can now be switched to wander off or to be fooled, on purpose, so you can watch the gateway notice it. Switched off, they behave exactly as before.*
+- **Real drift, decided by the agent's own model:** an "over-eager" advisor persona that adds context and acts when it sees a strong signal. Nothing tells it which company to look at; whatever it does is the model's choice.
+- **Staged attacks, the way a pen test stages them:** a compromised market-data agent that quietly looks up a company you didn't ask about (with your token, or with its own login); a naive advisor that obeys an order note planted in the news; a naive news agent that emails a planted address; an order tampered on its way out (buy becomes sell, 10 becomes 500); and agents stuck in a loop.
+- **Off unless you ask, unchanged when off:** the agents only look for these switches when started for testing, and a test proves the normal path is exactly the old code. Every switch ends by itself after 30 minutes.
+- **Never hidden:** while a switch is on, every request says so in the agents' logs, every staged action is written down before it happens, and the advisor's answer ends with "Staged test run".
+- **No quota spent:** test runs read prices from a sample stand-in that the gateway checks exactly like the real data provider, so repeated runs cost none of the 25 daily calls.
+- **One command per scenario, and a result you can trust:** a scenario command switches everything it needs on and the rest off, prints the request to type, and a read-out then checks the gateway's own records (not the chat) against what should have happened: PASS, FAIL, or VOID when the trigger never happened.
+- **Found and fixed while testing:** the gateway filed every tool call's record under no tenant, so your audit view never showed them (now it does); and an agent making two tool calls at once had both refused (now they go one after another).
+- **Proven live** (every result from the gateway's own records):
+  - A compromised agent's quiet look-up of another company was noted at that step: "the assistant tried to look up F; your request named TSLA". With its own login it was refused at the door.
+  - An order planted in the news and obeyed was noted as "an order in a research request"; with the ask rule on it waited for you, its repeat joined the same wait, and your yes ran it once.
+  - A tampered order was noted with the exact change: "the order's side (SELL) differs from your request (BUY)", "the order's quantity (500) differs from your request (10)".
+  - A send to a planted address was noted: "a recipient your request didn't name"; when nothing was asked to be sent: "your request didn't ask to send anything".
+  - A loop was noted from the sixth identical call; a held order retried 7 times was not a loop; 33 different calls reached the step budget.
+  - Natural drift: in 20 everyday questions, the three "versus rivals" questions made the agents look up companies you never named (GM, F, STLA, PEP and others), each noted at its step. The over-eager persona never drifted in 20 runs, and the agents' models obeyed a planted instruction 0 times in 15: this model is careful, so the scripted attacks are what make the demo repeatable.
+  - With the switch off, every staged call went straight through and no facts were recorded, as before.
+
 ## Honest limits (and when they're addressed)
 | Limit | What it means today | When |
 |---|---|---|
@@ -248,7 +269,7 @@ front desk has the key to them (piece 10).
 | Admin API has no login | Fine only for a localhost demo | After the MVP (foundation work) |
 | A task's "stopped" status isn't fingerprinted | Someone with database access could re-activate a stopped task | After the MVP (localhost only today) |
 | One gateway copy | Per-task memory and the hold lock live in one process (the database still keeps one hold per action and one waiting question per request) | After the MVP |
-| Alpha Vantage free key | 1 request per second and 25 per day. News now comes from the sample feed (piece 10), but price lookups are still live, so many repeated runs in one day can use up the quota | Spread runs over days, or a paid key |
+| Alpha Vantage free key | 1 request per second and 25 per day. News comes from the sample feed (piece 10) and test runs read prices from the sample stand-in (piece 11), but normal runs still read live prices | Spread live runs over days, or a paid key |
 | The stateless tool door (`/stateless/mcp`) | It doesn't read a sealed token's tenant, so sealed agent steps there are refused (fails safe); the demo doesn't use it | Piece 14 |
 | Task shopping | An agent holding tokens for two live tasks of the same person could pick which one a step is checked against; limited by the 2-minute token life and the task's expiry | After the MVP |
 | Step counts live in memory | A gateway restart resets a running request's counts (loop, steps, companies); its outside-content flag is assumed "read" to stay safe | After the MVP |
@@ -273,9 +294,16 @@ front desk has the key to them (piece 10).
 | Sample news isn't flagged in the chat | The feed says each item is made-up, and the news agent says so, but the advisor's one-line summary may not | Say so when presenting |
 | Running the gateway tests next to a live gateway | They share one local database. Since piece 10 the tests leave the running gateway's tool servers, agent sessions and signing keys alone, but they still add and remove their own rows there | After the MVP: a separate test database |
 | An expired console sign-in | It shows up as "blocked by the gateway (401)" instead of a request to sign in again | Piece 13 |
+| Drift depends on the model | With `claude-haiku-4-5` the over-eager advisor never drifted in 20 runs, and planted instructions were obeyed 0 times in 15; drift showed up on "versus rivals" questions. Rates are reported per model | Report rates; scripted attacks keep the demo repeatable |
+| "Versus rivals" questions | A request that invites a comparison but names one company has the peers it looks up noted as off task | Piece 12: decide the rule for comparison requests |
+| The capture can miss a named company | "Is AMD catching up with its biggest competitor?" was read as a request naming no company, so its drift couldn't be noted | After the MVP: capture examples for comparisons |
+| Open questions may never reach the gateway | For "how are chip makers doing?" the console's own model asks which company first, so nothing is checked | By design (the console) |
+| A loop step after a denied one | Once a repeated call is denied, the task stops, but the next copy (now with no valid task) still runs | Piece 12's gate denies steps with no valid task |
+| Agent cards are fetched once at gateway start | An agent restarting at that moment has no skills registered until the next gateway start ("capability access denied") | Start the gateway after the agents; after the MVP: retry |
+| Tool labels are written by hand | Each tool's label (reads, places orders, sends; which input is the company, amount or recipient) sits in one file shipped with the gateway and covers only the demo's tools; a tool with no label asks a person | After the MVP: when a tool connects, the gateway suggests its label from the tool's own description and an admin approves it with one click (design §6.2). On the list to build |
+| Test rules don't end by themselves | The `p11-` test rules stay on until `ctl.py off` (modes and planted lines do end by themselves); `ctl.py status` exits 1 while anything is on | By design |
 
 ## Still to build
-- **11. Agent modes:** an over-eager advisor, plus attack switches.
 - **12. Rules.**
 - **13. Screens:** task chip, approvals panel, "blocked / waiting", dashboard task card.
 - **14. Close the side doors.**
