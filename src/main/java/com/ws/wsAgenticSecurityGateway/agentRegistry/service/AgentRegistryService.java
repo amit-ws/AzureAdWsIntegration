@@ -16,6 +16,7 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescri
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Lazy;
@@ -65,6 +66,14 @@ public class AgentRegistryService {
 
     private final ConcurrentHashMap<UUID, String> agentStatusById = new ConcurrentHashMap<>();
 
+    /**
+     * At startup every agent session still CONNECTED in the database belongs to a previous run and is marked
+     * disconnected. Only test contexts that share a dev database with a running gateway turn this off, because
+     * the sweep would flip that gateway's live sessions too.
+     */
+    @Value("${ws.gateway.session.cleanup-on-startup:true}")
+    private boolean cleanupSessionsOnStartup = true;
+
     public AgentRegistryService(GatewayAgentRepository agentRepository,
             GatewayAgentSessionRepository sessionRepository,
             GatewayHumanUserRepository humanUserRepository,
@@ -88,8 +97,12 @@ public class AgentRegistryService {
     public void loadFromDatabase() {
  log.info("AGENT REGISTRY — Loading from database");
 
-        sessionRepository.markAllDisconnected();
-        log.info("Cleaned up orphaned sessions from previous run");
+        if (cleanupSessionsOnStartup) {
+            sessionRepository.markAllDisconnected();
+            log.info("Cleaned up orphaned sessions from previous run");
+        } else {
+            log.info("Startup clean-up of agent sessions is off (ws.gateway.session.cleanup-on-startup=false)");
+        }
 
         List<GatewayAgentEntity> agents = agentRepository.findAll();
         for (GatewayAgentEntity agent : agents) {

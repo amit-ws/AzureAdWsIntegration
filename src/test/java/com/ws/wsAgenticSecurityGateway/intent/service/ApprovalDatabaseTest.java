@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.SharedDevDatabaseTest;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
@@ -15,7 +16,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Instant;
@@ -38,7 +38,7 @@ import static org.mockito.Mockito.mock;
  * win, and that Continue and Stop never both take effect. Runs against the local Postgres like the hold store's own
  * database test, with its own tenant; every row it creates is deleted.
  */
-@SpringBootTest(properties = "ws.gateway.intent.enabled=false")
+@SharedDevDatabaseTest
 class ApprovalDatabaseTest {
 
     private static final String TASK_S256 = CanonicalJson.s256("the task's canonical bytes");

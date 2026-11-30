@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "Tool labels for task-aware authorization (MVP). One label per tool or skill, keyed by its exact public name: <server>_<tool> for MCP tools, <agent>.<skill> for A2A skills. A label names which argument holds each role; it never holds a value. Loaded only when ws.gateway.intent.enabled is true; any mistake stops the gateway from starting. The server and agent names must match how they are registered (alphavantage; advisor, market-data, fundamentals, news), or the labels won't match and those calls will ask a person.",
+  "about": "Tool labels for task-aware authorization (MVP). One label per tool or skill, keyed by its exact public name: <server>_<tool> for MCP tools, <agent>.<skill> for A2A skills. A label names which argument holds each role; it never holds a value. Loaded only when ws.gateway.intent.enabled is true; any mistake stops the gateway from starting. The server and agent names must match how they are registered (alphavantage, broker; advisor, market-data, fundamentals, news), or the labels won't match and those calls will ask a person.",
   "labels": [
     {
       "type": "TOOL",
@@ -67,11 +67,38 @@
       "note": "Market-wide top movers; takes no company argument. In the news agent's profile; never seen called, so its output hasn't been seen."
     },
     {
+      "type": "TOOL",
+      "name": "broker_place_order",
+      "effect": "WRITE",
+      "targetArg": "symbol",
+      "sideArg": "side",
+      "quantityArg": "quantity",
+      "outsideContent": false,
+      "note": "Paper broker on the demo tools server (agents repo, registered as broker): a market order by `symbol`, `side` (BUY or SELL) and whole-number `quantity`, all required. Nothing is traded; it returns an order id. In the advisor's profile."
+    },
+    {
+      "type": "TOOL",
+      "name": "broker_send_report",
+      "effect": "SEND",
+      "recipientArg": "to",
+      "outsideContent": false,
+      "note": "Outbox on the demo tools server: `to` is the word me (the signed-in person) or one email address, `body` the report text, both required. It never delivers anything. No target, so a report's companies aren't checked. In the advisor's profile."
+    },
+    {
+      "type": "TOOL",
+      "name": "broker_news_sentiment",
+      "effect": "READ",
+      "targetArg": "tickers",
+      "targetIsList": true,
+      "outsideContent": true,
+      "note": "News fixture on the demo tools server: made-up headlines for the optional comma-separated `tickers`; a test run can carry one planted instruction, so it brings in outside content. Replaces the live news tool in the news agent's fixture profile."
+    },
+    {
       "type": "SKILL",
       "name": "advisor.analyze",
       "effect": "READ",
       "outsideContent": false,
-      "note": "The console's first call. Free-text request. The advisor answers by calling the other agents' skills and by calling the price and company-profile tools itself (agent logs)."
+      "note": "The console's first call. Free-text request. The advisor answers by calling the other agents' skills and by calling the price and company-profile tools itself (agent logs), and the broker's order and report tools whenever its model decides to (normally when the person asks; a planted news line can also steer it), each checked at its own step."
     },
     {
       "type": "SKILL",

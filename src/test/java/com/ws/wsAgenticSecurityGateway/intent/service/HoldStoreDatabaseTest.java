@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.SharedDevDatabaseTest;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
@@ -13,7 +14,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -44,7 +44,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>Runs against the local Postgres like the application test does. It uses its own tenant name and deletes every
  * row it creates; the one table-wide update (after a restart) runs inside a transaction that is rolled back.
  */
-@SpringBootTest(properties = "ws.gateway.intent.enabled=false")
+@SharedDevDatabaseTest
 class HoldStoreDatabaseTest {
 
     private static final String TASK_S256 = CanonicalJson.s256("the task's canonical bytes");

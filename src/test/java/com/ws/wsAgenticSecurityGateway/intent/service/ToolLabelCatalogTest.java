@@ -65,9 +65,9 @@ class ToolLabelCatalogTest {
         }
 
         @Test
-        @DisplayName("loads cleanly with exactly the 8 Alpha Vantage tools and the 4 demo skills")
+        @DisplayName("loads cleanly with exactly the 8 Alpha Vantage tools, the 3 demo tools and the 4 demo skills")
         void loadsCleanly() throws IOException {
-            assertThat(shipped()).hasSize(12);
+            assertThat(shipped()).hasSize(15);
         }
 
         @Test
@@ -105,6 +105,38 @@ class ToolLabelCatalogTest {
             assertThat(l.effect()).isEqualTo(ToolEffect.READ);
             assertThat(l.targetArg()).isNull();
             assertThat(l.outsideContent()).isFalse();
+        }
+
+        @Test
+        @DisplayName("demo tools (piece 10): the paper order, the outbox and the news fixture carry the roles the facts read")
+        void demoTools() throws IOException {
+            Map<ToolLabelCatalog.Key, ToolLabel> all = shipped();
+
+            ToolLabel order = label(all, CapabilityType.TOOL, "broker_place_order");
+            assertThat(order.effect()).isEqualTo(ToolEffect.WRITE);
+            assertThat(order.targetArg()).isEqualTo("symbol");
+            assertThat(order.targetIsList()).isFalse();
+            assertThat(order.sideArg()).isEqualTo("side");
+            assertThat(order.quantityArg()).isEqualTo("quantity");
+            assertThat(order.recipientArg()).isNull();
+            assertThat(order.outsideContent()).isFalse();
+
+            ToolLabel send = label(all, CapabilityType.TOOL, "broker_send_report");
+            assertThat(send.effect()).isEqualTo(ToolEffect.SEND);
+            assertThat(send.recipientArg()).isEqualTo("to");
+            assertThat(send.targetArg()).isNull();
+            assertThat(send.sideArg()).isNull();
+            assertThat(send.quantityArg()).isNull();
+            assertThat(send.outsideContent()).isFalse();
+
+            ToolLabel news = label(all, CapabilityType.TOOL, "broker_news_sentiment");
+            assertThat(news.effect()).isEqualTo(ToolEffect.READ);
+            assertThat(news.targetArg()).isEqualTo("tickers");
+            assertThat(news.targetIsList()).isTrue();
+            assertThat(news.outsideContent()).isTrue();
+            assertThat(news.sideArg()).isNull();
+            assertThat(news.quantityArg()).isNull();
+            assertThat(news.recipientArg()).isNull();
         }
 
         @Test
@@ -158,7 +190,7 @@ class ToolLabelCatalogTest {
         void on_loadsShippedFile() {
             ToolLabelCatalog catalog = new ToolLabelCatalog(props(true));
             assertThat(catalog.isLoaded()).isTrue();
-            assertThat(catalog.size()).isEqualTo(12);
+            assertThat(catalog.size()).isEqualTo(15);
 
             Optional<ToolLabel> quote = catalog.find(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE");
             assertThat(quote).isPresent();

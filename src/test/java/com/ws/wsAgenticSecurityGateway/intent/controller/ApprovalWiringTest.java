@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
+import com.ws.SharedDevDatabaseTest;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
@@ -21,7 +22,6 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -195,7 +195,7 @@ class ApprovalWiringTest {
     // ── The running application with intent off ───────────────────────────────────────────────────────────
 
     @Nested
-    @SpringBootTest(properties = "ws.gateway.intent.enabled=false")
+    @SharedDevDatabaseTest
     @AutoConfigureMockMvc
     class IntentOff {
 

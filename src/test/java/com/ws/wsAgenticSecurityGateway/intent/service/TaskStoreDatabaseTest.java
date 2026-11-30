@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.SharedDevDatabaseTest;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
@@ -14,7 +15,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 
 import java.time.Instant;
@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * row it creates. Intent is pinned off, so an exported WS_INTENT_ENABLED can't start this context with intent on
  * (whose startup would touch a running gateway's rows in the shared database).
  */
-@SpringBootTest(properties = "ws.gateway.intent.enabled=false")
+@SharedDevDatabaseTest
 class TaskStoreDatabaseTest {
 
     private static final String WORDS = "share me aaa news — and its price, please";
