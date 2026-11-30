@@ -73,6 +73,43 @@ class ApprovalWiringTest {
             .withBean(GatewayAuditService.class, () -> mock(GatewayAuditService.class));
 
     @Test
+    @DisplayName("piece 13: the person's task view exists only while intent is on")
+    void taskViewWiring() {
+        ApplicationContextRunner tasks = runner.withUserConfiguration(TaskController.class,
+                        com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class)
+                .withBean(com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService.class,
+                        () -> mock(com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService.class));
+        tasks.run(ctx -> assertThat(ctx).doesNotHaveBean(TaskController.class)
+                .doesNotHaveBean(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class));
+        tasks.withPropertyValues("ws.gateway.intent.enabled=off").run(ctx -> assertThat(ctx)
+                .doesNotHaveBean(TaskController.class));
+        tasks.withPropertyValues("ws.gateway.intent.enabled=true").run(ctx -> assertThat(ctx).hasNotFailed()
+                .hasSingleBean(TaskController.class)
+                .hasSingleBean(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class));
+    }
+
+    @Test
+    @DisplayName("piece 13: the task view's replies: the guard's refusal with its challenge, or the view's answer")
+    void taskViewReplies() throws Exception {
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService view =
+                mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class);
+        MockMvc tasks = MockMvcBuilders.standaloneSetup(new TaskController(guard, view)).build();
+        when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(null,
+                new ApprovalGuard.Refusal(401, "BAD_TOKEN", "Please sign in again.", "Bearer error=\"invalid_token\"",
+                        null)));
+        tasks.perform(get("/api/tasks/turn/abc")).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("Please sign in again."))
+                .andExpect(jsonPath("$.signInAgain").value(true))
+                .andExpect(header().exists("WWW-Authenticate"));
+        verify(view, never()).forTurn(any(), any(), any());
+
+        when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(person, null));
+        when(view.forTurn(eq(person), eq("abc"), any())).thenReturn(reply(404, "error", "This request wasn't found."));
+        tasks.perform(get("/api/tasks/turn/abc")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("This request wasn't found."));
+    }
+
+    @Test
     @DisplayName("intent off (or unset): no approvals controller, guard or service")
     void offMeansNoApi() {
         runner.run(ctx -> assertThat(ctx).doesNotHaveBean(ApprovalController.class)

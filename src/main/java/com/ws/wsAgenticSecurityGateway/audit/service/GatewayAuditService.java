@@ -1869,6 +1869,32 @@ public class GatewayAuditService {
         }
 
         /**
+         * Intent-authZ MVP, piece 13: a person's request was captured for a console turn. Filed under the turn's trace and
+         * its first step's correlation id, so the dashboard's task card can show what the person asked for. The payload
+         * is the task's safe summary only: never the person's words, offsets into them, capture internals, the owner's
+         * email or a recipient's address.
+         */
+        @Async("auditExecutor")
+        public void auditIntentTaskCreated(String tenant, String traceId, String correlationId, String sessionId,
+                        String protocol, java.util.Map<String, Object> payload, LocalDateTime firedAt) {
+                persist(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_TASK_CREATED)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(AuditSeverity.INFO)
+                                .wsTenantName(tenant)
+                                .traceId(traceId)
+                                .correlationId(correlationId != null ? correlationId : generateCorrelationId())
+                                .sessionId(sessionId)
+                                .protocol(protocol != null ? protocol : "MCP")
+                                .protocolMethod("intent/task")
+                                .requestPayload(toJson(payload))
+                                .comment("The person's request was captured")
+                                .timestamp(firedAt)
+                                .build());
+        }
+
+        /**
          * Intent-authZ MVP, piece 8: a step held for the person's approval, reused, refused or expired. Written to the
          * gateway audit log only. The payload names the hold, never the call's arguments or the person's words.
          */

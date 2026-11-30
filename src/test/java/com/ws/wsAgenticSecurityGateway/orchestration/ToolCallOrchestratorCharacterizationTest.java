@@ -113,14 +113,14 @@ class ToolCallOrchestratorCharacterizationTest {
     void toolCall_happyPath() {
         when(registryService.lookupByPublicName(TOOL_PUBLIC)).thenReturn(Optional.of(toolDescriptor()));
         when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
-                .thenReturn(List.of());
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+                .thenReturn(new McpSchema.CallToolResult(List.of(), false));
 
         McpSchema.CallToolResult result =
                 orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
 
         assertThat(result.isError()).isFalse();
-        verify(mcpClientService).callTool(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any());
+        verify(mcpClientService).callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any());
     }
 
     @Test
@@ -131,10 +131,10 @@ class ToolCallOrchestratorCharacterizationTest {
         when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
         when(auditService.resolveTenant(any())).thenReturn("tenant-a");
         java.util.concurrent.atomic.AtomicReference<String> seen = new java.util.concurrent.atomic.AtomicReference<>();
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
                 .thenAnswer(inv -> {
                     seen.set(org.slf4j.MDC.get("wsTenant"));
-                    return List.of();
+                    return new McpSchema.CallToolResult(List.of(), false);
                 });
 
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
@@ -150,10 +150,10 @@ class ToolCallOrchestratorCharacterizationTest {
         when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
         when(auditService.resolveTenant(any())).thenReturn("tenant-a");
         java.util.concurrent.atomic.AtomicReference<String> seen = new java.util.concurrent.atomic.AtomicReference<>();
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
                 .thenAnswer(inv -> {
                     seen.set(org.slf4j.MDC.get("wsTenant"));
-                    return List.of();
+                    return new McpSchema.CallToolResult(List.of(), false);
                 });
         org.slf4j.MDC.put("wsTenant", "outer");
         try {
@@ -172,10 +172,10 @@ class ToolCallOrchestratorCharacterizationTest {
         when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
         java.util.concurrent.atomic.AtomicReference<String> seen =
                 new java.util.concurrent.atomic.AtomicReference<>("unset");
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
                 .thenAnswer(inv -> {
                     seen.set(org.slf4j.MDC.get("wsTenant"));
-                    return List.of();
+                    return new McpSchema.CallToolResult(List.of(), false);
                 });
 
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
@@ -195,7 +195,7 @@ class ToolCallOrchestratorCharacterizationTest {
                 orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
 
         assertThat(result.isError()).isTrue();
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -207,7 +207,7 @@ class ToolCallOrchestratorCharacterizationTest {
                 orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
 
         assertThat(result.isError()).isTrue();
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -221,7 +221,7 @@ class ToolCallOrchestratorCharacterizationTest {
                 orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
 
         assertThat(result.isError()).isTrue();
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -234,7 +234,7 @@ class ToolCallOrchestratorCharacterizationTest {
                 orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
 
         assertThat(result.isError()).isTrue();
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -248,7 +248,7 @@ class ToolCallOrchestratorCharacterizationTest {
                 orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
 
         assertThat(result.isError()).isTrue();
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test

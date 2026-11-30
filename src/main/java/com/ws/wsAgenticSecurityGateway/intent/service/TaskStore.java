@@ -78,6 +78,13 @@ public class TaskStore {
     private final IntentProperties properties;
     private final TaskStateRegistry states;
 
+    /**
+     * A task for a turn, and whether this call stored it (piece 13): false when the turn already had a task for the same
+     * words, including one a parallel call stored a moment ago.
+     */
+    public record Created(TaskRef ref, boolean stored) {
+    }
+
     /** The same turn already has a task with different words. */
     public static class TaskConflictException extends RuntimeException {
         public TaskConflictException(String message) {
@@ -118,12 +125,20 @@ public class TaskStore {
      * @throws TaskConflictException    if the turn already has a task for different words
      */
     public TaskRef create(NewTask t, Instant now) {
+        return createTask(t, now).ref();
+    }
+
+    /**
+     * As {@link #create}, and says whether this call stored the task (piece 13: only a stored task is recorded as
+     * captured).
+     */
+    public Created createTask(NewTask t, Instant now) {
         validate(t);
         String wordsS256 = CanonicalJson.s256(t.words());
 
         Optional<IntentTaskEntity> existing = findTurnRow(t);
         if (existing.isPresent()) {
-            return sameWordsOrConflict(existing.get(), wordsS256);
+            return new Created(sameWordsOrConflict(existing.get(), wordsS256), false);
         }
 
         UUID id = UUID.randomUUID();
@@ -161,13 +176,14 @@ public class TaskStore {
             repository.save(row);
         } catch (DataIntegrityViolationException race) {
             // A parallel call in the same turn stored its task first: use that one.
-            return findTurnRow(t).map(winner -> sameWordsOrConflict(winner, wordsS256)).orElseThrow(() -> race);
+            return new Created(findTurnRow(t).map(winner -> sameWordsOrConflict(winner, wordsS256))
+                    .orElseThrow(() -> race), false);
         }
         states.register(id, Instant.ofEpochSecond(exp));
         log.info("Task {} created: {} task, {} target(s), open={}, send={}, by {}, valid for {}s",
                 id, spec.mode(), spec.targets().size(), spec.open(), spec.sendAsked(),
                 spec.capture().method(), ttl.getSeconds());
-        return new TaskRef(id, taskS256);
+        return new Created(new TaskRef(id, taskS256), true);
     }
 
     // ── Checking ─────────────────────────────────────────────────────────────────────────────────────
@@ -219,16 +235,18 @@ public class TaskStore {
         }
 
         StoredTask task = new StoredTask(taskId, env, row.getStatus(), row.getTraceIdHint());
-        if (!ACTIVE.equals(row.getStatus())) {
-            return new TaskCheck(REVOKED.equals(row.getStatus())
-                    ? TaskCheck.Result.REVOKED : TaskCheck.Result.STOPPED, task);
-        }
+        // Owner and tenant first (piece 13): every later answer (stopped, revoked, ended) is then about the caller's
+        // own task, so the person's step list may show it. Either way the step has no valid task.
         if (ownerSub == null || ownerIdp == null
                 || !ownerSub.equals(env.owner().sub()) || !ownerIdp.equals(env.owner().idp())) {
             return new TaskCheck(TaskCheck.Result.WRONG_OWNER, task);
         }
         if (tenant == null || !tenant.equals(env.tenant())) {
             return new TaskCheck(TaskCheck.Result.WRONG_TENANT, task);
+        }
+        if (!ACTIVE.equals(row.getStatus())) {
+            return new TaskCheck(REVOKED.equals(row.getStatus())
+                    ? TaskCheck.Result.REVOKED : TaskCheck.Result.STOPPED, task);
         }
         if (!executingApproval && now.getEpochSecond() >= env.exp()) {
             return new TaskCheck(TaskCheck.Result.EXPIRED, task);
@@ -274,7 +292,48 @@ public class TaskStore {
         });
     }
 
+    /**
+     * The person's own task for one console turn, for their own screens only (piece 13); never used for a decision,
+     * because no token fingerprint is compared here. The row is found by a key that includes the person, then its
+     * bytes are re-hashed and read strictly, and the tenant, owner, front door and turn are compared from the verified
+     * bytes. Empty for anything else: no such turn, someone else's, changed bytes, or a malformed turn id.
+     */
+    public Optional<StoredTask> findOwnTurn(String tenant, String ownerSub, String ownerIdp, String frontDoorAzp,
+                                            String turnId) {
+        if (isBlank(tenant) || isBlank(ownerSub) || isBlank(ownerIdp) || isBlank(frontDoorAzp) || !plainTurnId(turnId)) {
+            return Optional.empty();
+        }
+        return repository.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(tenant, ownerSub, frontDoorAzp, turnId)
+                .flatMap(row -> {
+                    String json = row.getTaskJson();
+                    if (json == null || row.getTaskS256() == null
+                            || !CanonicalJson.s256(json).equals(row.getTaskS256())) {
+                        return Optional.empty();
+                    }
+                    TaskEnvelope env;
+                    try {
+                        env = READER.readValue(json, TaskEnvelope.class);
+                    } catch (Exception e) {
+                        return Optional.empty();
+                    }
+                    if (env.v() != FORMAT_VERSION || row.getId() == null || !row.getId().toString().equals(env.id())
+                            || env.owner() == null || env.task() == null
+                            || !tenant.equals(env.tenant()) || !turnId.equals(env.turnId())
+                            || !ownerSub.equals(env.owner().sub()) || !ownerIdp.equals(env.owner().idp())
+                            || !frontDoorAzp.equals(env.owner().azp())) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint()));
+                });
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
+
+    /** A turn id as the console sends one: short, and only visible ASCII. */
+    private static boolean plainTurnId(String turnId) {
+        return turnId != null && !turnId.isEmpty() && turnId.length() <= MAX_TURN_ID_LENGTH
+                && turnId.chars().allMatch(c -> c > 0x20 && c < 0x7f);
+    }
 
     private Optional<IntentTaskEntity> findTurnRow(NewTask t) {
         return repository.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(

@@ -79,7 +79,10 @@ public class ApprovalService {
     static final String USE_APPROVE = "Answer this one with Approve or Decline.";
     static final String USE_DECLINE = "Use Decline for this one.";
     static final String DECLINED = "Declined. It won't run.";
-    static final String CONTINUED = "More lookups are allowed. Ask the assistant to carry on.";
+    static final String CONTINUED = "Continued: more lookups are allowed for this request.";
+    /** "Recent" on the approvals page (piece 13): answered or ended actions of the last day, newest first. */
+    static final int MAX_RECENT = 20;
+    static final java.time.Duration RECENT_WINDOW = java.time.Duration.ofHours(24);
     static final String STOPPED_NOW = "Stopped. Nothing more will run for this request.";
     static final String RUN_FAILED_BEFORE_SENDING = "Approved, but not sent: the run failed before sending.";
     static final String RUN_NO_CLEAR_ANSWER = "No clear answer from the service: it may or may not have run.";
@@ -145,7 +148,43 @@ public class ApprovalService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("signIn", signIn);
         body.put("approvals", cards);
+        body.put("recent", recent(p, now));
         return ok(body);
+    }
+
+    /**
+     * The person's actions that were answered or ended in the last day, newest first, at most 20 (piece 13): what
+     * happened to each, never its values or result. Each one is verified and must be the person's own.
+     */
+    private List<Map<String, Object>> recent(ApprovalGuard.Person p, Instant now) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        try {
+            for (StoredHold row : store.recentForOwner(p.tenant(), p.sub(), now.minus(RECENT_WINDOW))) {
+                if (out.size() >= MAX_RECENT) {
+                    break;
+                }
+                Owned o = owned(p, store.verify(row.id()));
+                if (o == null || o.hold().pendingAt(now)) {
+                    continue;
+                }
+                Map<String, Object> tool = new LinkedHashMap<>();
+                tool.put("service", o.env().capability().server());
+                tool.put("action", o.env().capability().original());
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", o.hold().id().toString());
+                item.put("ref", ref(o.hold().id()));
+                item.put("kind", o.hold().kind() == HoldKind.BUDGET ? "continue" : "action");
+                item.put("title", title(o.hold().card()));
+                item.put("tool", tool);
+                item.put("status", statusWord(o.hold(), now));
+                item.put("message", statusMessage(o, now));
+                item.put("heldAt", Instant.ofEpochSecond(o.env().iat()).toString());
+                out.add(item);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Approvals: couldn't list recent answers ({})", e.getClass().getSimpleName());
+        }
+        return out;
     }
 
     /** Where one of the person's actions is now (for a page whose answer got lost). Never values or results. */
@@ -275,7 +314,7 @@ public class ApprovalService {
             Object ranWord = body.remove("outcome");
             body.put("outcome", "continued");
             body.put("ran", ranWord);
-            body.put("message", "More lookups are allowed. " + body.get("message"));
+            body.put("message", CONTINUED + " " + body.get("message"));
             body.put("ref", ref(o.hold().id()));
             return ok(body);
         }
@@ -386,7 +425,8 @@ public class ApprovalService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", "continued");
         body.put("ran", "not_run");
-        body.put("message", "More lookups are allowed, but the waiting lookup wasn't run. " + why);
+        body.put("message", "Continued: more lookups are allowed for this request, but the waiting lookup wasn't "
+                + "run. " + why);
         body.put("result", null);
         body.put("ref", ref(o.hold().id()));
         return ok(body);
@@ -559,7 +599,8 @@ public class ApprovalService {
         return holdId != null ? owned(p, store.verify(holdId)) : null;
     }
 
-    private static Owned owned(ApprovalGuard.Person p, HoldCheck check) {
+    /** The verified hold when it belongs to this person (owner and tenant read from its sealed bytes); else null. */
+    static Owned owned(ApprovalGuard.Person p, HoldCheck check) {
         if (check == null || !check.isValid() || check.hold() == null || check.hold().envelope() == null) {
             return null;
         }
@@ -780,7 +821,7 @@ public class ApprovalService {
         return out;
     }
 
-    private static String statusWord(StoredHold h, Instant now) {
+    static String statusWord(StoredHold h, Instant now) {
         return switch (h.status()) {
             case PENDING -> h.pendingAt(now) ? "waiting" : "expired";
             case EXECUTING -> "running";
@@ -793,7 +834,7 @@ public class ApprovalService {
         };
     }
 
-    private static String statusMessage(Owned o, Instant now) {
+    static String statusMessage(Owned o, Instant now) {
         StoredHold h = o.hold();
         boolean question = h.kind() == HoldKind.BUDGET;
         return switch (h.status()) {

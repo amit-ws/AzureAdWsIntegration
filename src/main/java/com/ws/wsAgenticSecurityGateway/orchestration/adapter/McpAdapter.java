@@ -73,10 +73,14 @@ public class McpAdapter implements ProtocolAdapter {
     @Override
     public CapabilityResult callTool(Hop hop, JsonNode argsJson, String correlationId,
                                      LocalDateTime firedAt, int eventSequence) {
-        List<McpSchema.Content> content = mcpClientService.callTool(correlationId, hop.serverName(),
+        McpSchema.CallToolResult answer = mcpClientService.callToolResult(correlationId, hop.serverName(),
                 hop.originalName(), argsJson, firedAt, eventSequence);
+        List<McpSchema.Content> content = answer != null ? answer.content() : List.of();
+        // The content goes back exactly as before; whether the tool itself reported an error is noted only for the
+        // person's step list (piece 13).
         return CapabilityResult.ok(content, summarize(content), fullText(content),
-                content != null ? content.size() : 0, typesOf(content));
+                content != null ? content.size() : 0, typesOf(content))
+                .withDownstreamFailed(answer != null && Boolean.TRUE.equals(answer.isError()));
     }
 
     /**

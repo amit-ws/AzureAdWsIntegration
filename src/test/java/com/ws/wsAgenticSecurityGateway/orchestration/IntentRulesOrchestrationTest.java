@@ -123,7 +123,7 @@ class IntentRulesOrchestrationTest {
         when(exchange.transportContext()).thenReturn(McpTransportContext.EMPTY);
         when(exchange.sessionId()).thenReturn("test-session");
         when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
-        when(mcpClientService.callTool(any(), eq(SERVER), any(), any(), any(), any())).thenReturn(List.of());
+        when(mcpClientService.callToolResult(any(), eq(SERVER), any(), any(), any(), any())).thenReturn(new McpSchema.CallToolResult(List.of(), false));
         // A fresh request each step, as the gateway builds one.
         when(policyContextBuilder.buildForToolCall(any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
@@ -213,7 +213,7 @@ class IntentRulesOrchestrationTest {
         assertThat(text(off)).startsWith("[-33003]")
                 .contains("This step is outside what the person asked for, so it was not run.")
                 .doesNotContain("intent-").doesNotContain("F'").doesNotContain("TSLA");
-        verify(mcpClientService, times(1)).callTool(any(), eq(SERVER), any(), any(), any(), any());
+        verify(mcpClientService, times(1)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
     }
 
     @Test
@@ -229,7 +229,7 @@ class IntentRulesOrchestrationTest {
         assertThat(text(quote("TSLA"))).as("copy 7").contains("isn't part of a current request from the person")
                 .doesNotContain("intent-");
         assertThat(text(quote("GM"))).as("any later step").contains("isn't part of a current request");
-        verify(mcpClientService, times(5)).callTool(any(), eq(SERVER), any(), any(), any(), any());
+        verify(mcpClientService, times(5)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
     }
 
     @Test
@@ -244,7 +244,7 @@ class IntentRulesOrchestrationTest {
         assertThat(store.created.get(0).kind()).isEqualTo(HoldKind.CALL);
         assertThat(store.created.get(0).card()).isEqualTo(HoldCard.CHANGE_IN_RESEARCH);
         assertThat(store.created.get(0).askedBy()).containsExactly(IntentRules.CHANGE_IN_RESEARCH);
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -259,7 +259,7 @@ class IntentRulesOrchestrationTest {
         assertThat(store.created).hasSize(1);
         assertThat(store.created.get(0).kind()).isEqualTo(HoldKind.BUDGET);
         assertThat(store.created.get(0).hasCall()).isTrue();
-        verify(mcpClientService, times(1)).callTool(any(), eq(SERVER), any(), any(), any(), any());
+        verify(mcpClientService, times(1)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
     }
 
     @Test
@@ -278,7 +278,105 @@ class IntentRulesOrchestrationTest {
         assertThat(quote("F").isError()).isFalse();
         assertThat(orchestrator.orchestrate(exchange, ORDER, Map.of("symbol", "NVDA", "side", "BUY", "quantity", 5))
                 .isError()).isFalse();
-        verify(mcpClientService, times(2)).callTool(any(), eq(SERVER), any(), any(), any(), any());
+        verify(mcpClientService, times(2)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
+    }
+
+    // ── The person's step list (piece 13), with the real rules ──────────────────────────────────────────
+
+    private List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> steps() {
+        return registry.find(TASK_ID).orElseThrow().stepLog();
+    }
+
+    @Test
+    @DisplayName("step list: an allowed look-up, an off-task one blocked with its plain reason (no rule id), a held "
+            + "order waiting with its approval")
+    void stepListWithTheRealRules() {
+        start(true);
+        FakeHoldStore store = holds();
+        quote("TSLA");
+        quote("F");
+        orchestrator.orchestrate(exchange, ORDER, Map.of("symbol", "TSLA", "side", "BUY", "quantity", 1000));
+        List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> log = steps();
+        assertThat(log).hasSize(3);
+        assertThat(log.get(0).status().name()).isEqualTo("DONE");
+        assertThat(log.get(0).service()).isEqualTo(SERVER);
+        assertThat(log.get(0).action()).isEqualTo("quote");
+        assertThat(log.get(1).status().name()).isEqualTo("BLOCKED");
+        assertThat(log.get(1).reason()).isEqualTo("the assistant tried to look up F; your request named TSLA");
+        assertThat(log.get(2).status().name()).isEqualTo("WAITING");
+        assertThat(log.get(2).holdId()).isNotNull();
+        assertThat(store.created).hasSize(1);
+        assertThat(log).allSatisfy(s -> assertThat(String.valueOf(s.reason())).doesNotContain("intent-"));
+    }
+
+    @Test
+    @DisplayName("step list: five copies share one row; the sixth is blocked and stops the request; later steps say so")
+    void stepListLoop() {
+        start(true);
+        for (int i = 1; i <= 7; i++) {
+            quote("TSLA");
+        }
+        quote("GM");
+        List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> log = steps();
+        assertThat(log).extracting(s -> s.status().name() + "×" + s.count() + ":" + s.reason()).containsExactly(
+                "DONE×5:null",
+                "BLOCKED×1:the same call was already made 5 times; your request was stopped",
+                "BLOCKED×2:your request had already been stopped");
+    }
+
+    @Test
+    @DisplayName("step list: over the allowance, the look-up waits with the 'continue?' question (it carries it)")
+    void stepListBudget() {
+        start(true);
+        props.setPerTargetCalls(1);
+        holds();
+        quote("TSLA");
+        orchestrator.orchestrate(exchange, QUOTE, Map.of("symbol", "tsla"));
+        List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> log = steps();
+        assertThat(log).hasSize(2);
+        assertThat(log.get(1).status().name()).isEqualTo("WAITING");
+        assertThat(log.get(1).holdId()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("step list: the same order again after the person declined it: not run, with that approval")
+    void stepListDeclinedEarlier() {
+        start(true);
+        FakeHoldStore store = holds();
+        Map<String, Object> order = Map.of("symbol", "TSLA", "side", "BUY", "quantity", 1000);
+        orchestrator.orchestrate(exchange, ORDER, order);
+        UUID held = steps().get(0).holdId();
+        assertThat(held).isNotNull();
+        store.set(held, com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus.REJECTED, null);
+        orchestrator.orchestrate(exchange, ORDER, order);
+        List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> log = steps();
+        assertThat(log).hasSize(2);
+        assertThat(log.get(1).status().name()).isEqualTo("NOT_RUN");
+        assertThat(log.get(1).reason()).isEqualTo("you declined this exact action earlier");
+        assertThat(log.get(1).holdId()).isEqualTo(held);
+    }
+
+    @Test
+    @DisplayName("step list: an allowed call that couldn't be checked against earlier answers: not run, and why")
+    void stepListPriorHoldCheckFailed() {
+        start(true);
+        HoldService failing = mock(HoldService.class);
+        when(failing.isOn()).thenReturn(true);
+        when(failing.priorHold(any())).thenThrow(new IllegalStateException("db down"));
+        hopOrchestrator.setHoldService(failing);
+        assertThat(quote("TSLA").isError()).isTrue();
+        assertThat(steps()).singleElement().satisfies(s -> {
+            assertThat(s.status().name()).isEqualTo("NOT_RUN");
+            assertThat(s.reason()).isEqualTo("it couldn't be checked against your earlier answers");
+        });
+    }
+
+    @Test
+    @DisplayName("step list: intent off files nothing")
+    void stepListIntentOff() {
+        start(false);
+        quote("F");
+        assertThat(steps()).isEmpty();
     }
 
     // ── What the agent is told ───────────────────────────────────────────────────────────────────────

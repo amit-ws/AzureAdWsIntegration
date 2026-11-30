@@ -702,7 +702,27 @@ public class HoldService {
             payload.put("kind", h.kind().name());
             payload.put("card", h.card().name());
             payload.put("taskId", h.taskId().toString());
-            audit.auditIntentHold(AuditEventType.INTENT_HOLD_EXPIRED, h.tenant(), null, correlationId, null, null,
+            // Filed under the held step's own trace and correlation id, whoever noticed the expiry (the sweep, or a
+            // later step of another trace), so the held step's trace shows how it ended (piece 13). Taken only from the
+            // verified hold; an edited hold keeps the current ones.
+            String traceId = null;
+            String corr = correlationId;
+            HoldEnvelope env = h.envelope();
+            if (env == null) {
+                try {
+                    HoldCheck check = store.verify(h.id());
+                    env = check != null && check.isValid() && check.hold() != null ? check.hold().envelope() : null;
+                } catch (RuntimeException e) {
+                    env = null; // still recorded, under the current trace
+                }
+            }
+            if (env != null) {
+                traceId = env.traceId();
+                if (env.correlationId() != null) {
+                    corr = env.correlationId();
+                }
+            }
+            audit.auditIntentHold(AuditEventType.INTENT_HOLD_EXPIRED, h.tenant(), traceId, corr, null, null,
                     h.publicName(), null, null, null, null, payload, "Nobody approved this in time",
                     LocalDateTime.now(), null);
         } catch (RuntimeException e) {

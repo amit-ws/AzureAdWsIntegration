@@ -1,13 +1,16 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributes;
@@ -16,9 +19,13 @@ import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.sts.model.TaskRefClaim;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -60,6 +67,24 @@ public class FrontDoorTaskBinder {
     private final StsJwtDecoder stsJwtDecoder;
     private final AuthConfigService authConfigService;
     private final CaptureRateLimiter captureLimiter = new CaptureRateLimiter();
+
+    /** At most this many company codes are listed in the captured-task record; the rest are counted (piece 13). */
+    static final int MAX_COMPANIES_RECORDED = 10;
+
+    private volatile GatewayAuditService audit;
+    private volatile IntentFactsService facts;
+
+    /** Piece 13: records each captured task for the dashboard. Optional, so tests can leave it out. */
+    @Autowired(required = false)
+    public void setAuditService(GatewayAuditService audit) {
+        this.audit = audit;
+    }
+
+    /** Piece 13: the company-code shape and the allowance, for the captured-task record. Optional, like the above. */
+    @Autowired(required = false)
+    public void setIntentFactsService(IntentFactsService facts) {
+        this.facts = facts;
+    }
 
     public FrontDoorTaskBinder(IntentProperties properties, TaskStore taskStore, IntentCaptureService captureService,
                                StsJwtDecoder stsJwtDecoder, AuthConfigService authConfigService) {
@@ -148,13 +173,21 @@ public class FrontDoorTaskBinder {
             // The trace id is only a hint for linking screens. A caller can set it on MCP; one too long for the
             // store would make it refuse the task after the capture already ran, so leave it out instead.
             String traceHint = hop.traceId() != null && hop.traceId().length() <= MAX_TRACE_HINT ? hop.traceId() : null;
-            TaskRef ref = taskStore.create(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
+            TaskStore.Created made = taskStore.createTask(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
                     str(attrs.get(RequestAttributeKeys.USER_IDENTITY)), words.turnId(), words.words(),
                     captured.spec(), traceHint), Instant.now());
+            TaskRef ref = made.ref();
             hop.setTaskRef(ref);
+            if (!made.stored()) {
+                // A parallel call of the same turn stored the task first: this call reuses it.
+                hop.setWordsOutcome(new WordsOutcome(WordsOutcome.Outcome.REUSED, null, ref.id()));
+                log.info("Front door: task {} reused for turn {} (stored by a parallel call)", ref.id(), words.turnId());
+                return;
+            }
             hop.setWordsOutcome(new WordsOutcome(WordsOutcome.Outcome.CREATED, captured.outcome(), ref.id()));
             log.info("Front door: task {} created for turn {} (capture: {}, {} ms)",
                     ref.id(), words.turnId(), captured.outcome(), captured.latencyMs());
+            recordCaptured(hop, tenant, sub, idp, azp, words.turnId());
         } catch (TaskStore.TaskConflictException e) {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.CONFLICT, "different words in the same turn"));
             log.warn("Front door: turn {} already has a task for different words; no task", words.turnId());
@@ -165,6 +198,36 @@ public class FrontDoorTaskBinder {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STORE_ERROR, e.getClass().getSimpleName()));
             log.warn("Front door: storing the task for turn {} failed ({})", words.turnId(),
                     e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Records the task just captured, under this step's trace and correlation id, for the dashboard's task card
+     * (piece 13). Read back from the store and verified first, so the record shows exactly what was stored. Only its
+     * safe summary: never the person's words, offsets, capture internals, the owner's email or a recipient's address.
+     * Never throws.
+     */
+    private void recordCaptured(Hop hop, String tenant, String sub, String idp, String azp, String turnId) {
+        GatewayAuditService a = audit;
+        IntentFactsService f = facts;
+        if (a == null || f == null) {
+            return;
+        }
+        try {
+            Optional<StoredTask> stored = taskStore.findOwnTurn(tenant, sub, idp, azp, turnId);
+            if (stored.isEmpty()) {
+                return;
+            }
+            StoredTask t = stored.get();
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("taskId", t.id().toString());
+            payload.putAll(TaskSummary.of(t.envelope().task(), t.envelope().owner().email(), t.envelope().iat(),
+                    t.envelope().exp(), f::isTickerShaped, MAX_COMPANIES_RECORDED, properties.getOpenTargetLimit()));
+            payload.put("allowance", f.allowanceFor(t.envelope().task(), null));
+            a.auditIntentTaskCreated(tenant, hop.traceId(), MDC.get("correlationId"), null,
+                    hop.capabilityType() == CapabilityType.SKILL ? "A2A" : "MCP", payload, LocalDateTime.now());
+        } catch (RuntimeException e) {
+            log.warn("Front door: couldn't record the captured task ({})", e.getClass().getSimpleName());
         }
     }
 

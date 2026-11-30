@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -257,6 +258,100 @@ public final class TaskState {
     /** Whether a "continue?" question is waiting for the person (as last seen in the database). */
     public boolean budgetQuestionPending() {
         return openQuestion.get() != null;
+    }
+
+    // ── The person's step list (piece 13) ────────────────────────────────────────────────────────────────
+
+    /** At most this many rows are kept for one task; identical steps share one row. */
+    public static final int MAX_STEP_ROWS = 200;
+    /** The first rows of a task tell how it began: they are dropped only after every later ordinary row. */
+    static final int KEEP_FIRST_ROWS = 50;
+
+    /** Guarded by itself. */
+    private final List<TaskStep> stepLog = new ArrayList<>();
+    /** How many rows were dropped to keep the list bounded. Guarded by stepLog. */
+    private int stepRowsDropped;
+    /** How many rows were ever added (merges don't count); rows remember their place. Guarded by stepLog. */
+    private int stepRowsAdded;
+    /** Each row's place in the order rows were first added, parallel to stepLog. Guarded by stepLog. */
+    private final List<Integer> stepRowPlace = new ArrayList<>();
+
+    /**
+     * Files one finished step for the person's screens. An identical step (same kind, service, action, origin, status,
+     * reason and approval) adds to the existing row's count, so a step repeated by an agent can't push other rows out.
+     * When the list is full, one row is dropped: among the rows past the first {@value #KEEP_FIRST_ROWS} that are
+     * neither the console's own nor tied to an approval, the oldest row of the biggest group of like rows (same kind,
+     * service, action and status). So an agent flooding the list with varied refusals of one tool drops its own rows,
+     * never a lone row such as a blocked send. With no such row, the oldest row that isn't the console's own or tied to
+     * an approval goes, then the oldest row. Memory only, like the counts.
+     */
+    public void recordStep(TaskStep step) {
+        if (step == null) {
+            return;
+        }
+        synchronized (stepLog) {
+            String key = step.mergeKey();
+            for (int i = 0; i < stepLog.size(); i++) {
+                TaskStep row = stepLog.get(i);
+                if (row.mergeKey().equals(key)) {
+                    stepLog.set(i, row.again(step.lastAt()));
+                    return;
+                }
+            }
+            if (stepLog.size() >= MAX_STEP_ROWS) {
+                int victim = indexToDrop();
+                stepLog.remove(victim);
+                stepRowPlace.remove(victim);
+                stepRowsDropped++;
+            }
+            stepLog.add(step);
+            stepRowPlace.add(stepRowsAdded++);
+        }
+    }
+
+    private int indexToDrop() {
+        // Group the droppable rows past the first ones by what they were (kind, service, action, status), oldest first.
+        Map<String, List<Integer>> groups = new HashMap<>();
+        for (int i = 0; i < stepLog.size(); i++) {
+            TaskStep row = stepLog.get(i);
+            if (stepRowPlace.get(i) >= KEEP_FIRST_ROWS && !row.fromYou() && row.holdId() == null) {
+                groups.computeIfAbsent(row.kind() + '\u0000' + row.service() + '\u0000' + row.action() + '\u0000'
+                        + row.status(), k -> new ArrayList<>()).add(i);
+            }
+        }
+        int best = -1;
+        int bestSize = 0;
+        for (List<Integer> group : groups.values()) {
+            int oldest = group.get(0);
+            if (group.size() > bestSize || (group.size() == bestSize && oldest < best)) {
+                best = oldest;
+                bestSize = group.size();
+            }
+        }
+        if (best >= 0) {
+            return best;
+        }
+        for (int i = 0; i < stepLog.size(); i++) {
+            TaskStep row = stepLog.get(i);
+            if (!row.fromYou() && row.holdId() == null) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    /** The step list, oldest first. */
+    public List<TaskStep> stepLog() {
+        synchronized (stepLog) {
+            return List.copyOf(stepLog);
+        }
+    }
+
+    /** How many rows were dropped from the step list to keep it bounded. */
+    public int stepRowsDropped() {
+        synchronized (stepLog) {
+            return stepRowsDropped;
+        }
     }
 
     private void unhold(String t) {

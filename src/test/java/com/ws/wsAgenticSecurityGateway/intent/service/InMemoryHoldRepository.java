@@ -67,6 +67,22 @@ final class InMemoryHoldRepository {
                 any())).thenAnswer(inv -> list(rows, r -> Objects.equals(r.getWsTenantName(), inv.getArgument(0))
                 && Objects.equals(r.getOwnerSub(), inv.getArgument(1)) && r.getStatus().equals(inv.getArgument(2))
                 && r.getExpiresAt().isAfter(inv.getArgument(3, LocalDateTime.class))));
+        when(repository.findTop50ByTaskIdOrderByCreatedAtDesc(any())).thenAnswer(inv -> {
+            synchronized (rows) {
+                return rows.values().stream().filter(r -> r.getTaskId().equals(inv.getArgument(0)))
+                        .sorted(Comparator.comparing(IntentHoldEntity::getCreatedAt).reversed()).limit(50).toList();
+            }
+        });
+        when(repository.findTop20ByWsTenantNameAndOwnerSubAndStatusChangedAtAfterOrderByStatusChangedAtDesc(any(),
+                any(), any())).thenAnswer(inv -> {
+            synchronized (rows) {
+                return rows.values().stream().filter(r -> Objects.equals(r.getWsTenantName(), inv.getArgument(0))
+                                && Objects.equals(r.getOwnerSub(), inv.getArgument(1)) && r.getStatusChangedAt() != null
+                                && r.getStatusChangedAt().isAfter(inv.getArgument(2, LocalDateTime.class)))
+                        .sorted(Comparator.comparing(IntentHoldEntity::getStatusChangedAt).reversed()).limit(20)
+                        .toList();
+            }
+        });
 
         when(repository.markExecuting(any(), any(), any(), any())).thenAnswer(inv -> change(rows, inv.getArgument(0),
                 r -> "PENDING".equals(r.getStatus()) && r.getExpiresAt().equals(inv.getArgument(3))

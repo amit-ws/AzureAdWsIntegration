@@ -222,6 +222,43 @@ public class HoldStore {
         return out;
     }
 
+    /** A task's holds, newest first, at most 50, as lookup views (piece 13; verify each before showing it). */
+    public List<StoredHold> forTask(UUID taskId) {
+        List<StoredHold> out = new ArrayList<>();
+        if (taskId == null) {
+            return out;
+        }
+        for (IntentHoldEntity row : repository.findTop50ByTaskIdOrderByCreatedAtDesc(taskId)) {
+            try {
+                out.add(view(row));
+            } catch (RuntimeException e) {
+                log.warn("Hold {} has a stored value the gateway doesn't know; not showing it", row.getId());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * A person's holds whose status changed after {@code since}, newest change first, at most 20, as lookup views
+     * (piece 13: "Recent" on the approvals page; verify each before showing it).
+     */
+    public List<StoredHold> recentForOwner(String tenant, String ownerSub, Instant since) {
+        List<StoredHold> out = new ArrayList<>();
+        if (tenant == null || ownerSub == null || since == null) {
+            return out;
+        }
+        for (IntentHoldEntity row : repository
+                .findTop20ByWsTenantNameAndOwnerSubAndStatusChangedAtAfterOrderByStatusChangedAtDesc(
+                        tenant, ownerSub, utc(since.getEpochSecond()))) {
+            try {
+                out.add(view(row));
+            } catch (RuntimeException e) {
+                log.warn("Hold {} has a stored value the gateway doesn't know; not showing it", row.getId());
+            }
+        }
+        return out;
+    }
+
     /**
      * Waiting holds past their expiry, oldest first, at most 200. A row the gateway can't read is expired right here
      * (without reading it), so one bad row can never stop the sweep for everyone.

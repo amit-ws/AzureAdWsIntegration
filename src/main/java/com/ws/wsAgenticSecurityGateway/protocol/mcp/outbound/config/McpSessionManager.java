@@ -379,7 +379,7 @@ public class McpSessionManager {
     public McpSession getSession(String serverName) {
         McpSession session = sessions.get(serverName);
         if (session == null) {
-            throw new IllegalArgumentException(sessionMissingReason(serverName));
+            throw new SessionMissingException(sessionMissingReason(serverName));
         }
         return session;
     }

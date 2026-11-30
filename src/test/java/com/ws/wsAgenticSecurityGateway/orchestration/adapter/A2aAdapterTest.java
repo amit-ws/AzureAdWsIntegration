@@ -166,4 +166,36 @@ class A2aAdapterTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Method not found");
     }
+
+    @Test
+    void invokeSkill_agentsOwnFailedTask_passedOnAsBefore_butNotedForTheStepList() throws Exception {
+        when(directory.resolve("billing-agent")).thenReturn(Optional.of(baseUrl));
+        cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"kind\":\"task\",\"id\":\"t1\","
+                + "\"status\":{\"state\":\"failed\",\"message\":{\"role\":\"agent\","
+                + "\"parts\":[{\"kind\":\"text\",\"text\":\"the agent's key was refused\"}]}}}}";
+
+        CapabilityResult result = adapter.invokeSkill(skillHop(),
+                mapper.createObjectNode().put("input", "x"), "c", LocalDateTime.now(), 1);
+
+        assertThat(result.error()).as("passed on exactly as before").isFalse();
+        assertThat(result.summary()).isEqualTo("the agent's key was refused");
+        assertThat(result.downstreamFailed()).isTrue();
+    }
+
+    @Test
+    void endedBadly_readsBothSpellingsOfTheTaskState() throws Exception {
+        for (String state : new String[]{"failed", "rejected", "canceled", "cancelled", "TASK_STATE_FAILED",
+                "TASK_STATE_REJECTED", "TASK_STATE_CANCELED"}) {
+            assertThat(A2aAdapter.endedBadly(mapper.readTree("{\"kind\":\"task\",\"status\":{\"state\":\""
+                    + state + "\"}}"))).as(state).isTrue();
+            assertThat(A2aAdapter.endedBadly(mapper.readTree("{\"task\":{\"status\":{\"state\":\"" + state
+                    + "\"}}}"))).as("wrapped " + state).isTrue();
+        }
+        for (String state : new String[]{"completed", "TASK_STATE_COMPLETED", "working", "input-required", ""}) {
+            assertThat(A2aAdapter.endedBadly(mapper.readTree("{\"kind\":\"task\",\"status\":{\"state\":\""
+                    + state + "\"}}"))).as(state).isFalse();
+        }
+        assertThat(A2aAdapter.endedBadly(mapper.readTree("{\"kind\":\"message\",\"parts\":[]}"))).isFalse();
+        assertThat(A2aAdapter.endedBadly(null)).isFalse();
+    }
 }

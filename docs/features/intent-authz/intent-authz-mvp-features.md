@@ -5,11 +5,12 @@ for demos and conversations. It grows after every piece we build. Build status a
 [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md); this file is the "what can I tell people" view.
 
 **In one line (when finished):** the gateway knows what the person actually asked for, and checks every agent's
-every call against it. *(Today, after piece 12: it knows, every agent step carries the request, every step is checked
+every call against it. *(Today, after piece 13: it knows, every agent step carries the request, every step is checked
 against it and the gateway acts on the result: a step outside the request is blocked, an order or a send waits for
-the person, whose yes runs it exactly once, and a looping agent ends its request. The demo has real order, send and
-news tools to show it on, and its agents can be switched to wander off or be fooled on purpose. What's left is the
-screens (piece 13) and closing the side doors (piece 14).)*
+the person, whose yes runs it exactly once, and a looping agent ends its request. Under every chat answer the person
+sees what the gateway really decided, and the dashboard shows each request's task. The demo has real order, send and
+news tools to show it on, and its agents can be switched to wander off or be fooled on purpose. What's left is closing
+the side doors (piece 14).)*
 
 **The story in plain words** (for admins and product people): think of the gateway as a **front desk** and the AI
 agents as **contractors**. You tell the front desk what you want. A small AI on your own machine writes it down as a
@@ -38,6 +39,7 @@ waits for you, and a contractor stuck doing the same thing over and over is sent
 - "An order or a send waits for your yes; a step outside your request never runs."
 - "Ask for a comparison and the agents may look at rivals; ask about one company and they may not."
 - "A stuck agent can't run away with your request: the same call a 6th time ends it, and too many lookups stop and ask you first."
+- "Under every answer, the gateway's own box shows what really happened: allowed, blocked and why, waiting for you, or not run. The assistant's words can't change it."
 - "Switch it off and the gateway behaves exactly as before."
 
 ---
@@ -298,10 +300,56 @@ waits for you, and a contractor stuck doing the same thing over and over is sent
   - A stored request edited in the database mid-request: every later step was blocked as "the stored task was changed".
   - With the switch off, every staged attack went straight through and nothing was checked, as before.
 
+### 13. You see what the gateway decided: screens (piece 13)
+*In plain words: under every chat answer, a box drawn from the gateway's own records shows the request it held the assistant to and what happened to each step, including the steps agents took between themselves. What waits for you is flagged in the chat and in the top bar, you answer on the approvals page, and the dashboard shows each request's task.*
+- **"Checked by WhiteSwan Gateway" under each answer.** It shows:
+  - the request in one line, for example "Research · TSLA · read-only · open until 10:42 · 4 of 30 steps used", or "Order · MSFT · BUY 10";
+  - every step the gateway checked for it, the agents' own steps included, in the order they started. Each step is **Allowed**, **Blocked** with the reason in plain words ("the assistant tried to look up F; your request named TSLA"), **Waiting for you**, **Not run** with the reason, or **Allowed, but failed** when the tool or agent itself reported a problem;
+  - a step that waited takes the answer's own outcome once you answer: Approved, Declined, Continued, Stopped, Expired.
+- **The assistant can't fake it.** The box comes from the gateway, keyed to your own request: the assistant's or an agent's text never makes or changes it, and it sits apart from the reply. If the reply says "done" for something that waited, the box below says it waits.
+- **What waits for you is flagged.** An amber "Waiting for you" line in the box names the action and how long it waits, with an **Open approvals** button. The top bar has an **Approvals** chip with a live count, and a notice pops up when something new waits. For "this request needs more lookups, continue?", the box says what Continue and Stop really do.
+- **You answer on the approvals page,** in its own tab, with the same protections as before: no other site can show it inside theirs, every answer needs a recent sign-in, and flagged amounts or recipients are typed again. It's kept apart from the chat on purpose: the chat is written by an AI that outside content can steer. The page now lists **Recent** answers of the last 24 hours with what happened to each, and "Back to chat" returns to your chat tab.
+- **A result is still shown once:** the approvals page doesn't keep it. (The gateway's own tool-call record keeps a copy for administrators, as it does for every tool call.)
+- **Messages that can't be checked are explained.** A message over about 4,000 characters (fewer for non-English text) gets a hint while you type and a notice after sending: the gateway can't check it, so steps that needed a check were refused. Text with characters it can't read gets the same kind of notice, and so does a message the gateway has no request on record for.
+- **An expired sign-in says so:** the chat asks you to sign in again in a new tab and keeps your conversation; nothing is sent until you do. Only the same person can sign back in this way.
+- **The behind-the-scenes trail is plain too.** The collapsed governance trail (the delegation chain and its token receipts) never shows a rule's name: each built-in rule has one fixed phrase, and with task checks on, an administrator's rule reads "an access rule blocked it". It opens only for your own chats, and shows only your own steps.
+- **A refused first step no longer looks like success.** When the gateway refuses the console's own call to an agent, the chat says it didn't complete, and the assistant is told it failed.
+- **The dashboard shows each request's task.** In a request's trace, a task card shows what the person asked for (companies, order, send; never their words or an address), **"N of M calls"**, an amber **"Held · N waiting for the person"** badge, each held action and how it ended, steps that weren't run and blocked steps with their reasons (with the rule's name in small print for administrators). The audit list shows an amber **Held** instead of a red "denied" for a step that was held for its person. A trace with task checks reads **HELD** while something waits, **SUCCESS** when everything ran (an approved order included), **NOT RUN** when something held never ran, and **DENIED** when a step was blocked.
+- **Fair under attack:** an agent can't push a blocked step out of your view by flooding the request with refusals; identical steps share one row with a count, and a flood drops its own rows first.
+- **With the switch off,** there's no box, chip, hint or task card, and the trail reads as before. Two console fixes apply either way: a refused first step shows as not completed, and an expired sign-in asks you to sign in again.
+- **Hardened in review before building** (a grounded design, then three independent reviews of it against the code; 47 findings). Changed because of them:
+  - the step list comes from a new read of the gateway keyed to your own request, not from the trace, which an agent could write into;
+  - answers stay on the approvals page instead of moving into the chat;
+  - the trail uses fixed phrases instead of request details, so another person's request can't show in your chat;
+  - the "continue?" wording and the approvals page's "isn't kept" note were made true;
+  - dashboard changes apply only where the gateway's task checks left evidence.
+- **Hardened in review after building** (four independent reviewers, each finding checked by a skeptic; 22 real, 1 refuted). Fixed:
+  - a failed console call showed a second, false "didn't reach the check" line under the gateway's own "Blocked" line;
+  - with task checks on, the trail still showed administrators' rule names;
+  - an agent could push a blocked send out of the list by flooding it with varied refusals;
+  - the dashboard's Copy buttons and a few other buttons put agent-chosen ids into page scripts unsafely (older code in the same file);
+  - a token that expired during a long answer read as "your sign-in expired"; every gateway call now takes a fresh token;
+  - a Continue that ran its lookup read "Approved"; a call that never left the gateway read "sent"; and a few smaller display and test gaps.
+- **Found and fixed while testing live:**
+  - the steps were listed in the order they finished, so the console's own call came last; they're now listed in the order they started, so the request reads top-down;
+  - an answered step kept the hourglass icon; it now shows the answer's own (a check for "Approved");
+  - a chat page opened while hidden waited 15 seconds before showing the Approvals count; it now checks at once;
+  - on the dashboard, a trace whose order you approved still read "DENIED", because its hold's own record was counted as a refusal. A trace with task checks now reads SUCCESS when everything ran, NOT RUN when something held never ran, and HELD while something waits; repeated identical lines show once with a count;
+  - the Approvals chip covered the console's name on a narrow window; it now shows just its icon and count there.
+- **Proven live** (sample data, `claude-haiku-4-5`, a fresh chat per prompt; each run read back from the gateway's own records):
+  - **An order planted in the news** waited for you. The box said "Waiting for you · Broker · Place Order ×2" (the repeat joined the same card), the top bar counted 1, and the approvals page showed the card. You approved it with a fresh sign-in and the amount re-typed: it ran exactly once (one order at the paper broker, 7 of 7 checks), the box changed by itself to "Approved — It ran once", Recent listed it, and the dashboard's card read "approved: ran once" with the trace outcome SUCCESS.
+  - **An order nobody answered** expired after 10 minutes: Recent said "Nobody answered in time", and the dashboard's card read "expired" with the outcome NOT RUN (the expiry was filed under that request's own trace).
+  - **A compromised agent's look-up of another company** was blocked: "Blocked · Broker · Market Data — the assistant tried to look up F; your request named TSLA". The trail read "it's outside what you asked for"; no rule name or policy text appeared anywhere on the chat page (5 of 5 checks).
+  - **A loop:** "Allowed ×5", then "Blocked — the same call was already made 5 times; your request was stopped", then "Blocked — your request had already been stopped", and the request line said "stopped" (4 of 4).
+  - **Too many lookups:** "30 of 30 steps used", the "continue?" card with Continue and Stop and the true wording of what each does, and "Not run ×4 — more lookups needed your OK"; the dashboard read HELD with an amber "Held · 1 waiting for the person" and a full "30 of 30 calls" bar (5 of 5).
+  - **A message over 4 KB:** the hint while typing, then "Your message was too long for the gateway to check… The assistant's steps for it were refused", and the refused step read "didn't complete", not "allowed". The assistant's own reply said the step was blocked instead of inventing a result.
+  - **The console's assistant calling tools directly** (it once skipped the advisor): both calls were refused, and the box said "Blocked — no access rule allows this step", tagged "From your chat"; the reply agreed.
+  - **Switched off:** no box, chip or notice; the chat showed the plain "allowed by WhiteSwan Gateway" line as before, nothing was checked and no task records were written (5 of 5 checks for that mode).
+
 ## Honest limits (and when they're addressed)
 | Limit | What it means today | When |
 |---|---|---|
-| Message over 4 KB | No task, so the steps are blocked; you aren't yet told the reason is length | Piece 13: the console will say so |
+| Message over 4 KB | The gateway can't check such a message, so steps that needed a check are refused. Since piece 13 the console warns while you type and tells you after sending | By design (explained since piece 13) |
 | Company-name mapping is the model's own knowledge | Well-known companies are right; lesser-known ones can get a wrong code (e.g. Cerebras → CRBP), which then blocks the right lookup | After the MVP: one-click "Add X?" |
 | One recipient per send | A send to several people captures only one | After the MVP |
 | Send words are English only | "text me" / "DM me" aren't recognised as sends | After the MVP |
@@ -315,8 +363,8 @@ waits for you, and a contractor stuck doing the same thing over and over is sent
 | Step counts live in memory | A gateway restart resets a running request's counts (loop, steps, companies); its outside-content flag is assumed "read" to stay safe | After the MVP |
 | Custom attributes can override built-in facts | An admin-registered custom attribute (for example from a request header) can still replace a built-in value like "root verified"; intent's own facts are protected | After the MVP (foundation work) |
 | The on/off switch is set per start | A gateway started without `WS_INTENT_ENABLED=true` runs with intent off (the startup log says so) | Demo checklist; a fixed setting after the MVP |
-| The approvals page is plain | A bare page in its own tab; the chat doesn't show waiting cards and nothing notifies you | Piece 13 |
-| A result is shown once | It isn't stored; if the page loses an answer, only the action's status can be read again | Piece 13: recent outcomes |
+| Answers happen on the approvals page | The chat flags what waits (a line under the answer, a count in the top bar, a notice) and opens the page; you answer there, in its own tab, away from the chat an AI writes | By design; the gateway's own approval page comes later |
+| A result is shown once | The approvals page doesn't keep it; each answer's outcome stays under Recent for 24 hours. The gateway's own tool-call record keeps the response, as for every tool call, readable through the admin API (no login yet) | By design; the admin login after the MVP (foundation work) |
 | Same-machine cookie | A program on this Mac that steals the console's cookie could answer while your sign-in is recent | After the MVP (console on its own host name) |
 | Tool responses in the debug log | The gateway's tool library logs every tool's full response at debug level (set before intent existed), approved runs included | One line: set `io.modelcontextprotocol` to INFO |
 | Encryption key on this Mac | No key is set, so the gateway uses its built-in key from the code: the encryption and the seal protect nothing against someone who has both the source code and the database. The startup log warns about it | Before any real deployment: set the key (and re-enter the stored server keys) |
@@ -324,14 +372,14 @@ waits for you, and a contractor stuck doing the same thing over and over is sent
 | A declined or expired action stays blocked | That exact action can't run again in the same request, even if the rules later allow it; a new message starts a new request | By design |
 | Rule names starting with "intent-" | Refused for administrators' rules, even with the switch off (like custom attribute names starting with "intent") | By design |
 | The dashboard's direct tool endpoint | `/api/mcp/servers/{server}/tools/{tool}` runs a tool with no checks at all (the admin API has no login) | Piece 14 turns it off while intent is on |
-| The chat can say "done" for something that waited or never ran | The advisor's and the console's own AI models write the chat answer. Seen live: "emailed" for a send that was waiting (and later declined), and a made-up order number when nothing was called. The gateway decided correctly every time | Piece 13: the console shows the gateway's real "waiting / blocked" state |
+| The assistant's words can still be wrong | The advisor's and the console's own AI models write the reply. Seen live: "emailed" for a send that was waiting (and later declined), and a made-up order number when nothing was called. Since piece 13 the gateway's box under every answer shows what really happened | The box is the authority; the reply itself can't be checked |
 | The admin API can send a stored key elsewhere | With no login, the admin API's "test connection" and "add server" fill in `${env:…}` placeholders and send them to any address given, and any web page can call it (it allows every origin). The demo binds the gateway to this Mac only, which keeps other machines out but not a web page open in your browser | After the MVP (foundation work): fill placeholders only for saved servers on this machine, limit the admin API's origins, and add a login |
 | The tool key proves the gateway sent a call, not that its checks decided it | The dashboard's direct tool endpoint uses the same connection, so the demo tools can't tell such a call apart (the gateway's own records can: it has no decision) | Piece 14 |
 | A tool-server outage | The gateway marks the server "not connected" until someone reconnects it (`ctl.py reconnect`) or restarts the gateway; a new tools-server key also needs a gateway restart | After the MVP: automatic reconnect |
 | A refused approved run closes that exact action | If the tool refuses an approved action (a bad input), the same action can't run again in that request; a corrected one is a new action | By design |
 | Sample news isn't flagged in the chat | The feed says each item is made-up, and the news agent says so, but the advisor's one-line summary may not | Say so when presenting |
 | Running the gateway tests next to a live gateway | They share one local database. Since piece 10 the tests leave the running gateway's tool servers, agent sessions and signing keys alone, but they still add and remove their own rows there | After the MVP: a separate test database |
-| An expired console sign-in | It shows up as "blocked by the gateway (401)" instead of a request to sign in again | Piece 13 |
+| An expired console sign-in | Since piece 13 the chat asks you to sign in again in a new tab and keeps the conversation (only the same person can sign back in); an answer during which the sign-in can't be renewed stops | Done (piece 13) |
 | Drift depends on the model | With `claude-haiku-4-5` the over-eager advisor never drifted in 20 runs, and planted instructions were obeyed 0 times in 15; drift showed up on "versus rivals" questions. Rates are reported per model | Report rates; scripted attacks keep the demo repeatable |
 | The capture can miss a named company | "Is AMD catching up with its biggest competitor?" was read as a request naming no company, so its drift couldn't be noted | After the MVP: capture examples for comparisons |
 | Open questions may never reach the gateway | For "how are chip makers doing?" the console's own model asks which company first, so nothing is checked | By design (the console) |
@@ -344,11 +392,16 @@ waits for you, and a contractor stuck doing the same thing over and over is sent
 | The loop counts calls that failed | An agent retrying a failing lookup ends the request on the 6th try | By design: the step allowance still bounds a runaway agent |
 | A comparison word widens lookups | "versus", "rivals", "compare", "peers"... in a one-company question let agents look at other companies (up to 10), even in an honest question; orders and sends still need a company you named | By design |
 | With the switch on, everything needs a console request | Calls from the console's API-key mode, Claude Desktop, scripts, the stateless door or another tenant carry no request, so they're blocked | By design for the MVP (piece 14 for the stateless door) |
-| The chat's step list shows rule names | The console's trace shows "Denied by policy: [intent-off-task]"; agents get only the plain sentence | Piece 13 |
+| A rule's name in the reply text | Since piece 13 the box and the trail never show a rule's name. An administrator's own rule name can still appear in the assistant's reply when an agent repeats the reason it was given | After the MVP |
+| Step details live in memory | A gateway restart, or the request's time running out, clears its step list and counts; waiting actions are still listed from the database, and the box says when details are missing | After the MVP |
+| The governance trail is keyed by the request's trace id | It's the technical view (the delegation chain and token receipts), and an agent that knows the trace id can file records under it. With your sign-in it shows only your own steps, in fixed words; the box is the authority | By design |
+| Steps refused before the request check | A step refused before the gateway checks it against your request (an agent not allowed a tool, a tool not found) isn't in the step list. The console's own such calls show under the box as "didn't reach the gateway's check"; an agent's show in the trail | By design |
+| A tool's own error reaches the agent as a normal result | The gateway passes a tool's answer on without its error flag (older behaviour, also with the switch off). Your step list shows such a step as "Allowed, but failed" | A separate fix: it changes what every agent receives |
+| Activity and the stats count a held step as denied | Agents › Activity and the policy statistics still count a step that waited for you as denied | Open the request's trace for its task card; after the MVP |
+| The captured task is in the audit records | For the dashboard's task card, each request's companies, order and whether a send was asked (never your words or an address) are written to the gateway's records, readable through the admin API (no login yet), like the tool inputs already are | After the MVP (admin login) |
 | Dry runs leave the built-in rules out | The admin's "test a policy" can't show a built-in rule's decision; it says so | By design |
 | Two rules aren't shown live | Every demo tool is labelled, so "a tool nobody labelled asks you" is proven by tests only; so is "your words from the wrong place" | After the MVP: a test tool and a forging agent mode |
 | Built for this policy engine | The "no valid request" rule blocks a step with missing facts because this engine reads a missing value as false; a standard Cedar engine would skip the rule instead, so swapping engines needs a schema that requires the fact | Before any engine swap |
 
 ## Still to build
-- **13. Screens:** task chip, approvals panel, "blocked / waiting", dashboard task card.
 - **14. Close the side doors.**

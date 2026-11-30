@@ -115,5 +115,8 @@ public enum AuditEventType {
     // Intent-authZ MVP, piece 9: the person's answers, and the one run of an approved call
     INTENT_HOLD_ANSWERED,
     INTENT_HOLD_ANSWER_REFUSED,
-    INTENT_HOLD_RUN
+    INTENT_HOLD_RUN,
+
+    // Intent-authZ MVP, piece 13: a person's request was captured (its safe summary, for the dashboard's task card)
+    INTENT_TASK_CREATED
 }

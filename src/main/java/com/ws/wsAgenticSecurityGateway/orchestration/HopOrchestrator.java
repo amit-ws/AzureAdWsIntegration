@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilt
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.NotSentException;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.SessionMissingException;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.OboTokenHolder;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.ProtocolAdapter;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedCall;
@@ -160,15 +161,18 @@ public class HopOrchestrator {
         if (holds == null || !holds.isOn()) {
             return HoldOutcome.off();
         }
+        HoldOutcome outcome;
         try {
             boolean ownCredentials = hop.capabilityType() == CapabilityType.TOOL
                     && carriesCallerCredentials(hop, protocol);
-            return holds.hold(new HoldRequest(hop, chain, auditService.resolveTenant(sessionId), protocol, agentId,
+            outcome = holds.hold(new HoldRequest(hop, chain, auditService.resolveTenant(sessionId), protocol, agentId,
                     sessionId, correlationId, clientName, pdpRequest, pdpResult, seq, ownCredentials, inputSchema));
         } catch (RuntimeException e) {
             log.warn("[{}] Intent hold failed ({}); the action is refused", correlationId, e.getClass().getSimpleName());
-            return HoldOutcome.notHeld();
+            outcome = HoldOutcome.notHeld();
         }
+        hop.noteHoldOutcome(outcome); // the person's step list (piece 13)
+        return outcome;
     }
 
     /**
@@ -182,15 +186,20 @@ public class HopOrchestrator {
         if (holds == null || !holds.isOn()) {
             return null;
         }
+        HoldOutcome outcome;
         try {
-            return holds.priorHold(new HoldRequest(hop, chain, auditService.resolveTenant(sessionId), protocol,
+            outcome = holds.priorHold(new HoldRequest(hop, chain, auditService.resolveTenant(sessionId), protocol,
                     agentId, sessionId, correlationId, clientName, pdpRequest, pdpResult, seq, false, inputSchema))
                     .orElse(null);
         } catch (RuntimeException e) {
             log.warn("[{}] Intent hold check failed ({}); the action is refused", correlationId,
                     e.getClass().getSimpleName());
-            return HoldOutcome.notChecked();
+            outcome = HoldOutcome.notChecked();
         }
+        if (outcome != null) {
+            hop.noteHoldOutcome(outcome); // the person's step list (piece 13)
+        }
+        return outcome;
     }
 
     /** Whether the agent's session would supply its own credentials for this call; unknown counts as yes. */
@@ -226,6 +235,17 @@ public class HopOrchestrator {
             }
         }
         return result.getReason();
+    }
+
+    /**
+     * The call failed before anything left the gateway (no live session for the server, or an agent the gateway doesn't
+     * know): noted only for the person's step list (piece 13), so it reads "not run" instead of "sent". The reply and
+     * the counts are as before.
+     */
+    private static void notSentIf(Hop hop, Exception e) {
+        if (e instanceof SessionMissingException || e instanceof NotSentException) {
+            hop.markNotSentAfterAll();
+        }
     }
 
     /** After a hop, whatever its outcome: keeps the counts of a sent step, gives back those of one that wasn't. */
@@ -504,6 +524,7 @@ public class HopOrchestrator {
 
             PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(
                     auditService.resolveTenant(sessionId), pdpRequest);
+            hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
             // Audit the decision, but NEVER let an audit-write failure bypass enforcement — the deny check
             // below must run regardless of whether the audit row persisted.
@@ -643,6 +664,7 @@ public class HopOrchestrator {
             CapabilityResult result =
                     adapter.callTool(hop, argsAsJson, correlationId, LocalDateTime.now(), ++seq);
             hop.markResultOk(result != null && !result.error());
+            hop.markDownstreamFailed(result != null && result.downstreamFailed());
 
             long callDuration = System.currentTimeMillis() - callStart;
             long totalDuration = System.currentTimeMillis() - orchestrationStart;
@@ -672,6 +694,7 @@ public class HopOrchestrator {
 
         } catch (IllegalArgumentException e) {
             log.error("[{}] Server '{}' unavailable: {}", correlationId, serverName, e.getMessage());
+            notSentIf(hop, e);
 
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(
@@ -748,6 +771,7 @@ public class HopOrchestrator {
         TenantContext.set(call.tenant()); // the agent's session may be gone; the run is in the hold's tenant
         hop.setTraceId(traceId);
         hop.setTaskRef(call.taskRef());
+        hop.markApprovedRun(); // its hold shows how it went; it isn't a new step in the person's list (piece 13)
         ProtocolAdapter[] adapter = new ProtocolAdapter[1];
         try {
             return runApprovedSteps(call, hop, claim, facts, correlationId, traceId, adapter);
@@ -1138,6 +1162,7 @@ public class HopOrchestrator {
 
             PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(
                     auditService.resolveTenant(sessionId), pdpRequest);
+            hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
             // Audit the decision, but NEVER let an audit-write failure bypass enforcement — the deny check
             // below must run regardless of whether the audit row persisted.
@@ -1271,6 +1296,7 @@ public class HopOrchestrator {
             CapabilityResult result =
                     adapter.invokeSkill(hop, argsAsJson, correlationId, LocalDateTime.now(), ++seq);
             hop.markResultOk(result != null && !result.error());
+            hop.markDownstreamFailed(result != null && result.downstreamFailed());
 
             long callDuration = System.currentTimeMillis() - callStart;
             long totalDuration = System.currentTimeMillis() - orchestrationStart;
@@ -1314,6 +1340,7 @@ public class HopOrchestrator {
         } catch (Exception e) {
             log.error("[{}] Orchestration failure for skill '{}' on '{}': {}",
                     correlationId, publicName, serverName, e.getMessage(), e);
+            notSentIf(hop, e);
 
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(
@@ -1440,6 +1467,7 @@ public class HopOrchestrator {
 
             PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(
                     auditService.resolveTenant(sessionId), pdpRequest);
+            hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
             auditService.auditPdpDecisionRendered(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -1548,6 +1576,7 @@ public class HopOrchestrator {
             hop.markDispatched();
             CapabilityResult result = adapter.getPrompt(hop);
             hop.markResultOk(result != null && !result.error());
+            hop.markDownstreamFailed(result != null && result.downstreamFailed());
 
             long callDuration = System.currentTimeMillis() - callStart;
             long totalDuration = System.currentTimeMillis() - orchestrationStart;
@@ -1576,6 +1605,7 @@ public class HopOrchestrator {
 
         } catch (IllegalArgumentException e) {
             log.error("[{}] Server '{}' unavailable: {}", correlationId, serverName, e.getMessage());
+            notSentIf(hop, e);
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(
                     correlationId, sessionId, serverName, publicName,
@@ -1716,6 +1746,7 @@ public class HopOrchestrator {
 
             PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(
                     auditService.resolveTenant(sessionId), pdpRequest);
+            hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
             auditService.auditPdpDecisionRendered(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -1821,6 +1852,7 @@ public class HopOrchestrator {
             CapabilityResult result =
                     adapter.readResource(hop, correlationId, LocalDateTime.now(), ++seq);
             hop.markResultOk(result != null && !result.error());
+            hop.markDownstreamFailed(result != null && result.downstreamFailed());
 
             long callDuration = System.currentTimeMillis() - callStart;
             long totalDuration = System.currentTimeMillis() - orchestrationStart;
@@ -1849,6 +1881,7 @@ public class HopOrchestrator {
 
         } catch (IllegalArgumentException e) {
             log.error("[{}] Server '{}' unavailable: {}", correlationId, serverName, e.getMessage());
+            notSentIf(hop, e);
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(
                     correlationId, sessionId, serverName, publicName,

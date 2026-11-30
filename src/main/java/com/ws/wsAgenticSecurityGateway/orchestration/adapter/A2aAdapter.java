@@ -91,7 +91,8 @@ public class A2aAdapter implements ProtocolAdapter {
         String agentName = hop.serverName();
         String skillId = hop.originalName();
         String endpoint = directory.resolve(agentName)
-                .orElseThrow(() -> new IllegalStateException("Unknown A2A agent: " + agentName));
+                // Nothing is sent to an agent the gateway doesn't know (piece 13: the person's step list says so).
+                .orElseThrow(() -> new NotSentException("Unknown A2A agent: " + agentName));
 
         String requestBody = buildMessageSend(skillId, extractInput(argsJson));
         String obo = OboTokenHolder.get();
@@ -165,7 +166,26 @@ public class A2aAdapter implements ProtocolAdapter {
         }
         JsonNode result = body.get("result");
         String kind = result != null && result.hasNonNull("kind") ? result.get("kind").asText() : "message";
-        return CapabilityResult.ok(result, extractText(result), extractFullText(result), 1, kind.toUpperCase(Locale.ROOT));
+        // Passed on exactly as before; a task the agent itself ended badly is noted only for the person's step list.
+        return CapabilityResult.ok(result, extractText(result), extractFullText(result), 1, kind.toUpperCase(Locale.ROOT))
+                .withDownstreamFailed(endedBadly(result));
+    }
+
+    /**
+     * Whether the agent's own answer is a task that ended failed, rejected or canceled (piece 13). Both spellings of
+     * the state are read: the protocol's ({@code "failed"}) and the SDK enum's ({@code "TASK_STATE_FAILED"}).
+     */
+    static boolean endedBadly(JsonNode result) {
+        if (result == null || !result.isObject()) {
+            return false;
+        }
+        JsonNode task = result.has("task") && result.get("task").isObject() ? result.get("task") : result;
+        JsonNode state = task.path("status").path("state");
+        if (!state.isTextual()) {
+            return false;
+        }
+        String s = state.asText().toLowerCase(Locale.ROOT).replaceFirst("^task_state_", "").replaceAll("[-_\\s]", "");
+        return s.equals("failed") || s.equals("rejected") || s.equals("canceled") || s.equals("cancelled");
     }
 
     /** Pull the first text part out of a spec {@code Message} result, or a {@code Task}'s status message. */

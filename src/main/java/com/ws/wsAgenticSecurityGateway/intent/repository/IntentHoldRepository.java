@@ -39,6 +39,13 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
     List<IntentHoldEntity> findByWsTenantNameAndOwnerSubAndStatusAndExpiresAtAfterOrderByCreatedAtAsc(
             String tenant, String ownerSub, String status, LocalDateTime now);
 
+    /** A task's holds, newest first, at most 50 (piece 13: the person's own step screens). */
+    List<IntentHoldEntity> findTop50ByTaskIdOrderByCreatedAtDesc(UUID taskId);
+
+    /** A person's holds whose status changed after a time, newest change first, at most 20 (piece 13: "Recent"). */
+    List<IntentHoldEntity> findTop20ByWsTenantNameAndOwnerSubAndStatusChangedAtAfterOrderByStatusChangedAtDesc(
+            String tenant, String ownerSub, LocalDateTime after);
+
     /** PENDING to EXECUTING, only before the verified expiry: the one approval that may run it (piece 9). */
     @Modifying
     @Transactional

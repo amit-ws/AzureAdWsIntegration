@@ -561,7 +561,7 @@ class ApprovalServiceTest {
         ApprovalService.Reply r = service.continueRequest(person, q.toString(), null, Instant.now());
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.body()).containsEntry("outcome", "continued").containsEntry("ran", "done")
-                .containsEntry("message", "More lookups are allowed. Done. It ran once.");
+                .containsEntry("message", "Continued: more lookups are allowed for this request. Done. It ran once.");
         assertThat(grantsAtSend.get()).isEqualTo(1);
         assertThat(state.budgetQuestionPending()).isFalse();
         assertThat(status(q)).isEqualTo(HoldStatus.DONE);
@@ -575,7 +575,8 @@ class ApprovalServiceTest {
         ApprovalService.Reply r = service.continueRequest(person, own.toString(), null, Instant.now());
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.body()).containsEntry("ran", "not_run");
-        assertThat((String) r.body().get("message")).startsWith("More lookups are allowed, but the waiting lookup "
+        assertThat((String) r.body().get("message")).startsWith("Continued: more lookups are allowed for this request, "
+                + "but the waiting lookup "
                 + "wasn't run.");
         assertThat(status(own)).isEqualTo(HoldStatus.FAILED);
         assertThat(state.allowanceGrants()).isEqualTo(1);
@@ -769,5 +770,262 @@ class ApprovalServiceTest {
         service.recordRefusedSignIn(new ApprovalGuard.Refusal(401, "BAD_TOKEN", "m", "h", null), "APPROVE", "x");
         verify(audit).auditIntentApproval(eq(AuditEventType.INTENT_HOLD_ANSWER_REFUSED), eq(AuditStatus.DENIED),
                 eq(TENANT), any(), any(), eq("amit"), eq(SUB), any(), any(), any(), any(), any(LocalDateTime.class));
+    }
+
+    // ── Piece 13: "Recent" on the approvals page, and the person's view of a turn's request ────────────────
+
+    @Test
+    @DisplayName("recent: answered or ended actions of the last day, newest first, never values; not someone else's, "
+            + "not waiting ones, not older than a day, at most 20")
+    @SuppressWarnings("unchecked")
+    void recent() throws Exception {
+        props.setMaxHoldsPerTask(40);
+        UUID waiting = quoteHold();
+        UUID declined = hold(QUOTE, Map.of("symbol", "DECL"), QUOTE_SCHEMA, facts("READ"), chain("advisor", true),
+                false, AGENT_ID, "admin-quotes");
+        service.decline(person, declined.toString(), Instant.now());
+        UUID old = hold(QUOTE, Map.of("symbol", "OLDX"), QUOTE_SCHEMA, facts("READ"), chain("advisor", true), false,
+                AGENT_ID, "admin-quotes");
+        service.decline(person, old.toString(), Instant.now());
+        rows.get(old).setStatusChangedAt(LocalDateTime.now(java.time.ZoneOffset.UTC).minusHours(25));
+        UUID q = question();
+        service.continueRequest(person, q.toString(), null, Instant.now());
+
+        List<Map<String, Object>> recent = (List<Map<String, Object>>) service.list(person, Instant.now()).body()
+                .get("recent");
+        assertThat(recent).extracting(m -> m.get("id")).containsExactlyInAnyOrder(declined.toString(), q.toString());
+        Map<String, Object> d = recent.stream().filter(m -> m.get("id").equals(declined.toString())).findFirst()
+                .orElseThrow();
+        assertThat(d).containsEntry("status", "declined").containsEntry("message", "You declined it. It won't run.")
+                .containsEntry("kind", "action").containsEntry("ref", declined.toString().substring(0, 8))
+                .containsKey("heldAt").doesNotContainKey("values").doesNotContainKey("result");
+        assertThat(d.get("tool")).isEqualTo(Map.of("service", "alphavantage", "action", QUOTE));
+        Map<String, Object> c = recent.stream().filter(m -> m.get("id").equals(q.toString())).findFirst()
+                .orElseThrow();
+        assertThat(c).containsEntry("kind", "continue").containsEntry("status", "done")
+                .containsEntry("message", "You continued this request.");
+        String json = new ObjectMapper().writeValueAsString(recent);
+        assertThat(json).doesNotContain("DECL").doesNotContain(SECRET_VALUE).doesNotContain(waiting.toString());
+
+        assertThat((List<?>) service.list(new ApprovalGuard.Person("someone-else", IDP, TENANT, "x", null),
+                Instant.now()).body().get("recent")).isEmpty();
+
+        for (int i = 0; i < 25; i++) {
+            UUID h = hold(QUOTE, Map.of("symbol", "S" + i), QUOTE_SCHEMA, facts("READ"), chain("advisor", true),
+                    false, AGENT_ID, "admin-quotes");
+            service.decline(person, h.toString(), Instant.now());
+        }
+        assertThat((List<?>) service.list(person, Instant.now()).body().get("recent")).hasSize(20);
+    }
+
+    private TaskViewService view() {
+        ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
+        return new TaskViewService(tasks, registry, store, new IntentFactsService(props, tasks, registry, labels),
+                props);
+    }
+
+    private void ownTurn(TaskSpec spec, String status, long iat, long exp) {
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP,
+                "agent-console", EMAIL), "turn-1", "w", spec, iat, exp);
+        when(tasks.findOwnTurn(TENANT, SUB, IDP, "agent-console", "turn-1"))
+                .thenReturn(Optional.of(new StoredTask(taskId, env, status, "trace")));
+    }
+
+    private static com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget target(String v) {
+        return new com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget(v, 0, 1,
+                com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget.Provenance.LITERAL);
+    }
+
+    @Test
+    @DisplayName("the person's view of a turn: the task in safe pieces, the step list, the counts and the approvals; "
+            + "never words, emails, values or rule ids")
+    @SuppressWarnings("unchecked")
+    void taskView() throws Exception {
+        long now = Instant.now().getEpochSecond();
+        TaskSpec research = new TaskSpec(TaskMode.READ, false,
+                List.of(target("TSLA"), target("F"), target("GM"), target("NVDA"), target("tesla motors inc")),
+                null, null, true, new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot(EMAIL, 0, 1),
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        ownTurn(research, "ACTIVE", now - 60, now + 840);
+        state.reserveStep();
+        state.reserveStep();
+        UUID waiting = quoteHold();
+        Instant t0 = Instant.now();
+        // Filed in the order they finished (the agent's own call first), listed in the order they were decided.
+        state.recordStep(com.ws.wsAgenticSecurityGateway.intent.model.TaskStep.of(t0.plusSeconds(2), "tool",
+                "alphavantage", "GLOBAL_QUOTE", false, com.ws.wsAgenticSecurityGateway.intent.model.TaskStep.Status
+                        .WAITING, null, waiting));
+        state.recordStep(com.ws.wsAgenticSecurityGateway.intent.model.TaskStep.of(t0, "agent", "advisor",
+                "analyze", true, com.ws.wsAgenticSecurityGateway.intent.model.TaskStep.Status.DONE, null,
+                null));
+
+        ApprovalService.Reply r = view().forTurn(person, "turn-1", Instant.now());
+        assertThat(r.status()).isEqualTo(200);
+        Map<String, Object> task = (Map<String, Object>) r.body().get("task");
+        assertThat(task).containsEntry("kind", "research").containsEntry("status", "active")
+                .containsEntry("companies", List.of("TSLA", "F", "GM")).containsEntry("moreCompanies", 2)
+                .containsEntry("open", false).containsEntry("fallback", false).containsEntry("side", null)
+                .containsEntry("send", Map.of("to", "you"));
+        assertThat(task.get("steps")).isEqualTo(Map.of("used", 2, "allowance", 100L, "detail", "full"));
+        List<Map<String, Object>> steps = (List<Map<String, Object>>) r.body().get("steps");
+        assertThat(steps).extracting(m -> m.get("status")).containsExactly("done", "waiting");
+        assertThat(steps.get(0)).containsEntry("fromYou", true).containsEntry("kind", "agent");
+        assertThat(steps.get(1)).containsEntry("approvalId", waiting.toString());
+        List<Map<String, Object>> approvals = (List<Map<String, Object>>) r.body().get("approvals");
+        assertThat(approvals).hasSize(1);
+        assertThat(approvals.get(0)).containsEntry("id", waiting.toString()).containsEntry("status", "waiting")
+                .containsEntry("kind", "action").containsEntry("carriesCall", true)
+                .containsEntry("message", "Waiting for your answer.");
+        String json = new ObjectMapper().writeValueAsString(r.body());
+        assertThat(json).doesNotContain(EMAIL).doesNotContain(SECRET_VALUE).doesNotContain("TESLA")
+                .doesNotContain("intent-").doesNotContain("admin-quotes").doesNotContain("\"start\"")
+                .doesNotContain("modelId").doesNotContain("words");
+    }
+
+    @Test
+    @DisplayName("the person's view: an order's side and plain quantity; a named recipient is never shown; a stopped "
+            + "or ended request says so; no state means no counts")
+    @SuppressWarnings("unchecked")
+    void taskViewOrderAndStatus() throws Exception {
+        long now = Instant.now().getEpochSecond();
+        TaskSpec order = new TaskSpec(TaskMode.WRITE, false, List.of(target("MSFT")),
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("BUY", 0, 3),
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("10", 4, 6), true,
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("boss@corp.example", 0, 1),
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        ownTurn(order, "ACTIVE", now - 60, now + 240);
+        Map<String, Object> task = (Map<String, Object>) view().forTurn(person, "turn-1", Instant.now()).body()
+                .get("task");
+        assertThat(task).containsEntry("kind", "order").containsEntry("side", "BUY").containsEntry("quantity", "10")
+                .containsEntry("send", Map.of("to", "named"));
+        assertThat(new ObjectMapper().writeValueAsString(task)).doesNotContain("boss@corp.example");
+
+        TaskSpec odd = new TaskSpec(TaskMode.WRITE, false, List.of(), null,
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("1e3", 0, 3), false, null,
+                new CaptureInfo(CaptureMethod.FALLBACK, "timeout", null, null, "p", "v"));
+        ownTurn(odd, "STOPPED", now - 60, now + 240);
+        task = (Map<String, Object>) view().forTurn(person, "turn-1", Instant.now()).body().get("task");
+        assertThat(task).containsEntry("quantity", null).containsEntry("status", "stopped")
+                .containsEntry("fallback", true).containsEntry("open", true).containsEntry("openLimit", 10);
+
+        ownTurn(order, "ACTIVE", now - 1000, now - 1);
+        assertThat(((Map<String, Object>) view().forTurn(person, "turn-1", Instant.now()).body().get("task")))
+                .containsEntry("status", "ended");
+
+        registry.evictExpired(Instant.now().plusSeconds(100_000));
+        Map<String, Object> gone = (Map<String, Object>) view().forTurn(person, "turn-1", Instant.now()).body()
+                .get("task");
+        Map<String, Object> counts = (Map<String, Object>) gone.get("steps");
+        assertThat(counts).containsEntry("used", null).containsEntry("allowance", null)
+                .containsEntry("detail", "none");
+        assertThat(registry.find(taskId)).as("reading never creates state").isEmpty();
+    }
+
+    @Test
+    @DisplayName("the person's view: someone else's turn, an unknown one, or an approval of another person: one 404")
+    void taskViewNotFound() {
+        ApprovalService.Reply unknown = view().forTurn(person, "turn-x", Instant.now());
+        assertThat(unknown.status()).isEqualTo(404);
+        assertThat(unknown.body()).isEqualTo(Map.of("error", "This request wasn't found."));
+        long now = Instant.now().getEpochSecond();
+        ownTurn(new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")), "ACTIVE", now, now + 900);
+        ApprovalService.Reply other = view().forTurn(new ApprovalGuard.Person("someone-else", IDP, TENANT, "x",
+                null), "turn-1", Instant.now());
+        assertThat(other.status()).isEqualTo(404);
+        assertThat(other.body()).isEqualTo(unknown.body());
+    }
+
+    @Test
+    @DisplayName("an expiry noticed by the sweep is filed under the held step's own trace and correlation id")
+    void sweptExpiryUnderTheHeldTrace() {
+        UUID id = quoteHold();
+        SecretCryptoService crypto = new SecretCryptoService("test-only-key-material");
+        HoldKeys keys = new HoldKeys(crypto, props);
+        java.time.Duration ahead = java.time.Duration.ofHours(2);
+        HoldStore later = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props) {
+            @Override
+            public List<com.ws.wsAgenticSecurityGateway.intent.model.StoredHold> expiredPending(Instant now) {
+                return super.expiredPending(now.plus(ahead));
+            }
+
+            @Override
+            public boolean expire(UUID holdId, String reason, Instant now) {
+                return super.expire(holdId, reason, now.plus(ahead));
+            }
+        };
+        GatewayAuditService holdAudit = mock(GatewayAuditService.class);
+        new HoldService(props, later, keys, registry, mock(ToolLabelCatalog.class), holdAudit).sweep();
+        assertThat(status(id)).isEqualTo(HoldStatus.EXPIRED);
+        verify(holdAudit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_EXPIRED), eq(TENANT), eq("trace-held"),
+                eq("corr-held"), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    /** A held quote on this task whose sealed owner is someone else (as if another person's step reached it). */
+    private UUID foreignOwnerHold() {
+        TaskEnvelope theirs = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner("someone-else",
+                IDP, "agent-console", null), "turn", "w", envelope.task(), envelope.iat(), envelope.exp());
+        Hop h = new Hop(CapabilityType.TOOL, QUOTE, new HashMap<>(Map.of("symbol", "THEIRS")), null,
+                RequestContext.empty());
+        h.resolve("alphavantage", QUOTE);
+        h.setTraceId("trace-theirs");
+        h.setTaskRef(new TaskRef(taskId, S256));
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-theirs", true, Set.of(), false, false, QUOTE,
+                theirs));
+        PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
+                .resourceType("Tool").resourceName(QUOTE).serverName("alphavantage")
+                .arguments(Map.of("symbol", "THEIRS")).actChain(chain("advisor", true).toClaim())
+                .customAttributes(facts("READ")).build();
+        HoldOutcome o = holds.hold(new HoldRequest(h, chain("advisor", true), TENANT, "MCP", AGENT_ID, "session-1",
+                "corr-theirs", "advisor", pdp, PolicyEvaluationResult.requireApproval(Set.of("admin-quotes"), 1L), 3,
+                false, QUOTE_SCHEMA));
+        assertThat(o.holdId()).isNotNull();
+        return o.holdId();
+    }
+
+    @Test
+    @DisplayName("the person's view lists only approvals sealed as theirs and intact: not another owner's on the same "
+            + "task, not an edited one")
+    @SuppressWarnings("unchecked")
+    void taskViewOnlyOwnIntactApprovals() {
+        long now = Instant.now().getEpochSecond();
+        ownTurn(new TaskSpec(TaskMode.READ, false, List.of(target("TSLA")), null, null, false, null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")), "ACTIVE", now - 60, now + 840);
+        UUID mine = quoteHold();
+        UUID theirs = foreignOwnerHold();
+        UUID edited = hold(QUOTE, new HashMap<>(Map.of("symbol", "EDIT")), QUOTE_SCHEMA, facts("READ"),
+                chain("advisor", true), false, AGENT_ID, "admin-quotes");
+        rows.get(edited).setPublicName("alphavantage_SOMETHING_ELSE");
+        assertThat(rows.get(theirs).getTaskId()).isEqualTo(taskId);
+
+        List<Map<String, Object>> approvals = (List<Map<String, Object>>) view().forTurn(person, "turn-1",
+                Instant.now()).body().get("approvals");
+        assertThat(approvals).extracting(a -> a.get("id")).containsExactly(mine.toString());
+    }
+
+    @Test
+    @DisplayName("an edited hold expired by the sweep: still expired, filed with no trace (nothing unverified is used)")
+    void sweptEditedHold() {
+        UUID id = quoteHold();
+        rows.get(id).setPublicName("alphavantage_SOMETHING_ELSE");
+        SecretCryptoService crypto = new SecretCryptoService("test-only-key-material");
+        HoldKeys keys = new HoldKeys(crypto, props);
+        java.time.Duration ahead = java.time.Duration.ofHours(2);
+        HoldStore later = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props) {
+            @Override
+            public List<com.ws.wsAgenticSecurityGateway.intent.model.StoredHold> expiredPending(Instant now) {
+                return super.expiredPending(now.plus(ahead));
+            }
+
+            @Override
+            public boolean expire(UUID holdId, String reason, Instant now) {
+                return super.expire(holdId, reason, now.plus(ahead));
+            }
+        };
+        GatewayAuditService holdAudit = mock(GatewayAuditService.class);
+        new HoldService(props, later, keys, registry, mock(ToolLabelCatalog.class), holdAudit).sweep();
+        assertThat(status(id)).isEqualTo(HoldStatus.EXPIRED);
+        verify(holdAudit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_EXPIRED), eq(TENANT), isNull(), isNull(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 }

@@ -38,6 +38,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -149,7 +150,7 @@ class FrontDoorTaskBinderTest {
     void createdOnFirstCall() {
         TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
         when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS)).thenReturn(Optional.empty());
-        when(store.create(any(), any())).thenReturn(ref);
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, true));
 
         Hop h = hop(consoleAttrs());
         binder.bind(h, humanRoot(SUB, true), "amitdev.local");
@@ -160,7 +161,7 @@ class FrontDoorTaskBinderTest {
         verify(capture, times(1)).capture(WORDS);
 
         ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
-        verify(store).create(task.capture(), any());
+        verify(store).createTask(task.capture(), any());
         NewTask t = task.getValue();
         assertThat(t.tenant()).isEqualTo("amitdev.local");
         assertThat(t.ownerSub()).isEqualTo(SUB);
@@ -175,15 +176,93 @@ class FrontDoorTaskBinderTest {
     }
 
     @Test
+    @DisplayName("piece 13: a new task is recorded for the dashboard under the call's trace, as its safe summary only")
+    @SuppressWarnings("unchecked")
+    void capturedTaskRecorded() {
+        UUID id = UUID.randomUUID();
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(id, "s256"), true));
+        long now = java.time.Instant.now().getEpochSecond();
+        TaskSpec spec = new TaskSpec(TaskMode.WRITE, false,
+                List.of(new com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget("TSLA", 9, 14,
+                        com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget.Provenance.MAPPED)),
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("BUY", 0, 3),
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("10", 4, 6), true,
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("someone@corp.example", 0, 1),
+                new CaptureInfo(CaptureMethod.MODEL, null, "the-model", "h", "p", "v"));
+        com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope env =
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(1, id.toString(), "amitdev.local",
+                        new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.Owner(SUB, IDP, "agent-console",
+                                "person@example.com"), TURN, "w", spec, now, now + 300);
+        when(store.findOwnTurn("amitdev.local", SUB, IDP, "agent-console", TURN)).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.model.StoredTask(id, env, "ACTIVE", "trace-1")));
+        com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
+                mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
+        binder.setAuditService(audit);
+        binder.setIntentFactsService(new IntentFactsService(props, store, new TaskStateRegistry(props),
+                mock(ToolLabelCatalog.class)));
+
+        binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
+
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(audit).auditIntentTaskCreated(eq("amitdev.local"), eq("trace-1"), any(), any(), eq("A2A"),
+                payload.capture(), any());
+        Map<String, Object> p = payload.getValue();
+        assertThat(p).containsEntry("taskId", id.toString()).containsEntry("kind", "order")
+                .containsEntry("companies", List.of("TSLA")).containsEntry("side", "BUY")
+                .containsEntry("quantity", "10").containsEntry("send", Map.of("to", "named"))
+                .containsEntry("allowance", 30L);
+        assertThat(p.toString()).doesNotContain("someone@corp.example").doesNotContain("person@example.com")
+                .doesNotContain(WORDS).doesNotContain("the-model").doesNotContain("start");
+    }
+
+    @Test
+    @DisplayName("piece 13: no record when the task is found again (reused), or nothing to record it with")
+    void capturedTaskNotRecordedOtherwise() {
+        com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
+                mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
+        binder.setAuditService(audit);
+        binder.setIntentFactsService(new IntentFactsService(props, store, new TaskStateRegistry(props),
+                mock(ToolLabelCatalog.class)));
+        when(store.findForTurn(any(), any(), any(), any(), any()))
+                .thenReturn(Optional.of(new TaskRef(UUID.randomUUID(), "s")));
+        binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"), true));
+        when(store.findOwnTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
+        verify(audit, org.mockito.Mockito.never()).auditIntentTaskCreated(any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    @DisplayName("piece 13: a parallel call stored the turn's task first: this call reuses it, and records nothing")
+    void parallelStoreReuses() {
+        UUID id = UUID.randomUUID();
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(id, "s"), false));
+        com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
+                mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
+        binder.setAuditService(audit);
+        binder.setIntentFactsService(new IntentFactsService(props, store, new TaskStateRegistry(props),
+                mock(ToolLabelCatalog.class)));
+        Hop h = hop(consoleAttrs());
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
+        assertThat(h.taskRef().id()).isEqualTo(id);
+        verify(audit, never()).auditIntentTaskCreated(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("a caller-set trace id too long for the store is left out of the task, so the task is still stored")
     void longTraceIdLeftOut() {
         when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
-        when(store.create(any(), any())).thenReturn(new TaskRef(UUID.randomUUID(), "s"));
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"), true));
         Hop h = hop(consoleAttrs());
         h.setTraceId("t".repeat(129));
         binder.bind(h, humanRoot(SUB, true), "amitdev.local");
         ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
-        verify(store).create(task.capture(), any());
+        verify(store).createTask(task.capture(), any());
         assertThat(task.getValue().traceIdHint()).isNull();
         assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
     }
@@ -193,7 +272,7 @@ class FrontDoorTaskBinderTest {
     void tooManyNewMessages() {
         props.getCapture().setMaxNewTasksPerPersonPerMinute(1);
         when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
-        when(store.create(any(), any())).thenReturn(new TaskRef(UUID.randomUUID(), "s"));
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"), true));
 
         assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
         Map<String, Object> secondTurn = consoleAttrs();
@@ -227,7 +306,7 @@ class FrontDoorTaskBinderTest {
         assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
         assertThat(h.taskRef()).isEqualTo(ref);
         verify(capture, never()).capture(anyString());
-        verify(store, never()).create(any(), any());
+        verify(store, never()).createTask(any(), any());
     }
 
     @Test
@@ -238,7 +317,7 @@ class FrontDoorTaskBinderTest {
         when(capture.capture(anyString())).thenReturn(new IntentCaptureService.CaptureResult(fb, "timeout", 4000,
                 List.of(), Map.of()));
         when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
-        when(store.create(any(), any())).thenReturn(new TaskRef(UUID.randomUUID(), "s"));
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"), true));
 
         WordsOutcome o = bind(consoleAttrs());
         assertThat(o.outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
@@ -414,7 +493,7 @@ class FrontDoorTaskBinderTest {
     void frontDoorCallHasNoSeal() {
         TaskRef ref = new TaskRef(UUID.randomUUID(), SEAL_S256);
         when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
-        when(store.create(any(), any())).thenReturn(ref);
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, true));
         Hop h = bindHop(consoleAttrs(), "amitdev.local");
         assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
         assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.NONE);
@@ -534,10 +613,10 @@ class FrontDoorTaskBinderTest {
     @DisplayName("the store refuses the task, or fails → REFUSED / STORE_ERROR; the binder never throws")
     void storeProblems() {
         doReturn(Optional.empty()).when(store).findForTurn(any(), any(), any(), any(), any());
-        doThrow(new IllegalArgumentException("bad")).when(store).create(any(), any());
+        doThrow(new IllegalArgumentException("bad")).when(store).createTask(any(), any());
         assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.REFUSED);
 
-        doThrow(new IllegalStateException("db down")).when(store).create(any(), any());
+        doThrow(new IllegalStateException("db down")).when(store).createTask(any(), any());
         assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.STORE_ERROR);
 
         doThrow(new RuntimeException("boom")).when(store).findForTurn(any(), any(), any(), any(), any());

@@ -1,10 +1,12 @@
 package com.ws.wsAgenticSecurityGateway.orchestration.model;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 
+import java.time.Instant;
 import java.util.Map;
 
 /**
@@ -36,6 +38,14 @@ public final class Hop {
     private volatile IntentReservation intentReservation; // intent: counts this step reserved (piece 7)
     private volatile boolean dispatched;        // the call was handed to the downstream server or agent
     private volatile boolean resultOk;          // ...and came back without an error
+    private volatile boolean downstreamFailed;  // ...but the server or agent itself reported a failure (piece 13)
+    private volatile Map<String, Object> intentFacts; // intent: the facts this step was decided on (piece 13)
+    private volatile Instant intentFactsAt;           // ...and when
+    private volatile String policyDecision;           // the policy answer (ALLOW, DENY, REQUIRE_APPROVAL), piece 13
+    private volatile String decidedBy;                // ...and the rule ids or basis that decided it
+    private volatile HoldOutcome holdOutcome;         // intent: what an approval hold made of this step (piece 13)
+    private volatile boolean approvedRun;             // this is the one run of a call the person approved (piece 9)
+    private volatile boolean notSentAfterAll;         // handed on, but it failed before anything left the gateway
 
     public Hop(CapabilityType capabilityType,
                String publicName,
@@ -119,4 +129,52 @@ public final class Hop {
 
     /** Set by the spine right after the downstream call returns. */
     public void markResultOk(boolean ok) { this.resultOk = ok; }
+
+    /** Whether the server or agent itself reported a failure in a result the gateway passed on (piece 13). */
+    public boolean downstreamFailed() { return downstreamFailed; }
+
+    /** Set by the spine right after the downstream call returns. */
+    public void markDownstreamFailed(boolean failed) { this.downstreamFailed = failed; }
+
+    /** Intent: the facts this step was decided on (an unmodifiable copy), or null when intent is off. */
+    public Map<String, Object> intentFacts() { return intentFacts; }
+
+    /** Intent: when this step's facts were worked out, or null. */
+    public Instant intentFactsAt() { return intentFactsAt; }
+
+    /** Set by the intent facts, once they are on the policy request. */
+    public void setIntentFacts(Map<String, Object> facts, Instant at) {
+        this.intentFacts = facts;
+        this.intentFactsAt = at;
+    }
+
+    /** The policy answer for this step, or null when it wasn't evaluated. */
+    public String policyDecision() { return policyDecision; }
+
+    /** The rule ids (comma-separated) or basis that decided this step, or null. */
+    public String decidedBy() { return decidedBy; }
+
+    /** Set by the spine right after the policy check. */
+    public void notePolicyDecision(String decision, String by) {
+        this.policyDecision = decision;
+        this.decidedBy = by;
+    }
+
+    /** Intent: what an approval hold made of this step, or null when no hold was looked at. */
+    public HoldOutcome holdOutcome() { return holdOutcome; }
+
+    /** Set by the spine when a hold decided this step. */
+    public void noteHoldOutcome(HoldOutcome outcome) { this.holdOutcome = outcome; }
+
+    /** Whether this is the one run of a call the person approved (its hold shows how it went). */
+    public boolean approvedRun() { return approvedRun; }
+
+    /** Set by the spine before it runs an approved call. */
+    public void markApprovedRun() { this.approvedRun = true; }
+
+    /** Whether the call failed before anything left the gateway, although it was handed on (piece 13). */
+    public boolean notSentAfterAll() { return notSentAfterAll; }
+
+    /** Set by the spine when the call failed before it was sent (no live session, an unknown agent). */
+    public void markNotSentAfterAll() { this.notSentAfterAll = true; }
 }

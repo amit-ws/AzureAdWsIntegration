@@ -233,6 +233,7 @@ class ApprovedRunTest {
         assertThat(hop.serverName()).isEqualTo(SERVER);
         assertThat(hop.dispatched()).isTrue();
         assertThat(hop.resultOk()).isTrue();
+        assertThat(hop.approvedRun()).as("piece 13: an approved run is never filed as a new step").isTrue();
         assertThat(call.request().getAgentApprovalStatus()).as("refreshed").isEqualTo("APPROVED");
         assertThat(call.request().getCorrelationId()).isEqualTo(r.correlationId());
     }

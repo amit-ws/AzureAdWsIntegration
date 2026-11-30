@@ -34,6 +34,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -178,6 +179,8 @@ public class IntentFactsService {
             merged.keySet().removeIf(IntentFacts::isReserved);
             merged.putAll(facts);
             request.setCustomAttributes(merged);
+            // The facts this step is decided on, for the person's step list when the step is over (piece 13).
+            hop.setIntentFacts(Collections.unmodifiableMap(new LinkedHashMap<>(facts)), Instant.now());
         } catch (RuntimeException e) {
             // Give back anything reserved, and leave the step with no valid task, so the gate rule denies it. The
             // request may already carry facts (an approved run's stored request does): replace them all.
@@ -207,6 +210,12 @@ public class IntentFactsService {
      * and if it was a loop the task is stopped. Never throws.
      */
     public void finish(Hop hop) {
+        try {
+            recordStep(hop);
+        } catch (RuntimeException e) {
+            log.warn("Intent facts: couldn't file the step for the person's screens ({})",
+                    e.getClass().getSimpleName());
+        }
         IntentReservation r = hop != null ? hop.intentReservation() : null;
         if (r == null) {
             return;
@@ -226,6 +235,57 @@ public class IntentFactsService {
             log.warn("Intent facts: couldn't settle the counts for '{}' ({})", hop.publicName(),
                     e.getClass().getSimpleName());
         }
+    }
+
+    /** Task-check answers whose steps the person may see: about the person's own task (owner checked first). */
+    private static final Set<String> FILED = Set.of("VALID", "STOPPED", "REVOKED", "EXPIRED");
+
+    /**
+     * Files the step that just ended in its task's step list, for the person's own screens (piece 13). Only a step
+     * checked against the person's own task is filed (an approved run isn't: its hold shows how it went), and the
+     * task's state is never created here.
+     */
+    private void recordStep(Hop hop) {
+        Map<String, Object> f = hop != null ? hop.intentFacts() : null;
+        if (f == null || hop.approvedRun()) {
+            return;
+        }
+        UUID taskId = uuidOf(f.get(IntentFacts.TASK_ID));
+        if (taskId == null || !FILED.contains(String.valueOf(f.get(IntentFacts.TASK_STATUS)))) {
+            return;
+        }
+        Optional<TaskState> state = states.find(taskId);
+        if (state.isEmpty()) {
+            return;
+        }
+        state.get().recordStep(StepWords.step(hop, f));
+    }
+
+    private static UUID uuidOf(Object v) {
+        if (!(v instanceof String s) || s.isBlank()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(s);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The step allowance of a task as the facts work it out (piece 13, for the person's screens): per company the
+     * person named, or the ceiling for an open or fallback task, times one plus the person's Continues.
+     */
+    public long allowanceFor(TaskSpec spec, TaskState state) {
+        boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
+        Set<String> named = upper(spec.targets() == null ? List.of()
+                : spec.targets().stream().map(TaskTarget::value).toList());
+        return allowance(named.size(), spec.open() || fallback, state != null ? state.allowanceGrants() : 0);
+    }
+
+    /** Whether a value has the shape of a company code, so it may be shown on a screen (piece 13). */
+    public boolean isTickerShaped(String value) {
+        return value != null && targetShape.matcher(value).matches();
     }
 
     /**

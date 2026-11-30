@@ -19,9 +19,24 @@ package com.ws.wsAgenticSecurityGateway.orchestration.model;
  * @param fullText  the FULL, untruncated response text for egress post-processing (classifier input only —
  *                  never surfaced on any wire response); {@code ""} for errors. Also returned to the person for a call
  *                  they approved (intent-authZ piece 9), never to an agent
+ * @param downstreamFailed a successful result in which the server or agent itself reported a failure (an MCP tool's
+ *                  {@code isError}, an A2A task that ended failed, rejected or canceled). Read only for the person's
+ *                  step list (intent-authZ piece 13); the wire result is passed on exactly as before
  */
 public record CapabilityResult(boolean error, String summary, int itemCount, String itemTypes, Object payload,
-                               String fullText) {
+                               String fullText, boolean downstreamFailed) {
+
+    /** A result with no failure reported by the server or agent itself. */
+    public CapabilityResult(boolean error, String summary, int itemCount, String itemTypes, Object payload,
+                            String fullText) {
+        this(error, summary, itemCount, itemTypes, payload, fullText, false);
+    }
+
+    /** This result, marked as one where the server or agent itself reported a failure (when {@code failed}). */
+    public CapabilityResult withDownstreamFailed(boolean failed) {
+        return failed == downstreamFailed ? this
+                : new CapabilityResult(error, summary, itemCount, itemTypes, payload, fullText, failed);
+    }
 
     /** A successful result carrying the adapter's wire payload plus neutral audit/in-flight metadata. */
     public static CapabilityResult ok(Object payload, String summary, int itemCount, String itemTypes) {

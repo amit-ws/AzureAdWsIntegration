@@ -156,7 +156,7 @@ class GovernedFlowCharacterizationTest {
                 orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
 
         assertThat(result.isError()).isTrue();
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -189,8 +189,8 @@ class GovernedFlowCharacterizationTest {
     @DisplayName("tool: a governed hop mints an OBO token for the resolved session")
     void toolCall_mintsOboTokenForHop() {
         givenTool();
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
-                .thenReturn(List.of());
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
+                .thenReturn(new McpSchema.CallToolResult(List.of(), false));
 
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
 
@@ -270,7 +270,7 @@ class GovernedFlowCharacterizationTest {
 
         assertThat(result.isError()).isTrue();
         assertThat(((McpSchema.TextContent) result.content().get(0)).text()).contains("-33020");
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -285,7 +285,7 @@ class GovernedFlowCharacterizationTest {
 
         assertThat(result.isError()).isTrue();
         assertThat(((McpSchema.TextContent) result.content().get(0)).text()).contains("-33003");
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -434,7 +434,7 @@ class GovernedFlowCharacterizationTest {
             return null;
         }).when(auditService).auditPdpEvaluationRequested(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any());
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(List.of());
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(new McpSchema.CallToolResult(List.of(), false));
 
         givenTool();
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
@@ -477,6 +477,83 @@ class GovernedFlowCharacterizationTest {
         assertThat(stepsUsed(registry)).isZero();
     }
 
+    // ── The person's step list (intent-authZ MVP, piece 13) ─────────────────────────────────────────────
+
+    private java.util.List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> stepLog(
+            com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry) {
+        return registry.find(TASK_ID).orElseThrow().stepLog();
+    }
+
+    @Test
+    @DisplayName("step list: each of the four decision points files its step with the rule's answer "
+            + "(a refusal by another rule, in plain words)")
+    void stepList_filedAtAllFourSites() {
+        java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
+        org.mockito.Mockito.doReturn(PolicyEvaluationResult.deny(Set.of("blocking-policy"), "not permitted", 1L))
+                .when(cedarPolicyEngine).evaluate(any(), any());
+
+        givenTool();
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        givenPrompt();
+        try { orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()); } catch (RuntimeException ignored) { }
+        givenResource();
+        try { orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI); } catch (RuntimeException ignored) { }
+        givenSkill();
+        hopOrchestrator.handle(skillHop());
+
+        java.util.List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> log = stepLog(registry);
+        assertThat(log).extracting(com.ws.wsAgenticSecurityGateway.intent.model.TaskStep::kind)
+                .containsExactly("tool", "prompt", "resource", "agent");
+        assertThat(log).allSatisfy(s -> {
+            assertThat(s.status()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.TaskStep.Status.BLOCKED);
+            assertThat(s.reason()).isEqualTo("an access rule blocked it");
+        });
+        assertThat(log.get(0).action()).isEqualTo(TOOL_ORIGINAL);
+        assertThat(log.get(2).action()).as("a resource address is never shown").isNull();
+    }
+
+    @Test
+    @DisplayName("step list: sent and fine; sent but the tool reported an error; sent but no clear answer; "
+            + "allowed but the server isn't connected")
+    void stepList_sentOutcomes() {
+        java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
+        givenTool();
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
+                .thenReturn(new McpSchema.CallToolResult(List.of(), false));
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "a"));
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
+                .thenReturn(new McpSchema.CallToolResult(List.of(new McpSchema.TextContent("bad symbol")), true));
+        McpSchema.CallToolResult toolError = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "b"));
+        assertThat(toolError.isError()).as("the wire result is passed on exactly as before").isFalse();
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
+                .thenThrow(new RuntimeException("timeout"));
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "c"));
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(false);
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "d"));
+
+        java.util.List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> log = stepLog(registry);
+        assertThat(log).extracting(s -> s.status().name() + ":" + s.reason()).containsExactly(
+                "DONE:null",
+                "FAILED:it was sent, but the other side reported a problem",
+                "FAILED:it was sent, but no clear answer came back",
+                "NOT_RUN:it was allowed, but couldn't be sent (the service may not be connected)");
+    }
+
+    @Test
+    @DisplayName("step list: intent off files nothing")
+    void stepList_intentOff() {
+        java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
+        intentProps.setEnabled(false);
+        givenTool();
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
+                .thenReturn(new McpSchema.CallToolResult(List.of(), false));
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(stepLog(registry)).isEmpty();
+    }
+
     @Test
     @DisplayName("intent: a held step (approval required) gives its count back")
     void intentCounts_releasedOnHold() {
@@ -514,11 +591,11 @@ class GovernedFlowCharacterizationTest {
         java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
         givenTool();
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(List.of());
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(new McpSchema.CallToolResult(List.of(), false));
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
         assertThat(stepsUsed(registry)).isEqualTo(1);
 
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
                 .thenThrow(new RuntimeException("server error"));
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "y"));
         assertThat(stepsUsed(registry)).isEqualTo(2);
@@ -536,7 +613,7 @@ class GovernedFlowCharacterizationTest {
         org.mockito.ArgumentCaptor<PolicyEvaluationRequest> request =
                 org.mockito.ArgumentCaptor.forClass(PolicyEvaluationRequest.class);
         givenTool();
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(List.of());
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(new McpSchema.CallToolResult(List.of(), false));
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
         verify(cedarPolicyEngine).evaluate(any(), request.capture());
         assertThat(request.getValue().getCustomAttributes()).isNull();
@@ -607,7 +684,7 @@ class GovernedFlowCharacterizationTest {
 
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "y"));
         assertThat(store.created).hasSize(2);
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
         verify(hopTokenMinter, never()).mintForHop(any(), any(), any(), any(), any(), anyInt());
     }
 
@@ -659,7 +736,7 @@ class GovernedFlowCharacterizationTest {
         assertThat(waiting.summary()).startsWith("[-33020]").contains("Waiting for the person to allow more lookups");
         assertThat(store.created).hasSize(1);
         assertThat(stepsUsed(intentRegistry)).isEqualTo(1);
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -671,7 +748,7 @@ class GovernedFlowCharacterizationTest {
         McpSchema.CallToolResult result = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
         assertThat(text(result)).startsWith("[-33003] Policy decision: access denied")
                 .contains("couldn't be held for it, so it was not run").doesNotContain("db down");
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
         assertThat(stepsUsed(intentRegistry)).isZero();
     }
 
@@ -707,11 +784,11 @@ class GovernedFlowCharacterizationTest {
 
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L))
                 .when(cedarPolicyEngine).evaluate(any(), any());
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(List.of());
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(new McpSchema.CallToolResult(List.of(), false));
         assertThat(orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x")).isError()).isFalse();
         verify(auditService, never()).auditIntentHold(any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), any());
-        verify(mcpClientService).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -724,7 +801,7 @@ class GovernedFlowCharacterizationTest {
         givenTool();
         McpSchema.CallToolResult result = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
         assertThat(text(result)).startsWith("[-33003]").contains("couldn't be checked against the person's earlier");
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
         assertThat(stepsUsed(intentRegistry)).isZero();
     }
 
@@ -738,20 +815,20 @@ class GovernedFlowCharacterizationTest {
 
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L))
                 .when(cedarPolicyEngine).evaluate(any(), any());
-        when(mcpClientService.callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(List.of());
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(new McpSchema.CallToolResult(List.of(), false));
         McpSchema.CallToolResult again = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
         assertThat(text(again)).startsWith("[-33020] Waiting for approval").contains("(ref " + id + ")");
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
         assertThat(stepsUsed(intentRegistry)).isZero();
 
         store.set(id, com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus.REJECTED, null);
         assertThat(text(orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"))))
                 .startsWith("[-33003]").contains("The person declined this action (ref " + id + ")");
-        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
 
         assertThat(orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "y")).isError())
                 .as("a different call runs as usual").isFalse();
-        verify(mcpClientService).callTool(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any());
+        verify(mcpClientService).callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any());
         assertThat(stepsUsed(intentRegistry)).isEqualTo(1);
     }
 }

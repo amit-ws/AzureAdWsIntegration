@@ -500,4 +500,70 @@ class TaskStoreTest {
             assertThatThrownBy(() -> store.create(task, NOW)).isInstanceOf(IllegalArgumentException.class);
         }
     }
+
+    // ── piece 13: the owner first, and the person's own turn for their screens ──────────────────────────
+
+    @Nested
+    @DisplayName("piece 13")
+    class Piece13 {
+
+        private static final String IDP = "https://idp.example/realms/r";
+
+        @Test
+        @DisplayName("a stopped task checked by someone else → WRONG_OWNER (the owner is checked before the status)")
+        void ownerBeforeStatus() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            store.stop(ref.id(), "loop", NOW);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-2", IDP, "tenant-a", NOW, false).result())
+                    .isEqualTo(TaskCheck.Result.WRONG_OWNER);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", IDP, "tenant-b", NOW, false).result())
+                    .isEqualTo(TaskCheck.Result.WRONG_TENANT);
+            assertThat(check(ref).result()).as("the owner still sees it stopped").isEqualTo(TaskCheck.Result.STOPPED);
+        }
+
+        @Test
+        @DisplayName("findOwnTurn: the owner's own turn, read from verified bytes")
+        void ownTurn() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            Optional<com.ws.wsAgenticSecurityGateway.intent.model.StoredTask> t =
+                    store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "turn-1");
+            assertThat(t).isPresent();
+            assertThat(t.get().id()).isEqualTo(ref.id());
+            assertThat(t.get().envelope().task().targets().get(0).value()).isEqualTo("AAA");
+            assertThat(t.get().status()).isEqualTo("ACTIVE");
+        }
+
+        @Test
+        @DisplayName("findOwnTurn: nothing for another person, provider, tenant, front door, or a bad turn id")
+        void notOwnTurn() {
+            store.create(newTask("turn-1"), NOW);
+            assertThat(store.findOwnTurn("tenant-a", "sub-2", IDP, "agent-console", "turn-1")).isEmpty();
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", "https://other/realms/r", "agent-console", "turn-1"))
+                    .isEmpty();
+            assertThat(store.findOwnTurn("tenant-b", "sub-1", IDP, "agent-console", "turn-1")).isEmpty();
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "other-console", "turn-1")).isEmpty();
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "turn-2")).isEmpty();
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "turn 1")).isEmpty();
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "t".repeat(65))).isEmpty();
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", null)).isEmpty();
+            assertThat(store.findOwnTurn(null, "sub-1", IDP, "agent-console", "turn-1")).isEmpty();
+        }
+
+        @Test
+        @DisplayName("findOwnTurn: nothing when the stored bytes were changed, even with a rewritten fingerprint")
+        void editedTurn() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            row.setTaskJson(row.getTaskJson().replace("AAA", "BBB"));
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "turn-1")).isEmpty();
+            row.setTaskS256(CanonicalJson.s256(row.getTaskJson()));
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "turn-1"))
+                    .as("consistent bytes still have to parse and match: this edit keeps them a valid task")
+                    .isPresent();
+            row.setTaskJson(row.getTaskJson().replace("sub-1", "sub-9"));
+            row.setTaskS256(CanonicalJson.s256(row.getTaskJson()));
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "turn-1"))
+                    .as("the owner is read from the bytes, not the column").isEmpty();
+        }
+    }
 }
