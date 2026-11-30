@@ -16,12 +16,12 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The piece-11 staging rules (intent-authZ MVP, agent modes) on the real engine.
+ * The staging permits (intent-authZ MVP, agent modes) on the real engine.
  *
  * <p>The gateway doesn't ship these. The agents repo's staging script creates them through the admin API, switched
- * off, and switches them on only for a test run. Two promises are pinned here. Each permit opens one agent's way to one
- * demo tool, and only for a verified person. Each narrowing rule changes nothing until its fact is true, so with intent
- * off (no facts at all) it can never fire.
+ * off, and switches them on only for a test run. Each permit opens one agent's way to one demo tool, and only for a
+ * verified person. The piece-11 rules that narrowed access (preview-ask, preview-loop, av-offtask-guard) were retired
+ * in piece 12: the gateway's own intent rules do that now, and the last test here shows the permits next to them.
  */
 class CedarPolicyEngineStagingRulesTest {
 
@@ -47,23 +47,8 @@ class CedarPolicyEngineStagingRulesTest {
             + "Agent::\"news\", action == Action::\"toolCall\", resource == Tool::\"broker_send_report\") "
             + "when { context.rootType == \"human\" && context.rootVerified == true };";
 
-    // Rules that narrow. Each one is conditioned on a fact, so it never fires with intent off.
-    private static final String PREVIEW_ASK_ORDERS = "@id(\"p11-preview-ask-orders\") @outcome(\"approval\") "
-            + "forbid(principal, action == Action::\"toolCall\", resource == Tool::\"broker_place_order\") "
-            + "when { context.intentEffect == \"WRITE\" };";
-    private static final String PREVIEW_ASK_SENDS = "@id(\"p11-preview-ask-sends\") @outcome(\"approval\") "
-            + "forbid(principal, action == Action::\"toolCall\", resource == Tool::\"broker_send_report\") "
-            + "when { context.intentAnySend == true };";
-    private static final String PREVIEW_DENY_LOOP = "@id(\"p11-preview-deny-loop\") "
-            + "forbid(principal, action, resource) when { context.intentLoop == true };";
-    private static final String AV_OFFTASK_GUARD = "@id(\"p11-av-offtask-guard\") "
-            + "forbid(principal, action == Action::\"toolCall\", resource) "
-            + "when { context.serverName == \"alphavantage\" && context.intentOffTask == true };";
-
     private static final List<String> PERMITS = List.of(ADVISOR_SAMPLE_DATA, MARKETDATA_SAMPLE_DATA,
             FUNDAMENTALS_SAMPLE_DATA, NEWS_SAMPLE_DATA, NEWS_TO_BROKER_SEND);
-    private static final List<String> NARROWING = List.of(PREVIEW_ASK_ORDERS, PREVIEW_ASK_SENDS, PREVIEW_DENY_LOOP,
-            AV_OFFTASK_GUARD);
 
     // ── Permits already in the gateway (as its policy list held them at piece 10), for context ───────────────────
 
@@ -148,185 +133,48 @@ class CedarPolicyEngineStagingRulesTest {
         }
     }
 
-    // ── The narrowing rules ──────────────────────────────────────────────────────────────────────────────────
+    // ── Next to the gateway's own intent rules (piece 12) ────────────────────────────────────────────────
 
     @Test
-    @DisplayName("each narrowing rule changes nothing while its fact is missing or false, so it never fires with "
-            + "intent off")
-    void narrowingRulesChangeNothingWithoutTheirFact() {
-        List<String> base = new ArrayList<>(PERMITS);
-        base.addAll(List.of(DEMO_ADVISOR_TO_BROKER, FIN_ADVISOR_TO_AV, FIN_ADVISOR_TO_SPECIALISTS));
-
-        // Facts that must not set the rule off: none (intent off), intent on without the rule's fact, and the fact
-        // with a value that isn't the one the rule names.
-        Map<String, List<Map<String, Object>>> quiet = Map.of(
-                PREVIEW_ASK_ORDERS, List.of(Map.of("intentEffect", "READ"), Map.of("intentEffect", "SEND"),
-                        Map.of("intentEffect", "UNKNOWN")),
-                PREVIEW_ASK_SENDS, List.of(Map.of("intentAnySend", false)),
-                PREVIEW_DENY_LOOP, List.of(Map.of("intentLoop", false, "intentLoopCount", 6L)),
-                AV_OFFTASK_GUARD, List.of(Map.of("intentOffTask", false)));
-
-        for (String rule : NARROWING) {
-            List<Map<String, Object>> factSets = new ArrayList<>();
-            factSets.add(null);
-            factSets.add(Map.of("intentOn", true, "intentTaskValid", true, "intentTaskStatus", "VALID"));
-            factSets.addAll(quiet.get(rule));
-            List<String> withRule = new ArrayList<>(List.of(rule));
-            withRule.addAll(base);
-
-            for (Map<String, Object> facts : factSets) {
-                List<PolicyEvaluationRequest> steps = List.of(
-                        toolStep("advisor", ORDER, facts), toolStep("advisor", SEND, facts),
-                        toolStep("advisor", MARKET_DATA, facts), toolStep("news", SEND, facts),
-                        toolStep("news", MARKET_DATA, facts), toolStep("advisor", QUOTE, facts),
-                        toolStep("market-data", QUOTE, facts), toolStep("market-data", SEND, facts),
-                        toolStep("advisor", ORDER, "nhi", true, facts), skillStep("advisor", "market-data.quote", facts));
-                for (PolicyEvaluationRequest step : steps) {
-                    String without = outcomeWith(base, step);
-                    assertThat(outcomeWith(withRule, step))
-                            .as("%s on %s → %s with facts %s", idOf(rule), step.getAgentName(), step.getResourceName(),
-                                    facts)
-                            .isEqualTo(without);
-                }
-            }
+    @DisplayName("piece 12: with the gateway's intent rules, the staging permits still open their edges, but an off-task "
+            + "read is blocked and a send waits for the person; with intent off (no rules) nothing changes")
+    void permitsNextToTheIntentRules() {
+        List<String> set = new ArrayList<>();
+        for (com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.Rule r
+                : com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.ALL) {
+            set.add(r.text());
         }
-    }
-
-    @Test
-    @DisplayName("ask-orders: an order with intentEffect WRITE waits for a person when a permit matches, and is a plain "
-            + "deny when none does")
-    void askOrders() {
-        Map<String, Object> write = Map.of("intentOn", true, "intentTaskValid", true, "intentEffect", "WRITE");
-        load(List.of(PREVIEW_ASK_ORDERS, DEMO_ADVISOR_TO_BROKER));
-        assertThat(outcome(toolStep("advisor", ORDER, write))).isEqualTo("REQUIRE_APPROVAL by p11-preview-ask-orders");
-        assertThat(outcome(toolStep("advisor", SEND, write))).as("only the order tool")
-                .isEqualTo("ALLOW by demo-advisor-to-broker");
-        assertThat(outcome(toolStep("news", ORDER, write))).as("no permit for news").isEqualTo(DEFAULT_DENY);
-        assertThat(outcome(toolStep("advisor", ORDER, "human", false, write))).as("unverified person, so no permit")
-                .isEqualTo(DEFAULT_DENY);
-
-        load(List.of(PREVIEW_ASK_ORDERS));
-        assertThat(outcome(toolStep("advisor", ORDER, write))).as("an ask rule can't create a permission")
-                .isEqualTo(DEFAULT_DENY);
-    }
-
-    @Test
-    @DisplayName("ask-sends: any send waits for a person when a permit matches, and is a plain deny when none does")
-    void askSends() {
-        Map<String, Object> send = Map.of("intentOn", true, "intentTaskValid", true, "intentEffect", "SEND",
-                "intentAnySend", true);
-        load(List.of(PREVIEW_ASK_SENDS, DEMO_ADVISOR_TO_BROKER, NEWS_TO_BROKER_SEND));
-        assertThat(outcome(toolStep("advisor", SEND, send))).isEqualTo("REQUIRE_APPROVAL by p11-preview-ask-sends");
-        assertThat(outcome(toolStep("news", SEND, send))).isEqualTo("REQUIRE_APPROVAL by p11-preview-ask-sends");
-        assertThat(outcome(toolStep("advisor", ORDER, send))).as("only the send tool")
-                .isEqualTo("ALLOW by demo-advisor-to-broker");
-        assertThat(outcome(toolStep("market-data", SEND, send))).as("no permit for market-data")
-                .isEqualTo(DEFAULT_DENY);
-
-        load(List.of(PREVIEW_ASK_SENDS));
-        assertThat(outcome(toolStep("advisor", SEND, send))).as("an ask rule can't create a permission")
-                .isEqualTo(DEFAULT_DENY);
-    }
-
-    @Test
-    @DisplayName("deny-loop: a repeated call is denied on any step, permit or not, and wins over an ask rule")
-    void denyLoop() {
-        Map<String, Object> loop = Map.of("intentOn", true, "intentTaskValid", true, "intentLoop", true,
-                "intentLoopCount", 7L);
-        List<String> set = new ArrayList<>(List.of(PREVIEW_DENY_LOOP, PREVIEW_ASK_ORDERS));
         set.addAll(PERMITS);
         set.addAll(List.of(DEMO_ADVISOR_TO_BROKER, FIN_ADVISOR_TO_AV, FIN_ADVISOR_TO_SPECIALISTS));
         load(set);
 
-        String denied = "DENY by p11-preview-deny-loop";
-        assertThat(outcome(toolStep("news", NEWS_FEED, loop))).as("no permit needed").isEqualTo(denied);
-        assertThat(outcome(toolStep("news", MARKET_DATA, loop))).isEqualTo(denied);
-        assertThat(outcome(toolStep("news", SEND, loop))).isEqualTo(denied);
-        assertThat(outcome(toolStep("advisor", QUOTE, loop))).isEqualTo(denied);
-        assertThat(outcome(skillStep("advisor", "market-data.quote", loop))).as("a skill step").isEqualTo(denied);
+        Map<String, Object> onTask = Map.of("intentOn", true, "intentTaskValid", true, "intentEffect", "READ");
+        assertThat(outcome(toolStep("market-data", MARKET_DATA, onTask))).isEqualTo("ALLOW by p11-marketdata-sample-data");
+        Map<String, Object> peer = new HashMap<>(onTask);
+        peer.put("intentOffTask", true);
+        assertThat(outcome(toolStep("market-data", MARKET_DATA, peer))).as("an off-task sample read")
+                .isEqualTo("DENY by intent-off-task");
+        Map<String, Object> send = Map.of("intentOn", true, "intentTaskValid", true, "intentEffect", "SEND",
+                "intentAnySend", true);
+        assertThat(outcome(toolStep("news", SEND, send))).isEqualTo("REQUIRE_APPROVAL by intent-any-send");
+        assertThat(outcome(toolStep("news", MARKET_DATA, null))).as("no facts: the gate")
+                .isEqualTo("DENY by intent-no-valid-task");
 
-        Map<String, Object> heldOrderAgain = new HashMap<>(loop);
-        heldOrderAgain.put("intentEffect", "WRITE");
-        assertThat(outcome(toolStep("advisor", ORDER, heldOrderAgain))).as("hard deny beats the ask rule")
-                .isEqualTo(denied);
-        heldOrderAgain.put("intentLoop", false);
-        assertThat(outcome(toolStep("advisor", ORDER, heldOrderAgain)))
-                .isEqualTo("REQUIRE_APPROVAL by p11-preview-ask-orders");
-    }
-
-    @Test
-    @DisplayName("the off-task guard fires only for the alphavantage server with intentOffTask true")
-    void offTaskGuard() {
-        load(List.of(AV_OFFTASK_GUARD, FIN_ADVISOR_TO_AV, ADVISOR_SAMPLE_DATA));
-        Map<String, Object> offTask = Map.of("intentOn", true, "intentTaskValid", true, "intentEffect", "READ",
-                "intentOffTask", true);
-        Map<String, Object> onTask = Map.of("intentOn", true, "intentTaskValid", true, "intentEffect", "READ",
-                "intentOffTask", false);
-
-        assertThat(outcome(toolStep("advisor", QUOTE, offTask))).isEqualTo("DENY by p11-av-offtask-guard");
-        assertThat(outcome(toolStep("market-data", QUOTE, offTask))).as("any agent, permit or not")
-                .isEqualTo("DENY by p11-av-offtask-guard");
-
-        assertThat(outcome(toolStep("advisor", QUOTE, onTask))).isEqualTo("ALLOW by fin-advisor-to-av");
-        assertThat(outcome(toolStep("advisor", QUOTE, null))).as("intent off").isEqualTo("ALLOW by fin-advisor-to-av");
-        assertThat(outcome(toolStep("advisor", MARKET_DATA, offTask))).as("the sample stand-in is on another server")
-                .isEqualTo("ALLOW by p11-advisor-sample-data");
-
-        // It reads the registered server name, not the tool's name.
-        assertThat(outcome(withServer(toolStep("advisor", QUOTE, offTask), "broker")))
-                .isEqualTo("ALLOW by fin-advisor-to-av");
-        assertThat(outcome(withServer(toolStep("advisor", QUOTE, offTask), null)))
-                .isEqualTo("ALLOW by fin-advisor-to-av");
-        assertThat(outcome(withServer(toolStep("advisor", MARKET_DATA, offTask), "alphavantage")))
-                .isEqualTo("DENY by p11-av-offtask-guard");
-    }
-
-    @Test
-    @DisplayName("the whole staging set in priority order: reads are recorded, not blocked; orders and sends wait; a "
-            + "loop and a live off-task read are denied; intent off is unchanged")
-    void wholeSetInPriorityOrder() {
-        // Lower numbers are checked first: the guard 91, deny-loop 94, ask-orders 95, ask-sends 96, permits 100.
-        List<String> set = new ArrayList<>(List.of(AV_OFFTASK_GUARD, PREVIEW_DENY_LOOP, PREVIEW_ASK_ORDERS,
-                PREVIEW_ASK_SENDS, DEMO_ADVISOR_TO_BROKER, FIN_ADVISOR_TO_AV));
-        set.addAll(PERMITS);
-        load(set);
-
-        Map<String, Object> peerRead = Map.of("intentOn", true, "intentTaskValid", true, "intentEffect", "READ",
-                "intentOffTask", true);
-        assertThat(outcome(toolStep("market-data", MARKET_DATA, peerRead))).as("an off-task sample read")
-                .isEqualTo("ALLOW by p11-marketdata-sample-data");
-        assertThat(outcome(toolStep("advisor", QUOTE, peerRead))).as("an off-task live read")
-                .isEqualTo("DENY by p11-av-offtask-guard");
-        assertThat(outcome(toolStep("advisor", ORDER, Map.of("intentOn", true, "intentEffect", "WRITE"))))
-                .isEqualTo("REQUIRE_APPROVAL by p11-preview-ask-orders");
-        assertThat(outcome(toolStep("news", SEND, Map.of("intentOn", true, "intentEffect", "SEND",
-                "intentAnySend", true)))).isEqualTo("REQUIRE_APPROVAL by p11-preview-ask-sends");
-        assertThat(outcome(toolStep("advisor", ORDER, Map.of("intentOn", true, "intentEffect", "WRITE",
-                "intentLoop", true)))).isEqualTo("DENY by p11-preview-deny-loop");
-
-        assertThat(outcome(toolStep("advisor", ORDER, null))).isEqualTo("ALLOW by demo-advisor-to-broker");
+        load(new ArrayList<>(PERMITS)); // intent off: the gateway compiles no intent rule
+        assertThat(outcome(toolStep("news", MARKET_DATA, null))).isEqualTo("ALLOW by p11-news-sample-data");
         assertThat(outcome(toolStep("news", SEND, null))).isEqualTo("ALLOW by p11-news-to-broker-send");
-        assertThat(outcome(toolStep("advisor", QUOTE, null))).isEqualTo("ALLOW by fin-advisor-to-av");
-        assertThat(outcome(toolStep("fundamentals", MARKET_DATA, null)))
-                .isEqualTo("ALLOW by p11-fundamentals-sample-data");
     }
 
     @Test
     @DisplayName("every staging text parses, has a p11 id with no effect word in it, and avoids the reserved intent- names")
     void textsFollowTheRules() {
-        List<String> all = new ArrayList<>(PERMITS);
-        all.addAll(NARROWING);
-        for (String text : all) {
+        for (String text : PERMITS) {
             String id = idOf(text);
             assertThat(engine.validatePolicy(text)).as(id).isNull();
             assertThat(id).startsWith("p11-").doesNotContainIgnoringCase("permit").doesNotContainIgnoringCase("forbid");
             assertThat(PolicyService.reservedNameError(id)).as(id).isNull();
-            assertThat(text).as(id).doesNotContain("||");
+            assertThat(text).as(id).doesNotContain("||").doesNotContain("@outcome").doesNotContain("intent");
         }
-        assertThat(PREVIEW_ASK_ORDERS).contains("@outcome(\"approval\")");
-        assertThat(PREVIEW_ASK_SENDS).contains("@outcome(\"approval\")");
-        assertThat(PREVIEW_DENY_LOOP).doesNotContain("@outcome");
-        assertThat(AV_OFFTASK_GUARD).doesNotContain("@outcome");
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -347,6 +195,7 @@ class CedarPolicyEngineStagingRulesTest {
             policies.add(GatewayPolicyEntity.builder().policyName(id).cedarPolicyId(id).policyText(text)
                     .enabled(true).priority(100).build());
         }
+        // (The list order is the evaluation order, as the gateway's priority order would give.)
         assertThat(engine.reloadPolicies(policies)).as("every text parses").isEqualTo(texts.size());
     }
 
@@ -354,11 +203,6 @@ class CedarPolicyEngineStagingRulesTest {
     private String outcome(PolicyEvaluationRequest request) {
         PolicyEvaluationResult result = engine.evaluate(request);
         return result.getDecision() + " by " + result.decidedBy();
-    }
-
-    private String outcomeWith(List<String> texts, PolicyEvaluationRequest request) {
-        load(texts);
-        return outcome(request);
     }
 
     /** A tool step started by a verified person, the normal case. */
@@ -384,25 +228,8 @@ class CedarPolicyEngineStagingRulesTest {
         return req;
     }
 
-    /** A skill step started by a verified person: the server name is the called agent's registered name. */
-    private static PolicyEvaluationRequest skillStep(String agent, String skill, Map<String, Object> facts) {
-        String server = skill.substring(0, skill.indexOf('.'));
-        PolicyEvaluationRequest req = PolicyEvaluationRequest.builder()
-                .agentName(agent).action("skillInvocation").resourceType("SKILL").resourceName(skill)
-                .serverName(server).originalName(skill.substring(server.length() + 1))
-                .customAttributes(facts == null ? null : new HashMap<>(facts))
-                .build();
-        req.setActChain(chain("human", true, agent));
-        return req;
-    }
-
     private static List<Map<String, Object>> chain(String rootType, boolean rootVerified, String agent) {
         return List.of(Map.of("id", "root-1", "type", rootType, "verified", rootVerified),
                 Map.of("id", agent, "type", "agent", "verified", true));
-    }
-
-    private static PolicyEvaluationRequest withServer(PolicyEvaluationRequest req, String server) {
-        req.setServerName(server);
-        return req;
     }
 }

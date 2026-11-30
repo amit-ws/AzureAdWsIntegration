@@ -1,0 +1,304 @@
+package com.ws.wsAgenticSecurityGateway.orchestration;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
+import com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore;
+import com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldKeys;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
+import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
+import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog;
+import com.ws.wsAgenticSecurityGateway.orchestration.adapter.McpAdapter;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
+import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
+import com.ws.wsAgenticSecurityGateway.pdp.repository.GatewayPolicyRepository;
+import com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine;
+import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyContextBuilder;
+import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyService;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.ToolCallOrchestrator;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSessionManager;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service.McpClientService;
+import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
+import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
+import io.modelcontextprotocol.common.McpTransportContext;
+import io.modelcontextprotocol.server.McpSyncServerExchange;
+import io.modelcontextprotocol.spec.McpSchema;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * The gateway's own intent rules end to end (intent-authZ MVP, piece 12): the real orchestrator, the real facts
+ * service and the REAL policy engine, loaded the way the gateway loads it (the policy service adds the rules while
+ * intent is on). Only the edges are stubbed: the task store, the labels, the tool server, the token minter.
+ */
+class IntentRulesOrchestrationTest {
+
+    private final CapabilityRegistryService registryService = mock(CapabilityRegistryService.class);
+    private final McpClientService mcpClientService = mock(McpClientService.class);
+    private final GatewayAuditService auditService = mock(GatewayAuditService.class);
+    private final McpSessionManager mcpSessionManager = mock(McpSessionManager.class);
+    private final AgentRegistryService agentRegistryService = mock(AgentRegistryService.class);
+    private final PolicyContextBuilder policyContextBuilder = mock(PolicyContextBuilder.class);
+    private final HopTokenMinter hopTokenMinter = mock(HopTokenMinter.class);
+    private final McpSyncServerExchange exchange = mock(McpSyncServerExchange.class);
+    private final GatewayPolicyRepository repository = mock(GatewayPolicyRepository.class);
+    private final TaskStore taskStore = mock(TaskStore.class);
+    private final ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
+
+    /** The real engine, as the gateway has it. */
+    private final CedarPolicyEngine engine = new CedarPolicyEngine();
+
+    private final IntentProperties props = new IntentProperties();
+    private final AtomicBoolean stopped = new AtomicBoolean();
+    private TaskStateRegistry registry;
+    private HopOrchestrator hopOrchestrator;
+    private ToolCallOrchestrator orchestrator;
+
+    private static final String TENANT = "tenant-x";
+    private static final String SERVER = "broker";
+    private static final String QUOTE = "broker_market_data";
+    private static final String ORDER = "broker_place_order";
+    private static final UUID TASK_ID = UUID.randomUUID();
+    private static final String TASK_S256 = CanonicalJson.s256("t");
+
+    @BeforeEach
+    void setUp() {
+        ActChainBuilder actChainBuilder = mock(ActChainBuilder.class);
+        when(actChainBuilder.fromTransportContext(any(), any())).thenReturn(new ActChain(List.of()));
+        hopOrchestrator = new HopOrchestrator(registryService, auditService, mock(InFlightRequestRegistry.class),
+                new ObjectMapper(), agentRegistryService, mock(AgentCapabilityFilterService.class), engine,
+                policyContextBuilder, List.of(new McpAdapter(mcpClientService, mcpSessionManager)), hopTokenMinter,
+                actChainBuilder,
+                mock(com.ws.wsAgenticSecurityGateway.postprocessor.service.EgressClassificationService.class));
+        orchestrator = new ToolCallOrchestrator(hopOrchestrator);
+
+        when(exchange.transportContext()).thenReturn(McpTransportContext.EMPTY);
+        when(exchange.sessionId()).thenReturn("test-session");
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        when(mcpClientService.callTool(any(), eq(SERVER), any(), any(), any(), any())).thenReturn(List.of());
+        // A fresh request each step, as the gateway builds one.
+        when(policyContextBuilder.buildForToolCall(any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
+                        .resourceName(inv.getArgument(1)).resourceType("TOOL").build());
+        tool(QUOTE, "quote", ToolEffect.READ);
+        tool(ORDER, "place_order", ToolEffect.WRITE);
+    }
+
+    /** Intent on or off, a research task naming TSLA, and the engine loaded by the policy service. */
+    private void start(boolean intentOn) {
+        props.setEnabled(intentOn);
+        props.setPerTargetCalls(30);
+        registry = new TaskStateRegistry(props);
+        long exp = Instant.now().getEpochSecond() + 900;
+        TaskSpec spec = new TaskSpec(TaskMode.READ, false,
+                List.of(new TaskTarget("TSLA", 0, 4, TaskTarget.Provenance.LITERAL)), null, null, false, null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        TaskEnvelope env = new TaskEnvelope(1, TASK_ID.toString(), TENANT,
+                new TaskEnvelope.Owner("p", "idp", "agent-console", null), "turn", "w", spec, exp - 900, exp);
+        when(taskStore.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenAnswer(inv -> stopped.get()
+                ? new TaskCheck(TaskCheck.Result.STOPPED, null)
+                : new TaskCheck(TaskCheck.Result.VALID, new StoredTask(TASK_ID, env, "ACTIVE", "t")));
+        when(taskStore.stop(any(), any(), any())).thenAnswer(inv -> {
+            stopped.set(true);
+            return true;
+        });
+        registry.register(TASK_ID, Instant.ofEpochSecond(exp));
+        hopOrchestrator.setIntentFactsService(new IntentFactsService(props, taskStore, registry, labels));
+        FrontDoorTaskBinder binder = mock(FrontDoorTaskBinder.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            Hop h = inv.getArgument(0);
+            h.setTaskRef(new TaskRef(TASK_ID, TASK_S256));
+            return null;
+        }).when(binder).bind(any(), any(), any());
+        hopOrchestrator.setFrontDoorTaskBinder(binder);
+        when(auditService.resolveTenant(any())).thenReturn(TENANT);
+
+        PolicyService policies = new PolicyService(repository, engine, auditService, false);
+        policies.setIntentRuleSet(new IntentRuleSet(props, engine));
+        List<GatewayPolicyEntity> stored = List.of(GatewayPolicyEntity.builder().policyName("allow-all")
+                .cedarPolicyId("allow-all").policyText("permit(principal, action, resource);").effect("PERMIT")
+                .enabled(true).priority(100).wsTenantName(TENANT).build());
+        when(repository.findDistinctWsTenantName()).thenReturn(List.of(TENANT));
+        when(repository.findByEnabledTrueOrderByPriorityAsc()).thenReturn(stored);
+        when(repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(anyString())).thenReturn(stored);
+        policies.onStartup();
+    }
+
+    private FakeHoldStore holds() {
+        FakeHoldStore store = new FakeHoldStore(props);
+        hopOrchestrator.setHoldService(new HoldService(props, store,
+                new HoldKeys(new SecretCryptoService("test-only-key-material"), props), registry, labels,
+                auditService));
+        return store;
+    }
+
+    private void tool(String name, String original, ToolEffect effect) {
+        when(registryService.lookupByPublicName(name)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(name).originalName(original).serverConfigName(SERVER)
+                .type(CapabilityDescriptor.CapabilityType.TOOL)
+                .inputSchema(effect == ToolEffect.WRITE
+                        ? "{\"properties\":{\"symbol\":{},\"side\":{},\"quantity\":{}}}"
+                        : "{\"properties\":{\"symbol\":{}}}")
+                .build()));
+        when(labels.find(CapabilityType.TOOL, name)).thenReturn(Optional.of(effect == ToolEffect.WRITE
+                ? new ToolLabel(CapabilityType.TOOL, name, effect, "symbol", false, "side", "quantity", null, false, "t")
+                : new ToolLabel(CapabilityType.TOOL, name, effect, "symbol", false, null, null, null, false, "t")));
+    }
+
+    private McpSchema.CallToolResult quote(String symbol) {
+        return orchestrator.orchestrate(exchange, QUOTE, Map.of("symbol", symbol));
+    }
+
+    private static String text(McpSchema.CallToolResult result) {
+        return ((McpSchema.TextContent) result.content().get(0)).text();
+    }
+
+    // ── Decisions ────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("on task: allowed and sent; off task: denied, never sent, and the agent's reason names no rule")
+    void onAndOffTask() {
+        start(true);
+        assertThat(quote("TSLA").isError()).isFalse();
+        McpSchema.CallToolResult off = quote("F");
+        assertThat(off.isError()).isTrue();
+        assertThat(text(off)).startsWith("[-33003]")
+                .contains("This step is outside what the person asked for, so it was not run.")
+                .doesNotContain("intent-").doesNotContain("F'").doesNotContain("TSLA");
+        verify(mcpClientService, times(1)).callTool(any(), eq(SERVER), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("loop: copies 1-5 sent, copy 6 denied and the request stopped, copy 7 denied as no valid request")
+    void loopStopsTheRequest() {
+        start(true);
+        for (int i = 1; i <= 5; i++) {
+            assertThat(quote(i % 2 == 0 ? "tsla" : " TSLA ").isError()).as("copy %d (another spelling)", i).isFalse();
+        }
+        assertThat(text(quote("TSLA"))).as("copy 6").contains("The same call was repeated too many times")
+                .doesNotContain("intent-");
+        assertThat(stopped.get()).as("the task was stopped").isTrue();
+        assertThat(text(quote("TSLA"))).as("copy 7").contains("isn't part of a current request from the person")
+                .doesNotContain("intent-");
+        assertThat(text(quote("GM"))).as("any later step").contains("isn't part of a current request");
+        verify(mcpClientService, times(5)).callTool(any(), eq(SERVER), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an order in a research request is held for the person (asked by the change-in-research rule)")
+    void orderInResearchIsHeld() {
+        start(true);
+        FakeHoldStore store = holds();
+        McpSchema.CallToolResult held = orchestrator.orchestrate(exchange, ORDER,
+                Map.of("symbol", "TSLA", "side", "BUY", "quantity", 1000));
+        assertThat(text(held)).startsWith("[-33020]");
+        assertThat(store.created).hasSize(1);
+        assertThat(store.created.get(0).kind()).isEqualTo(HoldKind.CALL);
+        assertThat(store.created.get(0).card()).isEqualTo(HoldCard.CHANGE_IN_RESEARCH);
+        assertThat(store.created.get(0).askedBy()).containsExactly(IntentRules.CHANGE_IN_RESEARCH);
+        verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("over the allowance with nothing else to ask: one 'continue?' question, carrying the call")
+    void budgetAloneRaisesTheQuestion() {
+        start(true);
+        props.setPerTargetCalls(1); // one named company → an allowance of one step
+        FakeHoldStore store = holds();
+        assertThat(quote("TSLA").isError()).isFalse();
+        McpSchema.CallToolResult asked = orchestrator.orchestrate(exchange, QUOTE, Map.of("symbol", "tsla"));
+        assertThat(text(asked)).startsWith("[-33020]").contains("asked whether to continue");
+        assertThat(store.created).hasSize(1);
+        assertThat(store.created.get(0).kind()).isEqualTo(HoldKind.BUDGET);
+        assertThat(store.created.get(0).hasCall()).isTrue();
+        verify(mcpClientService, times(1)).callTool(any(), eq(SERVER), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("no tenant: the fallback set has the rules too")
+    void noTenantFallbackSet() {
+        start(true);
+        when(auditService.resolveTenant(any())).thenReturn(null);
+        assertThat(quote("TSLA").isError()).isFalse();
+        assertThat(text(quote("F"))).contains("outside what the person asked for");
+    }
+
+    @Test
+    @DisplayName("intent off: no facts and no rules, so every step is decided exactly as before")
+    void intentOffAsBefore() {
+        start(false);
+        assertThat(quote("F").isError()).isFalse();
+        assertThat(orchestrator.orchestrate(exchange, ORDER, Map.of("symbol", "NVDA", "side", "BUY", "quantity", 5))
+                .isError()).isFalse();
+        verify(mcpClientService, times(2)).callTool(any(), eq(SERVER), any(), any(), any(), any());
+    }
+
+    // ── What the agent is told ───────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("agentDenyReason: an intent rule's plain sentence; any other deny, allow or ask keeps its reason")
+    void agentDenyReason() {
+        assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.OFF_TASK), 1L)))
+                .isEqualTo("This step is outside what the person asked for, so it was not run.");
+        for (IntentRules.Rule r : IntentRules.ALL) {
+            if (r.kind() != IntentRules.Kind.ASK) {
+                assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(r.id()), 1L)))
+                        .isEqualTo(r.agentReason());
+            }
+        }
+        PolicyEvaluationResult other = PolicyEvaluationResult.deny(Set.of("blocking-policy"), 1L);
+        assertThat(HopOrchestrator.agentDenyReason(other)).isEqualTo(other.getReason());
+        PolicyEvaluationResult none = PolicyEvaluationResult.deny(Set.of(), 1L);
+        assertThat(HopOrchestrator.agentDenyReason(none)).isEqualTo(none.getReason());
+        PolicyEvaluationResult ask = PolicyEvaluationResult.requireApproval(Set.of(IntentRules.CALL_BUDGET), 1L);
+        assertThat(HopOrchestrator.agentDenyReason(ask)).isEqualTo(ask.getReason());
+    }
+}

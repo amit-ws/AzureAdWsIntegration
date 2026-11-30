@@ -422,8 +422,9 @@ class IntentFactsServiceTest {
         assertThat(r.envelope().tenant()).isEqualTo(TENANT);
         assertThat(r.envelope().owner().sub()).isEqualTo(SUB);
         assertThat(r.envelope().exp()).isEqualTo(exp);
+        // Piece 12: the call as a hold sees it (the company as a sorted list, compared ignoring case and spaces).
         assertThat(r.loopKey()).endsWith("|TOOL|" + QUOTE + "|"
-                + CanonicalJson.s256(CanonicalJson.bytes(Map.of("symbol", "NEWCO")))).doesNotContain("NEWCO|");
+                + CanonicalJson.s256(CanonicalJson.bytes(Map.of("symbol", List.of("NEWCO"))))).doesNotContain("NEWCO|");
         assertThat(r.heldTargets()).containsExactly("NEWCO");
         assertThat(state().stepsUsed()).isEqualTo(1);
         assertThat(r.source()).isEqualTo(QUOTE);
@@ -657,6 +658,63 @@ class IntentFactsServiceTest {
                 .as("another agent").containsEntry(IntentFacts.LOOP_COUNT, 1L);
         assertThat(facts(tool(NEWS, args("tickers", "TSLA", "limit", 51)), "news", NEWS_SCHEMA))
                 .as("other arguments").containsEntry(IntentFacts.LOOP_COUNT, 1L);
+    }
+
+    @Test
+    @DisplayName("piece 12: if the facts can't be added, the step reads as having no valid task (older facts replaced)")
+    void failedMergeReadsAsNoValidTask() {
+        givenTask(research("TSLA"));
+        Map<String, Object> stale = new HashMap<>(Map.of(IntentFacts.TASK_VALID, true,
+                IntentFacts.CHANGE_IN_RESEARCH, true, "department", "x")); // e.g. an approved run's stored request
+        PolicyEvaluationRequest request = org.mockito.Mockito.spy(
+                PolicyEvaluationRequest.builder().customAttributes(stale).build());
+        org.mockito.Mockito.doThrow(new IllegalStateException("boom")).doCallRealMethod()
+                .when(request).getCustomAttributes();
+        service.apply(tool(QUOTE, args("symbol", "TSLA")), chain("advisor"), TENANT, request, QUOTE_SCHEMA);
+        assertThat(request.getCustomAttributes()).containsExactlyInAnyOrderEntriesOf(
+                Map.of(IntentFacts.ON, true, IntentFacts.TASK_VALID, false));
+        assertThat(state().stepsUsed()).as("the reserved step was given back").isZero();
+    }
+
+    @Test
+    @DisplayName("piece 12: spellings of the same call count together toward the loop (as a hold sees the call)")
+    void loopSpellingsCountTogether() {
+        givenTask(research("MSFT"));
+        List<Map<String, Object>> spellings = List.of(
+                args("symbol", "MSFT"),
+                args("symbol", " msft "),
+                args("symbol", "Msft"),
+                args("symbol", "MSFT", "padding", "x"),      // an input the tool doesn't declare
+                args("symbol", "msft", "padding", "y"));
+        for (int i = 0; i < spellings.size(); i++) {
+            assertThat(sent(tool(QUOTE, spellings.get(i)), "advisor")).as("spelling %d", i + 1)
+                    .containsEntry(IntentFacts.LOOP, false).containsEntry(IntentFacts.LOOP_COUNT, (long) i + 1);
+        }
+        assertThat(facts(tool(QUOTE, args("symbol", "mSfT ")), "advisor", QUOTE_SCHEMA)).as("the 6th spelling")
+                .containsEntry(IntentFacts.LOOP, true).containsEntry(IntentFacts.LOOP_COUNT, 6L);
+    }
+
+    @Test
+    @DisplayName("piece 12: a declared input that differs is a different call; a list of companies compares as a set")
+    void loopDeclaredInputsStillCount() {
+        givenTask(research("TSLA", "GM"));
+        assertThat(sent(tool(NEWS, args("tickers", "TSLA,GM", "sort", "LATEST")), "news"))
+                .containsEntry(IntentFacts.LOOP_COUNT, 1L);
+        assertThat(sent(tool(NEWS, args("tickers", "gm, tsla", "sort", "LATEST")), "news")).as("same companies")
+                .containsEntry(IntentFacts.LOOP_COUNT, 2L);
+        assertThat(sent(tool(NEWS, args("tickers", "TSLA,GM", "sort", "RELEVANCE")), "news")).as("another sort")
+                .containsEntry(IntentFacts.LOOP_COUNT, 1L);
+    }
+
+    @Test
+    @DisplayName("piece 12: a tool whose schema declares no inputs keeps its exact arguments for the loop")
+    void loopNoDeclaredInputsKeepsArguments() {
+        givenTask(research("TSLA"));
+        String noInputs = "{\"type\":\"object\",\"properties\":{}}";
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")), "advisor", noInputs))
+                .containsEntry(IntentFacts.LOOP_COUNT, 1L);
+        assertThat(facts(tool(QUOTE, args("symbol", "GM")), "advisor", noInputs)).as("other arguments")
+                .containsEntry(IntentFacts.LOOP_COUNT, 1L);
     }
 
     @Test

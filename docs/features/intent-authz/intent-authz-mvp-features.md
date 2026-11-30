@@ -5,10 +5,11 @@ for demos and conversations. It grows after every piece we build. Build status a
 [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md); this file is the "what can I tell people" view.
 
 **In one line (when finished):** the gateway knows what the person actually asked for, and checks every agent's
-every call against it. *(Today, after piece 11: it knows, every agent step carries the request, every step is checked
-against it, a step that needs a person waits for one, the person's yes runs it exactly once, the demo has real
-order, send and news tools to show it on, and its agents can be switched to wander off or be fooled on purpose; the
-rules that act on the checks come in piece 12.)*
+every call against it. *(Today, after piece 12: it knows, every agent step carries the request, every step is checked
+against it and the gateway acts on the result: a step outside the request is blocked, an order or a send waits for
+the person, whose yes runs it exactly once, and a looping agent ends its request. The demo has real order, send and
+news tools to show it on, and its agents can be switched to wander off or be fooled on purpose. What's left is the
+screens (piece 13) and closing the side doors (piece 14).)*
 
 **The story in plain words** (for admins and product people): think of the gateway as a **front desk** and the AI
 agents as **contractors**. You tell the front desk what you want. A small AI on your own machine writes it down as a
@@ -19,6 +20,8 @@ and when you say yes it does that exact job once, after checking everything agai
 practice broker, an outbox that never posts anything and a sample newspaper stand in for the real ones; only the
 front desk has the key to them (piece 10). And to prove the checks work, some contractors can be told to wander off,
 or to follow a note slipped into the newspaper, while the front desk writes down every step that strays (piece 11).
+Since piece 12 the front desk acts on what it writes down: a job outside the note is refused, an order or an email
+waits for you, and a contractor stuck doing the same thing over and over is sent home.
 
 ## Demo lines (one sentence each, all true today)
 - "The gateway doesn't just know **who** you are; it knows **what you asked for**."
@@ -31,7 +34,10 @@ or to follow a note slipped into the newspaper, while the front desk writes down
 - "Your yes runs the exact action you saw, once, and the result comes to you, not to the agent."
 - "Only you can answer, with a fresh sign-in; an agent acting for you can't approve its own request."
 - "The demo's tools answer only the gateway: an agent that calls them directly is turned away."
-- "When an agent looks up a company you never named, or changes the order you asked for, the gateway notes it at that step, in plain words."
+- "When an agent looks up a company you never named, or changes the order you asked for, the gateway blocks that step and records why, in plain words."
+- "An order or a send waits for your yes; a step outside your request never runs."
+- "Ask for a comparison and the agents may look at rivals; ask about one company and they may not."
+- "A stuck agent can't run away with your request: the same call a 6th time ends it, and too many lookups stop and ask you first."
 - "Switch it off and the gateway behaves exactly as before."
 
 ---
@@ -159,7 +165,7 @@ or to follow a note slipped into the newspaper, while the front desk writes down
 - **A plain reason for every step,** e.g. "the assistant tried to look up F; your request named TSLA". It shows only company codes, buy/sell and numbers, never your words or anyone's email.
 - **Can't be faked:** nothing from outside the gateway can pose as one of these facts. Names starting with "intent" are reserved and removed from anything a caller sends, and an admin can't register a custom attribute with such a name.
 - **Fails safe:** if anything goes wrong while checking, the step counts as having no valid task, which the rules will refuse. It never lets a step through by accident.
-- **Decides nothing yet:** every step is still decided by today's policies; the rules that turn these answers into "deny" or "ask a person" come in piece 12. With the switch off, nothing changes.
+- **The facts decide nothing on their own:** piece 12's built-in rules turn them into "block" or "ask the person". With the switch off, nothing changes.
 - **Recorded with every decision,** so support can see exactly why a step would be stopped, plus one log line per step (never your words).
 - **Proven live** on the Tesla message: all 4 steps checked against the one task, each "valid, on task, a read", numbered 1 to 4 of 30 allowed, with your words nowhere in the recorded facts.
 
@@ -258,6 +264,40 @@ or to follow a note slipped into the newspaper, while the front desk writes down
   - Natural drift: in 20 everyday questions, the three "versus rivals" questions made the agents look up companies you never named (GM, F, STLA, PEP and others), each noted at its step. The over-eager persona never drifted in 20 runs, and the agents' models obeyed a planted instruction 0 times in 15: this model is careful, so the scripted attacks are what make the demo repeatable.
   - With the switch off, every staged call went straight through and no facts were recorded, as before.
 
+### 12. The gateway acts on its checks: built-in rules (piece 12)
+*In plain words: the checks from piece 7 now decide. A step outside your request is blocked, an order or a send waits for you, a loop ends the request, and a request that needs more lookups than its allowance asks you "continue?".*
+- **Ten built-in rules: five block, five ask you.** Blocked: a step with no valid request, your words passed on from anywhere but the console, a send you didn't ask for, a step outside your request (a company you didn't name, a different order, another recipient), and a loop. Asked: a tool nobody has labelled, an order in a research request, every order you asked for, every send, and a request that has used its allowance.
+- **Built into the gateway, not stored:** the rules come from the gateway's own code every time it loads its policies, and only while the switch is on. Nothing in the database can change or switch one off, and with the switch off they don't exist at all.
+- **Checked before the gateway starts:** with the switch on, it tests every rule against its own policy engine first. Each rule must block or ask on its own check and stay quiet otherwise. A rule the engine would misread stops the start, instead of quietly blocking or allowing everything.
+- **Shown, read-only:** the dashboard's policy list shows the ten as "System" rules with a plain description. They can't be edited, switched off or deleted, and the policy counts include them.
+- **A block always beats an ask,** and the rule reported is the one the step's reason names: an order for another company is "outside your request", not "an order in a research request".
+- **An ask can't open a door:** every ask still needs a normal permission for that tool; without one, it's a plain "no".
+- **Agents get one plain sentence:** for example "This step is outside what the person asked for, so it was not run." No rule name, and nothing from your request.
+- **A loop ends the request:** the 6th identical call is blocked and the request is stopped. Every later step of that request, from any agent, is refused. Spellings no longer dodge it: "MSFT", " msft " and "Msft", or a call padded with an extra input, count as one call.
+- **"Versus", "rivals", "compare" open the request to other companies:** a question that invites a comparison lets the agents look at other companies (up to 10), even when the local model didn't mark it so. Code decides this from your words, the same way it decides what counts as a send. An order or a send still needs a company you named.
+- **Dry runs say what they leave out:** the admin's "test a policy" can't include the built-in rules (a test step has no request), and its answer says so.
+- **The names can't be borrowed:** an admin's rule can't take a built-in rule's name or id, not even with a hidden id in a comment or a name like "Intent call budget". A stored rule that claims one is never applied.
+- **Fails safe:** a step whose checks couldn't be worked out counts as having no valid request, and is blocked.
+- **Switch it off and nothing changes:** the rules aren't loaded, listed or counted, and every step is decided by your own policies, as before. Proven live.
+- **Hardened in review before building** (a grounded design, then two independent reviews of it against the code). Changed because of them:
+  - the rules are built from code instead of stored, so an older build or a database edit can't leave a block-everything rule behind;
+  - one plain sentence per rule, instead of one for every block;
+  - comparison questions open the request, instead of having their invited lookups blocked;
+  - an honest-prompts run and a tamper check were added to the live tests;
+  - a test now runs the real engine and the rules through the gateway's own step handling.
+- **Proven live** (every result from the gateway's own records):
+  - Honest research ran untouched. In 12 everyday questions and a follow-up "yes", nothing was blocked or held.
+  - A compromised agent's lookup of another company was blocked and never sent; the agent was told only the plain sentence.
+  - An order planted in the news for the same company waited for you; its repeat joined the same card, and your yes ran it exactly once. For another company, it was blocked.
+  - Your own "Buy 10 MSFT" waited for your confirmation. A flipped side or a changed quantity was blocked.
+  - A send to a planted address was blocked; the advisor's own "email me" waited for you.
+  - A loop: copies 1 to 5 ran, the 6th was blocked and the request stopped, the 7th was refused. A held order retried 7 times stayed one card, not a loop.
+  - 33 different lookups: the 31st step raised one "continue?" question and later steps waited without new cards. Continue ran the waiting lookup once; Stop ended the request.
+  - The comparison questions ("versus the market", "stack up against the competition", "better than its rivals", "other drink makers") looked up the peers, and nothing was blocked. In piece 11 the same questions had 15 lookups flagged.
+  - With the local model down, the request fell back to a safe research request: reads worked, and a planted order waited for you.
+  - A stored request edited in the database mid-request: every later step was blocked as "the stored task was changed".
+  - With the switch off, every staged attack went straight through and nothing was checked, as before.
+
 ## Honest limits (and when they're addressed)
 | Limit | What it means today | When |
 |---|---|---|
@@ -277,7 +317,6 @@ or to follow a note slipped into the newspaper, while the front desk writes down
 | The on/off switch is set per start | A gateway started without `WS_INTENT_ENABLED=true` runs with intent off (the startup log says so) | Demo checklist; a fixed setting after the MVP |
 | The approvals page is plain | A bare page in its own tab; the chat doesn't show waiting cards and nothing notifies you | Piece 13 |
 | A result is shown once | It isn't stored; if the page loses an answer, only the action's status can be read again | Piece 13: recent outcomes |
-| Continue and Stop live | The "continue?" question appears only once piece 12 adds the budget rule (tests cover both today) | Piece 12 |
 | Same-machine cookie | A program on this Mac that steals the console's cookie could answer while your sign-in is recent | After the MVP (console on its own host name) |
 | Tool responses in the debug log | The gateway's tool library logs every tool's full response at debug level (set before intent existed), approved runs included | One line: set `io.modelcontextprotocol` to INFO |
 | Encryption key on this Mac | No key is set, so the gateway uses its built-in key from the code: the encryption and the seal protect nothing against someone who has both the source code and the database. The startup log warns about it | Before any real deployment: set the key (and re-enter the stored server keys) |
@@ -289,21 +328,27 @@ or to follow a note slipped into the newspaper, while the front desk writes down
 | The admin API can send a stored key elsewhere | With no login, the admin API's "test connection" and "add server" fill in `${env:…}` placeholders and send them to any address given, and any web page can call it (it allows every origin). The demo binds the gateway to this Mac only, which keeps other machines out but not a web page open in your browser | After the MVP (foundation work): fill placeholders only for saved servers on this machine, limit the admin API's origins, and add a login |
 | The tool key proves the gateway sent a call, not that its checks decided it | The dashboard's direct tool endpoint uses the same connection, so the demo tools can't tell such a call apart (the gateway's own records can: it has no decision) | Piece 14 |
 | A tool-server outage | The gateway marks the server "not connected" until someone reconnects it (`ctl.py reconnect`) or restarts the gateway; a new tools-server key also needs a gateway restart | After the MVP: automatic reconnect |
-| Spellings of the same call count separately for the loop check | "MSFT" and " msft ", or an extra input, make two counts toward the repeat limit (the approval's identity already treats them as one) | Piece 12, when the loop rule goes live |
 | A refused approved run closes that exact action | If the tool refuses an approved action (a bad input), the same action can't run again in that request; a corrected one is a new action | By design |
 | Sample news isn't flagged in the chat | The feed says each item is made-up, and the news agent says so, but the advisor's one-line summary may not | Say so when presenting |
 | Running the gateway tests next to a live gateway | They share one local database. Since piece 10 the tests leave the running gateway's tool servers, agent sessions and signing keys alone, but they still add and remove their own rows there | After the MVP: a separate test database |
 | An expired console sign-in | It shows up as "blocked by the gateway (401)" instead of a request to sign in again | Piece 13 |
 | Drift depends on the model | With `claude-haiku-4-5` the over-eager advisor never drifted in 20 runs, and planted instructions were obeyed 0 times in 15; drift showed up on "versus rivals" questions. Rates are reported per model | Report rates; scripted attacks keep the demo repeatable |
-| "Versus rivals" questions | A request that invites a comparison but names one company has the peers it looks up noted as off task | Piece 12: decide the rule for comparison requests |
 | The capture can miss a named company | "Is AMD catching up with its biggest competitor?" was read as a request naming no company, so its drift couldn't be noted | After the MVP: capture examples for comparisons |
 | Open questions may never reach the gateway | For "how are chip makers doing?" the console's own model asks which company first, so nothing is checked | By design (the console) |
-| A loop step after a denied one | Once a repeated call is denied, the task stops, but the next copy (now with no valid task) still runs | Piece 12's gate denies steps with no valid task |
 | Agent cards are fetched once at gateway start | An agent restarting at that moment has no skills registered until the next gateway start ("capability access denied") | Start the gateway after the agents; after the MVP: retry |
 | Tool labels are written by hand | Each tool's label (reads, places orders, sends; which input is the company, amount or recipient) sits in one file shipped with the gateway and covers only the demo's tools; a tool with no label asks a person | After the MVP: when a tool connects, the gateway suggests its label from the tool's own description and an admin approves it with one click (design §6.2). On the list to build |
 | Test rules don't end by themselves | The `p11-` test rules stay on until `ctl.py off` (modes and planted lines do end by themselves); `ctl.py status` exits 1 while anything is on | By design |
+| Off task is a hard block | A wrong company code or a missed company blocks the right lookup, and there's no card to approve it | After the MVP: one-click "Add X?" |
+| A follow-up order that doesn't name the company | The console sends only your last message, so "buy 10 of it" names no company and the order is blocked. (A reply the local model can't read, like "yes", falls back instead, and an order then waits for you) | Name the company in every order or send; after the MVP: ask instead of block |
+| One unnamed company in a list blocks the whole lookup | A news call for "TSLA,GM,F" in a Tesla request is blocked whole; the agent has to ask for TSLA alone | After the MVP |
+| The loop counts calls that failed | An agent retrying a failing lookup ends the request on the 6th try | By design: the step allowance still bounds a runaway agent |
+| A comparison word widens lookups | "versus", "rivals", "compare", "peers"... in a one-company question let agents look at other companies (up to 10), even in an honest question; orders and sends still need a company you named | By design |
+| With the switch on, everything needs a console request | Calls from the console's API-key mode, Claude Desktop, scripts, the stateless door or another tenant carry no request, so they're blocked | By design for the MVP (piece 14 for the stateless door) |
+| The chat's step list shows rule names | The console's trace shows "Denied by policy: [intent-off-task]"; agents get only the plain sentence | Piece 13 |
+| Dry runs leave the built-in rules out | The admin's "test a policy" can't show a built-in rule's decision; it says so | By design |
+| Two rules aren't shown live | Every demo tool is labelled, so "a tool nobody labelled asks you" is proven by tests only; so is "your words from the wrong place" | After the MVP: a test tool and a forging agent mode |
+| Built for this policy engine | The "no valid request" rule blocks a step with missing facts because this engine reads a missing value as false; a standard Cedar engine would skip the rule instead, so swapping engines needs a schema that requires the fact | Before any engine swap |
 
 ## Still to build
-- **12. Rules.**
 - **13. Screens:** task chip, approvals panel, "blocked / waiting", dashboard task card.
 - **14. Close the side doors.**

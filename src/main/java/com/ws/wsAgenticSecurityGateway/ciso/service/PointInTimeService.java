@@ -8,9 +8,11 @@ import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot.AgentSnapsho
 import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot.PolicyInForce;
 import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot.Summary;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
 import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
 import com.ws.wsAgenticSecurityGateway.pdp.repository.GatewayPolicyRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -37,9 +39,17 @@ public class PointInTimeService {
     private final PdpAuditLogRepository pdpRepo;
     private final GatewayPolicyRepository policyRepo;
 
+    /** The gateway's own intent rules (piece 12): they decide but are never stored, so they're looked up here. */
+    private IntentRuleSet intentRules;
+
     public PointInTimeService(PdpAuditLogRepository pdpRepo, GatewayPolicyRepository policyRepo) {
         this.pdpRepo = pdpRepo;
         this.policyRepo = policyRepo;
+    }
+
+    @Autowired(required = false)
+    public void setIntentRuleSet(IntentRuleSet intentRules) {
+        this.intentRules = intentRules;
     }
 
     // ── Overview ─────────────────────────────────────────────────────────────────
@@ -77,6 +87,11 @@ public class PointInTimeService {
         Map<String, GatewayPolicyEntity> byCedarId = new LinkedHashMap<>();
         for (GatewayPolicyEntity p : policyRepo.findAllByWsTenantName(tenant)) {
             if (p.getCedarPolicyId() != null) byCedarId.putIfAbsent(p.getCedarPolicyId(), p);
+        }
+        if (intentRules != null) {
+            for (GatewayPolicyEntity p : intentRules.rows(tenant)) { // present (and on) only while intent is on
+                byCedarId.putIfAbsent(p.getCedarPolicyId(), p);
+            }
         }
         List<PolicyInForce> effectivePolicies = pdpRepo.windowPolicyActivity(tenant, w.fromTs, w.toTs).stream()
                 .map(r -> {

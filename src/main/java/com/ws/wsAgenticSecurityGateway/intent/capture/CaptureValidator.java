@@ -40,8 +40,8 @@ import java.util.regex.Pattern;
  */
 public final class CaptureValidator {
 
-    /** Version of these rules, recorded with every task. */
-    public static final String VERSION = "validator-v1";
+    /** Version of these rules, recorded with every task. v2 (piece 12): a comparison in the words opens the task. */
+    public static final String VERSION = "validator-v2";
 
     /** The result: a checked task, or a fallback cause; plus what was dropped and why. */
     public record Validated(TaskSpec spec, String fallbackCause, List<String> drops) {
@@ -83,6 +83,20 @@ public final class CaptureValidator {
     private static final Pattern SEND_WORD = Pattern.compile(
             "(?iu)(?<![\\p{L}\\p{N}])(e-?mail(?:s|ed|ing)?|mail(?:s|ed|ing)?|send(?:s|ing)?|sent|forward(?:s|ed|ing)?)"
                     + "(?![\\p{L}\\p{N}])");
+    /**
+     * Words that invite a comparison with companies the person didn't name (English, as whole words): "versus",
+     * "vs", "compare", "rivals", "competitors", "the competition", "peers", "stack up", "other … makers". The model
+     * is asked to mark these as unnamed companies but has been seen not to ("the competition", "its rivals", "other
+     * drink makers"), so code decides, as it does for send words: the task is opened, which allows reads of other
+     * companies up to the open-task limit. Orders and sends still need a company the person named. Whole words only;
+     * a hyphen joins words ("peer-reviewed" is not "peer"). A language cue list, like the buy/sell words; it names
+     * no business data.
+     */
+    private static final Pattern COMPARISON_WORD = Pattern.compile(
+            "(?iu)(?<![\\p{L}\\p{N}-])(?:versus|vs|compare[sd]?|comparing|comparisons?|rivals?|competitors?"
+                    + "|competition|peers?|stack(?:s|ed|ing)?\\s+up"
+                    + "|other\\s+(?:[\\p{L}-]+\\s+){0,2}(?:makers|manufacturers|companies|firms|stocks|players"
+                    + "|brands|names))(?![\\p{L}\\p{N}-])");
     private static final Pattern EMAIL = Pattern.compile(
             "^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,63}$");
     private static final int LIMIT_WINDOW = 24;
@@ -198,7 +212,8 @@ public final class CaptureValidator {
             }
         }
 
-        boolean open = targets.isEmpty() || o.unnamedTargets() || anyDropped;
+        // A comparison in the words opens the task even when the model didn't say so (see COMPARISON_WORD).
+        boolean open = targets.isEmpty() || o.unnamedTargets() || anyDropped || COMPARISON_WORD.matcher(words).find();
         TaskSpec spec = new TaskSpec(mode, open, List.copyOf(targets.values()), side, quantity, sendAsked,
                 recipient, info);
         return new Validated(spec, null, List.copyOf(drops));

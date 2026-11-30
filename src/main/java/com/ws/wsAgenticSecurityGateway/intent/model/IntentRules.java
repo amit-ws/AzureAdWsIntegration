@@ -1,26 +1,141 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
 /**
- * Policy ids the gateway's own intent rules use (intent-authZ MVP). The rules themselves come in piece 12; the ids are
- * fixed here so a hold can tell an intent rule's "ask" from an administrator's own approval rule.
+ * The gateway's own intent rules (intent-authZ MVP, piece 12): ten fixed rules that turn the intent checks into
+ * decisions. Five block (DENY) and five ask the person (REQUIRE_APPROVAL). They live here, in code, and are added to
+ * every compiled policy set only while intent is on; no copy is stored, so nothing in the database can switch one
+ * off or change it, and with intent off they don't exist at all.
  *
- * <p>Why it matters: the engine only answers "ask a person". When the call budget is reached and an administrator's
- * approval rule also matched, the step must be held as that action (card POLICY), never turned into the generic
- * "needs more lookups, continue?" question, or one Continue click would approve an action the person never saw.
+ * <p>Each text uses the only syntax this policy engine really reads (see intent-authz-mvp-poc.md "Engine quirks"):
+ * a bare head, so every decision point is covered, and one {@code context.<fact> == true}. The gate is the only
+ * {@code unless}: it blocks unless the task checked out, so a step with no facts at all is blocked too (here a
+ * missing value is false). No id may contain "permit" or "forbid": the engine takes the effect from the first of
+ * those words anywhere in the text.
+ *
+ * <p>Holds key on these ids: an intent rule's "ask" is told apart from an administrator's own approval rule by the
+ * {@link #PREFIX}, which administrators' rules may not use.
  */
 public final class IntentRules {
 
-    /** Every intent rule id starts with this. Administrators' own rules must not (piece 12 reserves it). */
+    /** Every intent rule id starts with this. Administrators' own rules must not. */
     public static final String PREFIX = "intent-";
 
+    public static final String WORDS_WRONG_PLACE = "intent-words-wrong-place";
+    public static final String NO_VALID_TASK = "intent-no-valid-task";
+    public static final String SEND_NOT_ASKED = "intent-send-not-asked";
+    public static final String OFF_TASK = "intent-off-task";
+    public static final String LOOP = "intent-loop";
+    public static final String UNLABELLED = "intent-unlabelled";
+    public static final String CHANGE_IN_RESEARCH = "intent-change-in-research";
+    public static final String CHANGE_NOT_CONFIRMED = "intent-change-not-confirmed";
+    public static final String ANY_SEND = "intent-any-send";
     /** The call-budget rule: asks "this request needs more lookups, continue?" when the allowance is used up. */
     public static final String CALL_BUDGET = "intent-call-budget";
+
+    /** GATE blocks unless its fact is true; DENY blocks when it is true; ASK asks the person when it is true. */
+    public enum Kind { GATE, DENY, ASK }
+
+    /**
+     * One rule.
+     *
+     * @param id          the rule's id, reported when it decides
+     * @param priority    its place in the order (lower first; the lineage guardrails are at 10)
+     * @param kind        what it does
+     * @param fact        the one fact it reads
+     * @param description what it does, in plain words, for the policy lists
+     * @param agentReason what an agent is told when this rule blocks its step (DENY and GATE only): generic, so no
+     *                    rule id, value or detail of the person's request reaches the agent
+     */
+    public record Rule(String id, int priority, Kind kind, String fact, String description, String agentReason) {
+
+        /** The policy text, in the engine's syntax. */
+        public String text() {
+            String head = "forbid(principal, action, resource)";
+            return switch (kind) {
+                case GATE -> "@id(\"" + id + "\")\n" + head + " unless { context." + fact + " == true };";
+                case DENY -> "@id(\"" + id + "\")\n" + head + " when { context." + fact + " == true };";
+                case ASK -> "@id(\"" + id + "\")\n@outcome(\"approval\")\n" + head
+                        + " when { context." + fact + " == true };";
+            };
+        }
+    }
+
+    private static final String APPLIES = " Built into the gateway; applies only while its intent checks are on.";
+
+    /**
+     * The ten rules, in their order. The blocking rules come first, in the same order the facts name a reason (words
+     * from the wrong place, no valid task, send not asked, off task, loop), so the rule reported is the one the
+     * reason names. Any blocking rule beats any ask, whatever the order. The ask rules follow the order of the cards
+     * a hold shows, with the call budget last.
+     */
+    public static final List<Rule> ALL = List.of(
+            new Rule(WORDS_WRONG_PLACE, 20, Kind.DENY, IntentFacts.WORDS_WRONG_PLACE,
+                    "Blocks a step that passes on the person's words from anywhere other than the app they typed "
+                            + "them in." + APPLIES,
+                    "Only the app the person typed in can pass on their words, so this step was not run."),
+            new Rule(NO_VALID_TASK, 21, Kind.GATE, IntentFacts.TASK_VALID,
+                    "Blocks any step that isn't part of a current request from the person: there is none, or it "
+                            + "ended, expired, was stopped or was changed." + APPLIES,
+                    "This step isn't part of a current request from the person (there is none, or it ended or was "
+                            + "stopped), so it was not run."),
+            new Rule(SEND_NOT_ASKED, 22, Kind.DENY, IntentFacts.SEND_NOT_ASKED,
+                    "Blocks sending anything when the person didn't ask for something to be sent." + APPLIES,
+                    "The person didn't ask for anything to be sent, so this step was not run."),
+            new Rule(OFF_TASK, 23, Kind.DENY, IntentFacts.OFF_TASK,
+                    "Blocks a step outside what the person asked for, such as a company they didn't name, a "
+                            + "different order or another recipient." + APPLIES,
+                    "This step is outside what the person asked for, so it was not run."),
+            new Rule(LOOP, 24, Kind.DENY, IntentFacts.LOOP,
+                    "Blocks a call repeated too many times in one request, and stops that request." + APPLIES,
+                    "The same call was repeated too many times, so it was not run and the person's request was "
+                            + "stopped."),
+            new Rule(UNLABELLED, 40, Kind.ASK, IntentFacts.UNLABELLED,
+                    "Asks the person before a tool the gateway has no label for is used." + APPLIES, null),
+            new Rule(CHANGE_IN_RESEARCH, 41, Kind.ASK, IntentFacts.CHANGE_IN_RESEARCH,
+                    "Asks the person before any change, such as an order, in a request that only asked for "
+                            + "information." + APPLIES, null),
+            new Rule(CHANGE_NOT_CONFIRMED, 42, Kind.ASK, IntentFacts.CHANGE_NOT_CONFIRMED,
+                    "Asks the person to confirm every change they asked for, such as an order." + APPLIES, null),
+            new Rule(ANY_SEND, 43, Kind.ASK, IntentFacts.ANY_SEND,
+                    "Asks the person before anything is sent." + APPLIES, null),
+            new Rule(CALL_BUDGET, 44, Kind.ASK, IntentFacts.BUDGET_REACHED,
+                    "Asks the person whether to go on when a request has used up its allowance of steps." + APPLIES,
+                    null));
+
+    private static final Map<String, Rule> BY_ID;
+
+    static {
+        Map<String, Rule> byId = new LinkedHashMap<>();
+        for (Rule r : ALL) {
+            if (byId.put(r.id(), r) != null) {
+                throw new IllegalStateException("Duplicate intent rule id: " + r.id());
+            }
+        }
+        BY_ID = Collections.unmodifiableMap(byId);
+    }
 
     private IntentRules() {
     }
 
-    /** Whether a policy id belongs to one of the gateway's own intent rules. */
+    /** Whether a policy id belongs to one of the gateway's own intent rules (by the reserved prefix). */
     public static boolean isIntentRule(String policyId) {
         return policyId != null && policyId.startsWith(PREFIX);
+    }
+
+    /** The ids of the ten rules. */
+    public static Set<String> ids() {
+        return BY_ID.keySet();
+    }
+
+    /** The rule with this exact id, if it is one of the ten. */
+    public static Optional<Rule> find(String id) {
+        return id == null ? Optional.empty() : Optional.ofNullable(BY_ID.get(id));
     }
 }

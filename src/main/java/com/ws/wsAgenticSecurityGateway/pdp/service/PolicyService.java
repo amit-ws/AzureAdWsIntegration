@@ -2,12 +2,14 @@ package com.ws.wsAgenticSecurityGateway.pdp.service;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyDto;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
 import com.ws.wsAgenticSecurityGateway.pdp.repository.GatewayPolicyRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -41,6 +43,9 @@ public class PolicyService {
     private final GatewayAuditService auditService;
     private final boolean seedDefaultLineage;
 
+    /** The gateway's own intent rules (piece 12). Required: set by Spring; tests that build this class may leave it. */
+    private volatile IntentRuleSet intentRules;
+
     public PolicyService(GatewayPolicyRepository repository,
                          CedarPolicyEngine cedarEngine,
                          GatewayAuditService auditService,
@@ -49,6 +54,47 @@ public class PolicyService {
         this.cedarEngine = cedarEngine;
         this.auditService = auditService;
         this.seedDefaultLineage = seedDefaultLineage;
+    }
+
+    @Autowired
+    public void setIntentRuleSet(IntentRuleSet intentRules) {
+        this.intentRules = intentRules;
+    }
+
+    /** True while the gateway's own intent rules are compiled and listed (intent on). */
+    public boolean intentRulesActive() {
+        IntentRuleSet r = intentRules;
+        return r != null && r.active();
+    }
+
+    /**
+     * What the engine compiles for one tenant ({@code null}: the fallback set): the stored rows, minus any that claim
+     * an intent rule's name or id, plus the gateway's own intent rules while intent is on, in priority order (the
+     * intent rules first among equal priorities). Every compile path goes through here.
+     */
+    private List<GatewayPolicyEntity> forEngine(List<GatewayPolicyEntity> stored, String tenant) {
+        IntentRuleSet r = intentRules;
+        List<GatewayPolicyEntity> own = r != null ? r.rows(tenant) : List.of();
+        if (r != null && r.active() && own.size() != r.size()) {
+            // Never compile a set with intent on but without its rules: the facts would decide nothing.
+            throw new IllegalStateException("Intent is on but its rules weren't all added for tenant '" + tenant + "'");
+        }
+        List<GatewayPolicyEntity> out = new ArrayList<>(own);
+        for (GatewayPolicyEntity p : stored) {
+            if (IntentRuleSet.claimsIntentId(p)) {
+                log.warn("Policy '{}' (tenant '{}') uses a name or id reserved for the gateway's own intent rules, "
+                        + "so it isn't applied", p.getPolicyName(), p.getWsTenantName());
+            } else {
+                out.add(p);
+            }
+        }
+        out.sort(Comparator.comparingInt(p -> p.getPriority() == null ? 100 : p.getPriority())); // stable
+        return out;
+    }
+
+    /** The stored rows without any that claim an intent rule's name or id (dry runs: no intent facts to decide by). */
+    private static List<GatewayPolicyEntity> withoutIntentClaims(List<GatewayPolicyEntity> stored) {
+        return stored.stream().filter(p -> !IntentRuleSet.claimsIntentId(p)).toList();
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -85,7 +131,7 @@ public class PolicyService {
         if (seedDefaultLineage) {
             seedDefaultLineagePolicies(tenant);
         }
-        return repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant);
+        return forEngine(repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant), tenant);
     }
 
     /**
@@ -127,8 +173,18 @@ public class PolicyService {
 
     private record DefaultPolicy(String name, String text, String description) {}
 
+    /**
+     * The tenant's policies: the stored ones, plus the gateway's own intent rules while intent is on (read-only rows
+     * built from code, marked source DEFAULT like the guardrails, never stored).
+     */
     public List<GatewayPolicyEntity> getAllPolicies() {
-        return repository.findAllByWsTenantName(TenantContext.get());
+        String tenant = TenantContext.get();
+        List<GatewayPolicyEntity> out = new ArrayList<>(repository.findAllByWsTenantName(tenant));
+        IntentRuleSet r = intentRules;
+        if (r != null) {
+            out.addAll(r.rows(tenant));
+        }
+        return out;
     }
 
     /**
@@ -157,6 +213,12 @@ public class PolicyService {
         for (GatewayPolicyEntity p : repository
                 .findByWsTenantNameAndPrincipalKindIn(tenant, List.of("ANY", "AGENT_TYPE"))) {
             merged.putIfAbsent(p.getId(), p);
+        }
+        IntentRuleSet r = intentRules;
+        if (r != null) {
+            for (GatewayPolicyEntity p : r.rows(tenant)) {
+                merged.putIfAbsent(p.getId(), p); // they apply to every agent
+            }
         }
         return merged.values().stream()
                 .sorted(Comparator
@@ -192,12 +254,14 @@ public class PolicyService {
 
     /**
      * Author-time dry-run: evaluate {@code req} against the current tenant's enabled policies, optionally plus
-     * an unsaved {@code draftPolicyText}, without persisting anything. Powers the "Test a policy" panel.
+     * an unsaved {@code draftPolicyText}, without persisting anything. Powers the "Test a policy" panel. The gateway's
+     * own intent rules aren't part of it: they decide each live step from the person's request, which a test step
+     * doesn't have.
      */
     public PolicyEvaluationResult testDecision(PolicyEvaluationRequest req, String draftPolicyText) {
         String tenant = TenantContext.get();
-        List<GatewayPolicyEntity> policies = new ArrayList<>(
-                repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant));
+        List<GatewayPolicyEntity> policies = new ArrayList<>(withoutIntentClaims(
+                repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant)));
         if (draftPolicyText != null && !draftPolicyText.isBlank()) {
             // Insert the unsaved draft at the front (lowest priority number = evaluated first) so the author
             // sees its effect layered over the saved set.
@@ -227,6 +291,23 @@ public class PolicyService {
         return m.find() ? m.group(1) : null;
     }
 
+    /**
+     * Every id a policy text could be known by: each {@code @id} anywhere in it (comments included) and the id the
+     * engine would report it by (its {@code @id} once comments are stripped, else the name). Checked against the
+     * reserved prefix, so a decoy {@code @id} in a comment can't hide the real one.
+     */
+    private static String[] idsIn(String text, String name) {
+        List<String> ids = new ArrayList<>();
+        if (text != null) {
+            java.util.regex.Matcher m = CEDAR_ID.matcher(text);
+            while (m.find()) {
+                ids.add(m.group(1));
+            }
+            ids.add(CedarPolicyEngine.reportedId(text, name));
+        }
+        return ids.toArray(String[]::new);
+    }
+
     /** Existing policy (this tenant) that already uses the given Cedar {@code @id}, if any — for duplicate detection. */
     public Optional<GatewayPolicyEntity> findByCedarId(String cedarId) {
         if (cedarId == null || cedarId.isBlank()) {
@@ -242,8 +323,8 @@ public class PolicyService {
      */
     public PolicyEvaluationResult testBaseline(PolicyEvaluationRequest req, String excludeCedarId) {
         String tenant = TenantContext.get();
-        List<GatewayPolicyEntity> policies = repository
-                .findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant).stream()
+        List<GatewayPolicyEntity> policies = withoutIntentClaims(repository
+                .findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant)).stream()
                 .filter(p -> excludeCedarId == null || !excludeCedarId.equals(p.getCedarPolicyId()))
                 .toList();
         return cedarEngine.evaluateEntities(policies, req);
@@ -255,8 +336,10 @@ public class PolicyService {
         if (validationError != null) {
             return PolicyCreationResult.error("Invalid Cedar policy syntax: " + validationError);
         }
-        String reserved = reservedNameError(dto.getPolicyName(), extractCedarId(dto.getPolicyText()),
-                dto.getCedarPolicyId());
+        String reserved = reservedNameError(dto.getPolicyName(), dto.getCedarPolicyId());
+        if (reserved == null) {
+            reserved = reservedNameError(idsIn(dto.getPolicyText(), dto.getPolicyName()));
+        }
         if (reserved != null) {
             return PolicyCreationResult.error(reserved);
         }
@@ -276,6 +359,11 @@ public class PolicyService {
             cedarId = dto.getPolicyName().toLowerCase()
                     .replaceAll("[^a-z0-9]+", "-")
                     .replaceAll("^-|-$", "");
+        }
+        // The final id too: a name such as "Intent call budget" becomes a reserved id only here.
+        String reservedId = reservedNameError(cedarId);
+        if (reservedId != null) {
+            return PolicyCreationResult.error(reservedId);
         }
         Optional<GatewayPolicyEntity> idClash = repository.findByCedarPolicyIdAndWsTenantName(cedarId, tenant);
         if (idClash.isPresent()) {
@@ -331,8 +419,11 @@ public class PolicyService {
                 return PolicyCreationResult.error("Invalid Cedar policy syntax: " + validationError);
             }
         }
-        String reserved = reservedNameError(dto.getPolicyName(),
-                dto.getPolicyText() != null ? extractCedarId(dto.getPolicyText()) : null, dto.getCedarPolicyId());
+        String reserved = reservedNameError(dto.getPolicyName(), dto.getCedarPolicyId());
+        if (reserved == null && dto.getPolicyText() != null) {
+            reserved = reservedNameError(idsIn(dto.getPolicyText(),
+                    dto.getPolicyName() != null ? dto.getPolicyName() : existing.get().getPolicyName()));
+        }
         if (reserved != null) {
             return PolicyCreationResult.error(reserved);
         }
@@ -422,15 +513,15 @@ public class PolicyService {
         String tenant = TenantContext.get();
         if (tenant != null && !tenant.isBlank()) {
             int count = cedarEngine.reloadTenant(tenant,
-                    repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant));
-            cedarEngine.reloadGlobal(repository.findByEnabledTrueOrderByPriorityAsc());
+                    forEngine(repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant), tenant));
+            cedarEngine.reloadGlobal(forEngine(repository.findByEnabledTrueOrderByPriorityAsc(), null));
             auditService.auditPdpEngineReloaded(Math.max(count, 0));
             return count;
         }
         // Startup / no tenant context: load the fallback set + each tenant's isolated slot.
-        int globalCount = cedarEngine.reloadGlobal(repository.findByEnabledTrueOrderByPriorityAsc());
+        int globalCount = cedarEngine.reloadGlobal(forEngine(repository.findByEnabledTrueOrderByPriorityAsc(), null));
         for (String t : repository.findDistinctWsTenantName()) {
-            cedarEngine.reloadTenant(t, repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(t));
+            cedarEngine.reloadTenant(t, forEngine(repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(t), t));
         }
         auditService.auditPdpEngineReloaded(Math.max(globalCount, 0));
         return globalCount;
@@ -449,6 +540,16 @@ public class PolicyService {
             stats.put("enabledPolicies", repository.countByEnabledTrue());
             stats.put("permitPolicies", repository.countByEffect("PERMIT"));
             stats.put("forbidPolicies", repository.countByEffect("FORBID"));
+        }
+        IntentRuleSet r = intentRules;
+        int own = r != null ? r.rows(tenant).size() : 0;
+        if (own > 0) {
+            // The gateway's own intent rules are listed with the tenant's policies, so they're counted with them too:
+            // all enabled, all forbids (the ask rules are forbids marked "ask the person").
+            for (String key : List.of("totalPolicies", "enabledPolicies", "forbidPolicies")) {
+                stats.put(key, ((Number) stats.get(key)).longValue() + own);
+            }
+            stats.put("intentRules", own);
         }
         stats.put("engineLoaded", cedarEngine.hasPolicies(tenant));
         return stats;

@@ -179,10 +179,19 @@ public class IntentFactsService {
             merged.putAll(facts);
             request.setCustomAttributes(merged);
         } catch (RuntimeException e) {
-            // Without the facts the gate rule finds no valid task and denies; give back anything reserved.
+            // Give back anything reserved, and leave the step with no valid task, so the gate rule denies it. The
+            // request may already carry facts (an approved run's stored request does): replace them all.
             releaseQuietly(hop);
-            log.warn("Intent facts: couldn't add the facts for '{}' ({})", hop.publicName(),
-                    e.getClass().getSimpleName());
+            log.warn("Intent facts: couldn't add the facts for '{}' ({}); it counts as having no valid task",
+                    hop.publicName(), e.getClass().getSimpleName());
+            try {
+                Map<String, Object> none = new HashMap<>();
+                none.put(IntentFacts.ON, true);
+                none.put(IntentFacts.TASK_VALID, false);
+                request.setCustomAttributes(none);
+            } catch (RuntimeException ignored) {
+                // Nothing more can be done here; the request keeps whatever it had.
+            }
             return;
         }
         log.info("Intent facts [{}]: '{}' task={} valid={} status={} steps={}/{} reason={}",
@@ -278,7 +287,7 @@ public class IntentFactsService {
         boolean changeInResearch = effect == ToolEffect.WRITE && spec.mode() == TaskMode.READ;
         boolean changeNotConfirmed = effect == ToolEffect.WRITE && spec.mode() == TaskMode.WRITE;
         boolean anySend = effect == ToolEffect.SEND;
-        String loopKey = loopKey(hop, chain);
+        String loopKey = loopKey(hop, chain, label.orElse(null), inputSchema, envelope);
 
         // Reserve: room for unnamed companies (open task), the repeat count, one step. Given back if anything fails.
         TaskState state = states.get(ref.id(), Instant.ofEpochSecond(envelope.exp()));
@@ -668,11 +677,26 @@ public class IntentFactsService {
 
     // ── The repeat count's key ──────────────────────────────────────────────────────────────────────────────
 
-    /** Same agent, same capability, same arguments (numbers compared by value, so 10 and 10.0 are the same call). */
-    private static String loopKey(Hop hop, ActChain chain) {
-        Object args = hop.capabilityType() == CapabilityType.RESOURCE
-                ? Map.of("uri", hop.resourceUri() != null ? hop.resourceUri() : "")
-                : hop.arguments() != null ? hop.arguments() : Map.of();
+    /**
+     * Same agent, same capability, same call. A tool call is compared the way a hold compares it (piece 12): only the
+     * inputs its schema declares, with companies, the buy/sell side, an amount and a recipient compared the way the
+     * facts compare them, so "MSFT" and " msft ", 10 and 10.0, or a call padded with an input the tool doesn't have,
+     * all count as one call toward the repeat limit. A tool whose schema declares no inputs keeps all its arguments
+     * (dropping them all would make every call to it the same one). A resource is its address; a skill or prompt
+     * call its arguments, numbers compared by value.
+     */
+    private static String loopKey(Hop hop, ActChain chain, ToolLabel label, String inputSchema, TaskEnvelope task) {
+        Object args;
+        if (hop.capabilityType() == CapabilityType.RESOURCE) {
+            args = Map.of("uri", hop.resourceUri() != null ? hop.resourceUri() : "");
+        } else if (hop.capabilityType() == CapabilityType.TOOL) {
+            Set<String> declared = schemaInputNames(inputSchema);
+            String ownerEmail = task != null && task.owner() != null ? task.owner().email() : null;
+            args = holdIdentityArgs(hop.arguments(), label, declared == null || declared.isEmpty() ? null : declared,
+                    ownerEmail);
+        } else {
+            args = hop.arguments() != null ? hop.arguments() : Map.of();
+        }
         return actorKey(chain) + "|" + hop.capabilityType() + "|" + hop.publicName() + "|"
                 + CanonicalJson.s256(CanonicalJson.bytes(normalise(args)));
     }

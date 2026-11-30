@@ -43,6 +43,7 @@ import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldRequest;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -209,6 +210,22 @@ public class HopOrchestrator {
     /** The agent's plain-words detail (with intent off, exactly as before). */
     static String approvalDetail(HoldOutcome held) {
         return held.detail() != null ? held.detail() : APPROVAL_REQUIRED_DETAIL;
+    }
+
+    /**
+     * What the agent is told on a DENY (piece 12). When one of the gateway's own intent rules decided, a plain
+     * sentence for that rule: no rule id, and nothing from the person's request. Any other deny keeps its reason, so
+     * with intent off every reply is exactly as before.
+     */
+    static String agentDenyReason(PolicyEvaluationResult result) {
+        java.util.Set<String> ids = result.getMatchedPolicies();
+        if (result.isDenied() && ids != null && ids.size() == 1) {
+            Optional<IntentRules.Rule> rule = IntentRules.find(ids.iterator().next());
+            if (rule.isPresent() && rule.get().agentReason() != null) {
+                return rule.get().agentReason();
+            }
+        }
+        return result.getReason();
     }
 
     /** After a hop, whatever its outcome: keeps the counts of a sent step, gives back those of one that wasn't. */
@@ -518,7 +535,7 @@ public class HopOrchestrator {
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                 return buildErrorResult(GatewayErrorCode.PDP_DENIED,
                         publicName, serverName,
-                        "Policy violation: " + pdpResult.getReason());
+                        "Policy violation: " + agentDenyReason(pdpResult));
             }
 
             log.info("[{}] PDP ALLOWED: agent='{}', tool='{}' ({}ms)",
@@ -1151,7 +1168,7 @@ public class HopOrchestrator {
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                 return buildSkillError(GatewayErrorCode.PDP_DENIED,
                         publicName, serverName,
-                        "Policy violation: " + pdpResult.getReason());
+                        "Policy violation: " + agentDenyReason(pdpResult));
             }
 
             log.info("[{}] PDP ALLOWED: agent='{}', skill='{}' ({}ms)",
@@ -1446,7 +1463,7 @@ public class HopOrchestrator {
                 log.warn("[{}] PDP DENIED: agent='{}', prompt='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                 throw new RuntimeException(String.format("[%d] Policy violation: %s",
-                        GatewayErrorCode.PDP_DENIED.getCode(), pdpResult.getReason()));
+                        GatewayErrorCode.PDP_DENIED.getCode(), agentDenyReason(pdpResult)));
             }
 
             log.info("[{}] PDP ALLOWED: agent='{}', prompt='{}' ({}ms)",
@@ -1722,7 +1739,7 @@ public class HopOrchestrator {
                 log.warn("[{}] PDP DENIED: agent='{}', resource='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                 throw new RuntimeException(String.format("[%d] Policy violation: %s",
-                        GatewayErrorCode.PDP_DENIED.getCode(), pdpResult.getReason()));
+                        GatewayErrorCode.PDP_DENIED.getCode(), agentDenyReason(pdpResult)));
             }
 
             log.info("[{}] PDP ALLOWED: agent='{}', resource='{}' ({}ms)",

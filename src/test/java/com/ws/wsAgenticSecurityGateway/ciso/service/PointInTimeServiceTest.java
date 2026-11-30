@@ -117,6 +117,24 @@ class PointInTimeServiceTest {
     }
 
     @Test
+    void intentRules_decidedButNeverStored_arePresentOnlyWhileIntentIsOn() {
+        when(pdpRepo.windowPolicyActivity(eq("acme"), any(), any())).thenReturn(List.<Object[]>of(
+                new Object[]{ "intent-off-task", 7L }));
+        for (boolean on : new boolean[]{true, false}) {
+            com.ws.wsAgenticSecurityGateway.intent.IntentProperties props =
+                    new com.ws.wsAgenticSecurityGateway.intent.IntentProperties();
+            props.setEnabled(on);
+            service.setIntentRuleSet(new com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet(props,
+                    new com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine()));
+            PolicyInForce rule = service.getSnapshot(LocalDate.of(2026, 7, 24), LocalDate.of(2026, 8, 13))
+                    .effectivePolicies().get(0);
+            assertThat(rule.policyId()).isEqualTo("intent-off-task");
+            assertThat(rule.stillPresent()).as("intent on: %s", on).isEqualTo(on);
+            assertThat(rule.stillEnabled()).as("intent on: %s", on).isEqualTo(on);
+        }
+    }
+
+    @Test
     void events_drillDown_filtersNormalized_humanPerRow_paginated() {
         PointInTimeEvents e = service.getEvents(LocalDate.of(2026, 7, 24), LocalDate.of(2026, 8, 13),
                 "advisor", "allow", 0, 50);

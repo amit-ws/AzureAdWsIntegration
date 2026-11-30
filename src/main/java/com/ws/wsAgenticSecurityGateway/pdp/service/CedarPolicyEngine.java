@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.pdp.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
@@ -294,7 +295,8 @@ public class CedarPolicyEngine {
             Set<String> matchedApprovalPolicies = new LinkedHashSet<>();
 
             for (ParsedPolicy policy : policies) {
- log.info("Cedar MATCH CHECK: policy='{}' effect={} | principal: policy='{}' vs ctx='{}' ({}), action: policy='{}' vs ctx='{}' ({}), resource: policy='{}'/'{}' vs ctx='{}'/'{}' ({})",
+                // One line per policy per decision: DEBUG, so the decision's own summary line stays readable at INFO.
+                log.debug("Cedar MATCH CHECK: policy='{}' effect={} | principal: policy='{}' vs ctx='{}' ({}), action: policy='{}' vs ctx='{}' ({}), resource: policy='{}'/'{}' vs ctx='{}'/'{}' ({})",
                         policy.id != null ? policy.id : policy.name, policy.effect,
                         policy.principalEntityId, ctx.principalId,
                         java.util.Objects.equals(policy.principalEntityId, ctx.principalId) || policy.principalEntityId == null,
@@ -342,10 +344,13 @@ public class CedarPolicyEngine {
 
             String diagnostic = null;
             for (ParsedPolicy policy : policies) {
+                String policyRef = policy.id != null ? policy.id : policy.name;
+                // The intent gate is a forbid-with-unless that matches every step; it is never the missing permit's
+                // cause, so it isn't named here.
                 if ("forbid".equals(policy.effect)
                         && !policy.unlessConditions.isEmpty()
+                        && !IntentRules.isIntentRule(policyRef)
                         && matchesIgnoringUnless(policy, ctx)) {
-                    String policyRef = policy.id != null ? policy.id : policy.name;
                     diagnostic = String.format(
                             "Policy '%s' is a forbid-with-unless that exempted this request, "
                                     + "but no permit policy exists to actually allow it. The unless clause "
@@ -391,6 +396,19 @@ public class CedarPolicyEngine {
                     .diagnostics(e.getMessage())
                     .build();
         }
+    }
+
+    /**
+     * The id a policy is reported by when it decides: its {@code @id} as the evaluator reads it (line comments
+     * stripped first), else its name. Used to check that an administrator's rule can't be reported under a reserved
+     * id, for example with a decoy {@code @id} hidden in a comment.
+     */
+    public static String reportedId(String policyText, String name) {
+        if (policyText == null || policyText.isBlank()) {
+            return name;
+        }
+        Matcher m = ID_ANNOTATION.matcher(policyText.replaceAll("//[^\n]*", "").trim());
+        return m.find() ? m.group(1) : name;
     }
 
     private ParsedPolicy parsePolicy(String policyText, String name) {

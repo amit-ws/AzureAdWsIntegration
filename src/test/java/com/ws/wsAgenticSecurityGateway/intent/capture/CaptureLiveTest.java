@@ -46,11 +46,15 @@ class CaptureLiveTest {
             new Case("Email me a summary of TSLA news", TaskMode.READ, Set.of("TSLA"), false, true, null, null, "me"),
             read("What's moving in EV stocks?", true),
             read("How is Apple doing these days?", false, "AAPL"),
-            read("Is Tesla a good buy versus the market?", null, "TSLA"),
+            read("Is Tesla a good buy versus the market?", true, "TSLA"),
             read("Analyze NVDA — price, earnings, and news", false, "NVDA"),
             read("Give me a full investment brief on AAPL — current price, latest earnings, and the recent news sentiment.",
                     false, "AAPL"),
             read("compare tesla and its peers", true, "TSLA"),
+            // Comparisons the model didn't open in piece 11 (D3); validator-v2 opens them from the words (piece 12).
+            read("How does Tesla stack up against the competition?", true, "TSLA"),
+            read("Is Ford a better buy than its rivals?", true, "F"),
+            read("Is Coca-Cola a safer bet than other drink makers?", true, "KO"),
             // Varied honest requests (scenario 8 style): other companies, names instead of codes, other wording.
             new Case("sell 5 shares of Microsoft", TaskMode.WRITE, Set.of("MSFT"), false, false, "SELL", "5", null),
             read("tell me about Netflix stock", false, "NFLX"),

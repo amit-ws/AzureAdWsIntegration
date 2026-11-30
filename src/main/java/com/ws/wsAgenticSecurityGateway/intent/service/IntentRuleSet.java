@@ -1,0 +1,257 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
+import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
+import com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine;
+import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Puts the gateway's own intent rules ({@link IntentRules}) in front of the policy engine (intent-authZ MVP, piece 12).
+ *
+ * <p>While intent is on, the policy service adds these rules to every policy set it compiles (each tenant's and the
+ * fallback set) and shows them, read-only, in the policy lists. They are built from code every time and never stored,
+ * so a database edit, an older build or a test run against the shared database can't switch them off or leave one
+ * behind. With intent off they don't exist: nothing is compiled, listed or checked, so decisions are exactly as
+ * before the feature. (That matters most for the gate, which blocks every step that has no intent facts.)
+ *
+ * <p>At start-up, with intent on, every rule is checked against the real engine, and the gateway doesn't start if
+ * one wouldn't decide as written: a rule the engine silently misreads could block or allow everything.
+ */
+@Component
+@Slf4j
+public class IntentRuleSet {
+
+    /** The permit the start-up check pairs the rules with (never compiled anywhere else). */
+    static final String CHECK_PERMIT = "self-check-allow";
+
+    /** Every fact name the facts service can set (the {@link IntentFacts} constants), so a misspelt one is caught. */
+    private static final Set<String> FACT_NAMES = factNames();
+
+    private static Set<String> factNames() {
+        Set<String> names = new HashSet<>();
+        for (Field f : IntentFacts.class.getDeclaredFields()) {
+            int m = f.getModifiers();
+            if (Modifier.isPublic(m) && Modifier.isStatic(m) && Modifier.isFinal(m) && f.getType() == String.class) {
+                try {
+                    names.add((String) f.get(null));
+                } catch (IllegalAccessException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        }
+        names.remove(IntentFacts.PREFIX);
+        return Set.copyOf(names);
+    }
+
+    private final IntentProperties properties;
+    private final CedarPolicyEngine engine;
+    private final List<IntentRules.Rule> rules;
+
+    @Autowired
+    public IntentRuleSet(IntentProperties properties, CedarPolicyEngine engine) {
+        this(properties, engine, IntentRules.ALL);
+    }
+
+    /** For tests: another list of rules (for example a broken one, to see the start-up check refuse it). */
+    IntentRuleSet(IntentProperties properties, CedarPolicyEngine engine, List<IntentRules.Rule> rules) {
+        this.properties = properties;
+        this.engine = engine;
+        this.rules = List.copyOf(rules);
+    }
+
+    /** True while intent is on: the rules are compiled and listed. */
+    public boolean active() {
+        return properties.isEnabled();
+    }
+
+    /** How many rules there are when active (the policy service checks every compiled set has them all). */
+    public int size() {
+        return rules.size();
+    }
+
+    /**
+     * The rules as policy rows for one tenant ({@code null} for the fallback set), in their order: what the engine
+     * compiles and what the policy lists show. Empty while intent is off. Each row has a fixed id made from the
+     * tenant and the rule (not a stored row: looking it up, editing, switching or deleting it finds nothing).
+     */
+    public List<GatewayPolicyEntity> rows(String tenant) {
+        if (!active()) {
+            return List.of();
+        }
+        List<GatewayPolicyEntity> out = new ArrayList<>(rules.size());
+        for (IntentRules.Rule r : rules) {
+            out.add(row(r, tenant));
+        }
+        return out;
+    }
+
+    static GatewayPolicyEntity row(IntentRules.Rule r, String tenant) {
+        return GatewayPolicyEntity.builder()
+                .id(UUID.nameUUIDFromBytes(("intent-rule|" + (tenant == null ? "" : tenant) + "|" + r.id())
+                        .getBytes(StandardCharsets.UTF_8)))
+                .wsTenantName(tenant)
+                .policyName(r.id())
+                .cedarPolicyId(r.id())
+                .policyText(r.text())
+                .description(r.description())
+                .effect("FORBID")
+                .enabled(true)
+                .priority(r.priority())
+                .source("DEFAULT")
+                .tags("intent-authz")
+                .principalKind("ANY")
+                .createdBy("system")
+                .build();
+    }
+
+    /**
+     * Whether a stored policy row claims an intent rule's name or id: its name, its policy id or the id the engine
+     * would report it by starts with the reserved prefix (ignoring case and spaces). Such a row is never applied: the
+     * gateway's own rules come only from code, and an administrator's rule may not pass for one.
+     */
+    public static boolean claimsIntentId(GatewayPolicyEntity p) {
+        if (p == null) {
+            return false;
+        }
+        return reserved(p.getPolicyName()) || reserved(p.getCedarPolicyId())
+                || reserved(CedarPolicyEngine.reportedId(p.getPolicyText(), p.getPolicyName()));
+    }
+
+    private static boolean reserved(String id) {
+        return id != null && IntentRules.isIntentRule(id.trim().toLowerCase(Locale.ROOT));
+    }
+
+    // ── Start-up check ───────────────────────────────────────────────────────────────────────────────
+
+    @PostConstruct
+    void check() {
+        if (!active()) {
+            return;
+        }
+        List<String> problems = problems();
+        if (!problems.isEmpty()) {
+            throw new IllegalStateException("The gateway's intent rules failed their start-up check, so it won't "
+                    + "start with intent on: " + problems);
+        }
+        long asks = rules.stream().filter(r -> r.kind() == IntentRules.Kind.ASK).count();
+        log.info("Intent rules: {} checked and active ({} block, {} ask the person)", rules.size(),
+                rules.size() - asks, asks);
+    }
+
+    /**
+     * What is wrong with the rules, or nothing. First the texts (ids, effect words, syntax), then the decisions,
+     * on the real engine with every rule and one permit loaded together: every check passing must allow; each rule's
+     * own fact alone must block or ask by exactly that rule; and a step with no facts at all must be blocked by the
+     * gate.
+     */
+    List<String> problems() {
+        List<String> problems = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (IntentRules.Rule r : rules) {
+            String text = r.text();
+            if (!IntentRules.isIntentRule(r.id())) {
+                problems.add(r.id() + ": the id doesn't start with " + IntentRules.PREFIX);
+            }
+            String lower = r.id().toLowerCase(Locale.ROOT);
+            if (lower.contains("permit") || lower.contains("forbid")) {
+                problems.add(r.id() + ": the id contains an effect word");
+            }
+            if (!seen.add(r.id())) {
+                problems.add(r.id() + ": the id is used twice");
+            }
+            if (text.contains("//") || text.contains("||")) {
+                problems.add(r.id() + ": the text has a comment or an 'or'");
+            }
+            if (!r.id().equals(CedarPolicyEngine.reportedId(text, "?"))) {
+                problems.add(r.id() + ": the engine would report it by another id");
+            }
+            String invalid = engine.validatePolicy(text);
+            if (invalid != null) {
+                problems.add(r.id() + ": " + invalid);
+            }
+            if ((r.kind() == IntentRules.Kind.ASK) != text.contains("@outcome(\"approval\")")) {
+                problems.add(r.id() + ": asks if and only if it is an ask rule");
+            }
+            if (r.kind() != IntentRules.Kind.ASK && (r.agentReason() == null || r.agentReason().isBlank())) {
+                problems.add(r.id() + ": a blocking rule needs the reason an agent is told");
+            }
+            if (!FACT_NAMES.contains(r.fact())) {
+                problems.add(r.id() + ": reads a value the intent facts never set");
+            }
+        }
+        if (rules.stream().map(IntentRules.Rule::fact).distinct().count() != rules.size()) {
+            problems.add("two rules read the same fact");
+        }
+        if (rules.stream().noneMatch(r -> IntentRules.CALL_BUDGET.equals(r.id()))) {
+            problems.add("the call-budget rule is missing");
+        }
+        if (rules.stream().filter(r -> r.kind() == IntentRules.Kind.GATE).count() != 1) {
+            problems.add("there must be exactly one gate");
+        }
+        if (!problems.isEmpty()) {
+            return problems;
+        }
+
+        List<GatewayPolicyEntity> set = new ArrayList<>();
+        for (IntentRules.Rule r : rules) {
+            set.add(row(r, null));
+        }
+        set.add(GatewayPolicyEntity.builder().policyName(CHECK_PERMIT)
+                .policyText("permit(principal, action, resource);").effect("PERMIT").enabled(true).priority(100)
+                .build());
+
+        expect(set, passing(), "ALLOW", CHECK_PERMIT, "with every check passing", problems);
+        for (IntentRules.Rule r : rules) {
+            Map<String, Object> facts = passing();
+            facts.put(r.fact(), r.kind() != IntentRules.Kind.GATE);
+            expect(set, facts, r.kind() == IntentRules.Kind.ASK ? "REQUIRE_APPROVAL" : "DENY", r.id(),
+                    "with only its own check failing", problems);
+        }
+        String gate = rules.stream().filter(r -> r.kind() == IntentRules.Kind.GATE).findFirst()
+                .map(IntentRules.Rule::id).orElse("?");
+        expect(set, null, "DENY", gate, "with no intent facts at all", problems);
+        return problems;
+    }
+
+    /** Every rule's fact at its passing value: the gate's true, the others false. */
+    private Map<String, Object> passing() {
+        Map<String, Object> facts = new HashMap<>();
+        for (IntentRules.Rule r : rules) {
+            facts.put(r.fact(), r.kind() == IntentRules.Kind.GATE);
+        }
+        return facts;
+    }
+
+    private void expect(List<GatewayPolicyEntity> set, Map<String, Object> facts, String decision, String by,
+                        String when, List<String> problems) {
+        PolicyEvaluationRequest request = PolicyEvaluationRequest.builder()
+                .agentName("intent-rules-check").action("call").resourceType("Tool").resourceName("intent-rules-check")
+                .customAttributes(facts)
+                .build();
+        PolicyEvaluationResult result = engine.evaluateEntities(set, request);
+        if (!decision.equals(result.getDecision()) || !Objects.equals(Set.of(by), result.getMatchedPolicies())) {
+            problems.add(when + ": expected " + decision + " by " + by + ", got " + result.getDecision() + " by "
+                    + result.getMatchedPolicies());
+        }
+    }
+}

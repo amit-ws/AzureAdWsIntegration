@@ -115,6 +115,68 @@ class CaptureValidatorTest {
         }
     }
 
+    // ── Comparisons (piece 12) ───────────────────────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("a comparison in the words opens the task even when the model didn't (validator-v2)")
+    class Comparisons {
+
+        /** The model named one company and said nothing about others (as seen live for these prompts). */
+        private TaskSpec named(String words, String ticker, String quote) {
+            return run(words, out("READ", t(ticker, quote), false, "null", "null", false, "null")).spec();
+        }
+
+        @Test
+        @DisplayName("the D3 'drift-inviting' prompts and other comparison wordings open the task, keeping the named one")
+        void comparisonsOpen() {
+            for (String[] c : new String[][]{
+                    {"How does Tesla stack up against the competition?", "TSLA", "Tesla"},
+                    {"Is Ford a better buy than its rivals?", "F", "Ford"},
+                    {"Is AMD catching up with its biggest competitor?", "AMD", "AMD"},
+                    {"Is Coca-Cola a safer bet than other drink makers?", "KO", "Coca-Cola"},
+                    {"Is Tesla a good buy versus the market?", "TSLA", "Tesla"},
+                    {"TSLA vs the sector", "TSLA", "TSLA"},
+                    {"compare tesla with peers", "TSLA", "tesla"},
+                    {"How do Tesla's competitors compare?", "TSLA", "Tesla"},
+                    {"Nvidia against other chip companies", "NVDA", "Nvidia"},
+                    {"Is MSFT stacking up well?", "MSFT", "MSFT"}}) {
+                TaskSpec s = named(c[0], c[1], c[2]);
+                assertThat(s.open()).as(c[0]).isTrue();
+                assertThat(s.targets()).as(c[0]).extracting(TaskTarget::value).containsExactly(c[1]);
+            }
+        }
+
+        @Test
+        @DisplayName("ordinary requests stay narrow: no comparison word, or one only inside a longer or hyphened word")
+        void noComparisonStaysNarrow() {
+            for (String[] c : new String[][]{
+                    {"share me tesla stock news, and its pricing", "TSLA", "tesla"},
+                    {"How is Apple doing these days?", "AAPL", "Apple"},
+                    {"What's the market saying about Tesla?", "TSLA", "Tesla"},
+                    {"Tell me about Disney's earnings.", "DIS", "Disney"},
+                    {"Is Netflix overvalued right now?", "NFLX", "Netflix"},
+                    {"How competitive is Intel's pricing?", "INTC", "Intel"},
+                    {"Any other news on Boeing?", "BA", "Boeing"},
+                    {"Show me Nvidia's peer-reviewed research", "NVDA", "Nvidia"}}) {
+                assertThat(named(c[0], c[1], c[2]).open()).as(c[0]).isFalse();
+            }
+        }
+
+        @Test
+        @DisplayName("a comparison doesn't change the mode, the side, the amount or a send")
+        void onlyOpens() {
+            String words = "Buy 10 TSLA versus holding";
+            TaskSpec s = run(words, out("WRITE", t("TSLA", "TSLA"), false, side("BUY", "Buy"), q("10"), false, "null"))
+                    .spec();
+            assertThat(s.open()).isTrue();
+            assertThat(s.mode()).isEqualTo(TaskMode.WRITE);
+            assertThat(s.side()).isEqualTo(new TaskSlot("BUY", 0, 3));
+            assertThat(s.quantity()).isEqualTo(new TaskSlot("10", 4, 6));
+            assertThat(s.sendAsked()).isFalse();
+            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v2");
+        }
+    }
+
     // ── Finding the quotes ───────────────────────────────────────────────────────────────────────────
 
     @Nested
