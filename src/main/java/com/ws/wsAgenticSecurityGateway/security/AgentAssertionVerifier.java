@@ -36,12 +36,18 @@ public class AgentAssertionVerifier {
     }
 
     /** The verified assertion (workload id + roles + groups), or {@code null} if absent/invalid. */
-    @SuppressWarnings("unchecked")
     public VerifiedAgent verify(HttpServletRequest request) {
         if (request == null) {
             return null;
         }
-        String header = request.getHeader(HEADER);
+        return verifyHeaderValue(request.getHeader(HEADER));
+    }
+
+    /**
+     * The same check on the header's value alone, for a door that has the request's headers but not the request
+     * (the stateless MCP door, intent-authZ MVP piece 14). Absent, blank or invalid gives {@code null}.
+     */
+    public VerifiedAgent verifyHeaderValue(String header) {
         if (header == null || header.isBlank()) {
             return null;
         }

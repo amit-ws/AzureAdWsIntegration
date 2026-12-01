@@ -1085,10 +1085,48 @@ public class GatewayAuditService {
                         String requestId,
                         String agentName,
                         LocalDateTime firedAt, Integer eventSequence) {
-                AuditStatus decisionStatus = "ALLOW".equalsIgnoreCase(decision)
-                                ? AuditStatus.SUCCESS : AuditStatus.DENIED;
-                AuditSeverity decisionSeverity = "ALLOW".equalsIgnoreCase(decision)
-                                ? AuditSeverity.INFO : AuditSeverity.WARN;
+                writePdpDecision(correlationId, sessionId, subject, resource, action, decision, decidedBy, reason,
+                                serverName, context, durationMs, requestId, agentName, firedAt, eventSequence, null);
+        }
+
+        /**
+         * Intent-authZ MVP: the re-check of an action the person approved (piece 9). The engine's own answer is kept
+         * (it still asks the person), but the person's approval answers it and the action goes ahead, so both rows read
+         * SUCCESS, the ledger's reason and the row's note say so, and the decision carries the hold
+         * ({@code answeredByApproval}). Without this, the run's decision read as a refusal while the action ran.
+         */
+        @Async("auditExecutor")
+        public void auditPdpDecisionAnsweredByApproval(String correlationId,
+                        String sessionId,
+                        String subject,
+                        String resource,
+                        String action,
+                        String decision,
+                        String decidedBy,
+                        String reason,
+                        String serverName,
+                        Object context,
+                        long durationMs,
+                        String requestId,
+                        String agentName,
+                        LocalDateTime firedAt, Integer eventSequence, String holdId) {
+                writePdpDecision(correlationId, sessionId, subject, resource, action, decision, decidedBy, reason,
+                                serverName, context, durationMs, requestId, agentName, firedAt, eventSequence,
+                                holdId != null ? holdId : "unknown");
+        }
+
+        /** Both decision rows; {@code answeredBy} is the approving hold for an approved run's re-check, else null. */
+        private void writePdpDecision(String correlationId, String sessionId, String subject, String resource,
+                        String action, String decision, String decidedBy, String reason, String serverName,
+                        Object context, long durationMs, String requestId, String agentName,
+                        LocalDateTime firedAt, Integer eventSequence, String answeredBy) {
+                boolean goesAhead = "ALLOW".equalsIgnoreCase(decision) || answeredBy != null;
+                AuditStatus decisionStatus = goesAhead ? AuditStatus.SUCCESS : AuditStatus.DENIED;
+                AuditSeverity decisionSeverity = goesAhead ? AuditSeverity.INFO : AuditSeverity.WARN;
+                if (answeredBy != null) {
+                        String note = "Answered by the person's approval (ref " + answeredBy + ").";
+                        reason = reason != null && !reason.isBlank() ? reason + " " + note : note;
+                }
 
                 persistPdp(PdpAuditLog.builder()
                                 .eventType(AuditEventType.PDP_DECISION_RENDERED)
@@ -1104,7 +1142,7 @@ public class GatewayAuditService {
                                 // every case: matched policy id(s), or the DEFAULT_DENY / NO_POLICIES / EVAL_ERROR marker).
                                 .pdpPolicyId(decidedBy != null && decidedBy.length() > 512 ? decidedBy.substring(0, 512) : decidedBy)
                                 .pdpReason(reason != null && reason.length() > 1024 ? reason.substring(0, 1024) : reason)
-                                .pdpContext(toJson(context))
+                                .pdpContext(withAnswer(toJson(context), answeredBy))
                                 .durationMs(durationMs)
                                 .build());
 
@@ -1126,10 +1164,22 @@ public class GatewayAuditService {
                                 .pdpDecision(decision)
                                 .durationMs(durationMs)
                                 .requestId(requestId)
-                                .responsePayload(toJson(context))
+                                .responsePayload(withAnswer(toJson(context), answeredBy))
+                                .comment(answeredBy != null
+                                                ? "The rules ask the person to confirm this; their approval (ref "
+                                                                + answeredBy + ") answers it, so it goes ahead"
+                                                : null)
                                 .timestamp(firedAt)
                                 .eventSequence(eventSequence)
                                 .build());
+        }
+
+        /** The decision's JSON, marked with the approving hold when the person's approval answered it. */
+        private static JsonNode withAnswer(JsonNode context, String answeredBy) {
+                if (answeredBy != null && context instanceof com.fasterxml.jackson.databind.node.ObjectNode o) {
+                        o.put("answeredByApproval", answeredBy);
+                }
+                return context;
         }
 
         @Async("auditExecutor")
@@ -1958,6 +2008,45 @@ public class GatewayAuditService {
                                 .comment(comment)
                                 .timestamp(firedAt)
                                 .build());
+        }
+
+        /**
+         * Intent-authZ MVP, piece 14: a dashboard call that would have run a tool or read a resource around the checks
+         * was refused while intent is on. Filed under the tenant the caller named. Every value from the request is cut to
+         * its column, so a long value can't make the row fail to save. Never the call's inputs or body.
+         */
+        @Async("auditExecutor")
+        public void auditIntentSideDoorRefused(String tenant, String serverName, String capabilityName,
+                        String capabilityType, String operation, String sourceIp, String origin) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("door", "dashboard");
+                payload.put("operation", operation);
+                payload.put("origin", origin != null ? cut(origin, 256) : "");
+                persist(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_SIDE_DOOR_REFUSED)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.DENIED)
+                                .severity(AuditSeverity.WARN)
+                                .wsTenantName(cut(tenant, 255))
+                                .correlationId(generateCorrelationId())
+                                .serverName(cut(serverName, 128))
+                                .capabilityName(cut(capabilityName, 256))
+                                .capabilityType(capabilityType)
+                                .protocol("MCP")
+                                .protocolMethod("intent/side-door")
+                                .sourceIp(cut(sourceIp, 64))
+                                .requestPayload(toJson(payload))
+                                .comment("RESOURCE".equals(capabilityType)
+                                                ? "A direct resource read from the dashboard was refused: task checks are on"
+                                                : "TOOL".equals(capabilityType)
+                                                                ? "A direct tool run from the dashboard was refused: task checks are on"
+                                                                : "A dashboard action was refused: task checks are on")
+                                .build());
+        }
+
+        /** The value cut to at most {@code max} characters (null stays null). */
+        private static String cut(String s, int max) {
+                return s == null || s.length() <= max ? s : s.substring(0, max);
         }
 
         @Async("auditExecutor")

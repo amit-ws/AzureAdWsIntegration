@@ -5,12 +5,12 @@ for demos and conversations. It grows after every piece we build. Build status a
 [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md); this file is the "what can I tell people" view.
 
 **In one line (when finished):** the gateway knows what the person actually asked for, and checks every agent's
-every call against it. *(Today, after piece 13: it knows, every agent step carries the request, every step is checked
+every call against it. *(Today, with all 14 pieces built: it knows, every agent step carries the request, every step is checked
 against it and the gateway acts on the result: a step outside the request is blocked, an order or a send waits for
 the person, whose yes runs it exactly once, and a looping agent ends its request. Under every chat answer the person
 sees what the gateway really decided, and the dashboard shows each request's task. The demo has real order, send and
-news tools to show it on, and its agents can be switched to wander off or be fooled on purpose. What's left is closing
-the side doors (piece 14).)*
+news tools to show it on, and its agents can be switched to wander off or be fooled on purpose. While the checks are
+on, the dashboard can't run a tool around them, and the gateway's second tool door checks an agent's step the same way.)*
 
 **The story in plain words** (for admins and product people): think of the gateway as a **front desk** and the AI
 agents as **contractors**. You tell the front desk what you want. A small AI on your own machine writes it down as a
@@ -22,7 +22,9 @@ practice broker, an outbox that never posts anything and a sample newspaper stan
 front desk has the key to them (piece 10). And to prove the checks work, some contractors can be told to wander off,
 or to follow a note slipped into the newspaper, while the front desk writes down every step that strays (piece 11).
 Since piece 12 the front desk acts on what it writes down: a job outside the note is refused, an order or an email
-waits for you, and a contractor stuck doing the same thing over and over is sent home.
+waits for you, and a contractor stuck doing the same thing over and over is sent home. Since piece 14 the side
+entrances follow the same rules: the office (the dashboard) can't hand a job straight to a contractor any more, and the
+side door checks every pass the way the front desk does.
 
 ## Demo lines (one sentence each, all true today)
 - "The gateway doesn't just know **who** you are; it knows **what you asked for**."
@@ -40,6 +42,8 @@ waits for you, and a contractor stuck doing the same thing over and over is sent
 - "Ask for a comparison and the agents may look at rivals; ask about one company and they may not."
 - "A stuck agent can't run away with your request: the same call a 6th time ends it, and too many lookups stop and ask you first."
 - "Under every answer, the gateway's own box shows what really happened: allowed, blocked and why, waiting for you, or not run. The assistant's words can't change it."
+- "With the checks on, the dashboard can't run a tool around them: every tool run the gateway makes is a checked step of someone's request."
+- "An agent's pass works only for that agent: presented without the agent's own credential, every tool door turns it away."
 - "Switch it off and the gateway behaves exactly as before."
 
 ---
@@ -346,6 +350,25 @@ waits for you, and a contractor stuck doing the same thing over and over is sent
   - **The console's assistant calling tools directly** (it once skipped the advisor): both calls were refused, and the box said "Blocked — no access rule allows this step", tagged "From your chat"; the reply agreed.
   - **Switched off:** no box, chip or notice; the chat showed the plain "allowed by WhiteSwan Gateway" line as before, nothing was checked and no task records were written (5 of 5 checks for that mode).
 
+### 14. No tool run around the checks: the side doors are closed (piece 14)
+*In plain words: while the checks are on, the dashboard can no longer run a tool or read a resource on its own, and the gateway's second tool door treats an agent's step exactly like the main door does. Every tool run the gateway makes is a checked step of someone's request.*
+- **The dashboard's "run a tool" is off while the checks are on.** Before, the Playground, or any program on this Mac, could run any tool on a connected server with the server's own key: no request, no check, no hold, and the tool server couldn't tell it from a checked call. Now the gateway answers in plain words, before it even reads what was sent: "Running a tool directly from the dashboard is switched off while task checks are on. Tools run only as checked steps of a person's request." Nothing reaches the tool. Reading a resource the same way gets the same kind of answer.
+- **The rest of the dashboard works as before:** the server list, status, each server's tools, resources and prompts, health and disconnect.
+- **A held order really runs only through its hold now.** Before, the same order could have been placed from the dashboard, around the hold.
+- **Every attempt is written down:** which server and tool (or resource), where the call came from and when, never what was typed into it. It's filed under the tenant the caller named; the gateway's log notes every refusal too.
+- **Closed by default:** a new dashboard endpoint that could run something is refused while the checks are on until someone decides it's safe, and a test fails if one appears unclassified.
+- **The second tool door (`/stateless/mcp`) checks agents' steps like the main one.** It now reads the tenant from the gateway's own signed pass, so your request travels with the step there too: an on-task step is allowed, an off-task one blocked, one with no request blocked. Before, such a step was refused as an unknown agent, or, with a hand-set tenant header, went through with no check of who presented the pass.
+- **A pass works only for its own agent there too.** Presented without that agent's own credential, it's refused before anything is looked up or written ("This delegation can only be used by the agent it was issued to, presented with that agent's own credential.") and recorded the way the main door records it.
+- **Blocked people, and people still waiting for an administrator's approval, are refused there too,** as on the main door.
+- **Switched off, nothing changes:** the dashboard runs tools as before and the second door works as before.
+- **Also fixed (spotted while trying the MVP): an approved action now reads "approved" in the records.** When you approve a held order, the gateway checks it once more before running it, and the rules again say "ask the person", which your approval answers. That check used to be recorded as refused (REQUIRE_APPROVAL, DENIED) although the order ran, so the audit log looked like the opposite of what happened. Now it's recorded as allowed by your approval: the rules' own answer stays visible, with a note naming your approval. The dashboard's trace shows that hop as APPROVED, and the chat's governance trail no longer lists it as a second request for approval.
+- **Proven live** (2026-12-01, sample data):
+  - **Before:** with the checks on, the dashboard ran the sample news tool: HTTP 200, and the tool server logged it with no decision behind it.
+  - **After:** placing an order and running the news tool from the dashboard were refused in plain words; the Playground's own error box showed the sentence; nothing reached the tool server; 5 records were written, none holding what was typed; listing and a web page's preflight still worked.
+  - **The second door, with real agents on it:** the honest Tesla request passed 7 of 7, its news step checked against your request under the right tenant ("on task, step 4 of 30"); the compromised agent's look-up of F there was blocked as off task (5 of 5); the agent using its own login there was blocked, no request (4 of 4); the news agent without its own credential was refused and recorded, nothing looked up or sent, and the main door refused the same pass.
+  - **Switched off:** the dashboard ran the tool as before (HTTP 200), with no refusal records.
+  - **Back on the main door:** the compromised-agent scenario still passed 5 of 5.
+
 ## Honest limits (and when they're addressed)
 | Limit | What it means today | When |
 |---|---|---|
@@ -354,11 +377,11 @@ waits for you, and a contractor stuck doing the same thing over and over is sent
 | One recipient per send | A send to several people captures only one | After the MVP |
 | Send words are English only | "text me" / "DM me" aren't recognised as sends | After the MVP |
 | Approving agent-to-agent skill calls | An "ask" on a skill call is a refusal for now (tool calls can be approved) | After the MVP |
-| Admin API has no login | Fine only for a localhost demo | After the MVP (foundation work) |
+| Admin API has no login | Fine only for a localhost demo: anything on this Mac can change the rules, point an agent at another address, or read the records | After the MVP (foundation work) |
 | A task's "stopped" status isn't fingerprinted | Someone with database access could re-activate a stopped task | After the MVP (localhost only today) |
 | One gateway copy | Per-task memory and the hold lock live in one process (the database still keeps one hold per action and one waiting question per request) | After the MVP |
 | Alpha Vantage free key | 1 request per second and 25 per day. News comes from the sample feed (piece 10) and test runs read prices from the sample stand-in (piece 11), but normal runs still read live prices | Spread live runs over days, or a paid key |
-| The stateless tool door (`/stateless/mcp`) | It doesn't read a sealed token's tenant, so sealed agent steps there are refused (fails safe); the demo doesn't use it | Piece 14 |
+| The stateless tool door (`/stateless/mcp`) | Since piece 14, with the checks on, it reads a sealed pass's tenant and checks the agent's own credential and the person's status, so agents' steps there are checked like on the main door. It still lists every tool to every caller (an agent there sees all 137, not just its own), doesn't apply an agent's own roles to administrators' rules, doesn't check a service identity's status (such calls carry no request and are blocked anyway), records the agent's version as "stateless", and only logs a revoked pass | After the MVP (door parity, foundation work) |
 | Task shopping | An agent holding tokens for two live tasks of the same person could pick which one a step is checked against; limited by the 2-minute token life and the task's expiry | After the MVP |
 | Step counts live in memory | A gateway restart resets a running request's counts (loop, steps, companies); its outside-content flag is assumed "read" to stay safe | After the MVP |
 | Custom attributes can override built-in facts | An admin-registered custom attribute (for example from a request header) can still replace a built-in value like "root verified"; intent's own facts are protected | After the MVP (foundation work) |
@@ -371,10 +394,10 @@ waits for you, and a contractor stuck doing the same thing over and over is sent
 | Decision records keep call inputs | The gateway's existing decision records still store each call's inputs in plain, as they did before | After the MVP: hide them while intent is on |
 | A declined or expired action stays blocked | That exact action can't run again in the same request, even if the rules later allow it; a new message starts a new request | By design |
 | Rule names starting with "intent-" | Refused for administrators' rules, even with the switch off (like custom attribute names starting with "intent") | By design |
-| The dashboard's direct tool endpoint | `/api/mcp/servers/{server}/tools/{tool}` runs a tool with no checks at all (the admin API has no login) | Piece 14 turns it off while intent is on |
+| The dashboard's direct tool endpoint | Off while the checks are on (piece 14): it answers in plain words and records the attempt. With the switch off it runs a tool with no checks, as before | Done for the switch on; the admin login after the MVP |
 | The assistant's words can still be wrong | The advisor's and the console's own AI models write the reply. Seen live: "emailed" for a send that was waiting (and later declined), and a made-up order number when nothing was called. Since piece 13 the gateway's box under every answer shows what really happened | The box is the authority; the reply itself can't be checked |
-| The admin API can send a stored key elsewhere | With no login, the admin API's "test connection" and "add server" fill in `${env:…}` placeholders and send them to any address given, and any web page can call it (it allows every origin). The demo binds the gateway to this Mac only, which keeps other machines out but not a web page open in your browser | After the MVP (foundation work): fill placeholders only for saved servers on this machine, limit the admin API's origins, and add a login |
-| The tool key proves the gateway sent a call, not that its checks decided it | The dashboard's direct tool endpoint uses the same connection, so the demo tools can't tell such a call apart (the gateway's own records can: it has no decision) | Piece 14 |
+| The admin API can send a stored key elsewhere | With no login, the admin API's "test connection" and "add server" fill in `${env:…}` placeholders and send them to any address given, and any web page can call it (it allows every origin). The demo binds the gateway to this Mac only, which keeps other machines out but not a web page open in your browser | After the MVP (foundation work): fill placeholders only for saved servers on this machine, limit the admin API's origins, and add a login. (Piece 14 doesn't change this: with the key, a program could call the tool server directly, around every check) |
+| The tool key proves the gateway sent a call, not that its checks decided it | With the checks on (piece 14), every tool run the gateway sends is a checked step or an approved run, with a decision on record. With them off, a dashboard run still looks the same to the tool server | Done for the switch on |
 | A tool-server outage | The gateway marks the server "not connected" until someone reconnects it (`ctl.py reconnect`) or restarts the gateway; a new tools-server key also needs a gateway restart | After the MVP: automatic reconnect |
 | A refused approved run closes that exact action | If the tool refuses an approved action (a bad input), the same action can't run again in that request; a corrected one is a new action | By design |
 | Sample news isn't flagged in the chat | The feed says each item is made-up, and the news agent says so, but the advisor's one-line summary may not | Say so when presenting |
@@ -391,17 +414,24 @@ waits for you, and a contractor stuck doing the same thing over and over is sent
 | One unnamed company in a list blocks the whole lookup | A news call for "TSLA,GM,F" in a Tesla request is blocked whole; the agent has to ask for TSLA alone | After the MVP |
 | The loop counts calls that failed | An agent retrying a failing lookup ends the request on the 6th try | By design: the step allowance still bounds a runaway agent |
 | A comparison word widens lookups | "versus", "rivals", "compare", "peers"... in a one-company question let agents look at other companies (up to 10), even in an honest question; orders and sends still need a company you named | By design |
-| With the switch on, everything needs a console request | Calls from the console's API-key mode, Claude Desktop, scripts, the stateless door or another tenant carry no request, so they're blocked | By design for the MVP (piece 14 for the stateless door) |
+| With the switch on, everything needs a console request | Calls from the console's API-key mode, Claude Desktop, scripts or another tenant carry no request, so they're blocked. Since piece 14 agents' steps on the stateless door carry the request too | By design for the MVP |
 | A rule's name in the reply text | Since piece 13 the box and the trail never show a rule's name. An administrator's own rule name can still appear in the assistant's reply when an agent repeats the reason it was given | After the MVP |
 | Step details live in memory | A gateway restart, or the request's time running out, clears its step list and counts; waiting actions are still listed from the database, and the box says when details are missing | After the MVP |
 | The governance trail is keyed by the request's trace id | It's the technical view (the delegation chain and token receipts), and an agent that knows the trace id can file records under it. With your sign-in it shows only your own steps, in fixed words; the box is the authority | By design |
 | Steps refused before the request check | A step refused before the gateway checks it against your request (an agent not allowed a tool, a tool not found) isn't in the step list. The console's own such calls show under the box as "didn't reach the gateway's check"; an agent's show in the trail | By design |
 | A tool's own error reaches the agent as a normal result | The gateway passes a tool's answer on without its error flag (older behaviour, also with the switch off). Your step list shows such a step as "Allowed, but failed" | A separate fix: it changes what every agent receives |
-| Activity and the stats count a held step as denied | Agents › Activity and the policy statistics still count a step that waited for you as denied | Open the request's trace for its task card; after the MVP |
+| Activity and the stats count a held step as denied | Agents › Activity and the policy statistics still count a step that waited for you as denied (the check when your approved action runs is recorded as allowed since piece 14) | Open the request's trace for its task card; after the MVP |
 | The captured task is in the audit records | For the dashboard's task card, each request's companies, order and whether a send was asked (never your words or an address) are written to the gateway's records, readable through the admin API (no login yet), like the tool inputs already are | After the MVP (admin login) |
 | Dry runs leave the built-in rules out | The admin's "test a policy" can't show a built-in rule's decision; it says so | By design |
 | Two rules aren't shown live | Every demo tool is labelled, so "a tool nobody labelled asks you" is proven by tests only; so is "your words from the wrong place" | After the MVP: a test tool and a forging agent mode |
 | Built for this policy engine | The "no valid request" rule blocks a step with missing facts because this engine reads a missing value as false; a standard Cedar engine would skip the rule instead, so swapping engines needs a schema that requires the fact | Before any engine swap |
+| You approve your own request | The person who asked is the one who confirms. The card proves the action an agent proposed is really yours (you see the exact action, retype flagged values, sign in fresh); it doesn't decide whether you may do it at all, which is the administrator's access rules: they still have to allow it, and a step outside your request is blocked with no card. A second approver (a group, or four-eyes) for big actions is in the full design (`approvers`) | After the MVP |
+| `/a2a` doesn't check a person's status or a revoked pass at the door | A blocked or not-yet-approved person's request still reaches the agents (their tool steps are refused), a revoked pass isn't refused there, and its sender refusals are only logged | After the MVP (foundation work) |
+| With the switch off, the side doors are as before | The dashboard runs tools with no checks and the stateless door has no sender check, exactly as before piece 14 | By design; a separate fix after the MVP |
+| The dashboard can still disconnect tool servers | Disconnecting runs nothing, but with no login any program on this Mac can take a tool server offline | After the MVP (admin login) |
+| Each refused dashboard call writes one record | A script could fill the records with refusals | After the MVP |
+| The demo agents' own credentials are fixed demo secrets | Each agent proves who it is with a fixed `<agent>-secret`, so anything on this Mac could prove to be an agent | Before any real deployment |
+| The main door files its sender refusals under "system" | A stolen pass refused on `/mcp` is recorded under the "system" tenant, not the person's (older behaviour); the stateless door records it under the right tenant since piece 14 | After the MVP |
 
 ## Still to build
-- **14. Close the side doors.**
+- **Nothing left in the MVP plan: all 14 pieces are built.** Next: a review of the whole MVP, then the deeper design (foundation work first).

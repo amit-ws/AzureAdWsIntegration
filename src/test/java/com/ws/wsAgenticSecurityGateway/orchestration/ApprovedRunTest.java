@@ -57,6 +57,7 @@ import java.util.function.BooleanSupplier;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.calls;
@@ -268,6 +269,38 @@ class ApprovedRunTest {
         when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
                 Set.of("admin-quotes", IntentRules.CALL_BUDGET), 1L));
         assertThat(run().outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+    }
+
+    @Test
+    @DisplayName("an ask the person answered is recorded as answered by their approval (naming the hold), never as a "
+            + "refusal")
+    void answeredAsk_recordedAsAnswered() {
+        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(Set.of("admin-quotes"),
+                1L));
+        ApprovedCall approved = call(List.of("admin-quotes"));
+        assertThat(orchestrator.runApproved(approved, hop(), claim(true)).outcome())
+                .isEqualTo(ApprovedRun.Outcome.DONE);
+        verify(auditService).auditPdpDecisionAnsweredByApproval(any(), eq("session-1"), eq("advisor"), eq(TOOL),
+                eq("toolCall"), eq("REQUIRE_APPROVAL"), any(), any(), eq(SERVER), any(), anyLong(), any(), any(),
+                any(), any(), eq(approved.holdId().toString()));
+        verify(auditService, never()).auditPdpDecisionRendered(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), anyLong(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an allowed re-check, and an ask the person didn't answer, are recorded exactly as before")
+    void otherDecisions_recordedAsBefore() {
+        assertThat(run().outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+        verify(auditService).auditPdpDecisionRendered(any(), any(), any(), eq(TOOL), eq("toolCall"), eq("ALLOW"),
+                any(), any(), eq(SERVER), any(), anyLong(), any(), any(), any(), any());
+
+        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
+                Set.of("admin-new-rule"), 1L));
+        assertThat(run().code()).isEqualTo("RULES_ASK");
+        verify(auditService).auditPdpDecisionRendered(any(), any(), any(), eq(TOOL), eq("toolCall"),
+                eq("REQUIRE_APPROVAL"), any(), any(), eq(SERVER), any(), anyLong(), any(), any(), any(), any());
+        verify(auditService, never()).auditPdpDecisionAnsweredByApproval(any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), anyLong(), any(), any(), any(), any(), any());
     }
 
     // ── Refused before the claim: nothing is sent ──────────────────────────────────────────────────────────

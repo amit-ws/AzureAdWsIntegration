@@ -871,27 +871,35 @@ public class HopOrchestrator {
                     publicName, "toolCall", serverName, pdpRequest, requestId, clientName,
                     LocalDateTime.now(), ++seq);
             PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(call.tenant(), pdpRequest);
+            // The rules may ask again only what the person just answered: then the run goes ahead, and its decision
+            // is recorded as answered by that approval, not as a refusal.
+            boolean answered = !pdpResult.isAllowed() && pdpResult.isApprovalRequired()
+                    && HoldService.asksWithin(call.askedBy(), pdpResult.getMatchedPolicies());
             try {
-                auditService.auditPdpDecisionRendered(correlationId, sessionId, pdpRequest.getAgentName(),
-                        publicName, "toolCall", pdpResult.getDecision(), pdpResult.decidedBy(),
-                        pdpResult.getReason(), serverName, pdpResult, pdpResult.getEvaluationDurationMs(),
-                        requestId, clientName, LocalDateTime.now(), ++seq);
+                if (answered) {
+                    auditService.auditPdpDecisionAnsweredByApproval(correlationId, sessionId,
+                            pdpRequest.getAgentName(), publicName, "toolCall", pdpResult.getDecision(),
+                            pdpResult.decidedBy(), pdpResult.getReason(), serverName, pdpResult,
+                            pdpResult.getEvaluationDurationMs(), requestId, clientName, LocalDateTime.now(), ++seq,
+                            String.valueOf(call.holdId()));
+                } else {
+                    auditService.auditPdpDecisionRendered(correlationId, sessionId, pdpRequest.getAgentName(),
+                            publicName, "toolCall", pdpResult.getDecision(), pdpResult.decidedBy(),
+                            pdpResult.getReason(), serverName, pdpResult, pdpResult.getEvaluationDurationMs(),
+                            requestId, clientName, LocalDateTime.now(), ++seq);
+                }
             } catch (Exception ae) {
                 log.error("[{}] PDP decision audit write failed — continuing to enforce the decision: {}",
                         correlationId, ae.getMessage());
             }
-            if (!pdpResult.isAllowed()) {
-                boolean answered = pdpResult.isApprovalRequired()
-                        && HoldService.asksWithin(call.askedBy(), pdpResult.getMatchedPolicies());
-                if (!answered) {
-                    log.warn("[{}] Approved run refused by the rules: tool '{}' ({})", correlationId, publicName,
-                            pdpResult.getDecision());
-                    return pdpResult.isApprovalRequired()
-                            ? ApprovedRun.notRun("RULES_ASK", "This action now needs a different approval, so it "
-                                    + "won't run from here.", false, correlationId, traceId)
-                            : ApprovedRun.notRun("RULES_DENY", "The rules no longer allow this action.", false,
-                                    correlationId, traceId);
-                }
+            if (!pdpResult.isAllowed() && !answered) {
+                log.warn("[{}] Approved run refused by the rules: tool '{}' ({})", correlationId, publicName,
+                        pdpResult.getDecision());
+                return pdpResult.isApprovalRequired()
+                        ? ApprovedRun.notRun("RULES_ASK", "This action now needs a different approval, so it "
+                                + "won't run from here.", false, correlationId, traceId)
+                        : ApprovedRun.notRun("RULES_DENY", "The rules no longer allow this action.", false,
+                                correlationId, traceId);
             }
             log.info("[{}] Approved run re-checked: agent='{}', tool='{}' ({})", correlationId,
                     pdpRequest.getAgentName(), publicName, pdpResult.getDecision());

@@ -118,5 +118,8 @@ public enum AuditEventType {
     INTENT_HOLD_RUN,
 
     // Intent-authZ MVP, piece 13: a person's request was captured (its safe summary, for the dashboard's task card)
-    INTENT_TASK_CREATED
+    INTENT_TASK_CREATED,
+
+    // Intent-authZ MVP, piece 14: a dashboard tool run or resource read refused while intent is on (a side door)
+    INTENT_SIDE_DOOR_REFUSED
 }

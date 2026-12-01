@@ -233,4 +233,85 @@ class TaskSealRoundTripTest {
         Jwt next = decoder.decode(minter.mintForHop(second, "s2", chain, "r2", "c2", 2).token());
         assertThat(next.hasClaim("task_ref")).isFalse();
     }
+
+    // ── Piece 14: the stateless MCP door ─────────────────────────────────────────────────────────────────────────
+
+    /** The stateless door's view of a presented token, as the transport puts it (McpGatewayContextExtractor). */
+    private static io.modelcontextprotocol.common.McpTransportContext statelessStep(Jwt presented) {
+        return io.modelcontextprotocol.common.McpTransportContext.create(Map.of(
+                "jwtSubject", presented.getSubject(),
+                "agentClientId", "news",
+                "idpIssuer", presented.getIssuer().toString(),
+                "rawJwtClaims", new HashMap<>(presented.getClaims()),
+                "_httpHeaders", Map.of("X-Agent-Assertion", "Bearer news-own-credential")));
+    }
+
+    /** The tenant the stateless door resolved for a presented token, with or without piece 14's checks. */
+    private String statelessTenant(Jwt presented, boolean withChecks) {
+        com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService registry =
+                mock(com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService.class);
+        when(registry.discoverAgent(any(), any(), any(), any(), any(), any(), any())).thenReturn(
+                com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity.builder()
+                        .id(UUID.randomUUID()).build());
+        com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.StatelessIdentityService door =
+                new com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.StatelessIdentityService(registry, audit,
+                        mock(com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository.class),
+                        mock(StsRevocationService.class));
+        if (withChecks) {
+            com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier verifier =
+                    mock(com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier.class);
+            when(verifier.verifyHeaderValue("Bearer news-own-credential")).thenReturn(
+                    new com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier.VerifiedAgent(
+                            "news", List.of(), List.of()));
+            door.setDoorChecks(new StatelessDoorChecks(decoder, verifier, registry, audit));
+        }
+        door.bootstrap(statelessStep(presented), "stateless-1");
+        door.cleanup("stateless-1");
+        org.mockito.ArgumentCaptor<String> tenant = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(registry).discoverAgent(eq("news"), eq("stateless"), any(), any(), eq("news"), any(), tenant.capture());
+        return tenant.getValue();
+    }
+
+    private static Hop statelessToolHop(Map<String, Object> attrs) {
+        Hop h = new Hop(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE", Map.of(), null,
+                new RequestContext(null, null, attrs::get));
+        h.resolve("alphavantage", "GLOBAL_QUOTE");
+        h.setProtocol("MCP");
+        h.setTraceId("trace-1");
+        return h;
+    }
+
+    @Test
+    @DisplayName("piece 14: on the stateless door the agent's sealed pass gives its own tenant, so the task is carried")
+    void statelessDoor_carriesTheSeal() {
+        TaskRef ref = ref();
+        Hop toNews = hop("news.sentiment", "news", null);
+        toNews.setTaskRef(ref);
+        Jwt presented = decoder.decode(minter.mintForHop(toNews, "s1", chain, "r1", "c1", 1).token());
+        assertThat((Map<String, Object>) presented.getClaim("cnf")).containsEntry("workload_id", "news");
+
+        String tenant = statelessTenant(presented, true);
+        assertThat(tenant).isEqualTo(TENANT);
+
+        Hop step = statelessToolHop(attrsFrom(presented));
+        binder.bind(step, chain, tenant);
+        assertThat(step.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.CARRIED);
+        assertThat(step.taskRef()).isEqualTo(ref);
+    }
+
+    @Test
+    @DisplayName("piece 14: without the door's checks (the door as it was before piece 14) the same pass resolves to the "
+            + "fallback tenant, so the seal reads WRONG_TENANT")
+    void statelessDoor_withoutChecks_readsWrongTenant() {
+        Hop toNews = hop("news.sentiment", "news", null);
+        toNews.setTaskRef(ref());
+        Jwt presented = decoder.decode(minter.mintForHop(toNews, "s1", chain, "r1", "c1", 1).token());
+
+        String tenant = statelessTenant(presented, false);
+        assertThat(tenant).isEqualTo("default");
+
+        Hop step = statelessToolHop(attrsFrom(presented));
+        binder.bind(step, chain, tenant);
+        assertThat(step.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.WRONG_TENANT);
+    }
 }

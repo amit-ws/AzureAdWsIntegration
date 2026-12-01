@@ -1,0 +1,224 @@
+package com.ws.wsAgenticSecurityGateway.intent.controller;
+
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.common.interceptor.TenantInterceptor;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.controller.McpClientController;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service.McpClientService;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.method.HandlerMethod;
+
+import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * The dashboard's side doors while intent is on (intent-authZ MVP, piece 14): a direct tool run or resource read is
+ * refused with a plain 403 before anything reaches the server, and the attempt is recorded without its inputs. Listing,
+ * status, session info, disconnect and health answer as before. The real controller, behind the real tenant check.
+ */
+class PlaygroundSideDoorGuardTest {
+
+    private static final String TENANT = "amitdev.local";
+
+    private final McpClientService service = mock(McpClientService.class);
+    private final GatewayAuditService audit = mock(GatewayAuditService.class);
+    private final PlaygroundSideDoorGuard guard = new PlaygroundSideDoorGuard(audit);
+    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new McpClientController(service))
+            .addMappedInterceptors(new String[]{"/api/mcp/**"}, new TenantInterceptor(), guard)
+            .build();
+
+    @Test
+    @DisplayName("a direct tool run: 403 in plain words, as JSON, and nothing is sent to the server")
+    void toolRun_refusedWithPlainJson403_nothingSent() throws Exception {
+        mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"symbol\":\"TSLA\",\"quantity\":1}"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.error").value(PlaygroundSideDoorGuard.TOOL_RUN_OFF));
+        verifyNoInteractions(service);
+        verify(audit).auditIntentSideDoorRefused(TENANT, "broker", "place_order", "TOOL", "tools/call",
+                "127.0.0.1", null);
+    }
+
+    @Test
+    @DisplayName("a direct resource read, by GET or HEAD: 403 in plain words, nothing read")
+    void resourceRead_refused_getAndHead() throws Exception {
+        mvc.perform(get("/api/mcp/servers/broker/resources/read").param("uri", "demo://x")
+                        .header("X-WS-Tenant", TENANT))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value(PlaygroundSideDoorGuard.RESOURCE_READ_OFF));
+        mvc.perform(head("/api/mcp/servers/broker/resources/read").param("uri", "demo://x")
+                        .header("X-WS-Tenant", TENANT))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(service);
+        verify(audit, times(2)).auditIntentSideDoorRefused(TENANT, "broker", "demo://x", "RESOURCE",
+                "resources/read", "127.0.0.1", null);
+    }
+
+    @Test
+    @DisplayName("refused before the body is read: a broken body still gets the plain 403, not a 400")
+    void refusedBeforeTheBodyIsRead() throws Exception {
+        mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)
+                        .contentType(MediaType.APPLICATION_JSON).content("{"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value(PlaygroundSideDoorGuard.TOOL_RUN_OFF));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    @DisplayName("an unknown server gets the same answer (the refusal doesn't reveal which servers exist)")
+    void unknownServer_sameAnswer() throws Exception {
+        mvc.perform(post("/api/mcp/servers/no-such/tools/x").header("X-WS-Tenant", TENANT)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value(PlaygroundSideDoorGuard.TOOL_RUN_OFF));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    @DisplayName("listing, status, session info, disconnect and health answer as the controller does, with no record")
+    void openHandlers_answerAsTheControllerDoes() throws Exception {
+        when(service.listServers()).thenReturn(Map.of());
+        when(service.getServerStatus("broker")).thenReturn(Map.of("status", "connected"));
+        when(service.listTools("broker")).thenReturn(List.of());
+        when(service.listResources("broker")).thenReturn(List.of());
+        when(service.listPrompts("broker")).thenReturn(List.of());
+
+        for (String path : new String[]{"/api/mcp/servers", "/api/mcp/servers/broker", "/api/mcp/servers/broker/tools",
+                "/api/mcp/servers/broker/resources", "/api/mcp/servers/broker/prompts",
+                "/api/mcp/servers/broker/info", "/api/mcp/health"}) {
+            mvc.perform(get(path).header("X-WS-Tenant", TENANT)).andExpect(status().isOk());
+        }
+        mvc.perform(delete("/api/mcp/servers/broker").header("X-WS-Tenant", TENANT)).andExpect(status().isOk());
+        mvc.perform(delete("/api/mcp/servers").header("X-WS-Tenant", TENANT)).andExpect(status().isOk());
+
+        verify(service, times(2)).listServers(); // listServers and health
+        verify(service).getServerStatus("broker");
+        verify(service).listTools("broker");
+        verify(service).listResources("broker");
+        verify(service).listPrompts("broker");
+        verify(service).printSessionInfo("broker");
+        verify(service).disconnect("broker");
+        verify(service).disconnectAll();
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    @DisplayName("every handler of the dashboard's endpoints is classified: open, or one of the two refused ones")
+    void everyHandlerIsClassified() {
+        Set<String> handlers = Arrays.stream(McpClientController.class.getDeclaredMethods())
+                .filter(m -> AnnotatedElementUtils.hasAnnotation(m, RequestMapping.class))
+                .map(Method::getName)
+                .collect(Collectors.toSet());
+        Set<String> known = new HashSet<>(PlaygroundSideDoorGuard.OPEN);
+        known.add(PlaygroundSideDoorGuard.TOOL);
+        known.add(PlaygroundSideDoorGuard.RESOURCE);
+        assertThat(handlers).as("a new handler must be classified here, open or refused").isEqualTo(known);
+        assertThat(handlers).contains(PlaygroundSideDoorGuard.TOOL, PlaygroundSideDoorGuard.RESOURCE);
+    }
+
+    @Test
+    @DisplayName("the record names the server, the tool and where the call came from: never the call's inputs")
+    void recordsTheAttempt_neverTheInputs() throws Exception {
+        mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)
+                        .header("Origin", "http://localhost:8899")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"symbol\":\"TSLA\",\"side\":\"BUY\",\"quantity\":1000}"))
+                .andExpect(status().isForbidden());
+        ArgumentCaptor<String> args = ArgumentCaptor.forClass(String.class);
+        verify(audit).auditIntentSideDoorRefused(args.capture(), args.capture(), args.capture(), args.capture(),
+                args.capture(), args.capture(), args.capture());
+        assertThat(args.getAllValues()).containsExactly(TENANT, "broker", "place_order", "TOOL", "tools/call",
+                "127.0.0.1", "http://localhost:8899");
+        assertThat(String.join("|", args.getAllValues())).doesNotContain("TSLA").doesNotContain("1000")
+                .doesNotContain("BUY");
+    }
+
+    @Test
+    @DisplayName("no tenant: still the tenant check's 400 first, and no record")
+    void missingTenant_still400_noRecord() throws Exception {
+        mvc.perform(post("/api/mcp/servers/broker/tools/place_order")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("Missing required header: X-WS-Tenant"));
+        verifyNoInteractions(audit, service);
+    }
+
+    /** A handler written in this application but not one of the dashboard's known endpoints. */
+    static class SomeFutureController {
+        public String runSomething() {
+            return "ran";
+        }
+    }
+
+    @Test
+    @DisplayName("Spring's own handlers (CORS preflight, OPTIONS) pass; any other application handler there is refused")
+    void preflightAndForeignHandlers() throws Exception {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/mcp/servers/broker/tools/x");
+        assertThat(guard.preHandle(req, new MockHttpServletResponse(), new Object())).isTrue();
+        assertThat(guard.preHandle(req, new MockHttpServletResponse(),
+                new HandlerMethod(new Object(), Object.class.getMethod("toString")))).isTrue();
+        verifyNoInteractions(audit);
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        boolean passed = guard.preHandle(req, res, new HandlerMethod(new SomeFutureController(),
+                SomeFutureController.class.getMethod("runSomething")));
+        assertThat(passed).isFalse();
+        assertThat(res.getStatus()).isEqualTo(403);
+        assertThat(res.getContentAsString()).contains(PlaygroundSideDoorGuard.ACTION_OFF);
+        verify(audit).auditIntentSideDoorRefused(any(), any(), any(), any(), anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a record that fails to write never opens the door")
+    void aFailedRecord_stillRefuses() throws Exception {
+        doThrow(new IllegalStateException("audit down")).when(audit).auditIntentSideDoorRefused(any(), any(), any(),
+                any(), any(), any(), any());
+        mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value(PlaygroundSideDoorGuard.TOOL_RUN_OFF));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    @DisplayName("the refusal texts are plain words: no internal names, settings or headers")
+    void refusalTexts_arePlain() {
+        for (String text : new String[]{PlaygroundSideDoorGuard.TOOL_RUN_OFF, PlaygroundSideDoorGuard.RESOURCE_READ_OFF,
+                PlaygroundSideDoorGuard.ACTION_OFF}) {
+            assertThat(text.toLowerCase()).doesNotContain("intent").doesNotContain("pdp").doesNotContain("policy")
+                    .doesNotContain("rule").doesNotContain("x-").doesNotContain("mcpclient")
+                    .doesNotContain("ws.gateway").doesNotContain("playground");
+        }
+    }
+}

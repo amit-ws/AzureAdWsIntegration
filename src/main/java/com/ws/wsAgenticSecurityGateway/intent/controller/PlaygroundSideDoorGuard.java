@@ -1,0 +1,112 @@
+package com.ws.wsAgenticSecurityGateway.intent.controller;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.controller.McpClientController;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.core.Ordered;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.HandlerMapping;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Closes the dashboard's side doors while intent is on (intent-authZ MVP, piece 14). The dashboard's direct endpoints
+ * under {@code /api/mcp} could run any tool on a connected server, and read any resource, with the server's own
+ * credentials and no decision at all: no request, no check, no hold. While intent is on they answer 403 in plain words
+ * before the request body is even read, nothing reaches the server, and the attempt is recorded
+ * ({@code INTENT_SIDE_DOOR_REFUSED}, never the call's inputs).
+ *
+ * <p>Default-deny under {@code /api/mcp/**}: only the handlers that make no server run anything stay open (listing,
+ * status, session info, disconnect, health); any other application handler mapped there is refused until someone
+ * classifies it. Spring's own handlers (CORS preflight, OPTIONS) pass. Registered after the tenant check, so a call
+ * with no tenant still gets its 400 first; as an MVC interceptor the refusal keeps the CORS headers, so the dashboard
+ * can show the sentence. With intent off the bean doesn't exist and the endpoints work exactly as before.
+ */
+@Slf4j
+@Component
+@Conditional(IntentEnabledCondition.class)
+public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfigurer {
+
+    /** {@link McpClientController} handlers that make no tool server run anything. */
+    static final Set<String> OPEN = Set.of("listServers", "getServerStatus", "listTools", "listResources",
+            "listPrompts", "printSessionInfo", "disconnectServer", "disconnectAll", "health");
+    static final String TOOL = "callTool";
+    static final String RESOURCE = "readResource";
+
+    static final String TOOL_RUN_OFF = "Running a tool directly from the dashboard is switched off while task checks "
+            + "are on. Tools run only as checked steps of a person's request.";
+    static final String RESOURCE_READ_OFF = "Reading a resource directly from the dashboard is switched off while "
+            + "task checks are on. Resources are read only as checked steps of a person's request.";
+    static final String ACTION_OFF = "This dashboard action is switched off while task checks are on.";
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private final GatewayAuditService audit;
+
+    public PlaygroundSideDoorGuard(GatewayAuditService audit) {
+        this.audit = audit;
+        log.info("Task checks are on: the dashboard's direct tool runs and resource reads are switched off");
+    }
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        // After the tenant check (registered with the default order 0), so a call with no tenant still gets its 400.
+        registry.addInterceptor(this).addPathPatterns("/api/mcp/**").order(Ordered.LOWEST_PRECEDENCE);
+    }
+
+    @Override
+    public boolean preHandle(HttpServletRequest req, HttpServletResponse res, Object handler) throws IOException {
+        if (!(handler instanceof HandlerMethod hm) || !isApplicationHandler(hm)) {
+            return true; // CORS preflight, Spring's own OPTIONS handler, static resources
+        }
+        String action = hm.getMethod().getName();
+        boolean ours = McpClientController.class.isAssignableFrom(hm.getBeanType());
+        if (ours && OPEN.contains(action)) {
+            return true;
+        }
+        boolean tool = ours && TOOL.equals(action);
+        boolean resource = ours && RESOURCE.equals(action);
+
+        Map<?, ?> vars = req.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE) instanceof Map<?, ?> m
+                ? m : Map.of();
+        String server = vars.get("serverName") instanceof String s ? s : null;
+        String name = resource ? req.getParameter("uri") : (vars.get("toolName") instanceof String t ? t : null);
+        try {
+            audit.auditIntentSideDoorRefused(TenantContext.get(), server, name,
+                    tool ? "TOOL" : resource ? "RESOURCE" : null,
+                    tool ? "tools/call" : resource ? "resources/read" : action,
+                    req.getRemoteAddr(), req.getHeader("Origin"));
+        } catch (RuntimeException e) {
+            log.warn("Side door: the refusal couldn't be recorded ({})", e.getClass().getSimpleName());
+        }
+        // Values from the URL are the caller's: they go only into the (cut) record, never into the log.
+        log.warn("Side door closed: a dashboard {} was refused (task checks are on)",
+                tool ? "tool run" : resource ? "resource read" : "action");
+
+        res.setStatus(HttpServletResponse.SC_FORBIDDEN);
+        res.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        res.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        res.getWriter().write(JSON.writeValueAsString(Map.of("error",
+                tool ? TOOL_RUN_OFF : resource ? RESOURCE_READ_OFF : ACTION_OFF)));
+        return false; // before the body is bound: nothing is read and nothing reaches the server
+    }
+
+    /** A handler written in this application (Spring's own handlers, such as the OPTIONS one, are not). */
+    private static boolean isApplicationHandler(HandlerMethod hm) {
+        return hm.getBeanType().getName().startsWith("com.ws.");
+    }
+}

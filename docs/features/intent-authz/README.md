@@ -1,6 +1,6 @@
 # Intent-aware authorization: start here
 
-**Status (2026-11-29):** the design is finished and reviewed. **The MVP is being built**: a small, real, working version on the current gateway, with no refactoring. Build status lives in one place, the status line of [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md). What it does so far, in plain words, is in [intent-authz-mvp-features.md](intent-authz-mvp-features.md).
+**Status (2026-12-01):** the design is finished and reviewed. **The MVP is built** (all 14 pieces, verified live): a small, real, working version on the current gateway, with no refactoring. Build status lives in one place, the status line of [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md). What it does so far, in plain words, is in [intent-authz-mvp-features.md](intent-authz-mvp-features.md).
 
 This file is a **map and a plain-words summary**. It owns only: the summary below, the doc map, the table of shared topics, the decision timeline, the words to use and the open notes. Every detail lives in the doc it points to. **If this file and a linked doc disagree, the linked doc wins.**
 

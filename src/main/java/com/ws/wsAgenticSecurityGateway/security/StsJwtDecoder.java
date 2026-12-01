@@ -50,6 +50,18 @@ public class StsJwtDecoder implements JwtDecoder {
         return issuer != null && issuer.startsWith(issuerBase + STS_PATH);
     }
 
+    /**
+     * The tenant a gateway-issued token's {@code iss} names (the tenant whose keys verify it), or {@code null} when the
+     * issuer isn't the gateway's STS. Intent-authZ MVP, piece 14.
+     */
+    public String tenantOf(String issuer) {
+        if (!handles(issuer)) {
+            return null;
+        }
+        String tenant = issuer.substring((issuerBase + STS_PATH).length());
+        return tenant.isBlank() ? null : tenant;
+    }
+
     @Override
     public Jwt decode(String token) throws JwtException {
         String issuer;

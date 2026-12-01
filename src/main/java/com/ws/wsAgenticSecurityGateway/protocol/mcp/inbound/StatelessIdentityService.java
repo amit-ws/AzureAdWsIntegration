@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
@@ -10,6 +11,7 @@ import io.modelcontextprotocol.common.McpTransportContext;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -65,6 +67,18 @@ public class StatelessIdentityService {
         this.revocationService = revocationService;
     }
 
+    /**
+     * The door's checks while intent is on (intent-authZ MVP, piece 14): the tenant of a gateway-issued token, its
+     * sender, and the person's status. {@code null} with intent off (the bean doesn't exist), or in a test that builds
+     * this class itself: the door then works exactly as before.
+     */
+    private volatile StatelessDoorChecks doorChecks;
+
+    @Autowired(required = false)
+    public void setDoorChecks(StatelessDoorChecks doorChecks) {
+        this.doorChecks = doorChecks;
+    }
+
     @PreDestroy
     void shutdown() {
         evictionScheduler.shutdownNow();
@@ -75,11 +89,12 @@ public class StatelessIdentityService {
      * agent is blocked or deprovisioned (governance at the door).
      */
     public void bootstrap(McpTransportContext ctx, String sessionId) {
+        StatelessDoorChecks checks = doorChecks; // null with intent off: every statement below is as before
         String jwtSubject = str(ctx.get("jwtSubject"));
         String clientId = str(ctx.get("agentClientId"));
         String tokenType = str(ctx.get("tokenType"));
         String idpIssuer = str(ctx.get("idpIssuer"));
-        String tenant = resolveTenant(ctx, idpIssuer);
+        String tenant = resolveTenant(ctx, idpIssuer, checks);
 
         // Honor-time revocation gate (governance at the door): refuse a revoked session, or a revoked inbound
         // OBO token jti (the jti check bites on a later hop in a multi-hop / A2A flow). Reuses the blocked-at-
@@ -96,6 +111,12 @@ public class StatelessIdentityService {
         // per-request identity: the audit executor's TaskDecorator snapshots MDC at submission time, and
         // orchestration (which submits those audits) runs on THIS thread, after this put.
         MDC.put("wsTenant", tenant);
+
+        // Intent on (piece 14): a token bound to one agent counts only with that agent's own credential, as on /mcp.
+        // Checked before anything is written to the registry.
+        if (checks != null) {
+            checks.requireBoundPresenter(rawClaims, ctx.get("_httpHeaders"), sessionId, clientId);
+        }
 
         // Agent — identified by the JWT client_id (the authoritative caller id in stateless mode).
         UUID agentId = null;
@@ -116,6 +137,12 @@ public class StatelessIdentityService {
                     objMap(ctx.get("customClaims")), objMap(ctx.get("rawJwtClaims")),
                     str(ctx.get("clientIp")), tenant);
             humanUserId = human.getId();
+        }
+
+        // Intent on (piece 14): a blocked person, or one waiting for approval, is refused, as on /mcp. After discovery,
+        // so a first-time person is recorded (waiting for approval) and then refused, as /mcp does.
+        if (checks != null) {
+            checks.requireActivePerson(jwtSubject, str(ctx.get("userIdentity")), sessionId, clientId);
         }
 
         agentRegistry.linkSessionIdentity(sessionId, agentId, humanUserId, null, jwtSubject);
@@ -148,13 +175,18 @@ public class StatelessIdentityService {
     }
 
     @SuppressWarnings("unchecked")
-    private String resolveTenant(McpTransportContext ctx, String idpIssuer) {
+    private String resolveTenant(McpTransportContext ctx, String idpIssuer, StatelessDoorChecks checks) {
         Object headers = ctx.get("_httpHeaders");
         if (headers instanceof Map<?, ?> h) {
             Map<String, Object> hm = (Map<String, Object>) h;
             String tenant = str(hm.get("X-WS-Tenant"));
             if (tenant == null) tenant = str(hm.get("x-ws-tenant"));
             if (tenant != null) return tenant;
+        }
+        // Intent on (piece 14): a token the gateway issued carries its tenant, signed (as the session door reads it).
+        if (checks != null) {
+            String sealed = checks.sealedTenant(idpIssuer, objMap(ctx.get("rawJwtClaims")));
+            if (sealed != null) return sealed;
         }
         if (idpIssuer != null) {
             return authConfigRepository.findFirstByIssuerUri(idpIssuer)
