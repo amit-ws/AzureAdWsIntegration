@@ -1,7 +1,9 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.SharedDevDatabaseTest;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayHumanUserRepository;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditQueryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
@@ -11,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldStore;
+import com.ws.wsAgenticSecurityGateway.intent.service.PersonTrailService;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import com.ws.wsAgenticSecurityGateway.orchestration.HopOrchestrator;
@@ -76,16 +79,20 @@ class ApprovalWiringTest {
     @DisplayName("piece 13: the person's task view exists only while intent is on")
     void taskViewWiring() {
         ApplicationContextRunner tasks = runner.withUserConfiguration(TaskController.class,
-                        com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class)
+                        com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class, PersonTrailService.class)
                 .withBean(com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService.class,
-                        () -> mock(com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService.class));
+                        () -> mock(com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService.class))
+                .withBean(AuditQueryService.class, () -> mock(AuditQueryService.class))
+                .withBean(GatewayHumanUserRepository.class, () -> mock(GatewayHumanUserRepository.class));
         tasks.run(ctx -> assertThat(ctx).doesNotHaveBean(TaskController.class)
-                .doesNotHaveBean(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class));
+                .doesNotHaveBean(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class)
+                .doesNotHaveBean(PersonTrailService.class));
         tasks.withPropertyValues("ws.gateway.intent.enabled=off").run(ctx -> assertThat(ctx)
-                .doesNotHaveBean(TaskController.class));
+                .doesNotHaveBean(TaskController.class).doesNotHaveBean(PersonTrailService.class));
         tasks.withPropertyValues("ws.gateway.intent.enabled=true").run(ctx -> assertThat(ctx).hasNotFailed()
                 .hasSingleBean(TaskController.class)
-                .hasSingleBean(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class));
+                .hasSingleBean(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class)
+                .hasSingleBean(PersonTrailService.class));
     }
 
     @Test
@@ -93,7 +100,8 @@ class ApprovalWiringTest {
     void taskViewReplies() throws Exception {
         com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService view =
                 mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class);
-        MockMvc tasks = MockMvcBuilders.standaloneSetup(new TaskController(guard, view)).build();
+        MockMvc tasks = MockMvcBuilders.standaloneSetup(new TaskController(guard, view,
+                mock(PersonTrailService.class))).build();
         when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(null,
                 new ApprovalGuard.Refusal(401, "BAD_TOKEN", "Please sign in again.", "Bearer error=\"invalid_token\"",
                         null)));
@@ -107,6 +115,30 @@ class ApprovalWiringTest {
         when(view.forTurn(eq(person), eq("abc"), any())).thenReturn(reply(404, "error", "This request wasn't found."));
         tasks.perform(get("/api/tasks/turn/abc")).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("This request wasn't found."));
+    }
+
+    @Test
+    @DisplayName("the trail read: the guard's refusal with its challenge (nothing read), or the person's own rows")
+    void trailReplies() throws Exception {
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService view =
+                mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class);
+        PersonTrailService trail = mock(PersonTrailService.class);
+        MockMvc tasks = MockMvcBuilders.standaloneSetup(new TaskController(guard, view, trail)).build();
+        String trace = "0123456789abcdef0123456789abcdef";
+
+        when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(null,
+                new ApprovalGuard.Refusal(401, "NO_TOKEN", "Sign in to answer approvals.", "Bearer", null)));
+        tasks.perform(get("/api/tasks/trace/" + trace)).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("Sign in to answer approvals."))
+                .andExpect(jsonPath("$.signInAgain").value(true))
+                .andExpect(header().exists("WWW-Authenticate"));
+        verify(trail, never()).forTrace(any(), any());
+
+        when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(person, null));
+        when(trail.forTrace(person, trace)).thenReturn(reply(200, "rows", List.of(), "pending", 0));
+        tasks.perform(get("/api/tasks/trace/" + trace)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows").isArray())
+                .andExpect(jsonPath("$.pending").value(0));
     }
 
     @Test

@@ -1,0 +1,261 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayHumanUserRepository;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditQueryService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * The person's own governance trail for one chat turn (the console's "Show governance trail"): the gateway's records
+ * under the turn's trace id that belong to this person, cut down to what the trail shows. The console used to read
+ * the admin audit API for this, which a deployment may (and the cloud does) keep behind the product's own sign-in.
+ *
+ * <p>Any caller that knows a trace id can file records under it, so a record is returned only when it shows it is the
+ * person's own: a policy check or an issued token counts only when its delegation chain starts at this person (a
+ * human root with their subject, and their issuer when the root names one; a root the gateway couldn't fully verify
+ * still names them, so it stays, as the trail has always shown it); a policy decision counts when its check does
+ * (same correlation id). A refusal by an agent's setup comes before any check or chain, so nothing on
+ * it names a chain: it is kept only as the fact that one happened (no agent, tool or reason, the way the console
+ * already shows it), and dropped when the gateway filed it for someone else.
+ *
+ * <p>Privacy: a decision carries only its outcome and, for the gateway's own task rules, the rule id the console turns
+ * into fixed words. An administrator's policy id becomes {@value #ACCESS_RULE}; policy reasons, diagnostics, argument
+ * values and error text never leave the gateway.
+ */
+@Slf4j
+@Service
+@Conditional(IntentEnabledCondition.class)
+public class PersonTrailService {
+
+    static final String NOT_FOUND = "This trail wasn't found.";
+    /** Stands in for an administrator's policy id: the trail says an access rule decided, never which one. */
+    static final String ACCESS_RULE = "access-rule";
+
+    /** A W3C trace id, the kind the console makes for each chat turn. */
+    private static final Pattern TRACE_ID = Pattern.compile("[0-9a-f]{32}");
+    /** What a decision may name instead of a policy (see PolicyEvaluationResult.decidedBy). */
+    private static final Set<String> BASIS_MARKERS = Set.of("DEFAULT_DENY", "NO_POLICIES", "EVAL_ERROR");
+    private static final Pattern MARKER = Pattern.compile("[A-Z_]{1,40}");
+    private static final Pattern TASK_RULE = Pattern.compile("[a-z0-9-]{1,64}");
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private final AuditQueryService audit;
+    private final GatewayHumanUserRepository humans;
+
+    public PersonTrailService(AuditQueryService audit, GatewayHumanUserRepository humans) {
+        this.audit = audit;
+        this.humans = humans;
+    }
+
+    /**
+     * The person's own records under a trace: 200 with {@code rows} (in the trail's order) and {@code pending}, the
+     * number of decisions whose check isn't written yet (records are written in the background, so the console reads
+     * again while it isn't zero). 404 for anything that isn't a trace id.
+     */
+    public ApprovalService.Reply forTrace(ApprovalGuard.Person p, String traceId) {
+        if (p == null || p.sub() == null || traceId == null || !TRACE_ID.matcher(traceId).matches()) {
+            return ApprovalService.error(404, NOT_FOUND);
+        }
+        List<GatewayAuditLog> rows = audit.getTraceChain(traceId);
+
+        Set<String> checked = new HashSet<>();
+        Set<String> decided = new HashSet<>();
+        Set<String> mine = new HashSet<>();
+        for (GatewayAuditLog r : rows) {
+            String corr = r.getCorrelationId();
+            if (corr == null) {
+                continue;
+            }
+            if (r.getEventType() == AuditEventType.PDP_EVALUATION_REQUESTED) {
+                checked.add(corr);
+                if (startsAt(root(r.getRequestPayload(), "actChain"), p)) {
+                    mine.add(corr);
+                }
+            } else if (r.getEventType() == AuditEventType.PDP_DECISION_RENDERED) {
+                decided.add(corr);
+            }
+        }
+
+        String me = null;
+        boolean looked = false;
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (GatewayAuditLog r : rows) {
+            AuditEventType type = r.getEventType();
+            String corr = r.getCorrelationId();
+            if (type == AuditEventType.PDP_EVALUATION_REQUESTED && corr != null && mine.contains(corr)) {
+                out.add(checkRow(r, p));
+            } else if (type == AuditEventType.PDP_DECISION_RENDERED && corr != null && mine.contains(corr)) {
+                out.add(decisionRow(r));
+            } else if (type == AuditEventType.STS_TOKEN_MINTED
+                    && startsAt(root(r.getResponsePayload(), "act_chain"), p)) {
+                out.add(mintRow(r));
+            } else if (type == AuditEventType.CAPABILITY_ACCESS_DENIED) {
+                String filedFor = r.getHumanUserId();
+                if (filedFor != null && !looked) {
+                    me = personId(p);
+                    looked = true;
+                }
+                if (filedFor == null || filedFor.equalsIgnoreCase(me)) {
+                    out.add(base(r));
+                }
+            }
+        }
+        decided.removeAll(checked);
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("rows", out);
+        body.put("pending", decided.size());
+        return new ApprovalService.Reply(200, body, null);
+    }
+
+    /** Whether a delegation chain's first link is this person: a human with their subject (and issuer, if named). */
+    static boolean startsAt(JsonNode root, ApprovalGuard.Person p) {
+        if (root == null || !root.isObject() || p == null || p.sub() == null) {
+            return false;
+        }
+        if (!"human".equals(text(root, "type")) || !p.sub().equals(text(root, "id"))) {
+            return false;
+        }
+        String idp = text(root, "idp");
+        return idp == null || sameIssuer(idp, p.iss());
+    }
+
+    /** The deciding ids the trail may know: the gateway's own task rules and basis markers by name, others hidden. */
+    static List<String> deciders(JsonNode decision) {
+        Set<String> ids = new LinkedHashSet<>();
+        JsonNode matched = decision != null ? decision.get("matchedPolicies") : null;
+        if (matched != null && matched.isArray()) {
+            for (JsonNode n : matched) {
+                String id = n.asText("");
+                if (id.isBlank()) {
+                    continue;
+                }
+                boolean ours = IntentRules.isIntentRule(id) && TASK_RULE.matcher(id).matches();
+                ids.add(ours || BASIS_MARKERS.contains(id) ? id : ACCESS_RULE);
+            }
+        }
+        return new ArrayList<>(ids);
+    }
+
+    /** A policy check: only who it ran for (the person, already proven), which is all the trail reads from it. */
+    private static Map<String, Object> checkRow(GatewayAuditLog r, ApprovalGuard.Person p) {
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("type", "human");
+        root.put("id", p.sub());
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("actChain", List.of(root));
+        Map<String, Object> row = base(r);
+        row.put("requestPayload", request);
+        return row;
+    }
+
+    /** A policy decision on one of the person's steps: where it happened and its outcome, never the policy's words. */
+    private static Map<String, Object> decisionRow(GatewayAuditLog r) {
+        JsonNode d = object(r.getResponsePayload());
+        if (d == null) {
+            d = object(r.getRequestPayload()); // a decision restored from the policy ledger keeps it here
+        }
+        String decision = d != null && d.hasNonNull("decision") ? d.get("decision").asText() : r.getPdpDecision();
+        Map<String, Object> outcome = new LinkedHashMap<>();
+        outcome.put("decision", decision);
+        outcome.put("denied", "DENY".equalsIgnoreCase(decision));
+        if (d != null && d.hasNonNull("answeredByApproval")) {
+            outcome.put("answeredByApproval", true);
+        }
+        String basis = d != null ? text(d, "decisionBasis") : null;
+        if (basis != null && MARKER.matcher(basis).matches()) {
+            outcome.put("decisionBasis", basis);
+        }
+        outcome.put("hasErrors", d != null && d.path("hasErrors").asBoolean(false));
+        outcome.put("matchedPolicies", deciders(d));
+
+        Map<String, Object> row = base(r);
+        row.put("agentName", r.getAgentName());
+        row.put("capabilityName", r.getCapabilityName());
+        row.put("protocol", r.getProtocol());
+        row.put("pdpDecision", decision);
+        row.put("responsePayload", outcome);
+        return row;
+    }
+
+    /** A token issued for one of the person's steps: its receipt, which is what the trail shows. */
+    private static Map<String, Object> mintRow(GatewayAuditLog r) {
+        Map<String, Object> row = base(r);
+        row.put("responsePayload", object(r.getResponsePayload()));
+        return row;
+    }
+
+    private static Map<String, Object> base(GatewayAuditLog r) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("eventType", r.getEventType() != null ? r.getEventType().name() : null);
+        row.put("correlationId", r.getCorrelationId());
+        row.put("timestamp", r.getTimestamp() != null ? r.getTimestamp().toString() : null);
+        return row;
+    }
+
+    /** The gateway's own id for the person (what it files on the records it writes for them), or null. */
+    private String personId(ApprovalGuard.Person p) {
+        try {
+            return humans.findByIdpSubject(p.sub())
+                    .filter(h -> h.getIdpIssuer() == null || sameIssuer(h.getIdpIssuer(), p.iss()))
+                    .map(GatewayHumanUserEntity::getId)
+                    .map(Object::toString)
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Trail: the person's record couldn't be read ({})", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private static JsonNode root(JsonNode payload, String chainKey) {
+        JsonNode o = object(payload);
+        JsonNode chain = o != null ? o.get(chainKey) : null;
+        return chain != null && chain.isArray() && !chain.isEmpty() ? chain.get(0) : null;
+    }
+
+    /** A stored payload as an object: jsonb, or JSON kept as text. */
+    private static JsonNode object(JsonNode n) {
+        if (n == null || n.isNull() || n.isMissingNode()) {
+            return null;
+        }
+        if (n.isTextual()) {
+            try {
+                n = JSON.readTree(n.asText());
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        return n != null && n.isObject() ? n : null;
+    }
+
+    private static String text(JsonNode node, String field) {
+        JsonNode v = node.get(field);
+        return v != null && v.isValueNode() && !v.isNull() ? v.asText() : null;
+    }
+
+    private static boolean sameIssuer(String a, String b) {
+        return a != null && b != null && strip(a).equals(strip(b));
+    }
+
+    private static String strip(String iss) {
+        String s = iss.trim();
+        return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
+    }
+}

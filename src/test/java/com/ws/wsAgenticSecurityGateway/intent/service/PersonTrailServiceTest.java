@@ -1,0 +1,290 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.TextNode;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayHumanUserRepository;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditQueryService;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * The person's own governance trail: only records whose delegation chain starts at the signed-in person come back,
+ * cut down to what the trail shows (no policy reasons, diagnostics or administrators' policy ids).
+ */
+class PersonTrailServiceTest {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String TRACE = "4bf92f3577b34da6a3ce929d0e0e4736";
+    private static final String ISS = "http://localhost:8180/realms/ws-gateway";
+    private static final ApprovalGuard.Person AMIT = new ApprovalGuard.Person("sub-amit", ISS, "t", "amit", null);
+
+    private final AuditQueryService audit = mock(AuditQueryService.class);
+    private final GatewayHumanUserRepository humans = mock(GatewayHumanUserRepository.class);
+    private final PersonTrailService trail = new PersonTrailService(audit, humans);
+    private final List<GatewayAuditLog> rows = new ArrayList<>();
+
+    // ── Records as the gateway writes them ─────────────────────────────────────────────────────────────────
+
+    private static JsonNode json(String s) {
+        try {
+            return JSON.readTree(s.replace('\'', '"'));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String root(String sub, boolean verified, String idp) {
+        return "{'id':'" + sub + "','type':'human','verified':" + verified
+                + (idp != null ? ",'idp':'" + idp + "'" : "") + ",'username':'someone'}";
+    }
+
+    private void check(String corr, String rootJson) {
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.PDP_EVALUATION_REQUESTED).correlationId(corr)
+                .requestPayload(json("{'agentName':'advisor','argumentsFlat':'secret words','actChain':[" + rootJson
+                        + ",{'id':'advisor','type':'agent','verified':true}]}"))
+                .timestamp(LocalDateTime.of(2026, 12, 10, 10, 0, 1)).build());
+    }
+
+    private void decision(String corr, String payload) {
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.PDP_DECISION_RENDERED).correlationId(corr)
+                .agentName("advisor").capabilityName("market-data.quote").protocol("A2A").pdpDecision("DENY")
+                .responsePayload(payload != null ? json(payload) : null)
+                .timestamp(LocalDateTime.of(2026, 12, 10, 10, 0, 2)).build());
+    }
+
+    private void mint(String corr, String rootJson) {
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.STS_TOKEN_MINTED).correlationId(corr)
+                .responsePayload(json("{'jti':'j-" + corr + "','sub':'x','aud':'market-data','corr_id':'" + corr
+                        + "','act_chain':[" + rootJson + ",{'id':'advisor','type':'agent','verified':true}]}"))
+                .timestamp(LocalDateTime.of(2026, 12, 10, 10, 0, 3)).build());
+    }
+
+    private void setupRefusal(String corr, String filedFor) {
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.CAPABILITY_ACCESS_DENIED).correlationId(corr)
+                .agentName("advisor").capabilityName("trading.place_order").humanUserId(filedFor)
+                .errorMessage("Capability access denied — no profile grants access")
+                .timestamp(LocalDateTime.of(2026, 12, 10, 10, 0, 4)).build());
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> read() {
+        when(audit.getTraceChain(TRACE)).thenReturn(rows);
+        ApprovalService.Reply r = trail.forTrace(AMIT, TRACE);
+        assertThat(r.status()).isEqualTo(200);
+        return r.body();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> rowsOf(Map<String, Object> body) {
+        return (List<Map<String, Object>>) body.get("rows");
+    }
+
+    private static List<String> corrs(Map<String, Object> body) {
+        return rowsOf(body).stream().map(r -> r.get("eventType") + "@" + r.get("correlationId")).toList();
+    }
+
+    // ── Whose records ──────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("only steps whose chain starts at the person: their checks, decisions and tokens; nobody else's")
+    void onlyThePersonsOwnChains() {
+        check("c1", root("sub-amit", true, ISS));
+        decision("c1", "{'decision':'ALLOW','matchedPolicies':['p-allow-research']}");
+        mint("c1", root("sub-amit", true, ISS));
+        check("c2", root("sub-priya", true, ISS));
+        decision("c2", "{'decision':'DENY','matchedPolicies':['intent-off-task']}");
+        mint("c2", root("sub-priya", true, ISS));
+
+        Map<String, Object> body = read();
+
+        assertThat(corrs(body)).containsExactly("PDP_EVALUATION_REQUESTED@c1", "PDP_DECISION_RENDERED@c1",
+                "STS_TOKEN_MINTED@c1");
+        assertThat(body.get("pending")).isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("the chain must start at a human with the person's subject and issuer (verified or not)")
+    void theRootMustBeThePerson() {
+        check("unverified", root("sub-amit", false, ISS));
+        decision("unverified", "{'decision':'DENY'}");
+        check("other-issuer", root("sub-amit", true, "https://elsewhere.example/realms/x"));
+        decision("other-issuer", "{'decision':'DENY'}");
+        check("slash", root("sub-amit", true, ISS + "/"));
+        decision("slash", "{'decision':'DENY'}");
+        check("no-issuer", root("sub-amit", true, null));
+        decision("no-issuer", "{'decision':'DENY'}");
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.PDP_EVALUATION_REQUESTED).correlationId("agent")
+                .requestPayload(json("{'actChain':[{'id':'sub-amit','type':'agent','verified':true}]}")).build());
+        decision("agent", "{'decision':'DENY'}");
+
+        assertThat(corrs(read())).containsExactly("PDP_EVALUATION_REQUESTED@unverified",
+                "PDP_DECISION_RENDERED@unverified", "PDP_EVALUATION_REQUESTED@slash", "PDP_DECISION_RENDERED@slash",
+                "PDP_EVALUATION_REQUESTED@no-issuer", "PDP_DECISION_RENDERED@no-issuer");
+    }
+
+    @Test
+    @DisplayName("a check names only who it ran for: no arguments, agents or usernames")
+    void aCheckCarriesOnlyThePerson() {
+        check("c1", root("sub-amit", true, ISS));
+
+        Map<String, Object> row = rowsOf(read()).get(0);
+
+        assertThat(row).containsOnlyKeys("eventType", "correlationId", "timestamp", "requestPayload");
+        assertThat(row.get("requestPayload")).isEqualTo(Map.of("actChain", List.of(Map.of("type", "human",
+                "id", "sub-amit"))));
+        assertThat(row.get("timestamp")).isEqualTo("2026-12-10T10:00:01");
+    }
+
+    // ── What a decision says ───────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("a decision keeps its outcome and the gateway's own rule ids; reasons, diagnostics and admin ids go")
+    void aDecisionCarriesOnlyItsOutcome() {
+        check("c1", root("sub-amit", true, ISS));
+        decision("c1", "{'decision':'DENY','denied':true,'reason':'Denied by policy: [p-finance-7]',"
+                + "'diagnostics':'internal stack','matchedPolicies':['p-finance-7','intent-off-task','DEFAULT_DENY'],"
+                + "'decisionBasis':'POLICY_MATCH','hasErrors':false,'evaluationDurationMs':3}");
+
+        Map<String, Object> row = rowsOf(read()).get(1);
+
+        assertThat(row).containsEntry("agentName", "advisor").containsEntry("capabilityName", "market-data.quote")
+                .containsEntry("protocol", "A2A").containsEntry("pdpDecision", "DENY");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> outcome = (Map<String, Object>) row.get("responsePayload");
+        assertThat(outcome).containsOnlyKeys("decision", "denied", "decisionBasis", "hasErrors", "matchedPolicies");
+        assertThat(outcome).containsEntry("decision", "DENY").containsEntry("denied", true)
+                .containsEntry("decisionBasis", "POLICY_MATCH").containsEntry("hasErrors", false);
+        assertThat(outcome.get("matchedPolicies")).isEqualTo(List.of(PersonTrailService.ACCESS_RULE,
+                "intent-off-task", "DEFAULT_DENY"));
+        assertThat(row.toString()).doesNotContain("p-finance-7", "internal stack", "Denied by policy");
+    }
+
+    @Test
+    @DisplayName("an action the person approved is marked as answered, without the approval's reference")
+    void anAnsweredDecision() {
+        check("c1", root("sub-amit", true, ISS));
+        decision("c1", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-any-send'],"
+                + "'answeredByApproval':'7f1c2d3e-0000-4000-8000-000000000001'}");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> outcome = (Map<String, Object>) rowsOf(read()).get(1).get("responsePayload");
+
+        assertThat(outcome).containsEntry("answeredByApproval", true).containsEntry("denied", false);
+        assertThat(outcome.toString()).doesNotContain("7f1c2d3e");
+    }
+
+    @Test
+    @DisplayName("a decision restored from the policy ledger (outcome kept with the request) still reads")
+    void aDecisionFromTheLedger() {
+        check("c1", root("sub-amit", true, ISS));
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.PDP_DECISION_RENDERED).correlationId("c1")
+                .pdpDecision("DENY").requestPayload(json("{'decision':'DENY','matchedPolicies':['intent-loop']}"))
+                .build());
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> outcome = (Map<String, Object>) rowsOf(read()).get(1).get("responsePayload");
+
+        assertThat(outcome).containsEntry("decision", "DENY");
+        assertThat(outcome.get("matchedPolicies")).isEqualTo(List.of("intent-loop"));
+    }
+
+    @Test
+    @DisplayName("a decision whose check isn't written yet is counted as pending and not returned")
+    void aDecisionAheadOfItsCheck() {
+        decision("late", "{'decision':'DENY'}");
+        check("c1", root("sub-amit", true, ISS));
+
+        Map<String, Object> body = read();
+
+        assertThat(corrs(body)).containsExactly("PDP_EVALUATION_REQUESTED@c1");
+        assertThat(body.get("pending")).isEqualTo(1);
+    }
+
+    // ── Tokens and setup refusals ──────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("a token's receipt comes back as written, also when it was kept as text")
+    void aReceiptAsWritten() {
+        mint("c1", root("sub-amit", true, ISS));
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.STS_TOKEN_MINTED).correlationId("c2")
+                .responsePayload(new TextNode("{\"jti\":\"j2\",\"act_chain\":[" + root("sub-amit", true, ISS)
+                        .replace('\'', '"') + "]}")).build());
+
+        List<Map<String, Object>> out = rowsOf(read());
+
+        assertThat(out).hasSize(2);
+        assertThat(((JsonNode) out.get(0).get("responsePayload")).path("jti").asText()).isEqualTo("j-c1");
+        assertThat(((JsonNode) out.get(1).get("responsePayload")).path("jti").asText()).isEqualTo("j2");
+    }
+
+    @Test
+    @DisplayName("a setup refusal is kept only as the fact it happened; dropped when it was filed for someone else")
+    void setupRefusals() {
+        UUID mine = UUID.randomUUID();
+        when(humans.findByIdpSubject("sub-amit")).thenReturn(Optional.of(
+                GatewayHumanUserEntity.builder().id(mine).idpSubject("sub-amit").idpIssuer(ISS).build()));
+        setupRefusal("unknown", null);
+        setupRefusal("mine", mine.toString());
+        setupRefusal("theirs", UUID.randomUUID().toString());
+
+        List<Map<String, Object>> out = rowsOf(read());
+
+        assertThat(out).extracting(r -> r.get("correlationId")).containsExactly("unknown", "mine");
+        assertThat(out).allSatisfy(r -> assertThat(r).containsOnlyKeys("eventType", "correlationId", "timestamp"));
+        verify(humans, times(1)).findByIdpSubject("sub-amit");
+    }
+
+    @Test
+    @DisplayName("when the person's own record can't be found, refusals filed for a person are dropped")
+    void unknownPersonDropsFiledRefusals() {
+        when(humans.findByIdpSubject(anyString())).thenReturn(Optional.empty());
+        setupRefusal("filed", UUID.randomUUID().toString());
+
+        assertThat(rowsOf(read())).isEmpty();
+    }
+
+    // ── What isn't a trace ─────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("anything that isn't a trace id gets 'not found' without reading anything")
+    void notATraceId() {
+        for (String bad : new String[]{"abc", TRACE.toUpperCase(), TRACE + "0", "../" + TRACE, ""}) {
+            ApprovalService.Reply r = trail.forTrace(AMIT, bad);
+            assertThat(r.status()).as(bad).isEqualTo(404);
+            assertThat(r.body()).containsEntry("error", PersonTrailService.NOT_FOUND);
+        }
+        assertThat(trail.forTrace(AMIT, null).status()).isEqualTo(404);
+        verify(audit, never()).getTraceChain(anyString());
+    }
+
+    @Test
+    @DisplayName("a trace with nothing of the person's: no rows, nothing pending")
+    void nothingOfTheirs() {
+        check("c2", root("sub-priya", true, ISS));
+        decision("c2", "{'decision':'ALLOW'}");
+
+        Map<String, Object> body = read();
+
+        assertThat(rowsOf(body)).isEmpty();
+        assertThat(body.get("pending")).isEqualTo(0);
+    }
+}

@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.controller;
 import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
+import com.ws.wsAgenticSecurityGateway.intent.service.PersonTrailService;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -27,6 +28,9 @@ import java.util.Map;
  * person may call it, with their own console sign-in ({@link ApprovalGuard}, the same checks as reading approvals; no
  * recent sign-in is needed to read). Exists only while intent is on: with intent off the path answers 404.
  *
+ * <p>{@code GET /api/tasks/trace/{traceId}} returns the person's own records under a chat turn's trace for the
+ * console's governance trail ({@link PersonTrailService}), with the same sign-in checks.
+ *
  * <p>Errors are {@code {"error": "plain words"}}, with {@code signInAgain} for an expired or invalid sign-in. Anything
  * that isn't the person's own gets the same 404.
  */
@@ -38,10 +42,12 @@ public class TaskController {
 
     private final ApprovalGuard guard;
     private final TaskViewService view;
+    private final PersonTrailService trail;
 
-    public TaskController(ApprovalGuard guard, TaskViewService view) {
+    public TaskController(ApprovalGuard guard, TaskViewService view, PersonTrailService trail) {
         this.guard = guard;
         this.view = view;
+        this.trail = trail;
     }
 
     @GetMapping("/turn/{turnId}")
@@ -53,6 +59,17 @@ public class TaskController {
             return refusal(who.refusal());
         }
         ApprovalService.Reply r = view.forTurn(who.person(), turnId, now);
+        return ResponseEntity.status(r.status()).body(r.body());
+    }
+
+    @GetMapping("/trace/{traceId}")
+    public ResponseEntity<Map<String, Object>> trail(@PathVariable("traceId") String traceId,
+                                                     HttpServletRequest request) {
+        ApprovalGuard.Result who = guard.check(request, false, Instant.now());
+        if (!who.ok()) {
+            return refusal(who.refusal());
+        }
+        ApprovalService.Reply r = trail.forTrace(who.person(), traceId);
         return ResponseEntity.status(r.status()).body(r.body());
     }
 
