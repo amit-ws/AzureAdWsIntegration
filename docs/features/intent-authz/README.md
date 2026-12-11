@@ -39,6 +39,7 @@ Where the CEO's starting idea ended up: his light local LLM is in the core. It r
 |---|---|---|
 | [intent-authz-mvp-poc.md](intent-authz-mvp-poc.md) | What we build **now**: the no-refactor working MVP, its decisions, what it leaves for later, and its real test scenarios | **CURRENT**: owns "what we build now" |
 | [intent-authz-mvp-features.md](intent-authz-mvp-features.md) | Every feature the MVP has so far, big and small, in plain words for demos, plus honest limits and when they're addressed. Grows after each piece | **CURRENT**: the "what can I tell people" view |
+| [intent-engine-plan.md](intent-engine-plan.md) | The build plan for the generic intent engine: config packs the gateway drafts from MCP sync and A2A cards, approved by an admin; 23 milestones M0–M22, decisions grounded in enterprise practice (2026-12-11) | **NEXT**: owns the generic-engine build order. Not started |
 | [intent-authz-design.md](intent-authz-design.md) | The complete target design: milestones M0–M8, every rule, attacker model, decision notes DN-1…DN-19, future feature F-1 | **TARGET**: owns the full design. The MVP deviates from it only where the MVP doc says so |
 | [agent-access-reviews.md](agent-access-reviews.md) | A separate feature: link every agent to its people, then run periodic access reviews | **FUTURE**: owns that feature (design §15.6 points to it) |
 | [research/](research/) (9 dossiers + 1 update) | Evidence from 2026-09-26: Reva, standards, Dogwood/AgentCore, academic, TealTiger/Dakera, small models, Jev, vendor landscape, internal fit. Plus `vendor-update-2026-11.md` (Netskope, Saviynt) | **HISTORICAL INPUT**: cited by the design. Their `../sources/` links point to the private source folder below. The update file owns its own findings |
@@ -60,10 +61,10 @@ Where the CEO's starting idea ended up: his light local LLM is in the core. It r
 
 | Location | What it is |
 |---|---|
-| `~/Desktop/WS Apps/WhiteSwan-Intent-Aware-Authorization-Approach.pdf` (source: `intent-authz-paper-src/WhiteSwan-Intent-Aware-Authorization-Approach.md`) | The 24-page approach paper sent to the CEO on 2026-10-16, which he may share with Netskope. External wording must stay consistent with it |
-| `~/Desktop/WS Apps/WhiteSwan-Intent-Aware-Authorization-Brief.pdf` (source: `intent-authz-paper-src/content-brief.md`) | The 11-page brief (2026-09-28). `WhiteSwan-Intent-Aware-Authorization.pdf` is the same file |
-| `~/Desktop/WS Apps/WhiteSwan-Intent-Aware-Authorization-Architecture.pdf` (source: `intent-authz-paper-src/content.md`) | The 29-page first paper (2026-09-27), replaced by the brief and then the approach paper |
-| `~/Desktop/WS Apps/intent-authz-sources/` | The original source texts S01–S05 (Reva, LangChain/SemIf, the CEO idea and Jev chat, Reva on Dogwood, Reva on Inference Hooks). Private, never commit. Restored 2026-11-28 |
+| `~/Projects/WS Apps/intent AuthZ/WhiteSwan-Intent-Aware-Authorization-Approach.pdf` (source: `intent-authz-paper-src/WhiteSwan-Intent-Aware-Authorization-Approach.md`) | The 24-page approach paper sent to the CEO on 2026-10-16, which he may share with Netskope. External wording must stay consistent with it |
+| `~/Projects/WS Apps/intent AuthZ/WhiteSwan-Intent-Aware-Authorization-Brief.pdf` (source: `intent-authz-paper-src/content-brief.md`) | The 11-page brief (2026-09-28). `WhiteSwan-Intent-Aware-Authorization.pdf` is the same file |
+| `~/Projects/WS Apps/intent AuthZ/WhiteSwan-Intent-Aware-Authorization-Architecture.pdf` (source: `intent-authz-paper-src/content.md`) | The 29-page first paper (2026-09-27), replaced by the brief and then the approach paper |
+| `~/Projects/WS Apps/intent AuthZ/intent-authz-sources/` | The original source texts S01–S05 (Reva, LangChain/SemIf, the CEO idea and Jev chat, Reva on Dogwood, Reva on Inference Hooks). Private, never commit. Restored 2026-11-28 |
 
 ---
 
