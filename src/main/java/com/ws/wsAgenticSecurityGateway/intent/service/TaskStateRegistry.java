@@ -67,10 +67,10 @@ public class TaskStateRegistry {
         return states.size();
     }
 
-    /** Regular clean-up. Does nothing while intent is off. */
+    /** Regular clean-up, in every state, on a gateway that runs the intent background jobs. */
     @Scheduled(fixedDelayString = "${ws.gateway.intent.state-sweep-interval-ms:60000}")
     public void sweep() {
-        if (!properties.isEnabled()) {
+        if (!properties.isBackgroundJobs()) {
             return;
         }
         try {

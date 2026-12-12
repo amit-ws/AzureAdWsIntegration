@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import io.modelcontextprotocol.common.McpTransportContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -15,6 +16,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -31,6 +34,15 @@ class StatelessIdentityServiceTest {
     private final GatewayAuthConfigRepository authConfigRepository = mock(GatewayAuthConfigRepository.class);
     // Nothing revoked by default (mock returns false) — these tests cover the identity-bootstrap paths.
     private final StsRevocationService revocationService = mock(StsRevocationService.class);
+
+    /**
+     * bootstrap puts the tenant in the thread's logging context, and only cleanup takes it out. A test that leaves it
+     * there hands its tenant to the next test on the thread, which a step then takes as its own.
+     */
+    @AfterEach
+    void clearTenant() {
+        org.slf4j.MDC.remove("wsTenant");
+    }
 
     private final StatelessIdentityService service =
             new StatelessIdentityService(agentRegistry, auditService, authConfigRepository, revocationService);
@@ -224,13 +236,41 @@ class StatelessIdentityServiceTest {
         org.slf4j.MDC.remove("wsTenant");
     }
 
+    /** A revoked delegation is still refused first, in the same words, and now leaves a record (M0b). */
     @Test
     void checks_revokedStillRefusedFirst_textUnchanged() {
         when(revocationService.isRevoked("jti-1")).thenReturn(true);
-        assertThatThrownBy(() -> withChecks().bootstrap(gatewayStep(false, Map.of()), "stateless-10"))
-                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
-                .hasMessage("This delegation has been revoked by an administrator.");
-        org.mockito.Mockito.verifyNoInteractions(verifier);
-        verify(auditService, never()).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any());
+        String[] tenantAtRecord = new String[1];
+        org.mockito.Mockito.doAnswer(inv -> {
+            tenantAtRecord[0] = org.slf4j.MDC.get("wsTenant");
+            return null;
+        }).when(auditService).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any());
+        try {
+            assertThatThrownBy(() -> withChecks().bootstrap(gatewayStep(false, Map.of()), "stateless-10"))
+                    .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                    .hasMessage("This delegation has been revoked by an administrator.");
+            org.mockito.Mockito.verifyNoInteractions(verifier);
+            verify(auditService).auditAgentConnectionRejected(eq("stateless-10"), isNull(), any(), isNull(),
+                    eq("stateless/mcp"), eq("HTTP-STATELESS"),
+                    eq("Delegation revoked by an administrator (session or token on the revocation list)"));
+            assertThat(tenantAtRecord[0]).as("the record lands under the token's tenant").isEqualTo("amitdev.local");
+        } finally {
+            org.slf4j.MDC.remove("wsTenant");
+        }
+    }
+
+    /** A record that can't be written never turns the refusal into an error. */
+    @Test
+    void revokedRecordFailureStillRefuses() {
+        when(revocationService.isRevoked("jti-1")).thenReturn(true);
+        org.mockito.Mockito.doThrow(new IllegalStateException("audit down")).when(auditService)
+                .auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any());
+        try {
+            assertThatThrownBy(() -> withChecks().bootstrap(gatewayStep(false, Map.of()), "stateless-11"))
+                    .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                    .hasMessage("This delegation has been revoked by an administrator.");
+        } finally {
+            org.slf4j.MDC.remove("wsTenant");
+        }
     }
 }

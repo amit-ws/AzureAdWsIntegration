@@ -28,7 +28,8 @@ import java.util.UUID;
                 @Index(name = "idx_audit_trace_id", columnList = "trace_id"),
                 @Index(name = "idx_audit_server_name", columnList = "server_name"),
                 @Index(name = "idx_audit_session_id", columnList = "session_id"),
-                @Index(name = "idx_audit_request_id", columnList = "request_id")
+                @Index(name = "idx_audit_request_id", columnList = "request_id"),
+                @Index(name = "idx_gateway_audit_run", columnList = "run_id")
         })
 @Data
 @NoArgsConstructor
@@ -183,6 +184,25 @@ public class GatewayAuditLog {
 
     @Column(name = "duration_ms")
     private Long durationMs;
+
+    /**
+     * The intent state the step that wrote this row ran in (OFF, WATCH or ON), or null when the row isn't part of a
+     * step (a door refusal, an admin change) or was written before the gateway recorded states.
+     */
+    @Column(name = "intent_mode", length = 8)
+    private String intentMode;
+
+    /** The version of the tenant's intent setting that state was read at (0 for the gateway's starting value). */
+    @Column(name = "mode_version")
+    private Long modeVersion;
+
+    /** Where the step's state came from: the stored setting, the starting value, an approved card, or the safe side. */
+    @Column(name = "mode_source", length = 16)
+    private String modeSource;
+
+    /** The person's request (run) this row belongs to, when the gateway knows it. */
+    @Column(name = "run_id")
+    private UUID runId;
 
     @Column(name = "timestamp", nullable = false, updatable = false)
     private LocalDateTime timestamp;

@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
@@ -54,7 +55,7 @@ import java.util.function.BooleanSupplier;
  *
  * <p>What a step becomes, in order:
  * <ol>
- *   <li>intent off: today's reply, nothing stored;</li>
+ *   <li>a step in Off: today's reply, nothing stored;</li>
  *   <li>no valid task, or a blocking fact is true (words from the wrong place, send not asked, off task, loop):
  *       refused, since no approval can lift those;</li>
  *   <li>the same tool call in the same task (any agent; labelled values compared as the facts compare them) already
@@ -128,12 +129,12 @@ public class HoldService {
         this.audit = audit;
     }
 
-    /** With intent on, the hold settings must make sense, or the gateway doesn't start. */
+    /**
+     * The hold settings must make sense, or the gateway doesn't start. Checked in every state: a step may run in On
+     * whatever state the gateway started in.
+     */
     @PostConstruct
     void validateSettings() {
-        if (!properties.isEnabled()) {
-            return;
-        }
         List<String> bad = new ArrayList<>();
         Duration ttl = properties.getApprovalTtl();
         if (ttl == null || ttl.getSeconds() < 30) {
@@ -155,7 +156,9 @@ public class HoldService {
         if (!bad.isEmpty()) {
             throw new IllegalStateException("These ws.gateway.intent hold settings are wrong: " + bad);
         }
-        markInterruptedRuns(Instant.now());
+        if (properties.isBackgroundJobs()) {
+            markInterruptedRuns(Instant.now());
+        }
     }
 
     /**
@@ -177,14 +180,12 @@ public class HoldService {
         }
     }
 
-    /** Whether holds are on (the intent switch). Off: the decision points behave exactly as before. */
-    public boolean isOn() {
-        return properties.isEnabled();
-    }
-
-    /** What to do with a step the policy check answered "ask a person" for. Never throws. */
+    /**
+     * What to do with a step the policy check answered "ask a person" for. A step that isn't in On is never held: it
+     * behaves exactly as before the feature. Never throws.
+     */
     public HoldOutcome hold(HoldRequest q) {
-        if (!properties.isEnabled()) {
+        if (q != null && q.hop() != null && !q.hop().stepMode().mode().enforces()) {
             return HoldOutcome.off();
         }
         try {
@@ -203,10 +204,11 @@ public class HoldService {
     /**
      * An allowed tool call, checked against the person's earlier answers: if this call (as a hold's identity sees it)
      * already has a hold in this task, the hold decides it (waiting: the same reference; declined, expired, stopped or
-     * handled: refused). Empty means go ahead. Never throws; if the check fails, the call is refused.
+     * handled: refused). Empty means go ahead, as for every step that isn't in On. Never throws; if the check fails,
+     * the call is refused.
      */
     public Optional<HoldOutcome> priorHold(HoldRequest q) {
-        if (!properties.isEnabled() || q == null || q.hop() == null
+        if (q == null || q.hop() == null || !q.hop().stepMode().mode().enforces()
                 || q.hop().capabilityType() != CapabilityType.TOOL) {
             return Optional.empty();
         }
@@ -639,13 +641,14 @@ public class HoldService {
      * The task was stopped (a loop, or the person's Stop in piece 9): no new hold may be created for it, its
      * "continue?" question is closed and its waiting holds are cancelled. The stop is marked first and the cancel runs
      * under the task's lock, so a hold decision already under way either finishes before the cancel (and is cancelled
-     * with the rest) or sees the stop and refuses. Never throws.
+     * with the rest) or sees the stop and refuses. Done in every state: a card may outlive the On step that made it.
+     * Never throws.
      */
     public void taskStopped(UUID taskId, TaskState state, String reason, Instant now) {
         if (state != null) {
             state.markStopped();
         }
-        if (!properties.isEnabled() || taskId == null) {
+        if (taskId == null) {
             return;
         }
         ReentrantLock lock = state != null ? state.holdLock() : null;
@@ -670,10 +673,13 @@ public class HoldService {
 
     // ── Expiry ───────────────────────────────────────────────────────────────────────────────────────────
 
-    /** Marks waiting holds past their expiry EXPIRED, so the approvals panel stops showing them. */
+    /**
+     * Marks waiting holds past their expiry EXPIRED, so the approvals panel stops showing them. Runs in every state, on
+     * a gateway that runs the intent background jobs.
+     */
     @Scheduled(fixedDelayString = "${ws.gateway.intent.hold-sweep-interval-ms:30000}")
     public void sweep() {
-        if (!properties.isEnabled()) {
+        if (!properties.isBackgroundJobs()) {
             return;
         }
         try {
@@ -724,7 +730,7 @@ public class HoldService {
             }
             audit.auditIntentHold(AuditEventType.INTENT_HOLD_EXPIRED, h.tenant(), traceId, corr, null, null,
                     h.publicName(), null, null, null, null, payload, "Nobody approved this in time",
-                    LocalDateTime.now(), null);
+                    LocalDateTime.now(), null, RunStamp.NONE); // noticed by the sweep: no step, no run yet
         } catch (RuntimeException e) {
             log.warn("Intent hold: couldn't record the expiry of hold {} ({})", h.id(), e.getClass().getSimpleName());
         }
@@ -767,7 +773,8 @@ public class HoldService {
                     q != null ? q.clientName() : null, publicName,
                     hop != null && hop.capabilityType() != null ? hop.capabilityType().name() : null,
                     hop != null ? hop.serverName() : null, q != null ? q.protocol() : null, code, payload,
-                    o.detail(), LocalDateTime.now(), q != null ? q.seq() : null);
+                    o.detail(), LocalDateTime.now(), q != null ? q.seq() : null,
+                    RunStamp.inState(hop != null ? hop.stepMode().mode().name() : null));
         } catch (RuntimeException e) {
             log.warn("Intent hold: couldn't record the outcome ({})", e.getClass().getSimpleName());
         }

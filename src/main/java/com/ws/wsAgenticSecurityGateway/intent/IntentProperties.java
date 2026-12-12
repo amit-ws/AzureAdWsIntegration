@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent;
 
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureDefaults;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
@@ -10,9 +11,9 @@ import java.time.Duration;
 /**
  * Settings for task-aware authorization (the intent-authZ MVP).
  *
- * <p>{@link #enabled} is the one on/off switch. Off (the default) means the gateway decides exactly as it did
- * before this feature existed: nothing intent-related is loaded or checked. Every intent component reads this
- * switch first and does nothing while it is off.
+ * <p>Each step runs in one intent state, stamped on it when it starts: Off decides exactly as the gateway did before
+ * this feature existed; On reads the person's request and lets the intent rules decide too. The gateway starts in
+ * {@link #startingModeValue()}: {@link #startingMode} when it is set, else {@link #enabled}.
  *
  * <p>The timers are the MVP defaults (MVP doc §5). A task's lifetime is fixed when it is created and never extended.
  */
@@ -21,8 +22,26 @@ import java.time.Duration;
 @Data
 public class IntentProperties {
 
-    /** Master switch. Off by default. */
-    private boolean enabled = false;
+    /**
+     * Fallback for the starting state when {@link #startingMode} is blank: true starts in On, false in Off. Until the
+     * intent services always load, it also decides with {@link #startingMode} whether the ones that serve people load.
+     */
+    private boolean enabled = true;
+
+    /** The state the gateway starts in: "off" or "on". Blank: {@link #enabled} decides. */
+    private String startingMode = "";
+
+    /** How often the stored intent states are read again, in milliseconds. */
+    private long modeRefreshMs = 5000;
+
+    /** Whether a tenant without a stored intent state gets one written, in the starting state. */
+    private boolean modeSeedWrites = false;
+
+    /**
+     * Whether this gateway runs the intent background jobs: the hold and task clean-up sweeps, and marking at startup
+     * the approved runs a stop interrupted. Off for a test context that shares a running gateway's database.
+     */
+    private boolean backgroundJobs = true;
 
     /** How long a read-only task stays valid after it is created. */
     private Duration readTaskTtl = Duration.ofMinutes(15);
@@ -108,5 +127,22 @@ public class IntentProperties {
          * the single local model busy and push others into the fallback. Zero or less = no limit.
          */
         private int maxNewTasksPerPersonPerMinute = 10;
+    }
+
+    /**
+     * The state the gateway starts in: {@link #startingMode} when it is set, else On when {@link #enabled} is true and
+     * Off when it is false. A starting mode it can't read stops the gateway from starting.
+     */
+    public IntentMode startingModeValue() {
+        if (startingMode != null && !startingMode.isBlank()) {
+            return IntentMode.parse(startingMode).orElseThrow(() -> new IllegalStateException(
+                    "ws.gateway.intent.starting-mode must be " + IntentMode.choices()));
+        }
+        return enabled ? IntentMode.ON : IntentMode.OFF;
+    }
+
+    /** Which setting gave the starting state, for the startup log: "starting-mode" or "enabled". */
+    public String startingModeKey() {
+        return startingMode != null && !startingMode.isBlank() ? "starting-mode" : "enabled";
     }
 }

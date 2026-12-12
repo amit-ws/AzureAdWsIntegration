@@ -5,6 +5,9 @@ import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.Map;
@@ -20,6 +23,7 @@ import java.util.Map;
  * capability-registry lookup via {@link #resolve(String, String)}.
  */
 public final class Hop {
+    private static final Logger log = LoggerFactory.getLogger(Hop.class);
 
     private final CapabilityType capabilityType;
     private final String publicName;
@@ -41,11 +45,13 @@ public final class Hop {
     private volatile boolean downstreamFailed;  // ...but the server or agent itself reported a failure (piece 13)
     private volatile Map<String, Object> intentFacts; // intent: the facts this step was decided on (piece 13)
     private volatile Instant intentFactsAt;           // ...and when
+    private volatile boolean policyRequested;         // the permission check's request was recorded for this step
     private volatile String policyDecision;           // the policy answer (ALLOW, DENY, REQUIRE_APPROVAL), piece 13
     private volatile String decidedBy;                // ...and the rule ids or basis that decided it
     private volatile HoldOutcome holdOutcome;         // intent: what an approval hold made of this step (piece 13)
     private volatile boolean approvedRun;             // this is the one run of a call the person approved (piece 9)
     private volatile boolean notSentAfterAll;         // handed on, but it failed before anything left the gateway
+    private volatile StepMode stepMode;               // intent: the state this step runs in, stamped once at its start
 
     public Hop(CapabilityType capabilityType,
                String publicName,
@@ -148,6 +154,12 @@ public final class Hop {
         this.intentFactsAt = at;
     }
 
+    /** Whether the permission check's request was recorded for this step (so a refusal doesn't record it twice). */
+    public boolean policyRequested() { return policyRequested; }
+
+    /** Set by the spine right after it records the permission check's request. */
+    public void markPolicyRequested() { this.policyRequested = true; }
+
     /** The policy answer for this step, or null when it wasn't evaluated. */
     public String policyDecision() { return policyDecision; }
 
@@ -177,4 +189,30 @@ public final class Hop {
 
     /** Set by the spine when the call failed before it was sent (no live session, an unknown agent). */
     public void markNotSentAfterAll() { this.notSentAfterAll = true; }
+
+    /**
+     * Intent: the state this step runs in, and its tenant. Every decision about the step reads this, never the setting.
+     * A step that was never stamped counts as On, the safe side.
+     */
+    public StepMode stepMode() {
+        StepMode m = stepMode;
+        return m != null ? m : StepMode.failSafe(null);
+    }
+
+    /**
+     * Set once by the spine when the step starts. The first stamp wins: a second one is ignored and logged, so a step
+     * is decided in one state from start to end.
+     */
+    public synchronized void stampMode(StepMode mode) {
+        if (mode == null) {
+            return;
+        }
+        StepMode first = stepMode;
+        if (first != null) {
+            log.warn("Step '{}' already runs in intent state {} ({}); the later stamp {} ({}) is ignored", publicName,
+                    first.mode().wire(), first.source(), mode.mode().wire(), mode.source());
+            return;
+        }
+        stepMode = mode;
+    }
 }

@@ -8,8 +8,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.time.DayOfWeek;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
@@ -129,23 +131,61 @@ public class CedarPolicyEngine {
     private static final Pattern ATTR_EQ_LONG = Pattern.compile("(context|principal|resource)\\.(\\w+)\\s*==\\s*(-?\\d+)");
 
     /**
+     * What the engine compiles for one tenant (or the fallback set), as two views of the same rows: {@code full} has
+     * every rule, the gateway's own intent rules included; {@code withoutIntent} has the same rows without the intent
+     * rules, in the same order. The policy service builds both from one read of the stored rows.
+     */
+    public record EngineRows(List<GatewayPolicyEntity> full, List<GatewayPolicyEntity> withoutIntent) {
+        public EngineRows {
+            full = full == null ? List.of() : List.copyOf(full);
+            withoutIntent = withoutIntent == null ? List.of() : List.copyOf(withoutIntent);
+        }
+
+        /** One list as both views: a set with no intent rules in it. */
+        public static EngineRows same(List<GatewayPolicyEntity> rows) {
+            return new EngineRows(rows, rows);
+        }
+    }
+
+    /** Which rules decide a request: every rule, or every rule except the gateway's own intent rules. */
+    public enum RuleView { FULL, WITHOUT_INTENT }
+
+    /**
+     * Watch only's two answers for one step: {@code enforced} is what the rules without intent decided for the request
+     * without facts, which is what happens; {@code wouldHave} is what every rule would have decided for the request
+     * with its facts (null when that check itself failed); {@code wouldNanos} is how long the second check took.
+     */
+    public record WatchEvaluation(PolicyEvaluationResult enforced, PolicyEvaluationResult wouldHave, long wouldNanos) {
+    }
+
+    /** One compiled set in both views. It is swapped as a whole, so a check never mixes two loads. */
+    private record ParsedSet(List<ParsedPolicy> full, List<ParsedPolicy> withoutIntent) {
+        static final ParsedSet EMPTY = new ParsedSet(List.of(), List.of());
+
+        /** A null view counts as FULL: every rule applies. */
+        List<ParsedPolicy> view(RuleView view) {
+            return view == RuleView.WITHOUT_INTENT ? withoutIntent : full;
+        }
+    }
+
+    /**
      * Per-tenant compiled policy sets — the isolated slots that make the PDP tenant-partitioned. Each value is
      * an immutable snapshot swapped atomically, so evaluation reads a consistent set with no lock.
      */
-    private final Map<String, List<ParsedPolicy>> policiesByTenant = new ConcurrentHashMap<>();
+    private final Map<String, ParsedSet> policiesByTenant = new ConcurrentHashMap<>();
 
     /**
      * Combined fallback set, used ONLY for requests with no resolvable tenant (open mode / pre-auth). Real
      * tenants are isolated in {@link #policiesByTenant}; this preserves prior behavior for the null-tenant edge.
      */
-    private volatile List<ParsedPolicy> globalPolicies = Collections.emptyList();
+    private volatile ParsedSet globalPolicies = ParsedSet.EMPTY;
 
     /** Lazily populates an unseen tenant's slot on first evaluation (and seeds its baseline guardrails). */
     private volatile TenantPolicyLoader tenantLoader;
 
-    /** Supplies a tenant's enabled policy rows on demand; set by {@link PolicyService} after construction. */
+    /** Supplies a tenant's enabled policy rows, in both views, on demand; set by {@link PolicyService} after construction. */
     public interface TenantPolicyLoader {
-        List<GatewayPolicyEntity> load(String tenant);
+        EngineRows load(String tenant);
     }
 
     public void setTenantLoader(TenantPolicyLoader loader) {
@@ -156,43 +196,66 @@ public class CedarPolicyEngine {
  log.info("Cedar Policy Engine initialized (pure-Java evaluator — dynamic ABAC, tenant-partitioned)");
     }
 
-    /** Backward-compatible: loads into the combined fallback set (null-tenant requests + tests). */
+    /** For tests: one list loaded as both views of the combined fallback set (null-tenant requests). */
     public int reloadPolicies(List<GatewayPolicyEntity> policies) {
-        return reloadGlobal(policies);
+        return reloadGlobal(EngineRows.same(policies));
     }
 
-    /** Load/replace the combined fallback policy set (used for requests with no resolvable tenant). */
-    public int reloadGlobal(List<GatewayPolicyEntity> policies) {
-        List<ParsedPolicy> parsed = parse(policies);
+    /**
+     * Load/replace the combined fallback policy set (used for requests with no resolvable tenant). Returns how many
+     * stored policies it holds (the intent rules aren't counted).
+     */
+    public int reloadGlobal(EngineRows rows) {
+        ParsedSet parsed = parse(rows);
         globalPolicies = parsed;
- log.info("Cedar: loaded {} policy(ies) into the combined fallback set", parsed.size());
-        return parsed.size();
+        log.info("Cedar: loaded {} policy(ies) into the combined fallback set ({} with the intent rules)",
+                parsed.withoutIntent().size(), parsed.full().size());
+        return parsed.withoutIntent().size();
     }
 
-    /** Load/replace one tenant's isolated policy set (blank tenant → the fallback set). */
-    public int reloadTenant(String tenant, List<GatewayPolicyEntity> policies) {
+    /** Load/replace one tenant's isolated policy set (blank tenant → the fallback set). Counts as {@link #reloadGlobal}. */
+    public int reloadTenant(String tenant, EngineRows rows) {
         if (tenant == null || tenant.isBlank()) {
-            return reloadGlobal(policies);
+            return reloadGlobal(rows);
         }
-        List<ParsedPolicy> parsed = parse(policies);
+        ParsedSet parsed = parse(rows);
         policiesByTenant.put(tenant, parsed);
- log.info("Cedar: loaded {} policy(ies) for tenant '{}'", parsed.size(), tenant);
-        return parsed.size();
+        log.info("Cedar: loaded {} policy(ies) for tenant '{}' ({} with the intent rules)",
+                parsed.withoutIntent().size(), tenant, parsed.full().size());
+        return parsed.withoutIntent().size();
+    }
+
+    /** Parse both views. A row in both is parsed once and shared, so an unparseable one is reported once. */
+    private ParsedSet parse(EngineRows rows) {
+        if (rows == null) {
+            return ParsedSet.EMPTY;
+        }
+        Map<GatewayPolicyEntity, ParsedPolicy> seen = new IdentityHashMap<>();
+        List<ParsedPolicy> withoutIntent = parse(rows.withoutIntent(), seen);
+        List<ParsedPolicy> full = parse(rows.full(), seen);
+        return new ParsedSet(full, withoutIntent);
     }
 
     /** Parse policy rows into the compiled form; returns an immutable (possibly empty) list. */
-    private List<ParsedPolicy> parse(List<GatewayPolicyEntity> policies) {
+    private List<ParsedPolicy> parse(List<GatewayPolicyEntity> policies, Map<GatewayPolicyEntity, ParsedPolicy> seen) {
         if (policies == null || policies.isEmpty()) {
             return Collections.emptyList();
         }
         List<ParsedPolicy> parsed = new ArrayList<>();
         for (GatewayPolicyEntity entity : policies) {
-            ParsedPolicy pp = parsePolicy(entity.getPolicyText(), entity.getPolicyName());
+            ParsedPolicy pp;
+            if (seen.containsKey(entity)) {
+                pp = seen.get(entity);
+            } else {
+                pp = parsePolicy(entity.getPolicyText(), entity.getPolicyName());
+                seen.put(entity, pp);
+                if (pp == null) {
+                    log.warn("Cedar: Skipped unparseable policy: {} | text='{}'",
+                            entity.getPolicyName(), entity.getPolicyText());
+                }
+            }
             if (pp != null) {
                 parsed.add(pp);
-            } else {
- log.warn("Cedar: Skipped unparseable policy: {} | text='{}'",
-                        entity.getPolicyName(), entity.getPolicyText());
             }
         }
         return Collections.unmodifiableList(parsed);
@@ -202,13 +265,13 @@ public class CedarPolicyEngine {
      * The compiled policy set that applies to {@code tenant}: the tenant's isolated slot (lazily loaded +
      * seeded on first use), or the combined fallback set when the tenant is unresolved.
      */
-    private List<ParsedPolicy> resolvePolicies(String tenant) {
+    private ParsedSet resolvePolicies(String tenant) {
         if (tenant == null || tenant.isBlank()) {
             return globalPolicies;
         }
-        List<ParsedPolicy> pols = policiesByTenant.get(tenant);
-        if (pols != null) {
-            return pols;
+        ParsedSet set = policiesByTenant.get(tenant);
+        if (set != null) {
+            return set;
         }
         TenantPolicyLoader loader = this.tenantLoader;
         if (loader == null) {
@@ -216,13 +279,14 @@ public class CedarPolicyEngine {
         }
         return policiesByTenant.computeIfAbsent(tenant, t -> {
             try {
-                List<ParsedPolicy> parsed = parse(loader.load(t));
- log.info("Cedar: lazily loaded {} policy(ies) for tenant '{}' on first use", parsed.size(), t);
+                ParsedSet parsed = parse(loader.load(t));
+                log.info("Cedar: lazily loaded {} policy(ies) for tenant '{}' on first use ({} with the intent rules)",
+                        parsed.withoutIntent().size(), t, parsed.full().size());
                 return parsed;
             } catch (Exception e) {
- log.error("Cedar: lazy policy load for tenant '{}' failed — treating as no policies (deny): {}",
+                log.error("Cedar: lazy policy load for tenant '{}' failed — treating as no policies (deny): {}",
                         t, e.getMessage());
-                return Collections.emptyList();
+                return ParsedSet.EMPTY;
             }
         });
     }
@@ -245,49 +309,88 @@ public class CedarPolicyEngine {
         }
     }
 
-    /** True if ANY tenant slot or the fallback set has policies (used for coarse status/stats). */
+    /** True if ANY tenant slot or the fallback set has stored policies (coarse status/stats; intent rules not counted). */
     public boolean hasPolicies() {
-        return !globalPolicies.isEmpty() || policiesByTenant.values().stream().anyMatch(l -> !l.isEmpty());
+        return !globalPolicies.withoutIntent().isEmpty()
+                || policiesByTenant.values().stream().anyMatch(s -> !s.withoutIntent().isEmpty());
     }
 
-    /** True if the given tenant has policies loaded (no lazy-load side effect — for stats). */
+    /** True if the given tenant has stored policies loaded (no lazy-load side effect — for stats; intent rules not counted). */
     public boolean hasPolicies(String tenant) {
-        List<ParsedPolicy> p = (tenant == null || tenant.isBlank()) ? globalPolicies : policiesByTenant.get(tenant);
-        return p != null && !p.isEmpty();
+        ParsedSet p = (tenant == null || tenant.isBlank()) ? globalPolicies : policiesByTenant.get(tenant);
+        return p != null && !p.withoutIntent().isEmpty();
     }
 
-    /** Backward-compatible: evaluate against the combined fallback set (null tenant). */
+    /** For tests: every rule of the combined fallback set (null tenant), at the current time. */
     public PolicyEvaluationResult evaluate(PolicyEvaluationRequest request) {
-        return evaluate(null, request);
+        return evaluate(null, request, RuleView.FULL, Instant.now());
     }
 
-    /** Evaluate the request against {@code tenant}'s isolated policy set (fallback set when tenant is null). */
-    public PolicyEvaluationResult evaluate(String tenant, PolicyEvaluationRequest request) {
-        return evaluateParsed(resolvePolicies(tenant), tenant, request);
+    /**
+     * Evaluate the request against {@code tenant}'s isolated policy set (the fallback set when tenant is null) in one
+     * view, with the time rules read at {@code at}. A null view counts as FULL.
+     */
+    public PolicyEvaluationResult evaluate(String tenant, PolicyEvaluationRequest request, RuleView view, Instant at) {
+        return evaluateParsed(resolvePolicies(tenant).view(view), tenant, request, at, false);
+    }
+
+    /**
+     * Watch only: the rules without intent decide {@code offRequest}, exactly as Off does, and that is the answer that
+     * counts; every rule's answer for {@code onRequest} is worked out after it, only to be recorded, and logs at DEBUG.
+     * Both checks use one compiled set and one instant, so a reload in between can't make them disagree. The second
+     * check never changes the first: if it throws, its answer is null.
+     */
+    public WatchEvaluation evaluateWatch(String tenant, PolicyEvaluationRequest offRequest,
+                                         PolicyEvaluationRequest onRequest, Instant at) {
+        ParsedSet set = resolvePolicies(tenant);
+        PolicyEvaluationResult enforced = evaluateParsed(set.withoutIntent(), tenant, offRequest, at, false);
+        long start = System.nanoTime();
+        PolicyEvaluationResult wouldHave;
+        try {
+            wouldHave = evaluateParsed(set.full(), tenant, onRequest, at, true);
+        } catch (RuntimeException e) {
+            log.warn("Cedar: the would-have check failed, so it has no answer (not enforced): {}", e.toString());
+            wouldHave = null;
+        }
+        return new WatchEvaluation(enforced, wouldHave, System.nanoTime() - start);
     }
 
     /**
      * Dry-run the request against an explicit set of policy rows (authoring-time "test a policy") — e.g. the
      * tenant's saved policies plus an unsaved draft. Parses on the fly; does not touch the loaded slots.
      */
-    public PolicyEvaluationResult evaluateEntities(List<GatewayPolicyEntity> policies, PolicyEvaluationRequest request) {
-        return evaluateParsed(parse(policies), "test", request);
+    public PolicyEvaluationResult evaluateEntities(List<GatewayPolicyEntity> policies, PolicyEvaluationRequest request,
+                                                   Instant at) {
+        return evaluateParsed(parse(policies, new IdentityHashMap<>()), "test", request, at, false);
     }
 
-    private PolicyEvaluationResult evaluateParsed(List<ParsedPolicy> policies, String tenant, PolicyEvaluationRequest request) {
+    /**
+     * A decision line: INFO for a decision that is enforced; DEBUG, marked "(not enforced)", for Watch only's would-have
+     * check, so a shadow answer never reads like the real one.
+     */
+    private static void decisionLog(boolean shadow, String format, Object... args) {
+        if (!shadow) {
+            log.info(format, args);
+        } else if (log.isDebugEnabled()) {
+            log.debug(format + " (not enforced)", args);
+        }
+    }
+
+    private PolicyEvaluationResult evaluateParsed(List<ParsedPolicy> policies, String tenant, PolicyEvaluationRequest request,
+                                                  Instant at, boolean shadow) {
         long startTime = System.currentTimeMillis();
 
         if (policies.isEmpty()) {
- log.info("Cedar: tenant={}, agent={}, action={}, resource={} → DENY (no policies configured)",
+            decisionLog(shadow, "Cedar: tenant={}, agent={}, action={}, resource={} → DENY (no policies configured)",
                     tenant, request.getAgentName(), request.getAction(), request.getResourceName());
             long duration = System.currentTimeMillis() - startTime;
             return PolicyEvaluationResult.noPolicies(duration);
         }
 
         try {
-            EvalContext ctx = buildEvalContext(request);
+            EvalContext ctx = buildEvalContext(request, at);
 
- log.info("Cedar EVAL: tenant='{}', principalType='{}', principalId='{}', action='{}', resourceType='{}', resourceId='{}', policiesCount={}",
+            decisionLog(shadow, "Cedar EVAL: tenant='{}', principalType='{}', principalId='{}', action='{}', resourceType='{}', resourceId='{}', policiesCount={}",
                     tenant, ctx.principalType, ctx.principalId, ctx.action, ctx.resourceType, ctx.resourceId, policies.size());
 
             Set<String> matchedPermitPolicies = new LinkedHashSet<>();
@@ -314,7 +417,7 @@ public class CedarPolicyEngine {
                     } else if ("forbid".equals(policy.effect)) {
                         matchedForbidPolicies.add(policyRef);
                         long duration = System.currentTimeMillis() - startTime;
- log.info("Cedar: agent={}, action={}, resource={} → DENY ({}ms, forbid={}, short-circuit)",
+                        decisionLog(shadow, "Cedar: agent={}, action={}, resource={} → DENY ({}ms, forbid={}, short-circuit)",
                                 request.getAgentName(), request.getAction(),
                                 request.getResourceName(), duration, matchedForbidPolicies);
                         return PolicyEvaluationResult.deny(matchedForbidPolicies, duration);
@@ -329,14 +432,14 @@ public class CedarPolicyEngine {
             if (!matchedPermitPolicies.isEmpty() && !matchedApprovalPolicies.isEmpty()) {
                 // Allowed by a permit, but an ask rule matched: the person must approve. With no permit the
                 // request falls through to DENY below, because an ask rule can never create a permission.
-                log.info("Cedar: agent={}, action={}, resource={} → REQUIRE_APPROVAL ({}ms, permit={}, ask={})",
+                decisionLog(shadow, "Cedar: agent={}, action={}, resource={} → REQUIRE_APPROVAL ({}ms, permit={}, ask={})",
                         request.getAgentName(), request.getAction(),
                         request.getResourceName(), duration, matchedPermitPolicies, matchedApprovalPolicies);
                 return PolicyEvaluationResult.requireApproval(matchedApprovalPolicies, duration);
             }
 
             if (!matchedPermitPolicies.isEmpty()) {
- log.info("Cedar: agent={}, action={}, resource={} → ALLOW ({}ms, permit={})",
+                decisionLog(shadow, "Cedar: agent={}, action={}, resource={} → ALLOW ({}ms, permit={})",
                         request.getAgentName(), request.getAction(),
                         request.getResourceName(), duration, matchedPermitPolicies);
                 return PolicyEvaluationResult.allow(matchedPermitPolicies, duration);
@@ -357,12 +460,16 @@ public class CedarPolicyEngine {
                                     + "only removes a forbid — it does not grant access. Consider adding a "
                                     + "permit for the allowed resource instead.",
                             policyRef);
- log.warn("Cedar DIAGNOSTIC: {}", diagnostic);
+                    if (shadow) {
+                        log.debug("Cedar DIAGNOSTIC: {} (not enforced)", diagnostic);
+                    } else {
+                        log.warn("Cedar DIAGNOSTIC: {}", diagnostic);
+                    }
                     break;
                 }
             }
 
- log.info("Cedar: agent={}, action={}, resource={} → DENY ({}ms, no matching policy)",
+            decisionLog(shadow, "Cedar: agent={}, action={}, resource={} → DENY ({}ms, no matching policy)",
                     request.getAgentName(), request.getAction(),
                     request.getResourceName(), duration);
 
@@ -380,7 +487,11 @@ public class CedarPolicyEngine {
 
         } catch (Exception e) {
             long duration = System.currentTimeMillis() - startTime;
- log.error("Cedar evaluation error — failing CLOSED (request DENIED): {}", e.getMessage(), e);
+            if (shadow) {
+                log.warn("Cedar evaluation error in the would-have check (not enforced): {}", e.getMessage(), e);
+            } else {
+                log.error("Cedar evaluation error — failing CLOSED (request DENIED): {}", e.getMessage(), e);
+            }
 
             // Fail-closed: if the decision engine itself errors, deny the request. A crash in the
             // gate must never become a security bypass (a forbid policy could have been about to
@@ -681,7 +792,7 @@ public class CedarPolicyEngine {
         java.util.Set<String> principalGroups = new java.util.HashSet<>();
     }
 
-    private EvalContext buildEvalContext(PolicyEvaluationRequest request) {
+    private EvalContext buildEvalContext(PolicyEvaluationRequest request, Instant at) {
         EvalContext ctx = new EvalContext();
 
         ctx.principalType = "Agent";
@@ -714,7 +825,9 @@ public class CedarPolicyEngine {
         putIfNotNull(ctx.resourceAttrs, "originalName", request.getOriginalName());
         putIfNotNull(ctx.resourceAttrs, "type", request.getResourceType());
 
-        LocalDateTime now = LocalDateTime.now();
+        // The step's one instant, read in the JVM's zone as LocalDateTime.now() did: both of Watch only's checks see the
+        // same time, and the time rules keep today's zone.
+        LocalDateTime now = LocalDateTime.ofInstant(at, ZoneId.systemDefault());
         ctx.contextAttrs.put("businessHours", isBusinessHours(now));
         ctx.contextAttrs.put("hour", (long) now.getHour());
         ctx.contextAttrs.put("minute", (long) now.getMinute());

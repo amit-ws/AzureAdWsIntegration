@@ -61,7 +61,6 @@ class ApprovalDatabaseTest {
     @BeforeEach
     void setUp() {
         IntentProperties on = new IntentProperties();
-        on.setEnabled(true);
         holds = new HoldService(on, store, keys, new TaskStateRegistry(on), mock(ToolLabelCatalog.class),
                 mock(GatewayAuditService.class));
     }

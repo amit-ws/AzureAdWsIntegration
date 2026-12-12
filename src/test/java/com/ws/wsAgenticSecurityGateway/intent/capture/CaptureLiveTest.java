@@ -80,7 +80,6 @@ class CaptureLiveTest {
     @DisplayName("real model: each request captures the right task, and every capture's time is measured")
     void liveCaptures() {
         IntentProperties p = new IntentProperties();
-        p.setEnabled(true);
         String url = System.getenv("WS_CAPTURE_URL");
         if (url != null && !url.isBlank()) {
             p.getCapture().setUrl(url);

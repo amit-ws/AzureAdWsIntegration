@@ -1,0 +1,196 @@
+package com.ws.wsAgenticSecurityGateway.audit.service;
+
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
+import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
+import com.ws.wsAgenticSecurityGateway.audit.entity.PdpAuditLog;
+import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
+import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.slf4j.MDC;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Every record says which run it belongs to and which intent state decided it (M0b). A record written inside a step
+ * takes them from the step's log context, on both the gateway's records and the decision ledger. A record written
+ * outside a step (a person's answer, an approved run, an expiry, the side door) keeps its own stamp and never borrows
+ * the request's. Only well-formed values are stored; anything else is stored as none, never as an error. A record the
+ * database refuses is counted as lost, for its tenant.
+ */
+class GatewayAuditServiceRunStampTest {
+
+    private static final UUID RUN = UUID.fromString("0b6f3c2a-1d4e-4f5a-8b7c-9d0e1f2a3b4c");
+
+    private final GatewayAuditLogRepository repository = mock(GatewayAuditLogRepository.class);
+    private final PdpAuditLogRepository ledger = mock(PdpAuditLogRepository.class);
+    private final GatewayAuditService audit = new GatewayAuditService(repository, ledger);
+
+    @BeforeEach
+    void setUp() {
+        MDC.clear();
+    }
+
+    @AfterEach
+    void tearDown() {
+        MDC.clear();
+    }
+
+    private static void inStep(String mode, String version, String source, String run) {
+        MDC.put(GatewayAuditService.MDC_INTENT_MODE, mode);
+        MDC.put(GatewayAuditService.MDC_MODE_VERSION, version);
+        MDC.put(GatewayAuditService.MDC_MODE_SOURCE, source);
+        MDC.put(GatewayAuditService.MDC_RUN_ID, run);
+    }
+
+    /** A decision: one ledger row and one gateway row. */
+    private void decide() {
+        audit.auditPdpDecisionRendered("corr-1", "session-1", "advisor", "alphavantage_GLOBAL_QUOTE", "toolCall",
+                "ALLOW", "fin-allow-quotes", "matched", "alphavantage", Map.of("decision", "ALLOW"), 3L, "req-1",
+                "advisor", LocalDateTime.now(), 4);
+    }
+
+    private PdpAuditLog ledgerRow() {
+        ArgumentCaptor<PdpAuditLog> saved = ArgumentCaptor.forClass(PdpAuditLog.class);
+        verify(ledger).save(saved.capture());
+        return saved.getValue();
+    }
+
+    private GatewayAuditLog gatewayRow() {
+        ArgumentCaptor<GatewayAuditLog> saved = ArgumentCaptor.forClass(GatewayAuditLog.class);
+        verify(repository).save(saved.capture());
+        return saved.getValue();
+    }
+
+    @Test
+    @DisplayName("inside a step: the step's state, version, source and run reach both the ledger and the gateway's "
+            + "record")
+    void fromTheStep() {
+        inStep("ON", "4", "STORED", RUN.toString());
+        decide();
+        PdpAuditLog p = ledgerRow();
+        GatewayAuditLog g = gatewayRow();
+        assertThat(p.getIntentMode()).isEqualTo("ON");
+        assertThat(p.getModeVersion()).isEqualTo(4L);
+        assertThat(p.getModeSource()).isEqualTo("STORED");
+        assertThat(p.getRunId()).isEqualTo(RUN);
+        assertThat(g.getIntentMode()).isEqualTo("ON");
+        assertThat(g.getModeVersion()).isEqualTo(4L);
+        assertThat(g.getModeSource()).isEqualTo("STORED");
+        assertThat(g.getRunId()).isEqualTo(RUN);
+    }
+
+    @Test
+    @DisplayName("no step: nothing is stamped")
+    void noStep() {
+        decide();
+        PdpAuditLog p = ledgerRow();
+        assertThat(p.getIntentMode()).isNull();
+        assertThat(p.getModeVersion()).isNull();
+        assertThat(p.getModeSource()).isNull();
+        assertThat(p.getRunId()).isNull();
+        assertThat(gatewayRow().getIntentMode()).isNull();
+    }
+
+    @Test
+    @DisplayName("a state is stored by name whatever its case; a value that isn't a state, version, source or run id "
+            + "is stored as none")
+    void onlyWellFormedValues() {
+        inStep("off", "007", "STORED", RUN.toString().toUpperCase());
+        decide();
+        PdpAuditLog p = ledgerRow();
+        assertThat(p.getIntentMode()).isEqualTo("OFF");
+        assertThat(p.getModeVersion()).isEqualTo(7L);
+        assertThat(p.getRunId()).isEqualTo(RUN);
+
+        for (String[] bad : new String[][]{
+                {"MAYBE", "-1", "stored", "not-a-uuid"},
+                {"", "x", "X;DROP TABLE", "1-1-1-1-1"},
+                {"ON OFF", "99999999999999999999", "A".repeat(17), RUN.toString().substring(1)},
+                {"ON", "4", "STORED", "{" + RUN + "}"}}) {
+            org.mockito.Mockito.clearInvocations(ledger, repository);
+            inStep(bad[0], bad[1], bad[2], bad[3]);
+            decide();
+            PdpAuditLog row = ledgerRow();
+            if (!"ON".equals(bad[0])) {
+                assertThat(row.getIntentMode()).as(bad[0]).isNull();
+                assertThat(row.getModeVersion()).as(bad[1]).isNull();
+                assertThat(row.getModeSource()).as(bad[2]).isNull();
+            }
+            assertThat(row.getRunId()).as(bad[3]).isNull();
+        }
+    }
+
+    @Test
+    @DisplayName("outside a step: an answer or an approved run keeps its own stamp, never the request's that "
+            + "happens to be running")
+    void explicitStamp() {
+        inStep("OFF", "9", "STORED", RUN.toString());
+        audit.auditIntentApproval(AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, "acme", "trace", "corr",
+                "amit", "sub", "alphavantage_GLOBAL_QUOTE", "alphavantage", Map.of("answer", "APPROVE"),
+                "The person approved this action", LocalDateTime.now(), RunStamp.NONE);
+        GatewayAuditLog answered = gatewayRow();
+        assertThat(answered.getIntentMode()).isNull();
+        assertThat(answered.getModeVersion()).isNull();
+        assertThat(answered.getModeSource()).isNull();
+        assertThat(answered.getRunId()).isNull();
+
+        org.mockito.Mockito.clearInvocations(repository);
+        UUID other = UUID.randomUUID();
+        audit.auditIntentApproval(AuditEventType.INTENT_HOLD_RUN, AuditStatus.SUCCESS, "acme", "trace", "corr", null,
+                null, "alphavantage_GLOBAL_QUOTE", "alphavantage", Map.of("outcome", "DONE"), "It went through",
+                LocalDateTime.now(), new RunStamp(other, "on"));
+        GatewayAuditLog ran = gatewayRow();
+        assertThat(ran.getIntentMode()).isEqualTo("ON");
+        assertThat(ran.getRunId()).isEqualTo(other);
+        assertThat(ran.getModeVersion()).as("never the request's").isNull();
+
+        org.mockito.Mockito.clearInvocations(repository);
+        audit.auditIntentHold(AuditEventType.INTENT_HOLD_EXPIRED, "acme", null, "corr", null, null, "q", null, null,
+                null, null, Map.of(), "Nobody approved this in time", LocalDateTime.now(), null, null);
+        assertThat(gatewayRow().getIntentMode()).as("a missing stamp is no stamp").isNull();
+    }
+
+    @Test
+    @DisplayName("the side door's refusal: On, with no run, even inside another request")
+    void sideDoor() {
+        inStep("OFF", "2", "STORED", RUN.toString());
+        audit.auditIntentSideDoorRefused("acme", "alphavantage", "GLOBAL_QUOTE", "TOOL", "run", "127.0.0.1", "x");
+        GatewayAuditLog row = gatewayRow();
+        assertThat(row.getIntentMode()).isEqualTo("ON");
+        assertThat(row.getRunId()).isNull();
+        assertThat(row.getModeVersion()).isNull();
+    }
+
+    @Test
+    @DisplayName("a record the database refuses is counted as lost, for its tenant, on both tables")
+    void lostRecordsCounted() {
+        AuditGapTracker gaps = new AuditGapTracker();
+        audit.setGapTracker(gaps);
+        when(repository.save(any())).thenThrow(new IllegalStateException("database down"));
+        when(ledger.save(any())).thenThrow(new IllegalStateException("database down"));
+        MDC.put("wsTenant", "acme");
+        Instant before = Instant.now();
+        decide();
+        assertThat(gaps.total()).isEqualTo(2);
+        assertThat(gaps.gapsBetween("acme", before, Instant.now())).singleElement().satisfies(g -> {
+            assertThat(g.reason()).isEqualTo(AuditGapTracker.Reason.SAVE_FAILED);
+            assertThat(g.tenant()).isEqualTo("acme");
+            assertThat(g.count()).isEqualTo(2);
+        });
+        assertThat(gaps.gapsBetween("other", before, Instant.now())).isEmpty();
+    }
+}

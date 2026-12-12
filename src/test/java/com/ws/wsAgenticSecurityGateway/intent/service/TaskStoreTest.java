@@ -89,7 +89,6 @@ class TaskStoreTest {
         });
 
         IntentProperties props = new IntentProperties();
-        props.setEnabled(true);
         states = new TaskStateRegistry(props);
         store = new TaskStore(repository, new SecretCryptoService("test-only-key-material"), props, states);
     }

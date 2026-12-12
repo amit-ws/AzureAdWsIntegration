@@ -96,6 +96,12 @@ public class StatelessIdentityService {
         String idpIssuer = str(ctx.get("idpIssuer"));
         String tenant = resolveTenant(ctx, idpIssuer, checks);
 
+        // Carry the tenant in MDC so async audit rows can resolve it even after cleanup() evicts the
+        // per-request identity: the audit executor's TaskDecorator snapshots MDC at submission time, and
+        // orchestration (which submits those audits) runs on THIS thread, after this put. Put before the
+        // revocation gate, so its refusal is filed under the tenant too (cleanup() removes it in every case).
+        MDC.put("wsTenant", tenant);
+
         // Honor-time revocation gate (governance at the door): refuse a revoked session, or a revoked inbound
         // OBO token jti (the jti check bites on a later hop in a multi-hop / A2A flow). Reuses the blocked-at-
         // the-door path so tool calls return an error result and prompts/resources surface a JSON-RPC error.
@@ -103,14 +109,17 @@ public class StatelessIdentityService {
         String inboundJti = rawClaims != null ? str(rawClaims.get("jti")) : null;
         if (revocationService.isSessionRevoked(sessionId) || revocationService.isRevoked(inboundJti)) {
             log.warn("Stateless request rejected — revoked delegation (session={}, jti={})", sessionId, inboundJti);
+            // Recorded like the other refusals at this door; a failed record never turns the refusal into an error.
+            try {
+                auditService.auditAgentConnectionRejected(sessionId, null, clientId, null, "stateless/mcp",
+                        "HTTP-STATELESS", "Delegation revoked by an administrator (session or token on the revocation "
+                                + "list)");
+            } catch (RuntimeException e) {
+                log.warn("Stateless: couldn't record the refusal ({})", e.getClass().getSimpleName());
+            }
             throw new AgentRegistryService.AgentBlockedException(
                     "This delegation has been revoked by an administrator.");
         }
-
-        // Carry the tenant in MDC so async audit rows can resolve it even after cleanup() evicts the
-        // per-request identity: the audit executor's TaskDecorator snapshots MDC at submission time, and
-        // orchestration (which submits those audits) runs on THIS thread, after this put.
-        MDC.put("wsTenant", tenant);
 
         // Intent on (piece 14): a token bound to one agent counts only with that agent's own credential, as on /mcp.
         // Checked before anything is written to the registry.

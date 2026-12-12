@@ -42,7 +42,8 @@ class GatewayAuditServiceIntentHoldTest {
         LocalDateTime at = LocalDateTime.of(2026, 11, 29, 15, 30);
         audit.auditIntentHold(type, "amitdev.local", "trace-1", correlationId, "session-1", "advisor",
                 "alphavantage_GLOBAL_QUOTE", "TOOL", "alphavantage", protocol, -33020, payload,
-                "Held for the person's approval (ref 4b1c0a2e-0000-4000-8000-000000000001).", at, 7);
+                "Held for the person's approval (ref 4b1c0a2e-0000-4000-8000-000000000001).", at, 7,
+                RunStamp.inState("ON"));
         ArgumentCaptor<GatewayAuditLog> saved = ArgumentCaptor.forClass(GatewayAuditLog.class);
         verify(repository).save(saved.capture());
         return saved.getValue();
@@ -99,7 +100,7 @@ class GatewayAuditServiceIntentHoldTest {
         LocalDateTime at = LocalDateTime.of(2026, 11, 29, 19, 5);
         audit.auditIntentApproval(AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, "amitdev.local",
                 "trace-held", "corr-run", "amit", "person-sub", "alphavantage_GLOBAL_QUOTE", "alphavantage", payload,
-                "The person approved this action", at);
+                "The person approved this action", at, RunStamp.NONE);
         ArgumentCaptor<GatewayAuditLog> saved = ArgumentCaptor.forClass(GatewayAuditLog.class);
         verify(repository).save(saved.capture());
         GatewayAuditLog row = saved.getValue();
@@ -131,7 +132,7 @@ class GatewayAuditServiceIntentHoldTest {
     void approvalRefusedAndRun() {
         audit.auditIntentApproval(AuditEventType.INTENT_HOLD_RUN, AuditStatus.FAILURE, "amitdev.local", null, null,
                 null, null, null, null, Map.of("outcome", "FAILED"), "The approved action didn't go through",
-                LocalDateTime.now());
+                LocalDateTime.now(), RunStamp.inState("ON"));
         ArgumentCaptor<GatewayAuditLog> saved = ArgumentCaptor.forClass(GatewayAuditLog.class);
         verify(repository).save(saved.capture());
         GatewayAuditLog row = saved.getValue();

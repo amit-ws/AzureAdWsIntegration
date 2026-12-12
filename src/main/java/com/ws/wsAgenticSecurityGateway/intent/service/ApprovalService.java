@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
@@ -373,7 +374,7 @@ public class ApprovalService {
         payload.put("answer", answer);
         payload.put("why", refusal.why());
         recordQuietly(AuditEventType.INTENT_HOLD_ANSWER_REFUSED, AuditStatus.DENIED, refusal.seen().tenant(), null,
-                null, refusal.seen(), null, null, payload, refusal.message());
+                null, refusal.seen(), null, null, payload, refusal.message(), RunStamp.NONE);
     }
 
     // ── Continue, the parts ──────────────────────────────────────────────────────────────────────────────
@@ -870,7 +871,7 @@ public class ApprovalService {
         payload.putAll(extra);
         recordQuietly(AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, env.tenant(),
                 traceId != null ? traceId : env.traceId(), runCorrelationId, p, env.capability().publicName(),
-                env.capability().server(), payload, answerComment(answer));
+                env.capability().server(), payload, answerComment(answer), RunStamp.NONE);
     }
 
     private void ranRecord(Owned o, String outcome, ApprovedRun run) {
@@ -889,7 +890,8 @@ public class ApprovalService {
         recordQuietly(AuditEventType.INTENT_HOLD_RUN, status, env.tenant(),
                 run != null && run.traceId() != null ? run.traceId() : env.traceId(),
                 run != null ? run.correlationId() : null, null, env.capability().publicName(),
-                env.capability().server(), payload, runComment(outcome));
+                env.capability().server(), payload, runComment(outcome),
+                RunStamp.inState("ON")); // an approved call runs once, in On, in every state
     }
 
     private void recordRefused(ApprovalGuard.Person p, Owned o, String answer, String why, String message) {
@@ -900,17 +902,21 @@ public class ApprovalService {
         recordQuietly(AuditEventType.INTENT_HOLD_ANSWER_REFUSED, AuditStatus.DENIED,
                 o != null ? o.env().tenant() : p.tenant(), o != null ? o.env().traceId() : null, null, p,
                 o != null ? o.env().capability().publicName() : null, o != null ? o.env().capability().server() : null,
-                payload, message);
+                payload, message, RunStamp.NONE);
         log.warn("Intent approval: {} refused ({}) hold={}", answer, why, o != null ? o.hold().id() : "-");
     }
 
+    /**
+     * A person's answer and an approved call's run are recorded outside any step, so each says its own run and state
+     * ({@code run}) instead of taking them from the request that happens to be running.
+     */
     private void recordQuietly(AuditEventType type, AuditStatus status, String tenant, String traceId,
                                String correlationId, ApprovalGuard.Person p, String capability, String server,
-                               Map<String, Object> payload, String comment) {
+                               Map<String, Object> payload, String comment, RunStamp run) {
         try {
             audit.auditIntentApproval(type, status, tenant, traceId, correlationId,
                     p != null ? p.username() : null, p != null ? p.sub() : null, capability, server, payload, comment,
-                    LocalDateTime.now());
+                    LocalDateTime.now(), run);
         } catch (RuntimeException e) {
             log.warn("Intent approval: couldn't record {} ({})", type, e.getClass().getSimpleName());
         }

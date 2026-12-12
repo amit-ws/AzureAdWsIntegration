@@ -1,6 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
-import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
@@ -15,6 +14,7 @@ import org.springframework.stereotype.Component;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -28,14 +28,15 @@ import java.util.UUID;
 /**
  * Puts the gateway's own intent rules ({@link IntentRules}) in front of the policy engine (intent-authZ MVP, piece 12).
  *
- * <p>While intent is on, the policy service adds these rules to every policy set it compiles (each tenant's and the
- * fallback set) and shows them, read-only, in the policy lists. They are built from code every time and never stored,
- * so a database edit, an older build or a test run against the shared database can't switch them off or leave one
- * behind. With intent off they don't exist: nothing is compiled, listed or checked, so decisions are exactly as
- * before the feature. (That matters most for the gate, which blocks every step that has no intent facts.)
+ * <p>The policy service compiles every policy set (each tenant's and the fallback set) in two views: one with these
+ * rules and one without. The engine decides a step in On by the first and a step in Off by the second, so a step in
+ * Off is decided exactly as before the feature. (That matters most for the gate, which blocks every step
+ * that has no intent facts.) The rules are built from code every time and never stored, so a database edit, an older
+ * build or a test run against the shared database can't switch them off or leave one behind. The open policy lists
+ * never show them, in any state.
  *
- * <p>At start-up, with intent on, every rule is checked against the real engine, and the gateway doesn't start if
- * one wouldn't decide as written: a rule the engine silently misreads could block or allow everything.
+ * <p>At start-up every rule is checked against the real engine, whatever state the gateway starts in, and it doesn't
+ * start if one wouldn't decide as written: a rule the engine silently misreads could block or allow everything.
  */
 @Component
 @Slf4j
@@ -63,41 +64,32 @@ public class IntentRuleSet {
         return Set.copyOf(names);
     }
 
-    private final IntentProperties properties;
     private final CedarPolicyEngine engine;
     private final List<IntentRules.Rule> rules;
 
     @Autowired
-    public IntentRuleSet(IntentProperties properties, CedarPolicyEngine engine) {
-        this(properties, engine, IntentRules.ALL);
+    public IntentRuleSet(CedarPolicyEngine engine) {
+        this(engine, IntentRules.ALL);
     }
 
     /** For tests: another list of rules (for example a broken one, to see the start-up check refuse it). */
-    IntentRuleSet(IntentProperties properties, CedarPolicyEngine engine, List<IntentRules.Rule> rules) {
-        this.properties = properties;
+    IntentRuleSet(CedarPolicyEngine engine, List<IntentRules.Rule> rules) {
         this.engine = engine;
         this.rules = List.copyOf(rules);
     }
 
-    /** True while intent is on: the rules are compiled and listed. */
-    public boolean active() {
-        return properties.isEnabled();
-    }
-
-    /** How many rules there are when active (the policy service checks every compiled set has them all). */
+    /** How many rules there are (the policy service checks every compiled set has them all). */
     public int size() {
         return rules.size();
     }
 
     /**
-     * The rules as policy rows for one tenant ({@code null} for the fallback set), in their order: what the engine
-     * compiles and what the policy lists show. Empty while intent is off. Each row has a fixed id made from the
-     * tenant and the rule (not a stored row: looking it up, editing, switching or deleting it finds nothing).
+     * The rules as policy rows for one tenant ({@code null} for the fallback set), in their order, whatever the intent
+     * setting: what the engine compiles into its view with intent, and what names a past decision by one of them. Each
+     * row has a fixed id made from the tenant and the rule (not a stored row: looking it up, editing, switching or
+     * deleting it finds nothing).
      */
-    public List<GatewayPolicyEntity> rows(String tenant) {
-        if (!active()) {
-            return List.of();
-        }
+    public List<GatewayPolicyEntity> compiledRows(String tenant) {
         List<GatewayPolicyEntity> out = new ArrayList<>(rules.size());
         for (IntentRules.Rule r : rules) {
             out.add(row(r, tenant));
@@ -145,16 +137,13 @@ public class IntentRuleSet {
 
     @PostConstruct
     void check() {
-        if (!active()) {
-            return;
-        }
         List<String> problems = problems();
         if (!problems.isEmpty()) {
             throw new IllegalStateException("The gateway's intent rules failed their start-up check, so it won't "
-                    + "start with intent on: " + problems);
+                    + "start: " + problems);
         }
         long asks = rules.stream().filter(r -> r.kind() == IntentRules.Kind.ASK).count();
-        log.info("Intent rules: {} checked and active ({} block, {} ask the person)", rules.size(),
+        log.info("Intent rules: {} checked and loaded ({} block, {} ask the person)", rules.size(),
                 rules.size() - asks, asks);
     }
 
@@ -248,7 +237,7 @@ public class IntentRuleSet {
                 .agentName("intent-rules-check").action("call").resourceType("Tool").resourceName("intent-rules-check")
                 .customAttributes(facts)
                 .build();
-        PolicyEvaluationResult result = engine.evaluateEntities(set, request);
+        PolicyEvaluationResult result = engine.evaluateEntities(set, request, Instant.now());
         if (!decision.equals(result.getDecision()) || !Objects.equals(Set.of(by), result.getMatchedPolicies())) {
             problems.add(when + ": expected " + decision + " by " + by + ", got " + result.getDecision() + " by "
                     + result.getMatchedPolicies());

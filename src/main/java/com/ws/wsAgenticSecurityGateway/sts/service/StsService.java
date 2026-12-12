@@ -105,7 +105,7 @@ public class StsService {
             claims.claim("cnf", Map.of("workload_id", req.targetServer()));
         }
 
-        // Intent (piece 6): seal the person's task into the token, only when the hop has one, so with intent off the
+        // Intent (piece 6): seal the person's task into the token, only when the hop has one, so for a step in Off the
         // claim set is exactly as before. A malformed reference can only come from a bug; it is left out (never a
         // mint failure), and the next hop then reads "no task" and is refused by the intent rules.
         Map<String, Object> taskRef = req.taskRefClaim();

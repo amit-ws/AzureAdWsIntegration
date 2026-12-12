@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
@@ -23,6 +24,7 @@ import com.ws.wsAgenticSecurityGateway.sts.service.ScopeDeriver;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsKeyService;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsService;
+import com.ws.wsAgenticSecurityGateway.support.Steps;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -81,7 +83,6 @@ class TaskSealRoundTripTest {
 
         decoder = new StsJwtDecoder(keyService, ISSUER_BASE);
         props = new IntentProperties();
-        props.setEnabled(true);
         binder = new FrontDoorTaskBinder(props, mock(TaskStore.class), mock(IntentCaptureService.class), decoder,
                 mock(AuthConfigService.class));
 
@@ -190,14 +191,13 @@ class TaskSealRoundTripTest {
     }
 
     @Test
-    @DisplayName("intent off: nothing is read back, so the next token carries no task")
+    @DisplayName("a step in Off: nothing is read back, so the next token carries no task")
     void intentOff_nextTokenUnsealed() {
         Hop first = hop("advisor.analyze", "advisor", null);
         first.setTaskRef(ref());
         Jwt presented = decoder.decode(minter.mintForHop(first, "s1", chain, "r1", "c1", 1).token());
 
-        props.setEnabled(false);
-        Hop second = hop("news.sentiment", "news", attrsFrom(presented));
+        Hop second = Steps.stamp(hop("news.sentiment", "news", attrsFrom(presented)), IntentMode.OFF);
         binder.bind(second, chain, TENANT);
         assertThat(second.taskRef()).isNull();
         assertThat(second.sealOutcome()).isNull();

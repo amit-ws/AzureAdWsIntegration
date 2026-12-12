@@ -32,10 +32,10 @@ import java.util.Set;
  * call and their real argument names). The full product proposes labels from each tool's own description and asks an
  * admin to approve them; the MVP ships static labels in the same shape.
  *
- * <p><b>Off switch.</b> With intent off nothing is loaded and every lookup is empty, so the gateway decides exactly
- * as before. With intent on the file is loaded once at startup and checked strictly; if anything in it is wrong the
- * gateway refuses to start and lists every problem. A label that is silently wrong could let a call through, so a
- * loud stop is the safe failure.
+ * <p><b>Loading.</b> The file is loaded once at startup, in every intent state (a step may run in On whatever state
+ * the gateway started in), and checked strictly; if anything in it is wrong the gateway refuses to start and lists
+ * every problem. A label that is silently wrong could let a call through, so a loud stop is the safe failure. Steps
+ * in Off never look a label up.
  *
  * <p><b>Lookup.</b> Exact and case-sensitive on (capability type, public name), the same way the capability registry
  * matches names. A TOOL or SKILL with no label gets no answer here, and later checks ask a person rather than guess.
@@ -63,27 +63,23 @@ public class ToolLabelCatalog {
             .build();
 
     private final Map<Key, ToolLabel> labels;
-    private final boolean loaded;
 
+    /**
+     * Loads the labels at startup, in every intent state: a step may run in On whatever state the gateway started in.
+     * A missing or broken file stops the gateway from starting.
+     */
     public ToolLabelCatalog(IntentProperties properties) {
-        if (!properties.isEnabled()) {
-            this.labels = Map.of();
-            this.loaded = false;
-            log.info("Intent is off: tool labels not loaded");
-            return;
-        }
         ClassPathResource resource = new ClassPathResource(RESOURCE_PATH);
         if (!resource.exists()) {
-            throw new IllegalStateException("Intent is on but the tool labels file " + RESOURCE_PATH + " is missing");
+            throw new IllegalStateException("The tool labels file " + RESOURCE_PATH + " is missing");
         }
         try (InputStream in = resource.getInputStream()) {
             this.labels = parse(in, RESOURCE_PATH);
         } catch (IOException e) {
-            throw new IllegalStateException("Intent is on but the tool labels file " + RESOURCE_PATH
-                    + " could not be read: " + e.getMessage(), e);
+            throw new IllegalStateException("The tool labels file " + RESOURCE_PATH + " could not be read: "
+                    + e.getMessage(), e);
         }
-        this.loaded = true;
-        log.info("Intent is on: loaded {} tool labels from {}", labels.size(), RESOURCE_PATH);
+        log.info("Tool labels loaded: {} tools, from {}", labels.size(), RESOURCE_PATH);
     }
 
     /**
@@ -99,12 +95,7 @@ public class ToolLabelCatalog {
         return Optional.ofNullable(labels.get(new Key(type, publicName)));
     }
 
-    /** True when intent is on and the labels file was loaded. */
-    public boolean isLoaded() {
-        return loaded;
-    }
-
-    /** How many labels are loaded (zero while intent is off). */
+    /** How many labels are loaded. */
     public int size() {
         return labels.size();
     }

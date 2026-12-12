@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescri
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
@@ -48,6 +49,7 @@ import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service.McpClientSe
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
 import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
+import com.ws.wsAgenticSecurityGateway.support.Steps;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -132,9 +134,9 @@ class IntentRulesOrchestrationTest {
         tool(ORDER, "place_order", ToolEffect.WRITE);
     }
 
-    /** Intent on or off, a research task naming TSLA, and the engine loaded by the policy service. */
+    /** Every step in On or in Off, a research task naming TSLA, and the engine loaded by the policy service. */
     private void start(boolean intentOn) {
-        props.setEnabled(intentOn);
+        hopOrchestrator.setIntentModeSource(Steps.modes(intentOn ? IntentMode.ON : IntentMode.OFF));
         props.setPerTargetCalls(30);
         registry = new TaskStateRegistry(props);
         long exp = Instant.now().getEpochSecond() + 900;
@@ -162,7 +164,7 @@ class IntentRulesOrchestrationTest {
         when(auditService.resolveTenant(any())).thenReturn(TENANT);
 
         PolicyService policies = new PolicyService(repository, engine, auditService, false);
-        policies.setIntentRuleSet(new IntentRuleSet(props, engine));
+        policies.setIntentRuleSet(new IntentRuleSet(engine));
         List<GatewayPolicyEntity> stored = List.of(GatewayPolicyEntity.builder().policyName("allow-all")
                 .cedarPolicyId("allow-all").policyText("permit(principal, action, resource);").effect("PERMIT")
                 .enabled(true).priority(100).wsTenantName(TENANT).build());
@@ -361,7 +363,6 @@ class IntentRulesOrchestrationTest {
     void stepListPriorHoldCheckFailed() {
         start(true);
         HoldService failing = mock(HoldService.class);
-        when(failing.isOn()).thenReturn(true);
         when(failing.priorHold(any())).thenThrow(new IllegalStateException("db down"));
         hopOrchestrator.setHoldService(failing);
         assertThat(quote("TSLA").isError()).isTrue();

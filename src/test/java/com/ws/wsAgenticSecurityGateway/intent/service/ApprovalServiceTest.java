@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -111,7 +112,6 @@ class ApprovalServiceTest {
     @BeforeEach
     void setUp() {
         props = new IntentProperties();
-        props.setEnabled(true);
         props.setMaxPendingHoldsPerTask(10);
         SecretCryptoService crypto = new SecretCryptoService("test-only-key-material");
         HoldKeys keys = new HoldKeys(crypto, props);
@@ -729,12 +729,13 @@ class ApprovalServiceTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
         verify(audit, atLeastOnce()).auditIntentApproval(type.capture(), status.capture(), eq(TENANT), any(), any(),
-                eq("amit"), eq(SUB), any(), any(), payload.capture(), any(), any(LocalDateTime.class));
+                eq("amit"), eq(SUB), any(), any(), payload.capture(), any(), any(LocalDateTime.class),
+                eq(RunStamp.NONE));
         assertThat(type.getAllValues()).contains(AuditEventType.INTENT_HOLD_ANSWERED,
                 AuditEventType.INTENT_HOLD_ANSWER_REFUSED);
         verify(audit).auditIntentApproval(eq(AuditEventType.INTENT_HOLD_RUN), eq(AuditStatus.SUCCESS), eq(TENANT),
                 eq("trace-held"), eq("corr-run"), isNull(), isNull(), eq(QUOTE), eq("alphavantage"), any(), any(),
-                any(LocalDateTime.class));
+                any(LocalDateTime.class), eq(RunStamp.inState("ON")));
         String all = payload.getAllValues().toString();
         assertThat(all).doesNotContain(SECRET_VALUE).doesNotContain(RESULT_TEXT).doesNotContain("admin-quotes");
         assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains(SECRET_VALUE)
@@ -756,7 +757,8 @@ class ApprovalServiceTest {
 
         ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
         verify(audit, org.mockito.Mockito.times(2)).auditIntentApproval(eq(AuditEventType.INTENT_HOLD_ANSWERED),
-                any(), any(), any(), any(), any(), any(), any(), any(), payload.capture(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), payload.capture(), any(), any(),
+                eq(RunStamp.NONE));
         assertThat(payload.getAllValues()).extracting(m -> m.get("holdId"), m -> m.get("retype")).containsExactly(
                 org.assertj.core.groups.Tuple.tuple(plain.toString(), "NOT_NEEDED"),
                 org.assertj.core.groups.Tuple.tuple(flagged.toString(), "MATCHED"));
@@ -769,7 +771,8 @@ class ApprovalServiceTest {
                 new ApprovalGuard.Person(SUB, IDP, TENANT, "amit", null)), "APPROVE", UUID.randomUUID().toString());
         service.recordRefusedSignIn(new ApprovalGuard.Refusal(401, "BAD_TOKEN", "m", "h", null), "APPROVE", "x");
         verify(audit).auditIntentApproval(eq(AuditEventType.INTENT_HOLD_ANSWER_REFUSED), eq(AuditStatus.DENIED),
-                eq(TENANT), any(), any(), eq("amit"), eq(SUB), any(), any(), any(), any(), any(LocalDateTime.class));
+                eq(TENANT), any(), any(), eq("amit"), eq(SUB), any(), any(), any(), any(), any(LocalDateTime.class),
+                eq(RunStamp.NONE));
     }
 
     // ── Piece 13: "Recent" on the approvals page, and the person's view of a turn's request ────────────────
@@ -958,7 +961,8 @@ class ApprovalServiceTest {
         new HoldService(props, later, keys, registry, mock(ToolLabelCatalog.class), holdAudit).sweep();
         assertThat(status(id)).isEqualTo(HoldStatus.EXPIRED);
         verify(holdAudit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_EXPIRED), eq(TENANT), eq("trace-held"),
-                eq("corr-held"), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                eq("corr-held"), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(RunStamp.NONE));
     }
 
     /** A held quote on this task whose sealed owner is someone else (as if another person's step reached it). */
@@ -1026,6 +1030,6 @@ class ApprovalServiceTest {
         new HoldService(props, later, keys, registry, mock(ToolLabelCatalog.class), holdAudit).sweep();
         assertThat(status(id)).isEqualTo(HoldStatus.EXPIRED);
         verify(holdAudit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_EXPIRED), eq(TENANT), isNull(), isNull(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(RunStamp.NONE));
     }
 }

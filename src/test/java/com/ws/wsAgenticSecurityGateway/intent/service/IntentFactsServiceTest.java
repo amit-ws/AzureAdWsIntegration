@@ -5,6 +5,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.contract.IntentFactContract;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
@@ -28,6 +29,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.support.Steps;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -102,7 +104,6 @@ class IntentFactsServiceTest {
     @BeforeEach
     void setUp() {
         props = new IntentProperties();
-        props.setEnabled(true);
         store = mock(TaskStore.class);
         registry = new TaskStateRegistry(props);
         ToolLabelCatalog catalog = mock(ToolLabelCatalog.class);
@@ -227,11 +228,10 @@ class IntentFactsServiceTest {
     // ── Intent off, no task, invalid task ─────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("intent off: no facts, the request is untouched, nothing is checked or counted")
+    @DisplayName("a step in Off: no facts, the request is untouched, nothing is checked or counted")
     void intentOff() {
-        props.setEnabled(false);
         PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().build();
-        Hop h = tool(QUOTE, args("symbol", "TSLA"));
+        Hop h = Steps.stamp(tool(QUOTE, args("symbol", "TSLA")), IntentMode.OFF);
         service.apply(h, chain("advisor"), TENANT, request, QUOTE_SCHEMA);
         service.finish(h);
         assertThat(request.getCustomAttributes()).isNull();
@@ -930,21 +930,22 @@ class IntentFactsServiceTest {
     // ── Settings ──────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("with intent on, a count setting below 1 stops startup; with intent off it isn't checked")
+    @DisplayName("a count setting below 1 stops startup, whatever state the gateway starts in")
     void settingsValidation() {
         for (String setting : List.of("loop", "open", "per", "max")) {
-            IntentProperties p = new IntentProperties();
-            p.setEnabled(true);
-            switch (setting) {
-                case "loop" -> p.setLoopCap(0);
-                case "open" -> p.setOpenTargetLimit(0);
-                case "per" -> p.setPerTargetCalls(0);
-                default -> p.setMaxCalls(0);
+            for (boolean startsOn : new boolean[]{true, false}) {
+                IntentProperties p = new IntentProperties();
+                p.setEnabled(startsOn);
+                switch (setting) {
+                    case "loop" -> p.setLoopCap(0);
+                    case "open" -> p.setOpenTargetLimit(0);
+                    case "per" -> p.setPerTargetCalls(0);
+                    default -> p.setMaxCalls(0);
+                }
+                IntentFactsService s = new IntentFactsService(p, store, registry, mock(ToolLabelCatalog.class));
+                assertThatThrownBy(s::validateSettings).as("%s, starts on: %s", setting, startsOn)
+                        .isInstanceOf(IllegalStateException.class);
             }
-            IntentFactsService s = new IntentFactsService(p, store, registry, mock(ToolLabelCatalog.class));
-            assertThatThrownBy(s::validateSettings).as(setting).isInstanceOf(IllegalStateException.class);
-            p.setEnabled(false);
-            s.validateSettings();
         }
     }
 

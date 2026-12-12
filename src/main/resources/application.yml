@@ -146,7 +146,11 @@ ws:
       auto-reconnect: true
       max-reconnect-attempts: 3
     intent:
-      enabled: ${WS_INTENT_ENABLED:true}  # Task-aware authorization (MVP), on by default; set WS_INTENT_ENABLED=false to switch it off. Off = the gateway decides exactly as before. On = tool labels load at startup (intent/tool-labels.json) and a bad file stops startup. Read once at startup
+      enabled: ${WS_INTENT_ENABLED:true}  # Fallback starting state when starting-mode is blank: true starts in On, false in Off. Off = the gateway decides exactly as before; On = the person's request is read and the intent rules decide too. Read once at startup
+      starting-mode: ${WS_INTENT_STARTING_MODE:}  # The state the gateway starts in: off or on. Blank = enabled decides. A value that isn't a state stops startup
+      mode-refresh-ms: ${WS_INTENT_MODE_REFRESH_MS:5000}  # How often the stored intent states are read again
+      mode-seed-writes: ${WS_INTENT_MODE_SEED_WRITES:false}  # Write the starting state for a tenant that has none stored
+      background-jobs: ${WS_INTENT_BACKGROUND_JOBS:true}  # The hold and task clean-up sweeps, and marking at startup the approved runs a stop interrupted
       front-door-azp: ${WS_INTENT_FRONT_DOOR_AZP:agent-console}  # The console client whose sign-in may carry the person's words
       loop-cap: ${WS_INTENT_LOOP_CAP:5}  # The same agent may send the exact same call this many times per task; the next one is a loop
       open-target-limit: ${WS_INTENT_OPEN_TARGET_LIMIT:10}  # Open task (no company named): at most this many different companies

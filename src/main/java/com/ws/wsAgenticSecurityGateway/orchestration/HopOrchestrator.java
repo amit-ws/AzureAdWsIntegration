@@ -45,16 +45,20 @@ import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldRequest;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
+import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 
@@ -103,7 +107,7 @@ public class HopOrchestrator {
     @Setter
     private volatile SessionManager sessionManager;
 
-    /** Intent-authZ front door (piece 5): binds the person's task to each hop; does nothing while intent is off. */
+    /** Intent-authZ front door (piece 5): binds the person's task to each hop; does nothing for a step in Off. */
     private volatile FrontDoorTaskBinder frontDoorTaskBinder;
 
     /** Optional, so the characterization tests that construct this class directly still work without it. */
@@ -113,14 +117,14 @@ public class HopOrchestrator {
     }
 
     /** Runs the front door for this hop, just before its policy check. Never throws (the binder catches all). */
-    private void bindFrontDoor(Hop hop, ActChain actChain, String sessionId) {
+    private void bindFrontDoor(Hop hop, ActChain actChain) {
         FrontDoorTaskBinder binder = frontDoorTaskBinder;
         if (binder != null) {
-            binder.bind(hop, actChain, auditService.resolveTenant(sessionId));
+            binder.bind(hop, actChain, hop.stepMode().tenant());
         }
     }
 
-    /** Intent-authZ step facts (piece 7): checks each hop against the person's task; does nothing while intent is off. */
+    /** Intent-authZ step facts (piece 7): checks each hop against the person's task; does nothing for a step in Off. */
     private volatile IntentFactsService intentFactsService;
 
     /** Optional, so the characterization tests that construct this class directly still work without it. */
@@ -133,11 +137,120 @@ public class HopOrchestrator {
      * Adds this hop's intent facts to its policy request, right after the front door and before the request is
      * recorded and evaluated. Never throws (the service catches all).
      */
-    private void applyIntentFacts(Hop hop, ActChain actChain, String sessionId, PolicyEvaluationRequest pdpRequest,
-                                  String inputSchema) {
+    private void applyIntentFacts(Hop hop, ActChain actChain, PolicyEvaluationRequest pdpRequest, String inputSchema) {
         IntentFactsService facts = intentFactsService;
         if (facts != null) {
-            facts.apply(hop, actChain, auditService.resolveTenant(sessionId), pdpRequest, inputSchema);
+            facts.apply(hop, actChain, hop.stepMode().tenant(), pdpRequest, inputSchema);
+        }
+    }
+
+    /**
+     * The policy check for one step, at one instant, in the step's tenant and in the state it was stamped with. On:
+     * every rule decides the request with its intent facts. Off: the rules without the intent rules decide the request
+     * as built, exactly as before the feature. Until Watch only arrives, both requests are the same object.
+     */
+    private PolicyEvaluationResult checkPolicy(Hop hop, PolicyEvaluationRequest offRequest,
+                                               PolicyEvaluationRequest onRequest, Instant at) {
+        StepMode step = hop.stepMode();
+        return switch (step.mode()) {
+            case ON -> cedarPolicyEngine.evaluate(step.tenant(), onRequest, CedarPolicyEngine.RuleView.FULL, at);
+            case OFF -> cedarPolicyEngine.evaluate(step.tenant(), offRequest, CedarPolicyEngine.RuleView.WITHOUT_INTENT,
+                    at);
+        };
+    }
+
+    /** Where each step's intent state comes from (M0b). Without one, every step runs in On, the safe side. */
+    private volatile IntentModeSource intentModeSource;
+
+    /** Optional, so the characterization tests that construct this class directly still work without it. */
+    @Autowired(required = false)
+    public void setIntentModeSource(IntentModeSource intentModeSource) {
+        this.intentModeSource = intentModeSource;
+    }
+
+    /** The state a step in this tenant starts in. Never throws: if it can't be read, the step runs in On. */
+    private StepMode modeFor(String tenant) {
+        IntentModeSource modes = intentModeSource;
+        if (modes == null) {
+            return StepMode.failSafe(tenant);
+        }
+        try {
+            StepMode m = modes.modeFor(tenant);
+            return m != null ? m : StepMode.failSafe(tenant);
+        } catch (RuntimeException e) {
+            log.warn("Intent: the state for tenant '{}' couldn't be read ({}); the step runs in on", tenant,
+                    e.getClass().getSimpleName());
+            return StepMode.failSafe(tenant);
+        }
+    }
+
+    /**
+     * Puts the step's state in the log context, so every record the step writes says which state decided it. The state
+     * goes in by name (OFF, ON), as the records store it.
+     */
+    private static void putModeMdc(StepMode m) {
+        MDC.put(MDC_INTENT_MODE, m.mode().name());
+        MDC.put(MDC_MODE_VERSION, Long.toString(m.version()));
+        MDC.put(MDC_MODE_SOURCE, m.source().name());
+    }
+
+    private static void removeModeMdc() {
+        MDC.remove(MDC_INTENT_MODE);
+        MDC.remove(MDC_MODE_VERSION);
+        MDC.remove(MDC_MODE_SOURCE);
+    }
+
+    /** The log-context keys of a step's intent state. */
+    static final String MDC_INTENT_MODE = "wsIntentMode";
+    static final String MDC_MODE_VERSION = "wsModeVersion";
+    static final String MDC_MODE_SOURCE = "wsModeSource";
+
+    /** What the caller is told, and the records say, when the permission check itself fails. */
+    static final String FAIL_CLOSED_REASON = "The permission check couldn't be completed, so the step was refused.";
+
+    /**
+     * The check's answer when it couldn't be completed: a refusal, decided by the failure (the engine's own marker).
+     */
+    static PolicyEvaluationResult failClosedResult() {
+        return PolicyEvaluationResult.builder()
+                .decision("DENY")
+                .matchedPolicies(Set.of())
+                .reason(FAIL_CLOSED_REASON)
+                .decisionBasis("EVAL_ERROR")
+                .hasErrors(true)
+                .build();
+    }
+
+    /**
+     * Records a step refused because its permission check failed, so it has a check and a decision like every other
+     * step: the check (unless it was recorded already) and a refusal decided by the failure. Nothing is added when the
+     * check had already decided the step: that decision is on record and stands. Never throws: the refusal can't depend
+     * on its records.
+     *
+     * @param seq the step's last record number; the records written here follow it
+     */
+    private void recordFailClosed(Hop hop, String correlationId, String sessionId, String action, String serverName,
+                                  PolicyEvaluationRequest pdpRequest, String requestId, String clientName, int seq) {
+        if (hop.policyDecision() != null) {
+            return;
+        }
+        PolicyEvaluationResult refused = failClosedResult();
+        hop.notePolicyDecision(refused.getDecision(), refused.decidedBy());
+        try {
+            String subject = pdpRequest != null && pdpRequest.getAgentName() != null ? pdpRequest.getAgentName()
+                    : clientName;
+            int next = seq;
+            if (!hop.policyRequested()) {
+                auditService.auditPdpEvaluationRequested(correlationId, sessionId, subject, hop.publicName(), action,
+                        serverName, pdpRequest != null ? pdpRequest : Map.of(), requestId, clientName,
+                        LocalDateTime.now(), ++next);
+                hop.markPolicyRequested();
+            }
+            auditService.auditPdpDecisionRendered(correlationId, sessionId, subject, hop.publicName(), action,
+                    refused.getDecision(), refused.decidedBy(), refused.getReason(), serverName, refused, 0L,
+                    requestId, clientName, LocalDateTime.now(), ++next);
+        } catch (RuntimeException e) {
+            log.error("[{}] The refused step couldn't be recorded ({})", correlationId, e.getClass().getSimpleName());
         }
     }
 
@@ -158,14 +271,14 @@ public class HopOrchestrator {
                                         String correlationId, String clientName, PolicyEvaluationRequest pdpRequest,
                                         PolicyEvaluationResult pdpResult, int seq, String inputSchema) {
         HoldService holds = holdService;
-        if (holds == null || !holds.isOn()) {
+        if (holds == null || !hop.stepMode().mode().enforces()) {
             return HoldOutcome.off();
         }
         HoldOutcome outcome;
         try {
             boolean ownCredentials = hop.capabilityType() == CapabilityType.TOOL
                     && carriesCallerCredentials(hop, protocol);
-            outcome = holds.hold(new HoldRequest(hop, chain, auditService.resolveTenant(sessionId), protocol, agentId,
+            outcome = holds.hold(new HoldRequest(hop, chain, hop.stepMode().tenant(), protocol, agentId,
                     sessionId, correlationId, clientName, pdpRequest, pdpResult, seq, ownCredentials, inputSchema));
         } catch (RuntimeException e) {
             log.warn("[{}] Intent hold failed ({}); the action is refused", correlationId, e.getClass().getSimpleName());
@@ -183,12 +296,12 @@ public class HopOrchestrator {
                                   String correlationId, String clientName, PolicyEvaluationRequest pdpRequest,
                                   PolicyEvaluationResult pdpResult, int seq, String inputSchema) {
         HoldService holds = holdService;
-        if (holds == null || !holds.isOn()) {
+        if (holds == null || !hop.stepMode().mode().enforces()) {
             return null;
         }
         HoldOutcome outcome;
         try {
-            outcome = holds.priorHold(new HoldRequest(hop, chain, auditService.resolveTenant(sessionId), protocol,
+            outcome = holds.priorHold(new HoldRequest(hop, chain, hop.stepMode().tenant(), protocol,
                     agentId, sessionId, correlationId, clientName, pdpRequest, pdpResult, seq, false, inputSchema))
                     .orElse(null);
         } catch (RuntimeException e) {
@@ -216,7 +329,7 @@ public class HopOrchestrator {
         return held.waiting() ? GatewayErrorCode.APPROVAL_REQUIRED : GatewayErrorCode.PDP_DENIED;
     }
 
-    /** The agent's plain-words detail (with intent off, exactly as before). */
+    /** The agent's plain-words detail (for a step in Off, exactly as before). */
     static String approvalDetail(HoldOutcome held) {
         return held.detail() != null ? held.detail() : APPROVAL_REQUIRED_DETAIL;
     }
@@ -224,7 +337,7 @@ public class HopOrchestrator {
     /**
      * What the agent is told on a DENY (piece 12). When one of the gateway's own intent rules decided, a plain
      * sentence for that rule: no rule id, and nothing from the person's request. Any other deny keeps its reason, so
-     * with intent off every reply is exactly as before.
+     * for a step in Off every reply is exactly as before.
      */
     static String agentDenyReason(PolicyEvaluationResult result) {
         java.util.Set<String> ids = result.getMatchedPolicies();
@@ -303,12 +416,17 @@ public class HopOrchestrator {
         // cached identity, so without this it falls back to "system" and the tenant's audit list never shows the
         // call. The audit executor copies MDC to its thread; an MDC tenant already set by the caller is kept.
         String outerTenant = MDC.get("wsTenant");
+        String stepTenant = outerTenant;
         if (outerTenant == null) {
             String tenant = auditService.resolveTenant(resolveSessionId(hop.requestContext()));
             if (tenant != null && !tenant.isBlank()) {
                 MDC.put("wsTenant", tenant);
             }
+            stepTenant = tenant;
         }
+        // The step's tenant and intent state, worked out once: every decision about the step reads this stamp.
+        hop.stampMode(modeFor(stepTenant));
+        putModeMdc(hop.stepMode());
         try {
             return switch (hop.capabilityType()) {
                 case TOOL -> handleToolCall(hop);
@@ -321,6 +439,7 @@ public class HopOrchestrator {
             MDC.remove("traceId");
             MDC.remove("correlationId");
             MDC.remove("protocol");
+            removeModeMdc();
             if (outerTenant == null) {
                 MDC.remove("wsTenant");
             }
@@ -507,23 +626,26 @@ public class HopOrchestrator {
                 correlationId, sessionId, publicName, serverName, lookupDuration, requestId, clientName,
                 LocalDateTime.now(), ++seq);
 
-        ActChain actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
-
+        // Declared here and set inside the check, so a failure building either one refuses the step like any other
+        // failure of the check, and is recorded as one.
+        ActChain actChain;
+        PolicyEvaluationRequest pdpRequest = null;
         try {
-            PolicyEvaluationRequest pdpRequest = policyContextBuilder.buildForToolCall(
+            actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
+            pdpRequest = policyContextBuilder.buildForToolCall(
                     rc, publicName, serverName, originalName,
                     hop.arguments(), correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
-            bindFrontDoor(hop, actChain, sessionId);
-            applyIntentFacts(hop, actChain, sessionId, pdpRequest, descriptor.getInputSchema());
+            bindFrontDoor(hop, actChain);
+            applyIntentFacts(hop, actChain, pdpRequest, descriptor.getInputSchema());
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
                     publicName, "toolCall", serverName, pdpRequest, requestId, clientName,
                     LocalDateTime.now(), ++seq);
+            hop.markPolicyRequested();
 
-            PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(
-                    auditService.resolveTenant(sessionId), pdpRequest);
+            PolicyEvaluationResult pdpResult = checkPolicy(hop, pdpRequest, pdpRequest, Instant.now());
             hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
             // Audit the decision, but NEVER let an audit-write failure bypass enforcement — the deny check
@@ -575,9 +697,12 @@ public class HopOrchestrator {
         } catch (Exception e) {
             // Fail-CLOSED: any error building the request or evaluating policy denies the call. A fault in the
             // gate must never fall through into execution (this previously swallowed the error and continued).
+            // The refusal is recorded like any other (the check, then a refusal decided by the failure), and the
+            // caller is told plainly, never the error's own text.
             log.error("[{}] PDP evaluation error — failing CLOSED (tool DENIED): {}", correlationId, e.getMessage(), e);
-            return buildErrorResult(GatewayErrorCode.PDP_DENIED,
-                    publicName, serverName, "Policy evaluation error — request denied");
+            recordFailClosed(hop, correlationId, sessionId, "toolCall", serverName, pdpRequest, requestId, clientName,
+                    seq);
+            return buildErrorResult(GatewayErrorCode.PDP_DENIED, publicName, serverName, FAIL_CLOSED_REASON);
         }
 
         hop.setProtocol(descriptor.getProtocol());
@@ -748,7 +873,8 @@ public class HopOrchestrator {
      * caller (the person), never to an agent.
      *
      * <p>Returns NOT_RUN or NOT_CLAIMED when nothing was sent; DONE, FAILED or OUTCOME_UNKNOWN once claimed. The caller
-     * finishes the hold. Never called with intent off (it then refuses).
+     * finishes the hold. The run is in On whatever the tenant's state is now: a card exists only because a step was
+     * held in On, and the person's answer to it is run as approved, with every check made again.
      *
      * @param call  the approved call, from the verified hold
      * @param hop   the call to run, carrying the exact arguments
@@ -757,9 +883,20 @@ public class HopOrchestrator {
     public ApprovedRun runApproved(ApprovedCall call, Hop hop, BooleanSupplier claim) {
         IntentFactsService facts = intentFactsService;
         HoldService holds = holdService;
-        if (facts == null || holds == null || !holds.isOn() || call == null || hop == null || claim == null) {
-            return ApprovedRun.notRun("OFF", "Approvals are off.", false, null, null);
+        if (facts == null || holds == null || call == null || hop == null || claim == null) {
+            return ApprovedRun.notRun("UNAVAILABLE", "Approvals aren't available right now.", false, null, null);
         }
+        IntentModeSource modes = intentModeSource;
+        long version = 0L;
+        if (modes != null) {
+            try {
+                StepMode now = modes.modeFor(call.tenant());
+                version = now != null ? now.version() : 0L;
+            } catch (RuntimeException e) {
+                version = 0L; // the run is in On either way; only the version it records is unknown
+            }
+        }
+        hop.stampMode(StepMode.approvedCard(call.tenant(), version));
         String correlationId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         String traceId = call.traceId() != null && !call.traceId().isBlank()
                 ? call.traceId() : UUID.randomUUID().toString().replace("-", "");
@@ -768,6 +905,7 @@ public class HopOrchestrator {
         MDC.put("traceId", traceId);
         MDC.put("correlationId", correlationId);
         MDC.put("wsTenant", call.tenant());
+        putModeMdc(hop.stepMode()); // after the copy above, so the restore below removes them from this thread
         TenantContext.set(call.tenant()); // the agent's session may be gone; the run is in the hold's tenant
         hop.setTraceId(traceId);
         hop.setTaskRef(call.taskRef());
@@ -870,7 +1008,11 @@ public class HopOrchestrator {
             auditService.auditPdpEvaluationRequested(correlationId, sessionId, pdpRequest.getAgentName(),
                     publicName, "toolCall", serverName, pdpRequest, requestId, clientName,
                     LocalDateTime.now(), ++seq);
-            PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(call.tenant(), pdpRequest);
+            hop.markPolicyRequested();
+            // Every rule checks an approved run: it runs in On, like the step that was held.
+            PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(call.tenant(), pdpRequest,
+                    CedarPolicyEngine.RuleView.FULL, Instant.now());
+            hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy());
             // The rules may ask again only what the person just answered: then the run goes ahead, and its decision
             // is recorded as answered by that approval, not as a refusal.
             boolean answered = !pdpResult.isAllowed() && pdpResult.isApprovalRequired()
@@ -906,6 +1048,8 @@ public class HopOrchestrator {
         } catch (Exception e) {
             // Unexpected, so likely passing: nothing was claimed or sent, and the same answer may work in a moment.
             log.error("[{}] Approved run re-check error — not run: {}", correlationId, e.getMessage());
+            recordFailClosed(hop, correlationId, sessionId, "toolCall", serverName, pdpRequest, requestId, clientName,
+                    seq);
             return ApprovedRun.notRun("CHECK_ERROR", "This action couldn't be checked again just now. Nothing was sent; "
                     + "try again shortly.", true, correlationId, traceId);
         }
@@ -1153,23 +1297,26 @@ public class HopOrchestrator {
                 correlationId, sessionId, publicName, serverName, lookupDuration, requestId, clientName,
                 LocalDateTime.now(), ++seq);
 
-        ActChain actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
-
+        // Declared here and set inside the check, so a failure building either one refuses the step like any other
+        // failure of the check, and is recorded as one.
+        ActChain actChain;
+        PolicyEvaluationRequest pdpRequest = null;
         try {
-            PolicyEvaluationRequest pdpRequest = policyContextBuilder.buildForSkillInvocation(
+            actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
+            pdpRequest = policyContextBuilder.buildForSkillInvocation(
                     rc, publicName, serverName, originalName,
                     hop.arguments(), correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
-            bindFrontDoor(hop, actChain, sessionId);
-            applyIntentFacts(hop, actChain, sessionId, pdpRequest, descriptor.getInputSchema());
+            bindFrontDoor(hop, actChain);
+            applyIntentFacts(hop, actChain, pdpRequest, descriptor.getInputSchema());
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
                     publicName, "skillInvocation", serverName, pdpRequest, requestId, clientName,
                     LocalDateTime.now(), ++seq);
+            hop.markPolicyRequested();
 
-            PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(
-                    auditService.resolveTenant(sessionId), pdpRequest);
+            PolicyEvaluationResult pdpResult = checkPolicy(hop, pdpRequest, pdpRequest, Instant.now());
             hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
             // Audit the decision, but NEVER let an audit-write failure bypass enforcement — the deny check
@@ -1211,9 +1358,11 @@ public class HopOrchestrator {
         } catch (Exception e) {
             // Fail-CLOSED: any error building the request or evaluating policy denies the call. A fault in the
             // gate must never fall through into execution (this previously swallowed the error and continued).
+            // Recorded and told as on the tool path.
             log.error("[{}] PDP evaluation error — failing CLOSED (skill DENIED): {}", correlationId, e.getMessage(), e);
-            return buildSkillError(GatewayErrorCode.PDP_DENIED,
-                    publicName, serverName, "Policy evaluation error — request denied");
+            recordFailClosed(hop, correlationId, sessionId, "skillInvocation", serverName, pdpRequest, requestId,
+                    clientName, seq);
+            return buildSkillError(GatewayErrorCode.PDP_DENIED, publicName, serverName, FAIL_CLOSED_REASON);
         }
 
         hop.setProtocol(descriptor.getProtocol());
@@ -1458,23 +1607,26 @@ public class HopOrchestrator {
                 correlationId, sessionId, publicName, serverName, lookupDuration, requestId, clientName,
                 LocalDateTime.now(), ++seq);
 
-        ActChain actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
-
+        // Declared here and set inside the check, so a failure building either one refuses the step like any other
+        // failure of the check, and is recorded as one.
+        ActChain actChain;
+        PolicyEvaluationRequest pdpRequest = null;
         try {
-            PolicyEvaluationRequest pdpRequest = policyContextBuilder.buildForPromptGet(
+            actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
+            pdpRequest = policyContextBuilder.buildForPromptGet(
                     rc, publicName, serverName, originalName,
                     correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
-            bindFrontDoor(hop, actChain, sessionId);
-            applyIntentFacts(hop, actChain, sessionId, pdpRequest, null);
+            bindFrontDoor(hop, actChain);
+            applyIntentFacts(hop, actChain, pdpRequest, null);
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
                     publicName, "promptGet", serverName, pdpRequest, requestId, clientName,
                     LocalDateTime.now(), ++seq);
+            hop.markPolicyRequested();
 
-            PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(
-                    auditService.resolveTenant(sessionId), pdpRequest);
+            PolicyEvaluationResult pdpResult = checkPolicy(hop, pdpRequest, pdpRequest, Instant.now());
             hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
             auditService.auditPdpDecisionRendered(
@@ -1493,12 +1645,12 @@ public class HopOrchestrator {
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                     HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
                             promptAgentId, correlationId, clientName, pdpRequest, pdpResult, ++seq, null);
-                    throw new RuntimeException(String.format("[%d] %s: %s", approvalCode(held).getCode(),
+                    throw new StepRefusedException(String.format("[%d] %s: %s", approvalCode(held).getCode(),
                             approvalCode(held).getMessage(), approvalDetail(held)));
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', prompt='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
-                throw new RuntimeException(String.format("[%d] Policy violation: %s",
+                throw new StepRefusedException(String.format("[%d] Policy violation: %s",
                         GatewayErrorCode.PDP_DENIED.getCode(), agentDenyReason(pdpResult)));
             }
 
@@ -1506,13 +1658,17 @@ public class HopOrchestrator {
                     correlationId, pdpRequest.getAgentName(), publicName,
                     pdpResult.getEvaluationDurationMs());
 
-        } catch (RuntimeException e) {
-            throw e;
+        } catch (StepRefusedException e) {
+            throw e; // refused on purpose: the caller is told why
         } catch (Exception e) {
-            // Fail-CLOSED: a fault in the gate denies the call, never falls through into execution.
+            // Fail-CLOSED: a fault in the gate denies the call, never falls through into execution. Any failure counts,
+            // unchecked ones included; it is recorded like any other refusal, and the caller is told plainly, never
+            // the error's own text.
             log.error("[{}] PDP evaluation error — failing CLOSED (DENIED): {}", correlationId, e.getMessage(), e);
-            throw new RuntimeException(String.format("[%d] Policy evaluation error — request denied",
-                    GatewayErrorCode.PDP_DENIED.getCode()));
+            recordFailClosed(hop, correlationId, sessionId, "promptGet", serverName, pdpRequest, requestId, clientName,
+                    seq);
+            throw new StepRefusedException(String.format("[%d] %s", GatewayErrorCode.PDP_DENIED.getCode(),
+                    FAIL_CLOSED_REASON));
         }
 
         hop.setProtocol(descriptor.getProtocol());
@@ -1737,23 +1893,26 @@ public class HopOrchestrator {
                 correlationId, sessionId, publicName, serverName, lookupDuration, requestId, clientName,
                 LocalDateTime.now(), ++seq);
 
-        ActChain actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
-
+        // Declared here and set inside the check, so a failure building either one refuses the step like any other
+        // failure of the check, and is recorded as one.
+        ActChain actChain;
+        PolicyEvaluationRequest pdpRequest = null;
         try {
-            PolicyEvaluationRequest pdpRequest = policyContextBuilder.buildForResourceRead(
+            actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
+            pdpRequest = policyContextBuilder.buildForResourceRead(
                     rc, publicName, serverName, descriptor.getOriginalName(),
                     correlationId, sessionId);
             pdpRequest.setActChain(actChain.toClaim());
-            bindFrontDoor(hop, actChain, sessionId);
-            applyIntentFacts(hop, actChain, sessionId, pdpRequest, null);
+            bindFrontDoor(hop, actChain);
+            applyIntentFacts(hop, actChain, pdpRequest, null);
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
                     publicName, "resourceRead", serverName, pdpRequest, requestId, clientName,
                     LocalDateTime.now(), ++seq);
+            hop.markPolicyRequested();
 
-            PolicyEvaluationResult pdpResult = cedarPolicyEngine.evaluate(
-                    auditService.resolveTenant(sessionId), pdpRequest);
+            PolicyEvaluationResult pdpResult = checkPolicy(hop, pdpRequest, pdpRequest, Instant.now());
             hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
             auditService.auditPdpDecisionRendered(
@@ -1772,12 +1931,12 @@ public class HopOrchestrator {
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                     HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
                             resourceAgentId, correlationId, clientName, pdpRequest, pdpResult, ++seq, null);
-                    throw new RuntimeException(String.format("[%d] %s: %s", approvalCode(held).getCode(),
+                    throw new StepRefusedException(String.format("[%d] %s: %s", approvalCode(held).getCode(),
                             approvalCode(held).getMessage(), approvalDetail(held)));
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', resource='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
-                throw new RuntimeException(String.format("[%d] Policy violation: %s",
+                throw new StepRefusedException(String.format("[%d] Policy violation: %s",
                         GatewayErrorCode.PDP_DENIED.getCode(), agentDenyReason(pdpResult)));
             }
 
@@ -1785,13 +1944,17 @@ public class HopOrchestrator {
                     correlationId, pdpRequest.getAgentName(), publicName,
                     pdpResult.getEvaluationDurationMs());
 
-        } catch (RuntimeException e) {
-            throw e;
+        } catch (StepRefusedException e) {
+            throw e; // refused on purpose: the caller is told why
         } catch (Exception e) {
-            // Fail-CLOSED: a fault in the gate denies the call, never falls through into execution.
+            // Fail-CLOSED: a fault in the gate denies the call, never falls through into execution. Any failure counts,
+            // unchecked ones included; it is recorded like any other refusal, and the caller is told plainly, never
+            // the error's own text.
             log.error("[{}] PDP evaluation error — failing CLOSED (DENIED): {}", correlationId, e.getMessage(), e);
-            throw new RuntimeException(String.format("[%d] Policy evaluation error — request denied",
-                    GatewayErrorCode.PDP_DENIED.getCode()));
+            recordFailClosed(hop, correlationId, sessionId, "resourceRead", serverName, pdpRequest, requestId,
+                    clientName, seq);
+            throw new StepRefusedException(String.format("[%d] %s", GatewayErrorCode.PDP_DENIED.getCode(),
+                    FAIL_CLOSED_REASON));
         }
 
         hop.setProtocol(descriptor.getProtocol());

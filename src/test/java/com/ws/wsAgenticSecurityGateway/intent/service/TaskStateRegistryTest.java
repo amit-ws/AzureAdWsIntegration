@@ -25,16 +25,14 @@ class TaskStateRegistryTest {
 
     private static final Instant NOW = Instant.parse("2026-11-28T10:00:00Z");
 
-    private static IntentProperties props(boolean enabled) {
-        IntentProperties p = new IntentProperties();
-        p.setEnabled(enabled);
-        return p;
+    private static IntentProperties props() {
+        return new IntentProperties();
     }
 
     @Test
     @DisplayName("a registered task starts clean: known, no outside content, no counts, no targets")
     void registeredStartsClean() {
-        TaskStateRegistry registry = new TaskStateRegistry(props(true));
+        TaskStateRegistry registry = new TaskStateRegistry(props());
         UUID id = UUID.randomUUID();
         TaskState s = registry.register(id, NOW.plusSeconds(900));
         assertThat(s.isKnown()).isTrue();
@@ -47,7 +45,7 @@ class TaskStateRegistryTest {
     @Test
     @DisplayName("registering twice keeps the existing state")
     void registerTwiceKeepsState() {
-        TaskStateRegistry registry = new TaskStateRegistry(props(true));
+        TaskStateRegistry registry = new TaskStateRegistry(props());
         UUID id = UUID.randomUUID();
         TaskState s = registry.register(id, NOW.plusSeconds(900));
         s.recordSent("k");
@@ -58,7 +56,7 @@ class TaskStateRegistryTest {
     @Test
     @DisplayName("state that was lost (e.g. after a restart) is unknown, and counts as outside content already read")
     void unknownStateFailsSafe() {
-        TaskStateRegistry registry = new TaskStateRegistry(props(true));
+        TaskStateRegistry registry = new TaskStateRegistry(props());
         TaskState s = registry.get(UUID.randomUUID(), NOW.plusSeconds(900));
         assertThat(s.isKnown()).isFalse();
         assertThat(s.outsideContentRead()).isTrue();
@@ -68,7 +66,7 @@ class TaskStateRegistryTest {
     @Test
     @DisplayName("the outside-content flag can only be switched on, and keeps the first source")
     void outsideContentMonotone() {
-        TaskState s = new TaskStateRegistry(props(true)).register(UUID.randomUUID(), NOW.plusSeconds(900));
+        TaskState s = new TaskStateRegistry(props()).register(UUID.randomUUID(), NOW.plusSeconds(900));
         s.markOutsideContentRead("srv_news");
         s.markOutsideContentRead("srv_other");
         assertThat(s.outsideContentRead()).isTrue();
@@ -78,7 +76,7 @@ class TaskStateRegistryTest {
     @Test
     @DisplayName("sent counters are per call and atomic under parallel calls")
     void sentCountersAtomic() throws InterruptedException {
-        TaskState s = new TaskStateRegistry(props(true)).register(UUID.randomUUID(), NOW.plusSeconds(900));
+        TaskState s = new TaskStateRegistry(props()).register(UUID.randomUUID(), NOW.plusSeconds(900));
         assertThat(s.recordSent("a")).isEqualTo(1);
         assertThat(s.recordSent("a")).isEqualTo(2);
         assertThat(s.recordSent("b")).isEqualTo(1);
@@ -105,7 +103,7 @@ class TaskStateRegistryTest {
     @Test
     @DisplayName("a reserved count can be given back (a call held or denied after reserving), never below zero")
     void releaseSent() {
-        TaskState s = new TaskStateRegistry(props(true)).register(UUID.randomUUID(), NOW.plusSeconds(900));
+        TaskState s = new TaskStateRegistry(props()).register(UUID.randomUUID(), NOW.plusSeconds(900));
         assertThat(s.recordSent("a")).isEqualTo(1);
         assertThat(s.recordSent("a")).isEqualTo(2);
         s.releaseSent("a");
@@ -121,7 +119,7 @@ class TaskStateRegistryTest {
     @Test
     @DisplayName("a list of targets is admitted all or nothing, so a refused list uses up no room")
     void admitTargetsAllOrNothing() {
-        TaskState s = new TaskStateRegistry(props(true)).register(UUID.randomUUID(), NOW.plusSeconds(900));
+        TaskState s = new TaskStateRegistry(props()).register(UUID.randomUUID(), NOW.plusSeconds(900));
         assertThat(s.admitTargets(java.util.List.of("AAA", "BBB"), 3)).isTrue();
         assertThat(s.admitTargets(java.util.List.of("CCC", "DDD"), 3)).as("would make 4").isFalse();
         assertThat(s.distinctTargetCount()).as("nothing from the refused list was kept").isEqualTo(2);
@@ -135,7 +133,7 @@ class TaskStateRegistryTest {
     @Test
     @DisplayName("open-task targets: admitted up to the limit; repeats, case and spacing don't count twice; blank counts 0")
     void admitTargets() {
-        TaskState s = new TaskStateRegistry(props(true)).register(UUID.randomUUID(), NOW.plusSeconds(900));
+        TaskState s = new TaskStateRegistry(props()).register(UUID.randomUUID(), NOW.plusSeconds(900));
         assertThat(s.admitTarget("AAA", 3)).isTrue();
         assertThat(s.admitTarget("BBB", 3)).isTrue();
         assertThat(s.admitTarget("CCC", 3)).isTrue();
@@ -150,7 +148,7 @@ class TaskStateRegistryTest {
     @Test
     @DisplayName("parallel admissions never go over the limit")
     void admitTargetsAtomic() throws InterruptedException {
-        TaskState s = new TaskStateRegistry(props(true)).register(UUID.randomUUID(), NOW.plusSeconds(900));
+        TaskState s = new TaskStateRegistry(props()).register(UUID.randomUUID(), NOW.plusSeconds(900));
         int threads = 16;
         AtomicInteger admitted = new AtomicInteger();
         ExecutorService pool = Executors.newFixedThreadPool(threads);
@@ -175,7 +173,7 @@ class TaskStateRegistryTest {
     @Test
     @DisplayName("state is evicted only after the task expiry plus the approval window plus the token lifetime")
     void eviction() {
-        IntentProperties p = props(true);
+        IntentProperties p = props();
         TaskStateRegistry registry = new TaskStateRegistry(p);
         UUID id = UUID.randomUUID();
         Instant exp = NOW.plusSeconds(900);
@@ -189,9 +187,11 @@ class TaskStateRegistryTest {
     }
 
     @Test
-    @DisplayName("the scheduled sweep does nothing while intent is off")
+    @DisplayName("the scheduled sweep does nothing while background jobs are off, whatever the intent state")
     void sweepOffDoesNothing() {
-        TaskStateRegistry registry = new TaskStateRegistry(props(false));
+        IntentProperties p = props();
+        p.setBackgroundJobs(false);
+        TaskStateRegistry registry = new TaskStateRegistry(p);
         registry.register(UUID.randomUUID(), Instant.EPOCH);
         registry.sweep();
         assertThat(registry.size()).isEqualTo(1);

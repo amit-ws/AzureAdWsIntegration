@@ -15,7 +15,7 @@ import java.util.UUID;
 public record HoldOutcome(Result result, UUID holdId, boolean waiting, String detail) {
 
     public enum Result {
-        /** Intent is off: today's reply, nothing stored. */
+        /** The step is in Off: today's reply, nothing stored. */
         OFF,
         /** A new hold for this exact call. */
         HELD,

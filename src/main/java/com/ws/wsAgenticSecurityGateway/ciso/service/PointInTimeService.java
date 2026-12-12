@@ -89,7 +89,7 @@ public class PointInTimeService {
             if (p.getCedarPolicyId() != null) byCedarId.putIfAbsent(p.getCedarPolicyId(), p);
         }
         if (intentRules != null) {
-            for (GatewayPolicyEntity p : intentRules.rows(tenant)) { // present (and on) only while intent is on
+            for (GatewayPolicyEntity p : intentRules.compiledRows(tenant)) { // in every state: a past decision keeps its name
                 byCedarId.putIfAbsent(p.getCedarPolicyId(), p);
             }
         }

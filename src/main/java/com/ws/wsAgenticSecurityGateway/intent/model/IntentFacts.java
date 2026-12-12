@@ -1,7 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
 /**
- * The names of the facts the gateway works out for every step while intent is on (intent-authZ MVP, piece 7). They
+ * The names of the facts the gateway works out for every step in On (intent-authZ MVP, piece 7). They
  * reach the policy engine as {@code context.<name>} and are stored with each decision. The rules (piece 12) are
  * written on them, and the screens (piece 13) read them.
  *
@@ -17,8 +17,8 @@ public final class IntentFacts {
     /** Every fact name starts with this; the prefix is reserved for the gateway. */
     public static final String PREFIX = "intent";
 
-    // Always written while intent is on
-    /** Intent was on for this decision. */
+    // Always written for a step in On
+    /** The step ran in On for this decision. */
     public static final String ON = "intentOn";
     /** The step has a valid task, and every other fact was worked out. Read by the gate. */
     public static final String TASK_VALID = "intentTaskValid";

@@ -29,9 +29,10 @@ import java.util.regex.PatternSyntaxException;
  * open (reads of a limited number of companies), no send, no side or quantity, marked with the cause. Changes then
  * ask a person, sends are refused.
  *
- * <p><b>Off switch.</b> With intent off nothing is loaded and capture answers with the fallback without calling
- * anything (it isn't called then anyway). With intent on, the instructions and the output form are loaded at startup;
- * if either is broken the gateway refuses to start. An unreachable model never stops startup: captures then fall back.
+ * <p><b>Loading.</b> The instructions and the output form are loaded at startup in every intent state, since a step
+ * may run in On whatever state the gateway started in; if either is broken the gateway refuses to start. Capture is
+ * only called for steps in a state that reads the request. An unreachable model never stops startup: captures then
+ * fall back.
  *
  * <p><b>Privacy.</b> Nothing here logs the person's words, the quotes, or the model's answer: only the outcome, time,
  * the server's timing figures and drop reasons.
@@ -59,7 +60,6 @@ public class IntentCaptureService {
     }
 
     private final IntentProperties properties;
-    private final boolean ready;
     private final String systemPrompt;
     private final String schemaJson;
     private final String promptVersion;
@@ -68,36 +68,25 @@ public class IntentCaptureService {
 
     public IntentCaptureService(IntentProperties properties) {
         this.properties = properties;
-        if (!properties.isEnabled()) {
-            this.ready = false;
-            this.systemPrompt = null;
-            this.schemaJson = null;
-            this.promptVersion = null;
-            this.client = null;
-            this.validator = null;
-            log.info("Intent is off: capture not loaded");
-            return;
-        }
         IntentProperties.Capture c = properties.getCapture();
         if (c.getModelId() == null || c.getModelId().isBlank()) {
-            throw new IllegalStateException("Intent is on but ws.gateway.intent.capture.model-id is empty: "
-                    + "every task the model writes must say which model wrote it");
+            throw new IllegalStateException("ws.gateway.intent.capture.model-id is empty: every task the model writes "
+                    + "must say which model wrote it");
         }
         this.systemPrompt = load(PROMPT_PATH);
         if (systemPrompt.isBlank()) {
-            throw new IllegalStateException("Intent is on but the capture instructions " + PROMPT_PATH + " are empty");
+            throw new IllegalStateException("The capture instructions " + PROMPT_PATH + " are empty");
         }
         String schema = load(SCHEMA_PATH);
         JsonNode schemaNode;
         try {
             schemaNode = new ObjectMapper().readTree(schema);
         } catch (IOException e) {
-            throw new IllegalStateException("Intent is on but the capture output form " + SCHEMA_PATH
-                    + " isn't valid JSON: " + e.getMessage(), e);
+            throw new IllegalStateException("The capture output form " + SCHEMA_PATH + " isn't valid JSON: "
+                    + e.getMessage(), e);
         }
         if (schemaNode == null || !schemaNode.isObject()) {
-            throw new IllegalStateException("Intent is on but the capture output form " + SCHEMA_PATH
-                    + " isn't a JSON object");
+            throw new IllegalStateException("The capture output form " + SCHEMA_PATH + " isn't a JSON object");
         }
         this.schemaJson = schema;
         this.promptVersion = PROMPT_LABEL + CanonicalJson.s256(systemPrompt + "\n"
@@ -107,13 +96,12 @@ public class IntentCaptureService {
         try {
             targetPattern = Pattern.compile(c.getTargetPattern());
         } catch (PatternSyntaxException | NullPointerException e) {
-            throw new IllegalStateException("Intent is on but ws.gateway.intent.capture.target-pattern is invalid", e);
+            throw new IllegalStateException("ws.gateway.intent.capture.target-pattern is invalid", e);
         }
         this.client = new CaptureModelClient(c.getUrl(), c.getTimeout(), c.getConnectTimeout(), c.getModelId(),
                 c.getMaxOutputTokens());
         this.validator = new CaptureValidator(targetPattern, c.getMaxTargets());
-        this.ready = true;
-        log.info("Intent is on: capture ready (model {} at {}, timeout {} ms, {})",
+        log.info("Intent capture is ready (model {} at {}, timeout {} ms, {})",
                 c.getModelId(), c.getUrl(), c.getTimeout().toMillis(), promptVersion);
         if (c.isWarmUp()) {
             Thread warm = new Thread(this::warmUp, "intent-capture-warm-up");
@@ -127,9 +115,6 @@ public class IntentCaptureService {
      */
     public CaptureResult capture(String words) {
         long t0 = System.nanoTime();
-        if (!ready) {
-            return fallback("intent-off", t0, List.of(), Map.of());
-        }
         if (words == null || words.isBlank()) {
             return fallback("no-words", t0, List.of(), Map.of());
         }
@@ -163,11 +148,6 @@ public class IntentCaptureService {
         }
     }
 
-    /** True when intent is on and capture is loaded. */
-    public boolean isReady() {
-        return ready;
-    }
-
     /** The fixed instructions given to the model. */
     public String systemPrompt() {
         return systemPrompt;
@@ -192,9 +172,7 @@ public class IntentCaptureService {
                 promptVersion, CaptureValidator.VERSION);
         TaskSpec spec = new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null, info);
         CaptureResult r = new CaptureResult(spec, cause, ms(t0), drops, timings == null ? Map.of() : timings);
-        if (ready) {
-            log.info("Capture: fallback ({}) after {} ms {}", cause, r.latencyMs(), drops.isEmpty() ? "" : drops);
-        }
+        log.info("Capture: fallback ({}) after {} ms {}", cause, r.latencyMs(), drops.isEmpty() ? "" : drops);
         return r;
     }
 
@@ -224,12 +202,12 @@ public class IntentCaptureService {
     private static String load(String path) {
         ClassPathResource resource = new ClassPathResource(path);
         if (!resource.exists()) {
-            throw new IllegalStateException("Intent is on but " + path + " is missing");
+            throw new IllegalStateException("The capture file " + path + " is missing");
         }
         try (InputStream in = resource.getInputStream()) {
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
-            throw new IllegalStateException("Intent is on but " + path + " can't be read: " + e.getMessage(), e);
+            throw new IllegalStateException("The capture file " + path + " can't be read: " + e.getMessage(), e);
         }
     }
 }

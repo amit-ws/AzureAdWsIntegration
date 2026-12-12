@@ -26,7 +26,7 @@ import java.util.UUID;
  * same call in the same task always gets the same identity (the one-hold-per-call key relies on that).
  *
  * <p>Only as strong as the key: with no key configured the gateway uses its built-in key from the source code, which
- * protects nothing against someone who has the source. It warns about that at startup while intent is on.
+ * protects nothing against someone who has the source. It warns about that at startup.
  */
 @Slf4j
 @Component
@@ -49,7 +49,7 @@ public class HoldKeys {
 
     @PostConstruct
     void warnOnBuiltInKey() {
-        if (properties != null && properties.isEnabled() && builtInKey) {
+        if (builtInKey) { // in every state: a step may run in On whatever state the gateway started in
             log.warn("Intent holds are sealed and their arguments encrypted with the gateway's built-in key, which is "
                     + "in the source code. Set ws.gateway.server-config-encryption.key "
                     + "(WS_GATEWAY_SERVER_CONFIG_ENCRYPTION_KEY) in any real deployment.");

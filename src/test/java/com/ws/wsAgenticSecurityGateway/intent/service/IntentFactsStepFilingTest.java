@@ -32,7 +32,6 @@ class IntentFactsStepFilingTest {
 
     @BeforeEach
     void setUp() {
-        props.setEnabled(true);
         registry = new TaskStateRegistry(props);
         facts = new IntentFactsService(props, mock(TaskStore.class), registry, mock(ToolLabelCatalog.class));
         state = registry.register(taskId, Instant.now().plusSeconds(900));

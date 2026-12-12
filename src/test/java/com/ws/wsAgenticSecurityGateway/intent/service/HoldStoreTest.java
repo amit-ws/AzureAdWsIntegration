@@ -91,7 +91,6 @@ class HoldStoreTest {
 
         crypto = new SecretCryptoService("test-only-key-material");
         props = new IntentProperties();
-        props.setEnabled(true);
         keys = new HoldKeys(crypto, props);
         store = new HoldStore(repository, crypto, keys, props);
         taskId = UUID.randomUUID();
@@ -495,7 +494,7 @@ class HoldStoreTest {
     }
 
     @Test
-    @DisplayName("with intent on, the gateway won't start without both unique keys; with intent off it isn't checked")
+    @DisplayName("the gateway won't start without both unique keys, whatever state it starts in")
     void constraintsChecked() {
         when(repository.countHoldConstraints()).thenReturn(2L);
         store.checkConstraints();
@@ -504,9 +503,8 @@ class HoldStoreTest {
                 .hasMessageContaining("unique keys");
 
         props.setEnabled(false);
-        IntentHoldRepository untouched = mock(IntentHoldRepository.class);
-        new HoldStore(untouched, crypto, keys, props).checkConstraints();
-        verify(untouched, never()).countHoldConstraints();
+        assertThatThrownBy(store::checkConstraints).as("starting in Off").isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("unique keys");
     }
 
     @Test

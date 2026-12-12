@@ -18,7 +18,7 @@ public record SealOutcome(Outcome outcome, String detail, UUID taskId) {
         NONE,
         /** A task reference was read from the gateway's own token and carried onto this call. */
         CARRIED,
-        /** The gateway's own token carries no task reference (minted with intent off, or the step before had none). */
+        /** The gateway's own token carries no task reference (minted in Off, or the step before had none). */
         MISSING,
         /** The gateway's own token carries a task reference that isn't exactly {id, s256}, or it couldn't be read. */
         MALFORMED,

@@ -74,7 +74,6 @@ class IntentCaptureServiceTest {
 
     private static IntentProperties enabledProps(String url) {
         IntentProperties p = new IntentProperties();
-        p.setEnabled(true);
         p.getCapture().setUrl(url);
         p.getCapture().setTimeout(Duration.ofSeconds(2));
         p.getCapture().setWarmUp(false);
@@ -180,19 +179,20 @@ class IntentCaptureServiceTest {
     }
 
     @Test
-    @DisplayName("intent off: nothing is loaded, and capture answers with the fallback without calling anything")
-    void intentOff() {
-        IntentProperties off = new IntentProperties();
+    @DisplayName("starting in Off still loads capture: a step may run in On whatever state the gateway started in")
+    void loadsInEveryState() {
+        IntentProperties off = enabledProps("http://127.0.0.1:1");
+        off.setEnabled(false);
         IntentCaptureService svc = new IntentCaptureService(off);
-        assertThat(svc.isReady()).isFalse();
-        assertFallback(svc.capture("share me tesla news"), "intent-off");
+        assertThat(svc.systemPrompt()).isNotBlank();
+        assertThat(svc.promptVersion()).startsWith("capture-v1/");
+        assertFallback(svc.capture("   "), "no-words");
     }
 
     @Test
     @DisplayName("the shipped prompt and output form load, and name no company")
     void shippedResources() {
         IntentCaptureService svc = new IntentCaptureService(enabledProps("http://127.0.0.1:1"));
-        assertThat(svc.isReady()).isTrue();
         assertThat(svc.systemPrompt()).isNotBlank()
                 .doesNotContainPattern("(?i)\\b(tsla|aapl|msft|nvda|tesla|apple|microsoft|nvidia)\\b");
         assertThat(svc.promptVersion()).startsWith("capture-v1/").hasSize("capture-v1/".length() + 43);

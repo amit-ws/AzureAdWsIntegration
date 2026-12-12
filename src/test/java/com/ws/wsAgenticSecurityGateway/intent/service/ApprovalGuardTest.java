@@ -82,7 +82,6 @@ class ApprovalGuardTest {
         when(row.getWsTenantName()).thenReturn(TENANT);
         when(authConfigs.findFirstByIssuerUri(ISS)).thenReturn(Optional.of(row));
         props = new IntentProperties();
-        props.setEnabled(true);
         guard = new ApprovalGuard(idp, new StsJwtDecoder(mock(StsKeyService.class), STS_BASE), authConfig, props,
                 new TokenClassificationService(new TokenClassificationProperties()), registry, revocation,
                 authConfigs);

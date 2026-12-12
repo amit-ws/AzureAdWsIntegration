@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -7,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
@@ -34,6 +36,7 @@ import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.support.Steps;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -106,7 +109,6 @@ class HoldServiceTest {
     @BeforeEach
     void setUp() {
         props = new IntentProperties();
-        props.setEnabled(true);
         store = new FakeHoldStore(props);
         registry = new TaskStateRegistry(props);
         labels = mock(ToolLabelCatalog.class);
@@ -226,14 +228,15 @@ class HoldServiceTest {
     // ── Off, no task, blocking facts ──────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("intent off: today's reply, nothing stored, nothing recorded or logged")
+    @DisplayName("a step in Off: today's reply, nothing stored, nothing recorded or logged")
     void intentOff() {
-        props.setEnabled(false);
-        HoldOutcome o = holdTool(QUOTE, args("symbol", "TSLA"), IntentFacts.UNLABELLED);
+        Hop off = Steps.stamp(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), IntentMode.OFF);
+        HoldOutcome o = service.hold(request(off, facts(IntentFacts.UNLABELLED)));
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.OFF);
         assertThat(o.waiting()).isTrue();
         assertThat(o.detail()).isNull();
-        assertThat(service.priorHold(allowed(hop(CapabilityType.TOOL, QUOTE, args())))).isEmpty();
+        assertThat(service.priorHold(allowed(Steps.stamp(hop(CapabilityType.TOOL, QUOTE, args()), IntentMode.OFF))))
+                .isEmpty();
         assertThat(store.created).isEmpty();
         verifyNoInteractions(audit);
         assertThat(logs.list).isEmpty();
@@ -322,7 +325,7 @@ class HoldServiceTest {
         assertThat(held.callMac()).hasSize(43);
         verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_CREATED), eq(TENANT), eq("trace-1"), eq("corr-1"),
                 eq("session-1"), eq("advisor"), eq(ORDER), eq("TOOL"), eq("server"), eq("MCP"), eq(-33020), any(),
-                any(), any(), eq(3));
+                any(), any(), eq(3), eq(RunStamp.inState("ON")));
     }
 
     @Test
@@ -345,7 +348,8 @@ class HoldServiceTest {
         assertThat(again.waiting()).isTrue();
         assertThat(store.created).hasSize(1);
         verify(audit, org.mockito.Mockito.times(2)).auditIntentHold(eq(AuditEventType.INTENT_HOLD_REUSED), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), eq(-33020), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), eq(-33020), any(), any(), any(), any(),
+                eq(RunStamp.inState("ON")));
         assertThat(holdTool(QUOTE, args("symbol", "F")).holdId()).isNotEqualTo(first.holdId());
     }
 
@@ -402,7 +406,7 @@ class HoldServiceTest {
         assertThat(again.result()).isEqualTo(HoldOutcome.Result.EXPIRED);
         assertThat(store.rows.get(first.holdId()).status()).isEqualTo(HoldStatus.EXPIRED);
         verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_EXPIRED), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(RunStamp.NONE));
     }
 
     @Test
@@ -725,7 +729,8 @@ class HoldServiceTest {
         assertThat(service.priorHold(allowed(hop(CapabilityType.SKILL, "advisor.analyze", args())))).isEmpty();
         assertThat(service.priorHold(allowed(hop(CapabilityType.TOOL, QUOTE, args("symbol", "F"))))).isEmpty();
         verify(audit, atLeastOnce()).auditIntentHold(eq(AuditEventType.INTENT_HOLD_REUSED), any(), any(), eq("corr-2"),
-                any(), any(), eq(QUOTE), any(), any(), any(), eq(-33020), any(), any(), any(), eq(4));
+                any(), any(), eq(QUOTE), any(), any(), any(), eq(-33020), any(), any(), any(), eq(4),
+                eq(RunStamp.inState("ON")));
     }
 
     @Test
@@ -920,7 +925,7 @@ class HoldServiceTest {
         store.failFind = null;
 
         doThrow(new IllegalStateException("audit down")).when(audit).auditIntentHold(any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
         assertThat(holdTool(QUOTE, args("symbol", "AAA")).result()).isEqualTo(HoldOutcome.Result.HELD);
 
         Map<String, Object> weird = new HashMap<>();
@@ -943,7 +948,7 @@ class HoldServiceTest {
         ArgumentCaptor<Map<String, Object>> payloads = ArgumentCaptor.forClass(Map.class);
         ArgumentCaptor<String> comments = ArgumentCaptor.forClass(String.class);
         verify(audit, atLeastOnce()).auditIntentHold(any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), payloads.capture(), comments.capture(), any(), any());
+                any(), any(), any(), any(), any(), payloads.capture(), comments.capture(), any(), any(), any());
         assertThat(payloads.getAllValues().toString()).doesNotContain("zz-").doesNotContain("ZZTICK");
         assertThat(comments.getAllValues().toString()).doesNotContain("zz-").doesNotContain("ZZTICK");
     }
@@ -969,30 +974,31 @@ class HoldServiceTest {
     }
 
     @Test
-    @DisplayName("the sweep does nothing while intent is off")
+    @DisplayName("the sweep does nothing while background jobs are off")
     void sweepOff() {
-        props.setEnabled(false);
+        props.setBackgroundJobs(false);
         FakeHoldStore watched = spy(store);
         new HoldService(props, watched, keys, registry, labels, audit).sweep();
         verify(watched, never()).expiredPending(any());
     }
 
     @Test
-    @DisplayName("with intent on, wrong hold settings stop startup; with intent off they aren't checked")
+    @DisplayName("wrong hold settings stop startup, whatever state the gateway starts in")
     void settings() {
         for (int c = 0; c < 4; c++) {
-            IntentProperties p = new IntentProperties();
-            p.setEnabled(true);
-            switch (c) {
-                case 0 -> p.setApprovalTtl(Duration.ofSeconds(5));
-                case 1 -> p.setMaxPendingHoldsPerTask(0);
-                case 2 -> p.setMaxHoldsPerTask(0);
-                default -> p.setMaxHeldArgsBytes(100);
+            for (boolean startsOn : new boolean[]{true, false}) {
+                IntentProperties p = new IntentProperties();
+                p.setEnabled(startsOn);
+                switch (c) {
+                    case 0 -> p.setApprovalTtl(Duration.ofSeconds(5));
+                    case 1 -> p.setMaxPendingHoldsPerTask(0);
+                    case 2 -> p.setMaxHoldsPerTask(0);
+                    default -> p.setMaxHeldArgsBytes(100);
+                }
+                HoldService s = new HoldService(p, store, keys, registry, labels, audit);
+                assertThatThrownBy(s::validateSettings).as("case %s, starts on: %s", c, startsOn)
+                        .isInstanceOf(IllegalStateException.class);
             }
-            HoldService s = new HoldService(p, store, keys, registry, labels, audit);
-            assertThatThrownBy(s::validateSettings).isInstanceOf(IllegalStateException.class);
-            p.setEnabled(false);
-            s.validateSettings();
         }
     }
 
@@ -1153,7 +1159,6 @@ class HoldServiceTest {
     void loginAgeAndInterruptedRuns() {
         for (Duration bad : Arrays.asList(Duration.ofSeconds(10), Duration.ofMinutes(16), null)) {
             IntentProperties p = new IntentProperties();
-            p.setEnabled(true);
             p.setApprovalLoginMaxAge(bad);
             HoldService s = new HoldService(p, store, keys, registry, labels, audit);
             assertThatThrownBy(s::validateSettings).as(String.valueOf(bad)).isInstanceOf(IllegalStateException.class);
@@ -1173,7 +1178,12 @@ class HoldServiceTest {
 
         props.setEnabled(false);
         service.validateSettings();
-        assertThat(store.restartMarks).as("intent off: nothing touched").isEqualTo(2);
+        assertThat(store.restartMarks).as("starting in Off still marks them: they were approved in On")
+                .isEqualTo(3);
+
+        props.setBackgroundJobs(false);
+        service.validateSettings();
+        assertThat(store.restartMarks).as("background jobs off: nothing touched").isEqualTo(3);
     }
 
     private static <T> List<T> race(int threads, Callable<T> job) throws Exception {

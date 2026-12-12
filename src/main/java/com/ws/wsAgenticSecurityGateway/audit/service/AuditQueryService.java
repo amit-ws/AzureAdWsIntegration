@@ -803,6 +803,10 @@ public class AuditQueryService {
                 .durationMs(pdp.getDurationMs())
                 .requestPayload(pdp.getPdpContext())
                 .timestamp(pdp.getTimestamp())
+                .intentMode(pdp.getIntentMode())
+                .modeVersion(pdp.getModeVersion())
+                .modeSource(pdp.getModeSource())
+                .runId(pdp.getRunId())
                 .build();
     }
 }

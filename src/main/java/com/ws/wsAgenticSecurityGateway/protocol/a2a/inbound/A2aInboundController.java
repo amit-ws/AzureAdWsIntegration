@@ -10,6 +10,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.wire.A2aRoleWire;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
@@ -53,19 +54,22 @@ public class A2aInboundController {
     private final TenantResolver tenantResolver;
     private final AgentAssertionVerifier assertionVerifier;
     private final ObjectMapper objectMapper;
+    private final GatewayAuditService auditService;
 
     public A2aInboundController(HopOrchestrator hopOrchestrator,
                                A2aAgentCardService agentCardService,
                                WorkloadIdentitySource workloadIdentitySource,
                                TenantResolver tenantResolver,
                                AgentAssertionVerifier assertionVerifier,
-                               ObjectMapper objectMapper) {
+                               ObjectMapper objectMapper,
+                               GatewayAuditService auditService) {
         this.hopOrchestrator = hopOrchestrator;
         this.agentCardService = agentCardService;
         this.workloadIdentitySource = workloadIdentitySource;
         this.tenantResolver = tenantResolver;
         this.assertionVerifier = assertionVerifier;
         this.objectMapper = objectMapper;
+        this.auditService = auditService;
     }
 
     /** Agent discovery (public, served at the spec's well-known root): the gateway's self-describing Agent Card. */
@@ -98,6 +102,15 @@ public class A2aInboundController {
             if (boundWorkloadId != null && !boundWorkloadId.equals(presenterId)) {
                 log.warn("A2A rejected — sender-constraint: OBO bound to '{}' but presenter proved '{}'",
                         boundWorkloadId, presenterId);
+                // Recorded like the same refusal on the other doors, so it shows in the audit trail.
+                try {
+                    auditService.auditAgentConnectionRejected(null, idNode != null ? idNode.asText() : null,
+                            presenterId, null, method, "A2A",
+                            "Sender-constraint violation: token bound to '" + boundWorkloadId
+                                    + "', presenter proved '" + (presenterId != null ? presenterId : "none") + "'");
+                } catch (RuntimeException e) {
+                    log.warn("A2A: couldn't record the refusal ({})", e.getClass().getSimpleName());
+                }
                 return jsonRpcError(idNode, GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION.getCode(),
                         "This delegation token is bound to agent '" + boundWorkloadId
                                 + "'. It must be presented with that agent's own credential (X-Agent-Assertion).");

@@ -1,6 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
-import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
@@ -19,39 +18,42 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * The gateway's own intent rules as the policy service gets them (intent-authZ MVP, piece 12): present only while intent
- * is on, built from code as read-only rows, and checked against the real engine at start-up.
+ * The gateway's own intent rules as the policy service gets them (intent-authZ MVP, piece 12): compiled for every
+ * tenant whatever state it is in, built from code as read-only rows, and checked against the real engine at start-up.
  */
 class IntentRuleSetTest {
 
     private static final String TENANT = "amitdev.local";
 
-    private static IntentProperties props(boolean on) {
-        IntentProperties p = new IntentProperties();
-        p.setEnabled(on);
-        return p;
-    }
-
     @Test
-    @DisplayName("intent off: no rules, and the start-up check does nothing at all")
-    void intentOff() {
-        CedarPolicyEngine engine = mock(CedarPolicyEngine.class);
-        IntentRuleSet set = new IntentRuleSet(props(false), engine);
-        assertThat(set.active()).isFalse();
-        assertThat(set.rows(TENANT)).isEmpty();
-        assertThat(set.rows(null)).isEmpty();
+    @DisplayName("the rules are compiled for every tenant and the fallback set, and pass the start-up check")
+    void compiledForEveryTenant() {
+        IntentRuleSet set = new IntentRuleSet(new CedarPolicyEngine());
+        assertThat(set.compiledRows(TENANT)).extracting(GatewayPolicyEntity::getPolicyName)
+                .containsExactlyElementsOf(IntentRules.ALL.stream().map(IntentRules.Rule::id).toList());
+        assertThat(set.compiledRows(null)).hasSize(set.size());
         assertThatCode(set::check).doesNotThrowAnyException();
-        verifyNoInteractions(engine);
     }
 
     @Test
-    @DisplayName("intent on: the ten rules pass the start-up check on the real engine")
+    @DisplayName("the start-up check always runs, so an engine that misreads the rules stops the start")
+    void alwaysChecked() {
+        CedarPolicyEngine misreads = mock(CedarPolicyEngine.class);
+        when(misreads.validatePolicy(any())).thenReturn(null);
+        when(misreads.evaluateEntities(any(), any(), any()))
+                .thenReturn(PolicyEvaluationResult.allow(Set.of(IntentRuleSet.CHECK_PERMIT), 0));
+        IntentRuleSet set = new IntentRuleSet(misreads, IntentRules.ALL);
+        assertThatThrownBy(set::check).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("so it won't start:");
+    }
+
+    @Test
+    @DisplayName("the ten rules pass the start-up check on the real engine")
     void checkPasses() {
-        IntentRuleSet set = new IntentRuleSet(props(true), new CedarPolicyEngine());
+        IntentRuleSet set = new IntentRuleSet(new CedarPolicyEngine());
         assertThat(set.problems()).isEmpty();
         assertThatCode(set::check).doesNotThrowAnyException();
         assertThat(set.size()).isEqualTo(10);
@@ -60,8 +62,8 @@ class IntentRuleSetTest {
     @Test
     @DisplayName("the rows: read-only, built from code, stamped with the tenant, with a fixed id per tenant and rule")
     void rows() {
-        IntentRuleSet set = new IntentRuleSet(props(true), new CedarPolicyEngine());
-        List<GatewayPolicyEntity> rows = set.rows(TENANT);
+        IntentRuleSet set = new IntentRuleSet(new CedarPolicyEngine());
+        List<GatewayPolicyEntity> rows = set.compiledRows(TENANT);
         assertThat(rows).extracting(GatewayPolicyEntity::getPolicyName)
                 .containsExactlyElementsOf(IntentRules.ALL.stream().map(IntentRules.Rule::id).toList());
         assertThat(rows).allSatisfy(p -> {
@@ -80,10 +82,10 @@ class IntentRuleSetTest {
                     .doesNotContain("intent-");
             assertThat(p.getId()).isNotNull();
         });
-        assertThat(set.rows(TENANT)).extracting(GatewayPolicyEntity::getId)
+        assertThat(set.compiledRows(TENANT)).extracting(GatewayPolicyEntity::getId)
                 .as("the same ids every time").containsExactlyElementsOf(rows.stream().map(GatewayPolicyEntity::getId).toList());
-        assertThat(set.rows("other.tenant").get(0).getId()).as("another tenant, other ids").isNotEqualTo(rows.get(0).getId());
-        assertThat(set.rows(null)).allSatisfy(p -> assertThat(p.getWsTenantName()).isNull());
+        assertThat(set.compiledRows("other.tenant").get(0).getId()).as("another tenant, other ids").isNotEqualTo(rows.get(0).getId());
+        assertThat(set.compiledRows(null)).allSatisfy(p -> assertThat(p.getWsTenantName()).isNull());
     }
 
     @Test
@@ -145,9 +147,9 @@ class IntentRuleSetTest {
     void refusesWrongDecisions() {
         CedarPolicyEngine misreads = mock(CedarPolicyEngine.class);
         when(misreads.validatePolicy(any())).thenReturn(null);
-        when(misreads.evaluateEntities(any(), any()))
+        when(misreads.evaluateEntities(any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.allow(Set.of(IntentRuleSet.CHECK_PERMIT), 0));
-        List<String> problems = new IntentRuleSet(props(true), misreads, IntentRules.ALL).problems();
+        List<String> problems = new IntentRuleSet(misreads, IntentRules.ALL).problems();
         assertThat(problems).hasSize(11) // each rule alone, and no facts at all
                 .anyMatch(p -> p.contains("expected DENY by intent-off-task, got ALLOW"))
                 .anyMatch(p -> p.contains("expected REQUIRE_APPROVAL by intent-call-budget"))
@@ -155,19 +157,18 @@ class IntentRuleSetTest {
     }
 
     @Test
-    @DisplayName("with intent on, a broken list stops the start")
+    @DisplayName("a broken list stops the start")
     void brokenListStopsStart() {
         List<IntentRules.Rule> noBudget = new ArrayList<>(IntentRules.ALL);
         noBudget.removeIf(r -> r.id().equals(IntentRules.CALL_BUDGET));
-        IntentRuleSet set = new IntentRuleSet(props(true), new CedarPolicyEngine(), noBudget);
-        assertThatThrownBy(set::check).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("call-budget");
+        IntentRuleSet set = new IntentRuleSet(new CedarPolicyEngine(), noBudget);
+        assertThatThrownBy(set::check).isInstanceOf(IllegalStateException.class).hasMessageContaining("call-budget");
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
 
     private static List<String> problems(List<IntentRules.Rule> rules) {
-        return new IntentRuleSet(props(true), new CedarPolicyEngine(), rules).problems();
+        return new IntentRuleSet(new CedarPolicyEngine(), rules).problems();
     }
 
     private static List<IntentRules.Rule> change(String id, UnaryOperator<IntentRules.Rule> how) {

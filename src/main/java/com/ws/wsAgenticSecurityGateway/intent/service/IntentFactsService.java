@@ -69,7 +69,7 @@ import java.util.regex.Pattern;
  * belong only to steps that are really sent: {@link #finish(Hop)} keeps them for a sent step and gives them back for one
  * that was held, denied or failed before sending.
  *
- * <p>With intent off it does nothing at all. It never throws, and never logs or stores the person's words.
+ * <p>For a step in Off it does nothing at all. It never throws, and never logs or stores the person's words.
  */
 @Slf4j
 @Service
@@ -108,12 +108,12 @@ public class IntentFactsService {
         this.holdService = holdService;
     }
 
-    /** With intent on, every count setting must be at least 1, or the gateway doesn't start (like a bad labels file). */
+    /**
+     * Every count setting must be at least 1, or the gateway doesn't start (like a bad labels file). Checked in every
+     * state: a step may run in On whatever state the gateway started in.
+     */
     @PostConstruct
     void validateSettings() {
-        if (!properties.isEnabled()) {
-            return;
-        }
         List<String> bad = new ArrayList<>();
         if (properties.getLoopCap() < 1) {
             bad.add("loop-cap");
@@ -158,8 +158,8 @@ public class IntentFactsService {
 
     private void apply(Hop hop, ActChain chain, String tenant, PolicyEvaluationRequest request, String inputSchema,
                        boolean executingApproval) {
-        if (!properties.isEnabled() || hop == null || request == null) {
-            return;
+        if (hop == null || request == null || !hop.stepMode().mode().readsRequest()) {
+            return; // a step in Off gets no facts: it is decided exactly as before the feature
         }
         Map<String, Object> facts;
         try {
@@ -501,7 +501,7 @@ public class IntentFactsService {
         return facts;
     }
 
-    /** The facts written on every step while intent is on. */
+    /** The facts written on every step in On. */
     private Map<String, Object> always(Hop hop, String status, UUID taskId) {
         Map<String, Object> facts = new LinkedHashMap<>();
         facts.put(IntentFacts.ON, true);

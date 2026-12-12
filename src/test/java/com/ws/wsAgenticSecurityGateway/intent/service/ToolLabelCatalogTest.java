@@ -182,26 +182,25 @@ class ToolLabelCatalogTest {
         }
     }
 
-    // ── The on/off switch ────────────────────────────────────────────────────────────────────────────
+    // ── Loading in every state ───────────────────────────────────────────────────────────────────────
 
     @Nested
-    @DisplayName("on/off switch")
+    @DisplayName("loading")
     class Switch {
 
         @Test
-        @DisplayName("intent off: nothing is loaded and every lookup is empty")
-        void off_loadsNothing() {
+        @DisplayName("starting in Off still loads the labels: a step may run in On whatever state the gateway "
+                + "started in")
+        void off_stillLoads() {
             ToolLabelCatalog catalog = new ToolLabelCatalog(props(false));
-            assertThat(catalog.isLoaded()).isFalse();
-            assertThat(catalog.size()).isZero();
-            assertThat(catalog.find(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE")).isEmpty();
+            assertThat(catalog.size()).isEqualTo(16);
+            assertThat(catalog.find(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE")).isPresent();
         }
 
         @Test
-        @DisplayName("intent on: the shipped file is loaded; lookups are exact on type and name")
+        @DisplayName("the shipped file is loaded; lookups are exact on type and name")
         void on_loadsShippedFile() {
             ToolLabelCatalog catalog = new ToolLabelCatalog(props(true));
-            assertThat(catalog.isLoaded()).isTrue();
             assertThat(catalog.size()).isEqualTo(16);
 
             Optional<ToolLabel> quote = catalog.find(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE");

@@ -2,7 +2,6 @@ package com.ws.wsAgenticSecurityGateway.pdp.service;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
-import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
@@ -15,12 +14,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine.RuleView.FULL;
+import static com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine.RuleView.WITHOUT_INTENT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -35,8 +37,9 @@ import static org.mockito.Mockito.when;
 
 /**
  * The policy service with the gateway's own intent rules (intent-authZ MVP, piece 12), on the REAL engine: every
- * compile path adds them while intent is on and leaves them out while it is off; stored rows can't pass for them;
- * they are listed read-only; dry runs leave them out; and their names can't be taken.
+ * compile path adds them to the view with intent and leaves them out of the view without; stored rows can't pass for
+ * them; the open lists and stats never show them, in any state; dry runs leave them out; and their names can't be
+ * taken.
  */
 class PolicyServiceIntentRulesTest {
 
@@ -57,10 +60,8 @@ class PolicyServiceIntentRulesTest {
         TenantContext.clear();
     }
 
-    private void start(boolean intentOn, GatewayPolicyEntity... stored) {
-        IntentProperties props = new IntentProperties();
-        props.setEnabled(intentOn);
-        service.setIntentRuleSet(new IntentRuleSet(props, engine));
+    private void start(GatewayPolicyEntity... stored) {
+        service.setIntentRuleSet(new IntentRuleSet(engine));
         List<GatewayPolicyEntity> rows = List.of(stored);
         when(repository.findDistinctWsTenantName()).thenReturn(List.of(TENANT));
         when(repository.findByPolicyNameAndWsTenantName(anyString(), anyString()))
@@ -74,43 +75,52 @@ class PolicyServiceIntentRulesTest {
     // ── Compiled sets ────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("intent on: the tenant's set decides by the rules (on task ALLOW, off task DENY, order ASK, no facts DENY)")
-    void intentOnTenantSet() {
-        start(true, stored("fin-advisor-to-av", PERMIT_QUOTE), stored("demo-advisor-to-broker", PERMIT_ORDER));
+    @DisplayName("the tenant's view with intent decides by the rules (on task ALLOW, off task DENY, order ASK, no "
+            + "facts DENY); its view without intent by the stored rows alone")
+    void tenantSetViews() {
+        start(stored("fin-advisor-to-av", PERMIT_QUOTE), stored("demo-advisor-to-broker", PERMIT_ORDER));
 
-        assertDecision(engine.evaluate(TENANT, quote(passing())), "ALLOW", "fin-advisor-to-av");
-        assertDecision(engine.evaluate(TENANT, quote(with(IntentFacts.OFF_TASK))), "DENY", IntentRules.OFF_TASK);
-        assertDecision(engine.evaluate(TENANT, order(with(IntentFacts.CHANGE_IN_RESEARCH))), "REQUIRE_APPROVAL",
+        assertDecision(engine.evaluate(TENANT, quote(passing()), FULL, Instant.now()), "ALLOW", "fin-advisor-to-av");
+        assertDecision(engine.evaluate(TENANT, quote(with(IntentFacts.OFF_TASK)), FULL, Instant.now()), "DENY", IntentRules.OFF_TASK);
+        assertDecision(engine.evaluate(TENANT, order(with(IntentFacts.CHANGE_IN_RESEARCH)), FULL, Instant.now()), "REQUIRE_APPROVAL",
                 IntentRules.CHANGE_IN_RESEARCH);
-        assertDecision(engine.evaluate(TENANT, quote(Map.of())), "DENY", IntentRules.NO_VALID_TASK);
+        assertDecision(engine.evaluate(TENANT, quote(Map.of()), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+        // The view without intent, compiled from the same read: the stored rows alone, as before the feature.
+        assertDecision(engine.evaluate(TENANT, quote(null), WITHOUT_INTENT, Instant.now()), "ALLOW", "fin-advisor-to-av");
+        assertDecision(engine.evaluate(TENANT, order(null), WITHOUT_INTENT, Instant.now()), "ALLOW",
+                "demo-advisor-to-broker");
     }
 
     @Test
-    @DisplayName("intent on: the fallback set (no tenant) has the rules too")
-    void intentOnFallbackSet() {
-        start(true, stored("fin-advisor-to-av", PERMIT_QUOTE));
-        assertDecision(engine.evaluate(null, quote(Map.of())), "DENY", IntentRules.NO_VALID_TASK);
-        assertDecision(engine.evaluate(null, quote(passing())), "ALLOW", "fin-advisor-to-av");
+    @DisplayName("the fallback set (no tenant) has the rules too")
+    void fallbackSet() {
+        start(stored("fin-advisor-to-av", PERMIT_QUOTE));
+        assertDecision(engine.evaluate(null, quote(Map.of()), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+        assertDecision(engine.evaluate(null, quote(passing()), FULL, Instant.now()), "ALLOW", "fin-advisor-to-av");
     }
 
     @Test
-    @DisplayName("intent on: a tenant first seen at request time (lazy load) and a tenant reload both get the rules")
-    void intentOnLazyAndReload() {
-        start(true, stored("fin-advisor-to-av", PERMIT_QUOTE));
-        assertDecision(engine.evaluate("new.tenant", quote(Map.of())), "DENY", IntentRules.NO_VALID_TASK);
+    @DisplayName("a tenant first seen at request time (lazy load) and a tenant reload both get the rules")
+    void lazyAndReload() {
+        start(stored("fin-advisor-to-av", PERMIT_QUOTE));
+        assertDecision(engine.evaluate("new.tenant", quote(Map.of()), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
 
         TenantContext.set(TENANT);
         service.reloadEngine();
-        assertDecision(engine.evaluate(TENANT, quote(with(IntentFacts.LOOP))), "DENY", IntentRules.LOOP);
+        assertDecision(engine.evaluate(TENANT, quote(with(IntentFacts.LOOP)), FULL, Instant.now()), "DENY", IntentRules.LOOP);
     }
 
     @Test
-    @DisplayName("intent off: no rule is compiled anywhere, so a step with no facts is decided as before")
-    void intentOffNothingCompiled() {
-        start(false, stored("fin-advisor-to-av", PERMIT_QUOTE));
-        assertDecision(engine.evaluate(TENANT, quote(null)), "ALLOW", "fin-advisor-to-av");
-        assertDecision(engine.evaluate(null, quote(null)), "ALLOW", "fin-advisor-to-av");
-        assertDecision(engine.evaluate("new.tenant", quote(null)), "ALLOW", "fin-advisor-to-av");
+    @DisplayName("the view without intent has no rule in any set, so a step in Off is decided as before; the view "
+            + "with intent has them all")
+    void withoutIntentNothingCompiled() {
+        start(stored("fin-advisor-to-av", PERMIT_QUOTE));
+        for (String tenant : new String[]{TENANT, null, "new.tenant"}) {
+            assertDecision(engine.evaluate(tenant, quote(null), WITHOUT_INTENT, Instant.now()), "ALLOW",
+                    "fin-advisor-to-av");
+            assertDecision(engine.evaluate(tenant, quote(null), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+            assertDecision(engine.evaluate(tenant, quote(passing()), FULL, Instant.now()), "ALLOW", "fin-advisor-to-av");
+        }
         verify(repository, never()).save(any(GatewayPolicyEntity.class));
     }
 
@@ -119,26 +129,26 @@ class PolicyServiceIntentRulesTest {
     void storedClaimsNeverApplied() {
         String decoy = "// @id(\"decoy\")\n@id(\"intent-call-budget\")\n@outcome(\"approval\")\n"
                 + "forbid(principal, action, resource) when { context.intentEffect == \"READ\" };";
-        for (boolean on : new boolean[]{true, false}) {
-            start(on, stored("fin-advisor-to-av", PERMIT_QUOTE),
-                    stored("intent-off-task", "permit(principal, action, resource);"),
-                    stored("my-rule", decoy));
-            Map<String, Object> facts = on ? passing() : new HashMap<>();
+        start(stored("fin-advisor-to-av", PERMIT_QUOTE),
+                stored("intent-off-task", "permit(principal, action, resource);"),
+                stored("my-rule", decoy));
+        for (CedarPolicyEngine.RuleView view : CedarPolicyEngine.RuleView.values()) {
+            // A step in On is decided with its facts by every rule; a step in Off without facts by the stored ones.
+            Map<String, Object> facts = view == FULL ? passing() : new HashMap<>();
             facts.put(IntentFacts.EFFECT, "READ");
-            assertDecision(engine.evaluate(TENANT, quote(facts)), "ALLOW", "fin-advisor-to-av");
-            PolicyEvaluationResult other = engine.evaluate(TENANT, request("advisor", "alphavantage_EARNINGS", facts));
+            assertDecision(engine.evaluate(TENANT, quote(facts), view, Instant.now()), "ALLOW", "fin-advisor-to-av");
+            PolicyEvaluationResult other = engine.evaluate(TENANT, request("advisor", "alphavantage_EARNINGS", facts),
+                    view, Instant.now());
             assertThat(other.getDecision()).as("the permit-all named like a rule isn't applied").isEqualTo("DENY");
             assertThat(other.getMatchedPolicies()).isEmpty();
         }
     }
 
     @Test
-    @DisplayName("intent on but the rules not all there: the set isn't compiled (never facts without rules)")
+    @DisplayName("the rules not all there: the set isn't compiled (never facts without rules)")
     void missingRulesRefused() {
-        IntentProperties props = new IntentProperties();
-        props.setEnabled(true);
-        IntentRuleSet broken = spy(new IntentRuleSet(props, engine));
-        doReturn(List.of()).when(broken).rows(any());
+        IntentRuleSet broken = spy(new IntentRuleSet(engine));
+        doReturn(List.of()).when(broken).compiledRows(any());
         service.setIntentRuleSet(broken);
         when(repository.findByEnabledTrueOrderByPriorityAsc()).thenReturn(List.of());
         assertThatThrownBy(service::reloadEngine).isInstanceOf(IllegalStateException.class);
@@ -147,59 +157,38 @@ class PolicyServiceIntentRulesTest {
     // ── Lists ────────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("lists: with intent on, the ten rules are listed read-only after the stored ones; with it off, not at all")
+    @DisplayName("lists: the open list and the per-agent list never show the intent rules, in any state")
     void listings() {
         GatewayPolicyEntity quote = stored("fin-advisor-to-av", PERMIT_QUOTE);
-        start(true, quote);
-        TenantContext.set(TENANT);
-        List<GatewayPolicyEntity> all = service.getAllPolicies();
-        assertThat(all).hasSize(11).first().isSameAs(quote);
-        assertThat(all.subList(1, 11)).extracting(GatewayPolicyEntity::getPolicyName)
-                .containsExactlyElementsOf(IntentRules.ALL.stream().map(IntentRules.Rule::id).toList());
-        assertThat(all.subList(1, 11)).allSatisfy(p -> {
-            assertThat(p.getSource()).isEqualTo("DEFAULT");
-            assertThat(p.getEnabled()).isTrue();
-            assertThat(p.getWsTenantName()).isEqualTo(TENANT);
-        });
-        assertThat(service.getPoliciesForAgent("advisor")).extracting(GatewayPolicyEntity::getPolicyName)
-                .contains(IntentRules.NO_VALID_TASK, IntentRules.CALL_BUDGET);
-        assertThat(service.intentRulesActive()).isTrue();
-
-        start(false, quote);
+        start(quote);
         TenantContext.set(TENANT);
         assertThat(service.getAllPolicies()).containsExactly(quote);
-        assertThat(service.getPoliciesForAgent("advisor")).noneMatch(p -> p.getPolicyName().startsWith("intent-"));
-        assertThat(service.intentRulesActive()).isFalse();
+        when(repository.findByWsTenantNameAndPrincipalKindIn(eq(TENANT), any())).thenReturn(List.of(quote));
+        assertThat(service.getPoliciesForAgent("advisor")).containsExactly(quote)
+                .noneMatch(p -> p.getPolicyName().startsWith(IntentRules.PREFIX));
     }
 
     @Test
-    @DisplayName("stats count the listed rules with the tenant's policies while intent is on, and not when it's off")
+    @DisplayName("stats count the tenant's stored policies only, in any state")
     void stats() {
         GatewayPolicyEntity quote = stored("fin-advisor-to-av", PERMIT_QUOTE);
-        start(true, quote);
+        start(quote);
         TenantContext.set(TENANT);
         when(repository.countByEnabledTrueAndWsTenantName(TENANT)).thenReturn(1L);
         when(repository.countByEffectAndWsTenantName("PERMIT", TENANT)).thenReturn(1L);
         when(repository.countByEffectAndWsTenantName("FORBID", TENANT)).thenReturn(0L);
-        Map<String, Object> on = service.getStats();
-        assertThat(on).containsEntry("totalPolicies", 11L).containsEntry("enabledPolicies", 11L)
-                .containsEntry("permitPolicies", 1L).containsEntry("forbidPolicies", 10L)
-                .containsEntry("intentRules", 10);
-        assertThat(((Number) on.get("totalPolicies")).intValue()).isEqualTo(service.getAllPolicies().size());
-
-        start(false, quote);
-        TenantContext.set(TENANT);
-        Map<String, Object> off = service.getStats();
-        assertThat(off).containsEntry("totalPolicies", 1).containsEntry("forbidPolicies", 0L)
-                .doesNotContainKey("intentRules");
+        Map<String, Object> stats = service.getStats();
+        assertThat(stats).containsEntry("totalPolicies", 1).containsEntry("enabledPolicies", 1L)
+                .containsEntry("permitPolicies", 1L).containsEntry("forbidPolicies", 0L)
+                .containsEntry("engineLoaded", true).doesNotContainKey("intentRules");
     }
 
     @Test
-    @DisplayName("a listed rule can't be edited, switched or deleted: it isn't a stored row")
-    void listedRuleIsReadOnly() {
-        start(true);
+    @DisplayName("an intent rule can't be edited, switched or deleted through the policy routes: it isn't a stored row")
+    void intentRuleIsReadOnly() {
+        start();
         TenantContext.set(TENANT);
-        UUID id = service.getAllPolicies().get(0).getId();
+        UUID id = new IntentRuleSet(engine).compiledRows(TENANT).get(0).getId();
         when(repository.findByIdAndWsTenantName(eq(id), anyString())).thenReturn(Optional.empty());
         PolicyDto dto = new PolicyDto();
         dto.setPolicyText("permit(principal, action, resource);");
@@ -214,7 +203,7 @@ class PolicyServiceIntentRulesTest {
     @Test
     @DisplayName("dry runs leave the intent rules out (a test step has no facts), and stored claims too")
     void dryRuns() {
-        start(true, stored("fin-advisor-to-av", PERMIT_QUOTE), stored("intent-loop", "forbid(principal, action, resource);"));
+        start(stored("fin-advisor-to-av", PERMIT_QUOTE), stored("intent-loop", "forbid(principal, action, resource);"));
         TenantContext.set(TENANT);
         assertDecision(service.testDecision(quote(null), null), "ALLOW", "fin-advisor-to-av");
         assertDecision(service.testBaseline(quote(null), null), "ALLOW", "fin-advisor-to-av");
@@ -225,7 +214,7 @@ class PolicyServiceIntentRulesTest {
     @Test
     @DisplayName("create refuses a reserved id hidden in a comment, cut by '//', or made from the name")
     void createRefusesReserved() {
-        start(true);
+        start();
         TenantContext.set(TENANT);
         when(repository.findByPolicyNameAndWsTenantName(anyString(), anyString())).thenReturn(Optional.empty());
         when(repository.save(any(GatewayPolicyEntity.class))).thenAnswer(i -> i.getArgument(0));
@@ -243,7 +232,7 @@ class PolicyServiceIntentRulesTest {
     @Test
     @DisplayName("update refuses a reserved id in the new text, or by the name when the text has no @id")
     void updateRefusesReserved() {
-        start(true);
+        start();
         TenantContext.set(TENANT);
         UUID id = UUID.randomUUID();
         GatewayPolicyEntity mine = stored("my rule", "permit(principal, action, resource);");

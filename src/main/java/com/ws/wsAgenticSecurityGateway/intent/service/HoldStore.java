@@ -85,14 +85,12 @@ public class HoldStore {
     }
 
     /**
-     * With intent on, the two unique keys that make holds race-free must exist, or the gateway doesn't start
-     * (Hibernate only logs a warning when it can't create them).
+     * The two unique keys that make holds race-free must exist, or the gateway doesn't start (Hibernate only logs a
+     * warning when it can't create them). Checked in every state: a step may run in On whatever state the gateway
+     * started in.
      */
     @PostConstruct
     void checkConstraints() {
-        if (!properties.isEnabled()) {
-            return;
-        }
         long found = repository.countHoldConstraints();
         if (found != 2) {
             throw new IllegalStateException("The intent_hold table is missing its unique keys (found " + found

@@ -14,16 +14,20 @@ import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @Service
 @Slf4j
@@ -95,6 +99,22 @@ public class GatewayAuditService {
                         .registerModule(new JavaTimeModule())
                         .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         }
+
+        /** Counts the records that couldn't be saved. Optional, so tests that build this class directly still work. */
+        private volatile AuditGapTracker gaps;
+
+        @Autowired(required = false)
+        public void setGapTracker(AuditGapTracker gaps) {
+                this.gaps = gaps;
+        }
+
+        /** The log-context keys a step puts its run and intent state under (HopOrchestrator; RunTagFilter). */
+        static final String MDC_INTENT_MODE = "wsIntentMode";
+        static final String MDC_MODE_VERSION = "wsModeVersion";
+        static final String MDC_MODE_SOURCE = "wsModeSource";
+        static final String MDC_RUN_ID = "wsRunId";
+
+        private static final Pattern SOURCE_VALUE = Pattern.compile("[A-Z_]{1,16}");
 
         @Async("auditExecutor")
         public void auditClientSessionInitialized(String sessionId,
@@ -1953,8 +1973,8 @@ public class GatewayAuditService {
                         String sessionId, String agentName, String capabilityName, String capabilityType,
                         String serverName, String protocol, Integer errorCode,
                         java.util.Map<String, Object> payload, String comment,
-                        LocalDateTime firedAt, Integer eventSequence) {
-                persist(GatewayAuditLog.builder()
+                        LocalDateTime firedAt, Integer eventSequence, RunStamp run) {
+                persistStamped(GatewayAuditLog.builder()
                                 .eventType(type)
                                 .module(AuditModule.INTENT)
                                 .status(AuditStatus.DENIED)
@@ -1974,7 +1994,7 @@ public class GatewayAuditService {
                                 .comment(comment)
                                 .timestamp(firedAt)
                                 .eventSequence(eventSequence)
-                                .build());
+                                .build(), run);
         }
 
         /**
@@ -1987,8 +2007,8 @@ public class GatewayAuditService {
         public void auditIntentApproval(AuditEventType type, AuditStatus status, String tenant, String traceId,
                         String correlationId, String userIdentity, String authIdentity, String capabilityName,
                         String serverName, java.util.Map<String, Object> payload, String comment,
-                        LocalDateTime firedAt) {
-                persist(GatewayAuditLog.builder()
+                        LocalDateTime firedAt, RunStamp run) {
+                persistStamped(GatewayAuditLog.builder()
                                 .eventType(type)
                                 .module(AuditModule.INTENT)
                                 .status(status)
@@ -2007,13 +2027,14 @@ public class GatewayAuditService {
                                 .requestPayload(toJson(payload))
                                 .comment(comment)
                                 .timestamp(firedAt)
-                                .build());
+                                .build(), run);
         }
 
         /**
          * Intent-authZ MVP, piece 14: a dashboard call that would have run a tool or read a resource around the checks
          * was refused while intent is on. Filed under the tenant the caller named. Every value from the request is cut to
-         * its column, so a long value can't make the row fail to save. Never the call's inputs or body.
+         * its column, so a long value can't make the row fail to save. Never the call's inputs or body. It isn't part
+         * of any person's request, so it has no run; the refusal itself happens only in On.
          */
         @Async("auditExecutor")
         public void auditIntentSideDoorRefused(String tenant, String serverName, String capabilityName,
@@ -2022,7 +2043,7 @@ public class GatewayAuditService {
                 payload.put("door", "dashboard");
                 payload.put("operation", operation);
                 payload.put("origin", origin != null ? cut(origin, 256) : "");
-                persist(GatewayAuditLog.builder()
+                persistStamped(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.INTENT_SIDE_DOOR_REFUSED)
                                 .module(AuditModule.INTENT)
                                 .status(AuditStatus.DENIED)
@@ -2041,7 +2062,7 @@ public class GatewayAuditService {
                                                 : "TOOL".equals(capabilityType)
                                                                 ? "A direct tool run from the dashboard was refused: task checks are on"
                                                                 : "A dashboard action was refused: task checks are on")
-                                .build());
+                                .build(), RunStamp.inState("ON"));
         }
 
         /** The value cut to at most {@code max} characters (null stays null). */
@@ -2133,6 +2154,21 @@ public class GatewayAuditService {
         }
 
         private void persist(GatewayAuditLog auditLog) {
+                persist(auditLog, true);
+        }
+
+        /**
+         * A row written outside a step, with its run and state set here from {@code run} and never from the log
+         * context, so it can't borrow another request's.
+         */
+        private void persistStamped(GatewayAuditLog auditLog, RunStamp run) {
+                RunStamp r = run != null ? run : RunStamp.NONE;
+                auditLog.setRunId(r.runId());
+                auditLog.setIntentMode(modeValue(r.intentMode()));
+                persist(auditLog, false);
+        }
+
+        private void persist(GatewayAuditLog auditLog, boolean stampFromMdc) {
                 try {
                         if (auditLog.getTimestamp() == null) {
                                 auditLog.setTimestamp(LocalDateTime.now());
@@ -2144,6 +2180,24 @@ public class GatewayAuditService {
                                 String traceId = org.slf4j.MDC.get("traceId");
                                 if (traceId != null) {
                                         auditLog.setTraceId(traceId);
+                                }
+                        }
+
+                        // A row written inside a step says which run it belongs to and which intent state decided
+                        // it, from the step's log context (copied into this async thread like the trace id). A value
+                        // the writer set itself is kept.
+                        if (stampFromMdc) {
+                                if (auditLog.getIntentMode() == null) {
+                                        auditLog.setIntentMode(modeValue(org.slf4j.MDC.get(MDC_INTENT_MODE)));
+                                }
+                                if (auditLog.getModeVersion() == null) {
+                                        auditLog.setModeVersion(versionValue(org.slf4j.MDC.get(MDC_MODE_VERSION)));
+                                }
+                                if (auditLog.getModeSource() == null) {
+                                        auditLog.setModeSource(sourceValue(org.slf4j.MDC.get(MDC_MODE_SOURCE)));
+                                }
+                                if (auditLog.getRunId() == null) {
+                                        auditLog.setRunId(uuidOrNull(org.slf4j.MDC.get(MDC_RUN_ID)));
                                 }
                         }
 
@@ -2188,6 +2242,7 @@ public class GatewayAuditService {
                                         auditLog.getServerName(),
                                         auditLog.getCapabilityName());
                 } catch (Exception e) {
+                        noteDropped(auditLog.getWsTenantName());
                         log.error("Failed to persist audit log [{}] {}: {}",
                                         auditLog.getModule(), auditLog.getEventType(), e.getMessage(), e);
                 }
@@ -2195,6 +2250,19 @@ public class GatewayAuditService {
 
         private void persistPdp(PdpAuditLog pdpLog) {
                 try {
+                        // The decision ledger's rows say which run and intent state they belong to, as above.
+                        if (pdpLog.getIntentMode() == null) {
+                                pdpLog.setIntentMode(modeValue(org.slf4j.MDC.get(MDC_INTENT_MODE)));
+                        }
+                        if (pdpLog.getModeVersion() == null) {
+                                pdpLog.setModeVersion(versionValue(org.slf4j.MDC.get(MDC_MODE_VERSION)));
+                        }
+                        if (pdpLog.getModeSource() == null) {
+                                pdpLog.setModeSource(sourceValue(org.slf4j.MDC.get(MDC_MODE_SOURCE)));
+                        }
+                        if (pdpLog.getRunId() == null) {
+                                pdpLog.setRunId(uuidOrNull(org.slf4j.MDC.get(MDC_RUN_ID)));
+                        }
                         if (pdpLog.getWsTenantName() == null) {
                                 // Last-resort guard: the @PrePersist tenant listener can't fire on the async audit
                                 // thread and pdp_audit_log.ws_tenant_name is NOT NULL — never let a null crash the row.
@@ -2209,8 +2277,47 @@ public class GatewayAuditService {
                                         pdpLog.getPdpResource(),
                                         pdpLog.getPdpDecision());
                 } catch (Exception e) {
+                        noteDropped(pdpLog.getWsTenantName());
                         log.error("Failed to persist PDP audit log [{}] {}: {}",
                                         pdpLog.getEventType(), pdpLog.getCorrelationId(), e.getMessage(), e);
+                }
+        }
+
+        private void noteDropped(String tenant) {
+                AuditGapTracker g = gaps;
+                if (g != null) {
+                        g.noteDropped(AuditGapTracker.Reason.SAVE_FAILED, tenant, Instant.now());
+                }
+        }
+
+        /** A state as stored: the state's name (any case in), or null for anything that isn't a state. */
+        static String modeValue(String value) {
+                return IntentMode.parse(value).map(Enum::name).orElse(null);
+        }
+
+        private static Long versionValue(String value) {
+                try {
+                        long v = value != null ? Long.parseLong(value.trim()) : -1L;
+                        return v >= 0 ? v : null;
+                } catch (NumberFormatException e) {
+                        return null;
+                }
+        }
+
+        private static String sourceValue(String value) {
+                return value != null && SOURCE_VALUE.matcher(value).matches() ? value : null;
+        }
+
+        /** A run id only when it is a real id: anything else is stored as no run, never as an error. */
+        static UUID uuidOrNull(String value) {
+                if (value == null || value.length() != 36) {
+                        return null;
+                }
+                try {
+                        UUID u = UUID.fromString(value);
+                        return u.toString().equalsIgnoreCase(value) ? u : null;
+                } catch (IllegalArgumentException e) {
+                        return null;
                 }
         }
 

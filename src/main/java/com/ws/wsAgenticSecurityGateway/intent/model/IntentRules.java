@@ -9,9 +9,9 @@ import java.util.Set;
 
 /**
  * The gateway's own intent rules (intent-authZ MVP, piece 12): ten fixed rules that turn the intent checks into
- * decisions. Five block (DENY) and five ask the person (REQUIRE_APPROVAL). They live here, in code, and are added to
- * every compiled policy set only while intent is on; no copy is stored, so nothing in the database can switch one
- * off or change it, and with intent off they don't exist at all.
+ * decisions. Five block (DENY) and five ask the person (REQUIRE_APPROVAL). They live here, in code, and are compiled
+ * into every policy set's view with intent, which decides the steps in On; steps in Off are decided by the view
+ * without them. No copy is stored, so nothing in the database can switch one off or change it.
  *
  * <p>Each text uses the only syntax this policy engine really reads (see intent-authz-mvp-poc.md "Engine quirks"):
  * a bare head, so every decision point is covered, and one {@code context.<fact> == true}. The gate is the only

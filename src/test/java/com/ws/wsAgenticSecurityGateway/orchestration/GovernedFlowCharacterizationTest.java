@@ -1,4 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
+import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.ToolCallOrchestrator;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,6 +20,7 @@ import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsMintException;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSessionManager;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service.McpClientService;
+import com.ws.wsAgenticSecurityGateway.support.Steps;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -117,7 +120,7 @@ class GovernedFlowCharacterizationTest {
                 .thenReturn(request);
         when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
-        when(cedarPolicyEngine.evaluate(any(), any()))
+        when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L));
     }
 
@@ -203,7 +206,7 @@ class GovernedFlowCharacterizationTest {
     @DisplayName("prompt: PDP denied → throws, southbound call never made")
     void promptGet_pdpDenied() {
         givenPrompt();
-        when(cedarPolicyEngine.evaluate(any(), any()))
+        when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.deny(Set.of("blocking-policy"), "not permitted", 1L));
 
         assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
@@ -216,7 +219,7 @@ class GovernedFlowCharacterizationTest {
     @DisplayName("resource: PDP denied → throws, southbound call never made")
     void resourceRead_pdpDenied() {
         givenResource();
-        when(cedarPolicyEngine.evaluate(any(), any()))
+        when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.deny(Set.of("blocking-policy"), "not permitted", 1L));
 
         assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
@@ -235,14 +238,14 @@ class GovernedFlowCharacterizationTest {
                 mock(com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder.class);
         hopOrchestrator.setFrontDoorTaskBinder(binder);
         when(auditService.resolveTenant("test-session")).thenReturn("tenant-x");
-        when(cedarPolicyEngine.evaluate(any(), any()))
+        when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.deny(Set.of("blocking-policy"), "not permitted", 1L));
 
         givenTool();
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
         org.mockito.InOrder tool = org.mockito.Mockito.inOrder(binder, cedarPolicyEngine);
         tool.verify(binder).bind(any(), any(), eq("tenant-x"));
-        tool.verify(cedarPolicyEngine).evaluate(eq("tenant-x"), any());
+        tool.verify(cedarPolicyEngine).evaluate(eq("tenant-x"), any(), eq(CedarPolicyEngine.RuleView.FULL), any());
 
         givenPrompt();
         assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
@@ -251,7 +254,8 @@ class GovernedFlowCharacterizationTest {
         assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
                 .isInstanceOf(RuntimeException.class);
         org.mockito.Mockito.verify(binder, org.mockito.Mockito.times(3)).bind(any(), any(), eq("tenant-x"));
-        org.mockito.Mockito.verify(cedarPolicyEngine, org.mockito.Mockito.times(3)).evaluate(eq("tenant-x"), any());
+        org.mockito.Mockito.verify(cedarPolicyEngine, org.mockito.Mockito.times(3)).evaluate(eq("tenant-x"), any(),
+                eq(CedarPolicyEngine.RuleView.FULL), any());
     }
 
     // ── Third answer: REQUIRE_APPROVAL, and fail-closed on anything that is not a clear ALLOW ──────
@@ -262,7 +266,7 @@ class GovernedFlowCharacterizationTest {
     @DisplayName("tool: REQUIRE_APPROVAL → error result with -33020, southbound call never made")
     void toolCall_requireApproval_notExecuted() {
         givenTool();
-        when(cedarPolicyEngine.evaluate(any(), any()))
+        when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-on-write"), 1L));
 
         McpSchema.CallToolResult result =
@@ -277,7 +281,7 @@ class GovernedFlowCharacterizationTest {
     @DisplayName("tool: an unknown decision value fails CLOSED (southbound call never made)")
     void toolCall_unknownDecision_failsClosed() {
         givenTool();
-        when(cedarPolicyEngine.evaluate(any(), any()))
+        when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.builder().decision("MAYBE").reason("odd").build());
 
         McpSchema.CallToolResult result =
@@ -292,7 +296,7 @@ class GovernedFlowCharacterizationTest {
     @DisplayName("prompt: REQUIRE_APPROVAL → throws with -33020, southbound call never made")
     void promptGet_requireApproval_notExecuted() {
         givenPrompt();
-        when(cedarPolicyEngine.evaluate(any(), any()))
+        when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-on-write"), 1L));
 
         assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
@@ -306,7 +310,7 @@ class GovernedFlowCharacterizationTest {
     @DisplayName("resource: REQUIRE_APPROVAL → throws with -33020, southbound call never made")
     void resourceRead_requireApproval_notExecuted() {
         givenResource();
-        when(cedarPolicyEngine.evaluate(any(), any()))
+        when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-on-write"), 1L));
 
         assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
@@ -347,7 +351,6 @@ class GovernedFlowCharacterizationTest {
             java.util.List<java.util.Map<String, Object>> evaluated) {
         com.ws.wsAgenticSecurityGateway.intent.IntentProperties props =
                 new com.ws.wsAgenticSecurityGateway.intent.IntentProperties();
-        props.setEnabled(true);
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry =
                 new com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry(props);
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStore store =
@@ -383,7 +386,7 @@ class GovernedFlowCharacterizationTest {
         when(auditService.resolveTenant(any())).thenReturn("tenant-x");
 
         // Snapshot what the policy engine sees at the moment it evaluates (the request object is shared).
-        when(cedarPolicyEngine.evaluate(any(), any())).thenAnswer(inv -> {
+        when(cedarPolicyEngine.evaluate(any(), any(), any(), any())).thenAnswer(inv -> {
             PolicyEvaluationRequest r = inv.getArgument(1);
             evaluated.add(r == null || r.getCustomAttributes() == null
                     ? null : new java.util.HashMap<>(r.getCustomAttributes()));
@@ -461,7 +464,7 @@ class GovernedFlowCharacterizationTest {
         java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.deny(Set.of("blocking-policy"), "not permitted", 1L))
-                .when(cedarPolicyEngine).evaluate(any(), any());
+                .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
 
         givenTool();
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
@@ -491,7 +494,7 @@ class GovernedFlowCharacterizationTest {
         java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.deny(Set.of("blocking-policy"), "not permitted", 1L))
-                .when(cedarPolicyEngine).evaluate(any(), any());
+                .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
 
         givenTool();
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
@@ -542,11 +545,11 @@ class GovernedFlowCharacterizationTest {
     }
 
     @Test
-    @DisplayName("step list: intent off files nothing")
+    @DisplayName("step list: a step in Off files nothing")
     void stepList_intentOff() {
         java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
-        intentProps.setEnabled(false);
+        hopOrchestrator.setIntentModeSource(Steps.modes(IntentMode.OFF));
         givenTool();
         when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
                 .thenReturn(new McpSchema.CallToolResult(List.of(), false));
@@ -560,7 +563,7 @@ class GovernedFlowCharacterizationTest {
         java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.requireApproval(Set.of("ask"), 1L))
-                .when(cedarPolicyEngine).evaluate(any(), any());
+                .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
         givenTool();
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
         givenSkill();
@@ -602,8 +605,9 @@ class GovernedFlowCharacterizationTest {
     }
 
     @Test
-    @DisplayName("intent off (service present): the policy request gets no facts, exactly as before")
+    @DisplayName("a step in Off (service present): the policy request gets no facts, exactly as before")
     void intentOff_noFacts() {
+        hopOrchestrator.setIntentModeSource(Steps.modes(IntentMode.OFF));
         com.ws.wsAgenticSecurityGateway.intent.IntentProperties off =
                 new com.ws.wsAgenticSecurityGateway.intent.IntentProperties();
         hopOrchestrator.setIntentFactsService(new com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService(
@@ -615,7 +619,7 @@ class GovernedFlowCharacterizationTest {
         givenTool();
         when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(new McpSchema.CallToolResult(List.of(), false));
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
-        verify(cedarPolicyEngine).evaluate(any(), request.capture());
+        verify(cedarPolicyEngine).evaluate(any(), request.capture(), eq(CedarPolicyEngine.RuleView.WITHOUT_INTENT), any());
         assertThat(request.getValue().getCustomAttributes()).isNull();
     }
 
@@ -628,7 +632,7 @@ class GovernedFlowCharacterizationTest {
     private com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore holdsOn() {
         intentOn(new java.util.ArrayList<>());
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-rule"), 1L))
-                .when(cedarPolicyEngine).evaluate(any(), any());
+                .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
         com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store =
                 new com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore(intentProps);
         hopOrchestrator.setHoldService(new com.ws.wsAgenticSecurityGateway.intent.service.HoldService(intentProps,
@@ -680,7 +684,7 @@ class GovernedFlowCharacterizationTest {
         assertThat(store.created).hasSize(1);
         verify(auditService).auditIntentHold(eq(com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType.INTENT_HOLD_REUSED),
                 any(), any(), any(), any(), any(), eq(TOOL_PUBLIC), eq("TOOL"), eq(SERVER), any(), eq(-33020), any(),
-                any(), any(), any());
+                any(), any(), any(), any());
 
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "y"));
         assertThat(store.created).hasSize(2);
@@ -716,7 +720,7 @@ class GovernedFlowCharacterizationTest {
         com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.requireApproval(
                 Set.of(com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.CALL_BUDGET), 1L))
-                .when(cedarPolicyEngine).evaluate(any(), any());
+                .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
         intentProps.setMaxCalls(1);
         intentRegistry.get(TASK_ID, java.time.Instant.now()).reserveStep();
         labelRead(com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType.TOOL, TOOL_PUBLIC);
@@ -753,9 +757,10 @@ class GovernedFlowCharacterizationTest {
     }
 
     @Test
-    @DisplayName("hold: intent off, with or without the hold service, the agent gets exactly today's reply")
+    @DisplayName("hold: a step in Off, with or without the hold service, the agent gets exactly today's reply")
     void hold_intentOff_exactlyAsBefore() {
-        when(cedarPolicyEngine.evaluate(any(), any()))
+        hopOrchestrator.setIntentModeSource(Steps.modes(IntentMode.OFF));
+        when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-on-write"), 1L));
         givenTool();
         assertThat(text(orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x")))).isEqualTo(OFF_TEXT);
@@ -783,11 +788,11 @@ class GovernedFlowCharacterizationTest {
         assertThat(store.created).isEmpty();
 
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L))
-                .when(cedarPolicyEngine).evaluate(any(), any());
+                .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
         when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(new McpSchema.CallToolResult(List.of(), false));
         assertThat(orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x")).isError()).isFalse();
         verify(auditService, never()).auditIntentHold(any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any());
         verify(mcpClientService).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
@@ -796,7 +801,7 @@ class GovernedFlowCharacterizationTest {
     void hold_allowedCall_checkFails_refused() {
         com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L))
-                .when(cedarPolicyEngine).evaluate(any(), any());
+                .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
         store.failFind = new IllegalStateException("db down");
         givenTool();
         McpSchema.CallToolResult result = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
@@ -814,7 +819,7 @@ class GovernedFlowCharacterizationTest {
         java.util.UUID id = store.rows.keySet().iterator().next();
 
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L))
-                .when(cedarPolicyEngine).evaluate(any(), any());
+                .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
         when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any())).thenReturn(new McpSchema.CallToolResult(List.of(), false));
         McpSchema.CallToolResult again = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
         assertThat(text(again)).startsWith("[-33020] Waiting for approval").contains("(ref " + id + ")");

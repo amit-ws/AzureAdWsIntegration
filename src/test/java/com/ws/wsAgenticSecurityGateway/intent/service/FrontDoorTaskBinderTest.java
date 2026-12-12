@@ -6,6 +6,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
@@ -22,6 +23,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.support.Steps;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -72,7 +74,6 @@ class FrontDoorTaskBinderTest {
     @BeforeEach
     void setUp() {
         props = new IntentProperties();
-        props.setEnabled(true);
         store = mock(TaskStore.class);
         capture = mock(IntentCaptureService.class);
         sts = mock(StsJwtDecoder.class);
@@ -327,10 +328,9 @@ class FrontDoorTaskBinderTest {
     // ── Nothing to do ────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("intent off: nothing is read, nothing is called, nothing is set")
+    @DisplayName("a step in Off: nothing is read, nothing is called, nothing is set")
     void intentOff() {
-        props.setEnabled(false);
-        Hop h = hop(consoleAttrs());
+        Hop h = Steps.stamp(hop(consoleAttrs()), IntentMode.OFF);
         binder.bind(h, humanRoot(SUB, true), "amitdev.local");
         assertThat(h.wordsOutcome()).isNull();
         assertThat(h.sealOutcome()).isNull();

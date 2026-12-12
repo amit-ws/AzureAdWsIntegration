@@ -34,7 +34,7 @@ import java.util.UUID;
  * The front door for the person's words (intent-authZ MVP, piece 5). Called at every decision point, just before
  * the policy check, it:
  * <ol>
- *   <li>does nothing at all while intent is off;</li>
+ *   <li>does nothing at all for a step in Off;</li>
  *   <li>accepts the words only from the console's own sign-in: the person's identity-provider token (not one the
  *       gateway issued), the console's client ({@code azp}), a person's sign-in, no delegation chain, actor or task
  *       reference on it, and a verified root person who is that signed-in person. Words anywhere else are
@@ -98,11 +98,11 @@ public class FrontDoorTaskBinder {
     /**
      * @param hop      the call being decided
      * @param actChain the call's delegation chain (root first), as the policy check will see it
-     * @param tenant   the call's tenant, resolved the same way the policy check and token minting resolve it
+     * @param tenant   the step's tenant, as stamped when it started (the policy check and token minting use the same)
      */
     public void bind(Hop hop, ActChain actChain, String tenant) {
-        if (!properties.isEnabled()) {
-            return;
+        if (hop == null || !hop.stepMode().mode().readsRequest()) {
+            return; // a step in Off binds nothing: it is decided exactly as before the feature
         }
         readSeal(hop, tenant);
         try {

@@ -8,6 +8,8 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
@@ -35,6 +37,7 @@ import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
 import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsMintException;
+import com.ws.wsAgenticSecurityGateway.support.Steps;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -120,7 +123,6 @@ class ApprovedRunTest {
                 mock(EgressClassificationService.class));
         orchestrator.setIntentFactsService(facts);
         orchestrator.setHoldService(holds);
-        when(holds.isOn()).thenReturn(true);
 
         taskId = UUID.randomUUID();
         state = new TaskState(true, Instant.now().plusSeconds(900));
@@ -140,7 +142,7 @@ class ApprovedRunTest {
         when(registryService.lookupByPublicName(TOOL)).thenReturn(Optional.of(CapabilityDescriptor.builder()
                 .publicName(TOOL).originalName(ORIGINAL).serverConfigName(SERVER).inputSchema("{\"properties\":{}}")
                 .type(CapabilityDescriptor.CapabilityType.TOOL).build()));
-        when(engine.evaluate(any(), any())).thenAnswer(inv -> {
+        when(engine.evaluate(any(), any(), any(), any())).thenAnswer(inv -> {
             tenantAtEvaluate.set(TenantContext.get());
             return PolicyEvaluationResult.allow(Set.of("permit"), 1L);
         });
@@ -221,7 +223,7 @@ class ApprovedRunTest {
         order.verify(registryService).lookupByPublicName(TOOL);
         order.verify(facts).applyForApprovedRun(eq(hop), eq(call.chain()), eq(TENANT), eq(call.request()),
                 eq("{\"properties\":{}}"));
-        order.verify(engine).evaluate(TENANT, call.request());
+        order.verify(engine).evaluate(eq(TENANT), eq(call.request()), eq(CedarPolicyEngine.RuleView.FULL), any());
         order.verify(mcpSessionManager, calls(1)).isConnected(SERVER);
         order.verify(minter).mintForHop(eq(hop), eq("session-1"), eq(call.chain()), eq("hold:" + call.holdId()),
                 anyString(), anyInt());
@@ -266,7 +268,7 @@ class ApprovedRunTest {
     @Test
     @DisplayName("the rules may ask again only what the person answered, or the call budget: then it runs")
     void asksWithinTheAnswer() {
-        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
+        when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
                 Set.of("admin-quotes", IntentRules.CALL_BUDGET), 1L));
         assertThat(run().outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
     }
@@ -275,7 +277,7 @@ class ApprovedRunTest {
     @DisplayName("an ask the person answered is recorded as answered by their approval (naming the hold), never as a "
             + "refusal")
     void answeredAsk_recordedAsAnswered() {
-        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(Set.of("admin-quotes"),
+        when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(Set.of("admin-quotes"),
                 1L));
         ApprovedCall approved = call(List.of("admin-quotes"));
         assertThat(orchestrator.runApproved(approved, hop(), claim(true)).outcome())
@@ -294,7 +296,7 @@ class ApprovedRunTest {
         verify(auditService).auditPdpDecisionRendered(any(), any(), any(), eq(TOOL), eq("toolCall"), eq("ALLOW"),
                 any(), any(), eq(SERVER), any(), anyLong(), any(), any(), any(), any());
 
-        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
+        when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
                 Set.of("admin-new-rule"), 1L));
         assertThat(run().code()).isEqualTo("RULES_ASK");
         verify(auditService).auditPdpDecisionRendered(any(), any(), any(), eq(TOOL), eq("toolCall"),
@@ -355,7 +357,7 @@ class ApprovedRunTest {
             assertThat(r.code()).startsWith("FACT_");
             freshFacts.put(fact, false);
         }
-        verify(engine, never()).evaluate(any(), any());
+        verify(engine, never()).evaluate(any(), any(), any(), any());
         assertThat(claims.get()).isZero();
         nothingSent();
         verify(facts, org.mockito.Mockito.times(5)).finish(any());
@@ -364,14 +366,14 @@ class ApprovedRunTest {
     @Test
     @DisplayName("the rules deny, or ask for something the person didn't answer: refused (no approval lifts a deny)")
     void rulesRefuse() {
-        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.deny(Set.of("forbid-quotes"), 1L));
+        when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.deny(Set.of("forbid-quotes"), 1L));
         assertThat(run().code()).isEqualTo("RULES_DENY");
-        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
+        when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
                 Set.of("admin-quotes", "admin-new-rule"), 1L));
         assertThat(run().code()).isEqualTo("RULES_ASK");
-        when(engine.evaluate(any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(Set.of(), 1L));
+        when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(Set.of(), 1L));
         assertThat(run().code()).isEqualTo("RULES_ASK");
-        when(engine.evaluate(any(), any())).thenThrow(new IllegalStateException("engine down"));
+        when(engine.evaluate(any(), any(), any(), any())).thenThrow(new IllegalStateException("engine down"));
         ApprovedRun error = run();
         assertThat(error.code()).isEqualTo("CHECK_ERROR");
         assertThat(error.tryAgain()).as("unexpected, so it may pass: the person may try again").isTrue();
@@ -403,11 +405,32 @@ class ApprovedRunTest {
     }
 
     @Test
-    @DisplayName("intent off, or no hold service: refused, nothing checked")
-    void intentOff() {
-        when(holds.isOn()).thenReturn(false);
-        assertThat(run().code()).isEqualTo("OFF");
+    @DisplayName("no hold service or no facts service: refused as unavailable, nothing checked or claimed")
+    void unavailable() {
+        orchestrator.setHoldService(null);
+        ApprovedRun r = run();
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.NOT_RUN);
+        assertThat(r.code()).isEqualTo("UNAVAILABLE");
+        assertThat(r.reason()).isEqualTo("Approvals aren't available right now.");
+        orchestrator.setHoldService(holds);
+        orchestrator.setIntentFactsService(null);
+        assertThat(run().code()).isEqualTo("UNAVAILABLE");
+        assertThat(claims.get()).isZero();
         verifyNoInteractions(agents, profiles, registryService, engine, minter, mcpClientService);
+    }
+
+    @Test
+    @DisplayName("the run is in On whatever state its tenant is in now, and decided with the intent rules")
+    void runsInOnWhateverTheTenantsState() {
+        orchestrator.setIntentModeSource(Steps.modes(IntentMode.OFF));
+        Hop hop = hop();
+        ApprovedRun r = orchestrator.runApproved(call(List.of("admin-quotes")), hop, claim(true));
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+        assertThat(hop.stepMode().mode()).isEqualTo(IntentMode.ON);
+        assertThat(hop.stepMode().source()).isEqualTo(StepMode.Source.APPROVED_CARD);
+        assertThat(hop.stepMode().tenant()).isEqualTo(TENANT);
+        verify(engine).evaluate(eq(TENANT), any(), eq(CedarPolicyEngine.RuleView.FULL), any());
+        verify(engine, never()).evaluate(any(), any(), eq(CedarPolicyEngine.RuleView.WITHOUT_INTENT), any());
     }
 
     // ── After the claim: always an honest outcome ──────────────────────────────────────────────────────────

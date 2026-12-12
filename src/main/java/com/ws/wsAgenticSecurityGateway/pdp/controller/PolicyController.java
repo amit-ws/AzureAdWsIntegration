@@ -209,9 +209,7 @@ public class PolicyController {
         resp.put("matchedPolicies", result.getMatchedPolicies());
         resp.put("reason", result.getReason());
         resp.put("diagnostics", result.getDiagnostics());
-        if (policyService.intentRulesActive()) {
-            resp.put("note", INTENT_RULES_NOTE);
-        }
+        resp.put("note", INTENT_RULES_NOTE);
         // Echo back exactly what request we evaluated, so the UI can show "tested: agent X → tool Z".
         Map<String, Object> evaluated = new LinkedHashMap<>();
         evaluated.put("agentName", agentName);
@@ -305,9 +303,7 @@ public class PolicyController {
         PolicyEvaluationResult result = policyService.testDecision(req, text);
         resp.put("decision", result.getDecision());
         resp.put("matchedPolicies", result.getMatchedPolicies());
-        if (policyService.intentRulesActive()) {
-            resp.put("note", INTENT_RULES_NOTE);
-        }
+        resp.put("note", INTENT_RULES_NOTE);
 
         // 4. Conflict: how the SAME target is decided WITHOUT this draft (excluding a same-@id policy being
         // edited). Comparing with vs without reveals "this forbid overrides an existing permit" or
@@ -322,9 +318,8 @@ public class PolicyController {
 
     private static final java.util.regex.Pattern CEDAR_ID = java.util.regex.Pattern.compile("@id\\(\"([^\"]+)\"\\)");
 
-    /** Shown with a dry run while the gateway's own intent rules are on, since a test can't include them. */
-    static final String INTENT_RULES_NOTE = "The gateway's built-in intent rules aren't part of this test: they "
-            + "decide each live step from the person's request, which a test step doesn't have.";
+    /** Shown with every dry run, in every state: a test can't include the intent rules. */
+    static final String INTENT_RULES_NOTE = "Intent rules aren't part of a test run: they need a person's request.";
 
     private static String extractCedarId(String text) {
         if (text == null) return null;

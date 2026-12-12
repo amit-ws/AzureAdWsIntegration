@@ -15,6 +15,7 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.contract.IntentFactContract;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
@@ -69,6 +70,7 @@ import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
 import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
+import com.ws.wsAgenticSecurityGateway.support.Steps;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -586,7 +588,6 @@ class FinanceGoldenNetTest {
         World(Scenario scenario, boolean intentOn) {
             this.scenario = scenario;
             this.intentOn = intentOn;
-            props.setEnabled(intentOn);
             registry = new TaskStateRegistry(props);
 
             IntentTaskRepository taskRepository = mock(IntentTaskRepository.class);
@@ -696,6 +697,8 @@ class FinanceGoldenNetTest {
                     new ObjectMapper(), agentRecords, profiles,
                     engine, requests, List.of(new McpAdapter(toolServer, toolSessions), agents),
                     minter, chains, mock(EgressClassificationService.class));
+            // Every step in this world runs in one state, stamped when it starts, as the gateway stamps it.
+            orchestrator.setIntentModeSource(Steps.modes(intentOn ? IntentMode.ON : IntentMode.OFF));
 
             ToolLabelCatalog labels = new ToolLabelCatalog(props);
             HoldKeys keys = new HoldKeys(crypto, props);
@@ -747,7 +750,7 @@ class FinanceGoldenNetTest {
             when(policies.findByEnabledTrueOrderByPriorityAsc()).thenReturn(stored);
             when(policies.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(anyString())).thenReturn(stored);
             PolicyService service = new PolicyService(policies, engine, audit, false);
-            service.setIntentRuleSet(new IntentRuleSet(props, engine));
+            service.setIntentRuleSet(new IntentRuleSet(engine));
             service.onStartup();
         }
 
@@ -757,9 +760,9 @@ class FinanceGoldenNetTest {
                     .effect("FORBID").enabled(true).priority(10).source("DEFAULT").wsTenantName(TENANT).build();
         }
 
-        /** What the front door would note on the call. Like the real one, it does nothing while intent is off. */
+        /** What the front door would note on the call. Like the real one, it does nothing for a step in Off. */
         private void frontDoor(Hop hop, Door door) {
-            if (!props.isEnabled()) {
+            if (!hop.stepMode().mode().readsRequest()) {
                 return;
             }
             switch (door) {

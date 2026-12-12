@@ -295,7 +295,7 @@ Every milestone ends with the finance demo and `mvn test` (including test-compil
 
 **What people see.** Nothing.
 
-**Status (2026-12-12).** Built and checked on this Mac, including a live run of the finance requests on the final code, which gave the same verdict as the "before" run on every request judged in both. CI's first runs on GitHub start with the first push.
+**Status (2026-12-12).** Built and checked on this Mac, including a live run of the finance requests on the final code, which gave the same verdict as the "before" run on every request judged in both. CI's first runs on GitHub, in all four repos, passed the same day.
 
 *Fixes gaps: #11, #14, #25. Folds in: RC12, RC13, RC21, old feas. 10, 11, FE-S11, gap-list change 12. Effort: M.*
 
@@ -315,6 +315,8 @@ Every milestone ends with the finance demo and `mvn test` (including test-compil
 **Done when.** During a running finance demo, an admin flips On, Watch only, Off and back to On from the dashboard with no restart and no console re-sign-in; every run's report matches the gateway's records; the time Watch only adds is measured; the finance demo and mvn test (with test-compile) are green.
 
 **What people see.** An Intent setting in the dashboard (Off, Watch only, On) with its change history, and a report for any run. In Watch only, the steps intent would have stopped are marked.
+
+**Status (2026-12-12).** In progress. Part 1 (steps 1 to 3 of 11) is built and checked on this Mac: each step reads the state once, the rules are read as one view per step, and every record says which state decided it, with failed checks recorded as refusals and lost records counted.
 
 *Fixes gaps: #29 (per tenant; per door in M6), part of #3 (sign-in for the setting) and part of #25 (reports from the gateway's records). Folds in: the 12-11 demo decisions. Effort: L.*
 

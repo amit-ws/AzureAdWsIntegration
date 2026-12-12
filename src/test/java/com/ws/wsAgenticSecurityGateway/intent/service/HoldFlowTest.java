@@ -103,7 +103,6 @@ class HoldFlowTest {
                 .count());
 
         IntentProperties props = new IntentProperties();
-        props.setEnabled(true);
         SecretCryptoService crypto = new SecretCryptoService("test-only-key-material");
         HoldKeys keys = new HoldKeys(crypto, props);
         store = new HoldStore(repository, crypto, keys, props);
