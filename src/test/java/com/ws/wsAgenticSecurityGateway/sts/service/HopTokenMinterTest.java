@@ -116,6 +116,22 @@ class HopTokenMinterTest {
         assertThat(request.getValue().taskId()).isNull();
         assertThat(request.getValue().taskS256()).isNull();
         assertThat(request.getValue().taskRefClaim()).isNull();
+        assertThat(request.getValue().runId()).isNull();
+    }
+
+    @Test
+    void hopRun_intoMintRequest() {
+        UUID runId = UUID.randomUUID();
+        hop.setRun(runId, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
+        when(auditService.resolveTenant("s")).thenReturn("amitdev.local");
+        when(scopeDeriver.derive(any(), any(), any(), any())).thenReturn("scope");
+        when(stsService.mint(any())).thenReturn(token());
+
+        minter.mintForHop(hop, "s", chain, "rid", "corr", 1);
+
+        ArgumentCaptor<MintRequest> request = ArgumentCaptor.forClass(MintRequest.class);
+        verify(stsService).mint(request.capture());
+        assertThat(request.getValue().runId()).isEqualTo(runId);
     }
 
     private static MintedToken token() {

@@ -255,6 +255,74 @@ public final class TaskState {
         return holdLock;
     }
 
+    // ── Watch only (M0b) ─────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * At most this many Watch only calls are kept per task, so one runaway request can't grow the gateway's memory
+     * without end. The state itself is dropped soon after the task ends (its lifetime plus the approval window).
+     */
+    public static final int MAX_WATCH_SENT = 10_000;
+
+    /** The identities (as a hold keys them) of the calls this task's Watch only steps sent, for the task's life. */
+    private final Set<String> watchSent = ConcurrentHashMap.newKeySet();
+    /** Set once a Watch only call couldn't be kept because {@link #MAX_WATCH_SENT} were already kept. */
+    private final AtomicBoolean watchSentOverflow = new AtomicBoolean();
+    /** Whether a Watch only step already withdrew the task's waiting cards (since the last card was made). */
+    private final AtomicBoolean watchWithdrawDone = new AtomicBoolean();
+
+    /**
+     * A Watch only step is about to send this call (keyed as a hold keys it). On's hold decisions check it under the
+     * hold lock, so the same action can't also run through a card. Returns false when it couldn't be kept: the task
+     * already keeps {@link #MAX_WATCH_SENT} calls.
+     */
+    public boolean noteWatchSent(String callId) {
+        if (callId == null || watchSent.contains(callId)) {
+            return true;
+        }
+        if (watchSent.size() >= MAX_WATCH_SENT) {
+            return false;
+        }
+        watchSent.add(callId);
+        return true;
+    }
+
+    /** True for exactly one caller: the first Watch only call this task couldn't keep (so it is logged once). */
+    public boolean firstWatchSentOverflow() {
+        return watchSentOverflow.compareAndSet(false, true);
+    }
+
+    /** Whether a Watch only step of this task already sent this exact call. */
+    public boolean watchSent(String callId) {
+        return callId != null && watchSent.contains(callId);
+    }
+
+    /**
+     * True for exactly one caller: the first Watch only step of this task since its last card was made, which
+     * withdraws the task's waiting cards.
+     */
+    public boolean firstWatchWithdraw() {
+        return watchWithdrawDone.compareAndSet(false, true);
+    }
+
+    /**
+     * A card or "continue?" question was just made for this task (On): the next Watch only step withdraws it again, so
+     * that, as in Off, no card of a request stays waiting across a Watch only step of that request.
+     */
+    public void rearmWatchWithdraw() {
+        watchWithdrawDone.set(false);
+    }
+
+    /** Whether this gateway already noted in the store that an On step uses this task. */
+    private final AtomicBoolean enforcedNoted = new AtomicBoolean();
+
+    /**
+     * True for exactly one caller: the first On step of this task in this gateway, which clears the task's Watch only
+     * mark in the store (a task this gateway created in On is marked as noted when it is created).
+     */
+    public boolean firstEnforcedUse() {
+        return enforcedNoted.compareAndSet(false, true);
+    }
+
     /** Whether a "continue?" question is waiting for the person (as last seen in the database). */
     public boolean budgetQuestionPending() {
         return openQuestion.get() != null;

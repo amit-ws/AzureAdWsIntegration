@@ -19,6 +19,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -28,6 +29,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import com.ws.wsAgenticSecurityGateway.orchestration.HopOrchestrator;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedCall;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedRun;
@@ -72,6 +74,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.times;
 
 /**
  * The person's answers (intent-authZ MVP, piece 9), against the real hold store and hold service over the hold table
@@ -666,6 +669,10 @@ class ApprovalServiceTest {
         assertThat(ApprovalService.STOPPED_CHECKS_OFF).isEqualTo("Stopped. Its waiting actions were withdrawn. Task "
                 + "checks are off right now, so other steps the assistant takes for this request still run.");
 
+        service.setIntentModeSource(fixed(com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.WATCH));
+        assertThat(service.stop(person, q.toString(), Instant.now()).body()).as("Watch only checks no later step: "
+                + "Off's words").containsEntry("message", ApprovalService.STOPPED_CHECKS_OFF);
+
         service.setIntentModeSource(fixed(com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON));
         assertThat(service.stop(person, q.toString(), Instant.now()).body())
                 .containsEntry("message", ApprovalService.STOPPED_NOW);
@@ -704,6 +711,11 @@ class ApprovalServiceTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> cards = (List<Map<String, Object>>) off.body().get("approvals");
         assertThat(cards).extracting(c -> c.get("id")).containsExactly(call.toString());
+
+        service.setIntentModeSource(fixed(com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.WATCH));
+        ApprovalService.Reply watch = service.list(person, Instant.now());
+        assertThat(watch.body()).as("Watch only shows the person Off's screens").containsEntry("intent", "off");
+        assertThat(watch.body().get("approvals")).isEqualTo(off.body().get("approvals"));
 
         service.setIntentModeSource(fixed(com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON));
         assertThat(service.list(person, Instant.now()).body()).containsEntry("intent", "on");
@@ -1111,5 +1123,116 @@ class ApprovalServiceTest {
         assertThat(status(id)).isEqualTo(HoldStatus.EXPIRED);
         verify(holdAudit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_EXPIRED), eq(TENANT), isNull(), isNull(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(RunStamp.NONE));
+    }
+
+    // ── Withdrawn: the request ran a step with checks off (M0b step 6) ────────────────────────────────────
+
+    @Test
+    @DisplayName("M0b: a withdrawn card can't be approved; its status and the person's list say why, marked withdrawn")
+    void withdrawnCard() {
+        UUID call = quoteHold();
+        holds.withdrawForRun(taskId, UUID.randomUUID(), TENANT, StoredHold.WITHDRAWN_INTENT_OFF, Instant.now(), "OFF");
+
+        ApprovalService.Reply r = approve(call);
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(r.body()).containsEntry("error", ApprovalService.WITHDRAWN_OFF);
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+
+        ApprovalService.Reply st = service.status(person, call.toString(), Instant.now());
+        assertThat(st.body()).containsEntry("message", ApprovalService.WITHDRAWN_OFF).containsEntry("withdrawn", true);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> recent = (List<Map<String, Object>>) service.list(person, Instant.now()).body()
+                .get("recent");
+        assertThat(recent).anySatisfy(item -> assertThat(item).containsEntry("id", call.toString())
+                .containsEntry("withdrawn", true).containsEntry("message", ApprovalService.WITHDRAWN_OFF));
+    }
+
+    @Test
+    @DisplayName("M0b: a card of a request stopped for a step with checks off is withdrawn when answered, with that "
+            + "reason; one stopped by the person keeps its own words and isn't marked withdrawn")
+    void requestEndedByOffStep() {
+        UUID call = quoteHold();
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
+                        new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_INTENT_OFF)));
+
+        ApprovalService.Reply r = approve(call);
+
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(r.body()).containsEntry("error", ApprovalService.WITHDRAWN_OFF);
+        assertThat(status(call)).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(rows.get(call).getStatusReason()).isEqualTo(StoredHold.WITHDRAWN_INTENT_OFF);
+        assertThat(service.status(person, call.toString(), Instant.now()).body()).containsEntry("withdrawn", true);
+
+        UUID other = hold(QUOTE, new HashMap<>(Map.of("symbol", "OTHER")), QUOTE_SCHEMA, facts("READ"),
+                chain("advisor", true), false, AGENT_ID, "admin-quotes");
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
+                        new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_PERSON)));
+        assertThat(approve(other).body()).containsEntry("error", ApprovalService.STOPPED);
+        assertThat(service.status(person, other.toString(), Instant.now()).body()).doesNotContainKey("withdrawn");
+    }
+
+    @Test
+    @DisplayName("M0b: the approved call carries its request's run, and the person's stop is recorded once under it; "
+            + "a run that can't be read leaves the records without one")
+    void runOnRecords() {
+        RunStore runStore = mock(RunStore.class);
+        UUID run = UUID.randomUUID();
+        doReturn(Optional.of(run)).when(runStore).runIdForTask(TENANT, taskId);
+        service.setRunStore(runStore);
+        runs(ApprovedRun.Outcome.DONE, ok());
+
+        assertThat(approve(quoteHold()).status()).isEqualTo(200);
+        doThrow(new IllegalStateException("db down")).when(runStore).runIdForTask(any(), any());
+        UUID unread = hold(QUOTE, new HashMap<>(Map.of("symbol", "LATER")), QUOTE_SCHEMA, facts("READ"),
+                chain("advisor", true), false, AGENT_ID, "admin-quotes");
+        assertThat(approve(unread).status()).isEqualTo(200);
+        ArgumentCaptor<ApprovedCall> sent = ArgumentCaptor.forClass(ApprovedCall.class);
+        verify(orchestrator, times(2)).runApproved(sent.capture(), any(), any());
+        assertThat(sent.getAllValues()).extracting(ApprovedCall::runId).containsExactly(run, null);
+
+        doReturn(Optional.of(run)).when(runStore).runIdForTask(TENANT, taskId);
+        UUID q = question();
+        when(tasks.stop(eq(taskId), any(), any())).thenReturn(true, false);
+        service.stop(person, q.toString(), Instant.now());
+        service.stop(person, q.toString(), Instant.now());
+        verify(audit, times(1)).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON),
+                eq(new RunStamp(run, null)), any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {StoredHold.WITHDRAWN_INTENT_OFF, "loop", "person", "the person stopped this request",
+            "the request was stopped: a step repeated too often", "stopped", ""})
+    @DisplayName("M0b: a cancelled card's text is picked by its reason code on status, recent and an answer: only "
+            + "intent-off reads withdrawn")
+    void cancelledTextByCode(String reason) {
+        UUID call = quoteHold();
+        rows.get(call).setStatus("CANCELLED");
+        rows.get(call).setStatusReason(reason);
+        rows.get(call).setStatusChangedAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
+        boolean off = StoredHold.WITHDRAWN_INTENT_OFF.equals(reason);
+
+        Map<String, Object> st = service.status(person, call.toString(), Instant.now()).body();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> recent = (List<Map<String, Object>>) service.list(person, Instant.now()).body()
+                .get("recent");
+        Map<String, Object> item = recent.stream().filter(m -> call.toString().equals(m.get("id"))).findFirst()
+                .orElseThrow();
+        ApprovalService.Reply answer = approve(call);
+
+        assertThat(answer.status()).isEqualTo(409);
+        if (off) {
+            assertThat(st).containsEntry("withdrawn", true).containsEntry("message", ApprovalService.WITHDRAWN_OFF);
+            assertThat(item).containsEntry("withdrawn", true).containsEntry("message", ApprovalService.WITHDRAWN_OFF);
+            assertThat(answer.body()).containsEntry("error", ApprovalService.WITHDRAWN_OFF);
+        } else {
+            assertThat(st).doesNotContainKey("withdrawn")
+                    .containsEntry("message", "The request was stopped. It won't run.");
+            assertThat(item).doesNotContainKey("withdrawn");
+            assertThat(answer.body()).containsEntry("error", ApprovalService.STOPPED);
+        }
+        verify(orchestrator, never()).runApproved(any(), any(), any());
     }
 }

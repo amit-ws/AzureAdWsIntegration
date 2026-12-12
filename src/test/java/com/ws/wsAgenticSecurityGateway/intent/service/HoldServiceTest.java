@@ -73,6 +73,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -1203,5 +1204,83 @@ class HoldServiceTest {
         }
         pool.shutdown();
         return out;
+    }
+
+    // ── Withdrawn: the request ran a step with checks off (M0b step 6) ────────────────────────────────────
+
+    @Test
+    @DisplayName("M0b: the request ran a step with checks off: its waiting cards and question are withdrawn and each "
+            + "recorded under the run; answered ones stay; a second call withdraws nothing more")
+    @SuppressWarnings("unchecked")
+    void withdrawnForRun() {
+        UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        UUID question = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F")).holdId();
+        UUID answered = holdTool(QUOTE, args("symbol", "GM")).holdId();
+        store.set(answered, HoldStatus.DONE, null);
+        UUID run = UUID.randomUUID();
+
+        int n = service.withdrawForRun(taskId, run, TENANT, StoredHold.WITHDRAWN_INTENT_OFF, Instant.now(), "OFF");
+
+        assertThat(n).isEqualTo(2);
+        assertThat(state.isStopped()).isTrue();
+        assertThat(state.budgetQuestionPending()).isFalse();
+        assertThat(store.rows.get(held).status()).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(store.rows.get(held).withdrawnForIntentOff()).isTrue();
+        assertThat(store.rows.get(question).withdrawnForIntentOff()).isTrue();
+        assertThat(store.rows.get(answered).status()).isEqualTo(HoldStatus.DONE);
+        org.mockito.ArgumentCaptor<Map<String, Object>> payload = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(audit, times(2)).auditIntentHold(eq(AuditEventType.INTENT_HOLD_WITHDRAWN), eq(TENANT), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), payload.capture(),
+                eq("Withdrawn: the request ran a step while task checks were off"), any(), any(),
+                eq(new RunStamp(run, "OFF")));
+        assertThat(payload.getAllValues()).extracting(m -> m.get("outcome")).containsOnly("WITHDRAWN");
+        assertThat(payload.getAllValues()).extracting(m -> m.get("holdId"))
+                .containsExactlyInAnyOrder(held.toString(), question.toString());
+
+        assertThat(service.withdrawForRun(taskId, run, TENANT, StoredHold.WITHDRAWN_INTENT_OFF, Instant.now(), "OFF"))
+                .isZero();
+        assertThat(service.withdrawForRun(null, run, TENANT, StoredHold.WITHDRAWN_INTENT_OFF, Instant.now(), "OFF"))
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("M0b: a card withdrawn by another gateway: the same call again is refused and says why, with its ref")
+    void withdrawnCardSaysWhy() {
+        UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        assertThat(store.withdraw(held, StoredHold.WITHDRAWN_INTENT_OFF, Instant.now())).isTrue();
+
+        HoldOutcome again = holdTool(QUOTE, args("symbol", "TSLA"));
+
+        assertThat(again.result()).isEqualTo(HoldOutcome.Result.CANCELLED);
+        assertThat(again.detail()).isEqualTo(String.format(HoldService.WITHDRAWN_OFF, held))
+                .contains("task checks were switched off").doesNotContain("intent-");
+    }
+
+    @Test
+    @DisplayName("M0b: withdrawing never throws: a store that fails leaves the task stopped, so nothing it held can run")
+    void withdrawNeverThrows() {
+        holdTool(QUOTE, args("symbol", "TSLA"));
+        store.failFind = new IllegalStateException("db down");
+        assertThat(service.withdrawForRun(taskId, UUID.randomUUID(), TENANT, StoredHold.WITHDRAWN_INTENT_OFF,
+                Instant.now(), "OFF")).isZero();
+        assertThat(state.isStopped()).isTrue();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {StoredHold.WITHDRAWN_INTENT_OFF, "loop", "person", "the person stopped this request",
+            "the request was stopped: a step repeated too often", "stopped", ""})
+    @DisplayName("M0b: an agent asking again for a cancelled card's call gets the text picked by its reason code: only "
+            + "intent-off reads withdrawn")
+    void cancelledTextByCode(String reason) {
+        UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        StoredHold r = store.rows.get(held);
+        store.rows.put(held, new StoredHold(r.id(), r.kind(), r.card(), HoldStatus.CANCELLED, r.taskId(), r.callMac(),
+                r.publicName(), r.tenant(), r.expiresAt(), r.envelope(), reason));
+
+        HoldOutcome again = holdTool(QUOTE, args("symbol", "TSLA"));
+
+        assertThat(again.result()).isEqualTo(HoldOutcome.Result.CANCELLED);
+        assertThat(again.detail()).isEqualTo(String.format(StoredHold.WITHDRAWN_INTENT_OFF.equals(reason)
+                ? HoldService.WITHDRAWN_OFF : HoldService.CANCELLED, held));
     }
 }

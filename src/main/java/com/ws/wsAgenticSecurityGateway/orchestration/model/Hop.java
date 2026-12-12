@@ -6,11 +6,13 @@ import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * The protocol-agnostic unit of work the orchestration spine operates on.
@@ -52,6 +54,13 @@ public final class Hop {
     private volatile boolean approvedRun;             // this is the one run of a call the person approved (piece 9)
     private volatile boolean notSentAfterAll;         // handed on, but it failed before anything left the gateway
     private volatile StepMode stepMode;               // intent: the state this step runs in, stamped once at its start
+    private volatile UUID runId;                      // intent: the run (the person's request) this step belongs to
+    private volatile RunOrigin runOrigin;             // ...and how the step found it
+    private volatile boolean runFailed;               // the step's run couldn't be read or saved
+    private volatile boolean runOffSeen;              // the run already took a step while task checks were off
+    private volatile com.ws.wsAgenticSecurityGateway.intent.model.WouldHave wouldHave; // Watch only: On's answer
+    private final java.util.concurrent.atomic.AtomicLong watchNanos = new java.util.concurrent.atomic.AtomicLong();
+    private volatile com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope lapsedTask; // the step's task, if lapsed
 
     public Hop(CapabilityType capabilityType,
                String publicName,
@@ -214,5 +223,56 @@ public final class Hop {
             return;
         }
         stepMode = mode;
+    }
+
+    /** Intent: the run this step belongs to, or null when it has none. */
+    public UUID runId() { return runId; }
+
+    /** How the step found its run, or null when it has none. */
+    public RunOrigin runOrigin() { return runOrigin; }
+
+    /** Set once, when the step starts (or from an approved card): the first run wins. */
+    public synchronized void setRun(UUID id, RunOrigin origin) {
+        if (id == null || origin == null || runId != null) {
+            return;
+        }
+        runId = id;
+        runOrigin = origin;
+    }
+
+    /** Whether the step's run couldn't be read or saved (in On the step is then refused). */
+    public boolean runFailed() { return runFailed; }
+
+    public void markRunFailed() { this.runFailed = true; }
+
+    /** Whether the step's run already took a step while task checks were off (it can't go on under On). */
+    public boolean runOffSeen() { return runOffSeen; }
+
+    public void markRunOffSeen() { this.runOffSeen = true; }
+
+    /** Watch only: what On would have done with this step, or null (not a Watch only step, or not checked yet). */
+    public com.ws.wsAgenticSecurityGateway.intent.model.WouldHave wouldHave() { return wouldHave; }
+
+    public void setWouldHave(com.ws.wsAgenticSecurityGateway.intent.model.WouldHave wouldHave) {
+        this.wouldHave = wouldHave;
+    }
+
+    /** Watch only: the time this step spent on work only Watch does (the request's facts and the second check). */
+    public long watchNanos() { return watchNanos.get(); }
+
+    public void addWatchNanos(long nanos) {
+        if (nanos > 0) {
+            watchNanos.addAndGet(nanos);
+        }
+    }
+
+    /**
+     * The step's task when its check found it past its lifetime (its owner and tenant already checked), else null. A
+     * Watch only step still notes its call against it, since the task's cards can outlive it (M0b).
+     */
+    public com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope lapsedTask() { return lapsedTask; }
+
+    public void setLapsedTask(com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope lapsedTask) {
+        this.lapsedTask = lapsedTask;
     }
 }

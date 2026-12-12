@@ -204,6 +204,33 @@ public class GatewayAuditLog {
     @Column(name = "run_id")
     private UUID runId;
 
+    /**
+     * Watch only (M0b): On's decision for this step (ALLOW, DENY, REQUIRE_APPROVAL, or ERROR), on a decision row of a
+     * step that ran in Watch only; null on every other row. Never enforced, never shown to the person.
+     */
+    @Column(name = "would_decision", length = 20)
+    private String wouldDecision;
+
+    /**
+     * Display-only carriers for the rest of Watch only's answer (<b>not persisted columns</b>). The authoritative store
+     * is {@code pdp_audit_log}'s would_* columns; the chain view merges them onto the decision marker at read time,
+     * like {@link #pdpPolicyId}. Always null on rows read from the {@code gateway_audit_log} table itself.
+     */
+    @Transient
+    private String wouldPolicyId;
+
+    @Transient
+    private String wouldReason;
+
+    @Transient
+    private Integer wouldDurationUs;
+
+    @Transient
+    private String wouldHold;
+
+    @Transient
+    private String wouldCard;
+
     @Column(name = "timestamp", nullable = false, updatable = false)
     private LocalDateTime timestamp;
 

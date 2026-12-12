@@ -67,8 +67,8 @@ public class TaskViewService {
     public ApprovalService.Reply forTurn(ApprovalGuard.Person p, String turnId, Instant now) {
         Optional<StoredTask> found = tasks.findOwnTurn(p.tenant(), p.sub(), p.iss(), properties.getFrontDoorAzp(),
                 turnId);
-        if (found.isEmpty()) {
-            return notFound();
+        if (found.isEmpty() || found.get().watchOnly()) {
+            return notFound(); // a request captured in Watch only shows as Off shows it: none (M0b)
         }
         StoredTask t = found.get();
         TaskEnvelope env = t.envelope();
@@ -144,6 +144,9 @@ public class TaskViewService {
                 a.put("title", ApprovalService.title(o.hold().card()));
                 a.put("status", ApprovalService.statusWord(o.hold(), now));
                 a.put("message", ApprovalService.statusMessage(o, now));
+                if (ApprovalService.withdrawn(o.hold())) {
+                    a.put("withdrawn", true);
+                }
                 a.put("carriesCall", o.env().call() != null);
                 a.put("expiresAt", Instant.ofEpochSecond(o.env().exp()).toString());
                 a.put("tool", tool);

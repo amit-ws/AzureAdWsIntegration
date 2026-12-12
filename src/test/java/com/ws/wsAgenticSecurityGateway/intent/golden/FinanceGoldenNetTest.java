@@ -32,6 +32,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.WouldHave;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
@@ -536,7 +537,7 @@ class FinanceGoldenNetTest {
      * The real hold store over an in-memory table, noting each hold it creates in order (the net writes each one down
      * where it appears).
      */
-    private static final class RecordingHoldStore extends HoldStore {
+    static final class RecordingHoldStore extends HoldStore {
 
         final List<NewHold> created = Collections.synchronizedList(new ArrayList<>());
 
@@ -556,10 +557,14 @@ class FinanceGoldenNetTest {
     }
 
     /** One scenario in one mode: the gateway's real decision path over in-memory tables. */
-    private static final class World {
+    static final class World {
 
         final Scenario scenario;
         final boolean intentOn;
+        /** The state every step of this world runs in (the golden file has On and Off; Watch only is checked apart). */
+        final IntentMode mode;
+        /** Watch only: by call, what On would have done, as the gateway recorded it beside each decision (M0b). */
+        final Map<String, List<WouldHave>> watched = new LinkedHashMap<>();
         final IntentProperties props = new IntentProperties();
         final TaskStateRegistry registry;
         final Map<UUID, IntentTaskEntity> taskRows = new LinkedHashMap<>();
@@ -586,8 +591,13 @@ class FinanceGoldenNetTest {
         TaskRef task;
 
         World(Scenario scenario, boolean intentOn) {
+            this(scenario, intentOn ? IntentMode.ON : IntentMode.OFF);
+        }
+
+        World(Scenario scenario, IntentMode mode) {
             this.scenario = scenario;
-            this.intentOn = intentOn;
+            this.mode = mode;
+            this.intentOn = mode == IntentMode.ON;
             registry = new TaskStateRegistry(props);
 
             IntentTaskRepository taskRepository = mock(IntentTaskRepository.class);
@@ -631,6 +641,8 @@ class FinanceGoldenNetTest {
                                 r.decidedBy(), r.getMatchedPolicies() == null ? List.of()
                                 : new ArrayList<>(r.getMatchedPolicies()),
                                 m.equals("auditPdpDecisionAnsweredByApproval")));
+                    } else if (m.equals("auditPdpDecisionWatched") && a instanceof WouldHave wh) {
+                        watched.computeIfAbsent(at, k -> new ArrayList<>()).add(wh);
                     }
                 }
                 if (m.equals("auditIntentApproval") && args.length > 9
@@ -698,7 +710,7 @@ class FinanceGoldenNetTest {
                     engine, requests, List.of(new McpAdapter(toolServer, toolSessions), agents),
                     minter, chains, mock(EgressClassificationService.class));
             // Every step in this world runs in one state, stamped when it starts, as the gateway stamps it.
-            orchestrator.setIntentModeSource(Steps.modes(intentOn ? IntentMode.ON : IntentMode.OFF));
+            orchestrator.setIntentModeSource(Steps.modes(mode));
 
             ToolLabelCatalog labels = new ToolLabelCatalog(props);
             HoldKeys keys = new HoldKeys(crypto, props);
@@ -794,6 +806,11 @@ class FinanceGoldenNetTest {
             if (intentOn && scenario.spec() != null) {
                 task = taskStore.createTask(new NewTask(TENANT, SUB, IDP, FRONT_DOOR, scenario.email(), USERNAME,
                         TURN, scenario.words(), scenario.spec(), "trace-golden"), Instant.now()).ref();
+            } else if (mode == IntentMode.WATCH && scenario.spec() != null) {
+                // The front door captures in Watch only too, marking the request so the person's screens show Off's.
+                task = taskStore.createTask(new NewTask(TENANT, SUB, IDP, FRONT_DOOR, scenario.email(), USERNAME,
+                        TURN, scenario.words(), scenario.spec(), "trace-golden", true, 0, mode.name()),
+                        Instant.now()).ref();
             }
             List<Step> steps = scenario.steps();
             for (int i = 0; i < steps.size(); i++) {
@@ -941,7 +958,7 @@ class FinanceGoldenNetTest {
     // ── Writing it down ──────────────────────────────────────────────────────────────────────────────────
 
     /** Replaces ids that change from run to run: the request's with {@code <task>}, holds' with {@code <hold-N>}. */
-    private static final class Ids {
+    static final class Ids {
         private static final Pattern UUID_TEXT = Pattern.compile(
                 "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
         private final Map<String, String> names = new LinkedHashMap<>();
@@ -1048,7 +1065,7 @@ class FinanceGoldenNetTest {
         return String.join("; ", parts);
     }
 
-    private static void render(StringBuilder out, String path, Step step, World w, Ids ids, boolean on) {
+    static void render(StringBuilder out, String path, Step step, World w, Ids ids, boolean on) {
         if (step instanceof Answer a) {
             renderAnswer(out, path, a, w, ids);
             return;
@@ -1075,7 +1092,7 @@ class FinanceGoldenNetTest {
             // "same as" the one before, with the facts that changed.
             String core = on ? body(o, ids, false) : decision(o);
             String body = on ? body(o, ids, true) : decision(o);
-            if (!on) {
+            if (!on && w.mode == IntentMode.OFF) {
                 assertThat(o.facts()).as("intent off computes no facts (%s %s)", w.scenario.id(), path).isNull();
             }
             String lead = c.times() > 1 ? String.format("%-10s", "  #" + o.repeat()) : INDENT;

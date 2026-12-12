@@ -25,9 +25,19 @@ import java.util.UUID;
  * @param askedBy           the approval rules that asked, sorted (the only rules the re-check may find asking)
  * @param traceId           the held step's trace id, or null
  * @param heldCorrelationId the held step's correlation id, or null
+ * @param runId             the run (the person's request) the held step belongs to, or null when it isn't known
  */
 public record ApprovedCall(UUID holdId, String tenant, TaskRef taskRef, String publicName, String server,
                            String original, String protocol, UUID agentId, String agentSessionId, ActChain chain,
                            PolicyEvaluationRequest request, List<String> askedBy, String traceId,
-                           String heldCorrelationId) {
+                           String heldCorrelationId, UUID runId) {
+
+    /** A call whose run isn't known. */
+    public ApprovedCall(UUID holdId, String tenant, TaskRef taskRef, String publicName, String server,
+                        String original, String protocol, UUID agentId, String agentSessionId, ActChain chain,
+                        PolicyEvaluationRequest request, List<String> askedBy, String traceId,
+                        String heldCorrelationId) {
+        this(holdId, tenant, taskRef, publicName, server, original, protocol, agentId, agentSessionId, chain, request,
+                askedBy, traceId, heldCorrelationId, null);
+    }
 }

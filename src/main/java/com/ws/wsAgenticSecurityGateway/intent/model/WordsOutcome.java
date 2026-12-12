@@ -31,7 +31,12 @@ public record WordsOutcome(Outcome outcome, String detail, UUID taskId) {
         /** The turn already has a task for different words. */
         CONFLICT,
         /** Something failed while looking up, capturing or storing the task. */
-        STORE_ERROR
+        STORE_ERROR,
+        /**
+         * The message's request already ran a step while task checks were off (M0b), so it can't go on now that they
+         * are on: no task is used for it, and the person sends the message again.
+         */
+        STARTED_OFF
     }
 
     public static WordsOutcome of(Outcome outcome, String detail) {

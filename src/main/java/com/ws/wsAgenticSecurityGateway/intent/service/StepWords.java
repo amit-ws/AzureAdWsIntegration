@@ -25,6 +25,7 @@ public final class StepWords {
 
     static final String WRONG_PLACE = "your words were passed on by something other than this console";
     static final String STOPPED = "your request had already been stopped";
+    static final String RAN_WITH_CHECKS_OFF = "your request ran while task checks were off; send your message again";
     static final String ENDED = "your request had already ended";
     static final String NO_REQUEST = "no current request of yours covered this step";
     static final String OUTSIDE = "it's outside what you asked for";
@@ -138,6 +139,9 @@ public final class StepWords {
             return WRONG_PLACE;
         }
         if (!Boolean.TRUE.equals(facts.get(IntentFacts.TASK_VALID))) {
+            if (IntentFacts.Values.OFF_STEP_REASON.equals(facts.get(IntentFacts.REASON))) {
+                return RAN_WITH_CHECKS_OFF;
+            }
             String status = String.valueOf(facts.get(IntentFacts.TASK_STATUS));
             if ("EXPIRED".equals(status)) {
                 return ENDED;

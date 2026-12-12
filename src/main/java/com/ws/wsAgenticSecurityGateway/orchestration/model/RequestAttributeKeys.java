@@ -78,6 +78,12 @@ public final class RequestAttributeKeys {
     public static final String TURN_WORDS = "intentTurnWords";
 
     /**
+     * The console's turn id for this call, when it sent a well-formed one (M0b), whether or not its words could be
+     * used. Read only to find the call's run; never put into policy context, arguments or audit.
+     */
+    public static final String TURN_ID = "intentTurnId";
+
+    /**
      * The tenant the door decided for this request from its verified sign-in (M0b, step 4; TenantResolver). The
      * step reads it first, so every record of the step is filed under the tenant the sign-in belongs to.
      */

@@ -4,19 +4,21 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.run.FrontDoorTokens;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunService;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributes;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
-import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.sts.model.TaskRefClaim;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
@@ -34,13 +36,16 @@ import java.util.UUID;
  * The front door for the person's words (intent-authZ MVP, piece 5). Called at every decision point, just before
  * the policy check, it:
  * <ol>
- *   <li>does nothing at all for a step in Off;</li>
+ *   <li>for a step in Off, only notes that its request ran a step with task checks off (M0b): the request can't
+ *       go on once they are on, so its task is stopped and its waiting cards withdrawn. The step itself is decided
+ *       exactly as before;</li>
  *   <li>accepts the words only from the console's own sign-in: the person's identity-provider token (not one the
  *       gateway issued), the console's client ({@code azp}), a person's sign-in, no delegation chain, actor or task
  *       reference on it, and a verified root person who is that signed-in person. Words anywhere else are
  *       "from the wrong place";</li>
  *   <li>on the first call of a console turn, captures the words once and stores the task; on later calls of the
- *       turn, reuses it;</li>
+ *       turn, reuses it. Either way the task is linked to the turn's run first (M0b): a request that already ran a
+ *       step with task checks off gets no task ({@code STARTED_OFF});</li>
  *   <li>keeps the task's reference on the call ({@link Hop#taskRef()}) for sealing into the tokens the gateway
  *       issues (piece 6), and records what it did ({@link Hop#wordsOutcome()});</li>
  *   <li>on an agent's call, carries the task sealed into the token the gateway issued it (piece 6): read only from a
@@ -55,8 +60,6 @@ import java.util.UUID;
 @Slf4j
 @Service
 public class FrontDoorTaskBinder {
-
-    static final String HUMAN_DELEGATED = "HUMAN_DELEGATED";
 
     /** The task store's limit for the trace-id hint. */
     static final int MAX_TRACE_HINT = 128;
@@ -73,6 +76,13 @@ public class FrontDoorTaskBinder {
 
     private volatile GatewayAuditService audit;
     private volatile IntentFactsService facts;
+    private volatile RunService runs;
+
+    /** M0b: the step's run, for the Off mark and the task's link. Optional, so tests can leave it out. */
+    @Autowired(required = false)
+    public void setRunService(RunService runs) {
+        this.runs = runs;
+    }
 
     /** Piece 13: records each captured task for the dashboard. Optional, so tests can leave it out. */
     @Autowired(required = false)
@@ -101,8 +111,17 @@ public class FrontDoorTaskBinder {
      * @param tenant   the step's tenant, as stamped when it started (the policy check and token minting use the same)
      */
     public void bind(Hop hop, ActChain actChain, String tenant) {
-        if (hop == null || !hop.stepMode().mode().readsRequest()) {
-            return; // a step in Off binds nothing: it is decided exactly as before the feature
+        if (hop == null) {
+            return;
+        }
+        if (!hop.stepMode().mode().readsRequest()) {
+            // A step in Off binds nothing: it is decided exactly as before the feature. Its request is marked, so it
+            // can't go on once task checks are on (M0b).
+            RunService r = runs;
+            if (r != null) {
+                r.noteOffStep(hop, Instant.now());
+            }
+            return;
         }
         readSeal(hop, tenant);
         try {
@@ -146,6 +165,12 @@ public class FrontDoorTaskBinder {
             log.warn("Front door: no tenant resolved for the call; no task");
             return;
         }
+        if (hop.runOffSeen()) {
+            // The turn already ran a step with task checks off (M0b): no task is captured or used for it.
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STARTED_OFF, null));
+            log.info("Front door: turn {} already ran a step with task checks off; no task", words.turnId());
+            return;
+        }
 
         String sub = str(attrs.get(RequestAttributeKeys.JWT_SUBJECT));
         String idp = str(attrs.get(RequestAttributeKeys.IDP_ISSUER));
@@ -155,6 +180,9 @@ public class FrontDoorTaskBinder {
         try {
             Optional<TaskRef> existing = taskStore.findForTurn(tenant, sub, azp, words.turnId(), words.words());
             if (existing.isPresent()) {
+                if (!linked(hop, existing.get(), words.turnId())) {
+                    return;
+                }
                 hop.setTaskRef(existing.get());
                 hop.setWordsOutcome(new WordsOutcome(WordsOutcome.Outcome.REUSED, null, existing.get().id()));
                 log.info("Front door: task {} reused for turn {}", existing.get().id(), words.turnId());
@@ -169,14 +197,24 @@ public class FrontDoorTaskBinder {
                         words.turnId());
                 return;
             }
+            long captureStart = System.nanoTime();
             IntentCaptureService.CaptureResult captured = captureService.capture(words.words());
+            long captureMs = Math.max(0L, (System.nanoTime() - captureStart) / 1_000_000L);
+            IntentMode capturedIn = hop.stepMode().mode();
             // The trace id is only a hint for linking screens. A caller can set it on MCP; one too long for the
             // store would make it refuse the task after the capture already ran, so leave it out instead.
             String traceHint = hop.traceId() != null && hop.traceId().length() <= MAX_TRACE_HINT ? hop.traceId() : null;
             TaskStore.Created made = taskStore.createTask(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
                     str(attrs.get(RequestAttributeKeys.USER_IDENTITY)), words.turnId(), words.words(),
-                    captured.spec(), traceHint), Instant.now());
+                    captured.spec(), traceHint, capturedIn == IntentMode.WATCH,
+                    (int) Math.min(Integer.MAX_VALUE, captureMs), capturedIn.name()), Instant.now());
             TaskRef ref = made.ref();
+            if (!linked(hop, ref, words.turnId())) {
+                if (made.stored()) {
+                    recordCaptured(hop, tenant, sub, idp, azp, words.turnId());
+                }
+                return;
+            }
             hop.setTaskRef(ref);
             if (!made.stored()) {
                 // A parallel call of the same turn stored the task first: this call reuses it.
@@ -198,6 +236,37 @@ public class FrontDoorTaskBinder {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STORE_ERROR, e.getClass().getSimpleName()));
             log.warn("Front door: storing the task for turn {} failed ({})", words.turnId(),
                     e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Links the turn's task to the turn's run before the step uses it (M0b). False, with the outcome set, when the
+     * step can't use the task: its request already ran a step with task checks off (the task is stopped then), or the
+     * link couldn't be read or written. A step without a run uses the task as before runs.
+     */
+    private boolean linked(Hop hop, TaskRef ref, String turnId) {
+        RunService r = runs;
+        if (r == null) {
+            return true;
+        }
+        RunService.TaskLink link = r.linkTask(hop, ref.id(), Instant.now());
+        switch (link) {
+            case OFF_SEEN -> {
+                hop.markRunOffSeen();
+                hop.setWordsOutcome(new WordsOutcome(WordsOutcome.Outcome.STARTED_OFF, null, ref.id()));
+                log.info("Front door: turn {} already ran a step with task checks off; task {} stopped", turnId,
+                        ref.id());
+                return false;
+            }
+            case FAILED -> {
+                hop.setWordsOutcome(new WordsOutcome(WordsOutcome.Outcome.STORE_ERROR, "the request's run couldn't "
+                        + "be linked", ref.id()));
+                log.warn("Front door: turn {}'s task {} couldn't be linked to its run; no task", turnId, ref.id());
+                return false;
+            }
+            default -> {
+                return true;
+            }
         }
     }
 
@@ -288,36 +357,7 @@ public class FrontDoorTaskBinder {
 
     /** Null when this call is the console's own sign-in; otherwise why it isn't (no words in the reason). */
     private String notFrontDoor(RequestAttributes attrs, ActChain actChain) {
-        String iss = str(attrs.get(RequestAttributeKeys.IDP_ISSUER));
-        if (iss == null) {
-            return "no token issuer";
-        }
-        if (stsJwtDecoder.handles(iss)) {
-            return "a token the gateway issued to an agent";
-        }
-        if (!(attrs.get(RequestAttributeKeys.RAW_JWT_CLAIMS) instanceof Map<?, ?> raw)) {
-            return "no token claims";
-        }
-        if (!properties.getFrontDoorAzp().equals(raw.get("azp"))) {
-            return "not the console's client";
-        }
-        if (!HUMAN_DELEGATED.equals(attrs.get(RequestAttributeKeys.TOKEN_TYPE))) {
-            return "not a person's sign-in";
-        }
-        String sub = str(attrs.get(RequestAttributeKeys.JWT_SUBJECT));
-        if (sub == null) {
-            return "no person id on the token";
-        }
-        for (String claim : new String[]{"act_chain", "act", "task_ref"}) {
-            if (raw.containsKey(claim)) {
-                return "the token carries '" + claim + "'";
-            }
-        }
-        Principal root = actChain != null ? actChain.root() : null;
-        if (root == null || root.type() != Principal.PrincipalType.HUMAN || !root.verified() || !sub.equals(root.id())) {
-            return "the chain's root isn't the verified signed-in person";
-        }
-        return null;
+        return FrontDoorTokens.whyNot(attrs, actChain, properties.getFrontDoorAzp(), stsJwtDecoder::handles);
     }
 
     private static String str(Object value) {

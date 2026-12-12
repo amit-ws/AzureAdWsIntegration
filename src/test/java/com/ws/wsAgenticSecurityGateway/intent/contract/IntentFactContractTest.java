@@ -57,7 +57,8 @@ class IntentFactContractTest {
      * count).
      */
     static final Map<Integer, String> RELEASED = Map.of(
-            1, "6973ccfc093eee5a737d85626a2c04abbd7976e575b9dd844867d53052f307f5");
+            1, "6973ccfc093eee5a737d85626a2c04abbd7976e575b9dd844867d53052f307f5",
+            2, "a9d3c9d1df4fe7461def5bdce6c4114e008cea182529f7cb674bbe2fd2efb7ad");
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")
@@ -553,8 +554,8 @@ class IntentFactContractTest {
             List<String> status = new ArrayList<>(writable.get(IntentFacts.TASK_STATUS));
             status.add("PAUSED");
             writable.put(IntentFacts.TASK_STATUS, status);
-            assertThat(IntentFactContract.valueProblems(v1, writable)).singleElement().asString()
-                    .contains("intentTaskStatus").contains("PAUSED");
+            assertThat(IntentFactContract.valueProblems(IntentFactContract.newest(), writable)).singleElement()
+                    .asString().contains("intentTaskStatus").contains("PAUSED");
         }
     }
 

@@ -111,6 +111,29 @@ class TaskStoreDatabaseTest {
     }
 
     @Test
+    @DisplayName("M0b: why a task was stopped is stored and read back with it (the first stop's reason wins)")
+    void stopCode() {
+        Instant now = Instant.now();
+        TaskRef off = store.create(newTask("db-turn-off"), now);
+        created.add(off.id());
+        TaskRef loop = store.create(newTask("db-turn-loop"), now);
+        created.add(loop.id());
+
+        assertThat(store.stop(off.id(), TaskStore.STOP_INTENT_OFF, now)).isTrue();
+        assertThat(store.stop(off.id(), TaskStore.STOP_LOOP, now)).isFalse();
+        store.stop(loop.id(), TaskStore.STOP_LOOP, now);
+
+        TaskCheck c = store.check(off.id(), off.s256(), "sub-db", "https://idp.example/realms/r", tenant, now, false);
+        assertThat(c.result()).isEqualTo(TaskCheck.Result.STOPPED);
+        assertThat(c.task().stopCode()).isEqualTo(TaskStore.STOP_INTENT_OFF);
+        assertThat(c.task().stoppedForIntentOff()).isTrue();
+        assertThat(store.findOwnTurn(tenant, "sub-db", "https://idp.example/realms/r", "agent-console", "db-turn-off"))
+                .hasValueSatisfying(t -> assertThat(t.stoppedForIntentOff()).isTrue());
+        assertThat(store.check(loop.id(), loop.s256(), "sub-db", "https://idp.example/realms/r", tenant, now, false)
+                .task().stoppedForIntentOff()).isFalse();
+    }
+
+    @Test
     @DisplayName("an edit made directly in the database is caught on the next check")
     void databaseEditCaught() {
         Instant now = Instant.now();
@@ -123,5 +146,37 @@ class TaskStoreDatabaseTest {
 
         assertThat(store.check(ref.id(), ref.s256(), "sub-db", "https://idp.example/realms/r", tenant, now, false)
                 .result()).isEqualTo(TaskCheck.Result.EDITED);
+    }
+    @Test
+    @DisplayName("M0b: a task captured in Watch only keeps its mark, capture time and state; the first On use clears "
+            + "the mark once, and the bytes still check")
+    void watchOnlyMark() {
+        Instant now = Instant.now();
+        NewTask plain = newTask("db-turn-watch");
+        NewTask watched = new NewTask(plain.tenant(), plain.ownerSub(), plain.ownerIdp(), plain.frontDoorAzp(),
+                plain.ownerEmail(), plain.ownerUsername(), plain.turnId(), plain.words(), plain.task(),
+                plain.traceIdHint(), true, 1234, "WATCH");
+        TaskRef ref = store.create(watched, now);
+        created.add(ref.id());
+
+        IntentTaskEntity row = repository.findById(ref.id()).orElseThrow();
+        assertThat(row.isWatchOnly()).isTrue();
+        assertThat(row.getCaptureMs()).isEqualTo(1234);
+        assertThat(row.getCaptureMode()).isEqualTo("WATCH");
+        assertThat(store.findOwnTurn(tenant, "sub-db", "https://idp.example/realms/r", "agent-console",
+                "db-turn-watch")).hasValueSatisfying(t -> assertThat(t.watchOnly()).isTrue());
+
+        assertThat(store.markEnforced(ref.id())).isTrue();
+        assertThat(store.markEnforced(ref.id())).as("cleared once").isFalse();
+        assertThat(repository.findById(ref.id()).orElseThrow().isWatchOnly()).isFalse();
+        assertThat(store.findOwnTurn(tenant, "sub-db", "https://idp.example/realms/r", "agent-console",
+                "db-turn-watch")).hasValueSatisfying(t -> assertThat(t.watchOnly()).isFalse());
+        assertThat(store.check(ref.id(), ref.s256(), "sub-db", "https://idp.example/realms/r", tenant, now, false)
+                .result()).isEqualTo(TaskCheck.Result.VALID);
+
+        TaskRef on = store.create(newTask("db-turn-on"), now);
+        created.add(on.id());
+        assertThat(repository.findById(on.id()).orElseThrow().isWatchOnly()).as("the older form: no mark").isFalse();
+        assertThat(store.markEnforced(on.id())).isFalse();
     }
 }

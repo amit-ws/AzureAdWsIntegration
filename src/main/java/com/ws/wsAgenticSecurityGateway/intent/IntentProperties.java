@@ -28,7 +28,7 @@ public class IntentProperties {
      */
     private boolean enabled = true;
 
-    /** The state the gateway starts in: "off" or "on". Blank: {@link #enabled} decides. */
+    /** The state the gateway starts in: "off", "watch" (Watch only) or "on". Blank: {@link #enabled} decides. */
     private String startingMode = "";
 
     /** How often the stored intent states are read again, in milliseconds. */

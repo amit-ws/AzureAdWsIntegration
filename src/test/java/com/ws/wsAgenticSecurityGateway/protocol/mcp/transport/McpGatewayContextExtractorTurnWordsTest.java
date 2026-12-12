@@ -63,4 +63,30 @@ class McpGatewayContextExtractorTurnWordsTest {
         TurnWords tw = (TurnWords) extractor.extract(req).get(RequestAttributeKeys.TURN_WORDS);
         assertThat(tw.status()).isEqualTo(TurnWords.Status.BAD_ENCODING);
     }
+
+    @Test
+    @DisplayName("M0b: a well-formed turn id is kept on its own, also when the words can't be used; a malformed one "
+            + "isn't, and never reaches the headers bag")
+    void turnIdOnItsOwn() {
+        MockHttpServletRequest garbled = new MockHttpServletRequest("POST", "/mcp");
+        garbled.addHeader("X-WS-User-Utterance", "%%%not-base64%%%");
+        garbled.addHeader("X-WS-Turn-Id", TURN);
+        assertThat(extractor.extract(garbled).get(RequestAttributeKeys.TURN_ID)).isEqualTo(TURN);
+
+        MockHttpServletRequest idOnly = new MockHttpServletRequest("POST", "/mcp");
+        idOnly.addHeader("X-WS-Turn-Id", TURN);
+        assertThat(extractor.extract(idOnly).get(RequestAttributeKeys.TURN_ID)).isEqualTo(TURN);
+
+        MockHttpServletRequest bad = new MockHttpServletRequest("POST", "/mcp");
+        bad.addHeader("X-WS-Turn-Id", "has space");
+        bad.addHeader("X-Other", "kept");
+        McpTransportContext ctx = extractor.extract(bad);
+        assertThat(ctx.get(RequestAttributeKeys.TURN_ID)).isNull();
+        @SuppressWarnings("unchecked")
+        Map<String, String> bag = (Map<String, String>) ctx.get(RequestAttributeKeys.HTTP_HEADERS);
+        assertThat(bag.keySet()).noneMatch(k -> k.equalsIgnoreCase("X-WS-Turn-Id"));
+
+        assertThat(extractor.extract(new MockHttpServletRequest("POST", "/mcp")).get(RequestAttributeKeys.TURN_ID))
+                .isNull();
+    }
 }

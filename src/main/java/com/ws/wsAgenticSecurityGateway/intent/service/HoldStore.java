@@ -311,7 +311,8 @@ public class HoldStore {
         }
         StoredHold sealed;
         try {
-            sealed = sealedView(id, env, HoldStatus.valueOf(row.getStatus()), properties.getApprovalTtl().getSeconds());
+            sealed = sealedView(id, env, HoldStatus.valueOf(row.getStatus()), row.getStatusReason(),
+                    properties.getApprovalTtl().getSeconds());
         } catch (RuntimeException e) {
             log.warn("Hold {} has sealed bytes that are incomplete or unknown", id);
             return HoldCheck.of(HoldCheck.Result.EDITED);
@@ -412,6 +413,14 @@ public class HoldStore {
         return repository.markExpired(id, cut(reason, MAX_REASON), utc(now.getEpochSecond())) == 1;
     }
 
+    /**
+     * One waiting hold to CANCELLED because it was withdrawn (M0b), only while it is still waiting and not yet expired.
+     * True for the one caller that withdrew it.
+     */
+    public boolean withdraw(UUID id, String code, Instant now) {
+        return repository.markWithdrawn(id, cut(code, MAX_REASON), utc(now.getEpochSecond())) == 1;
+    }
+
     /** Every waiting hold of a task to CANCELLED. Returns how many. */
     public int cancelPendingForTask(UUID taskId, String reason, Instant now) {
         return repository.markCancelledForTask(taskId, cut(reason, MAX_REASON), utc(now.getEpochSecond()));
@@ -440,7 +449,7 @@ public class HoldStore {
         return new StoredHold(row.getId(), HoldKind.valueOf(row.getKind()), HoldCard.valueOf(row.getCard()),
                 HoldStatus.valueOf(row.getStatus()), row.getTaskId(), row.getCallMac(), row.getPublicName(),
                 row.getWsTenantName(), row.getExpiresAt() != null ? row.getExpiresAt().toInstant(ZoneOffset.UTC) : null,
-                null);
+                null, row.getStatusReason());
     }
 
     /**
@@ -448,7 +457,8 @@ public class HoldStore {
      * longer than the approval time allows, a "continue?" card only on a question, a held call only on a tool);
      * throws otherwise.
      */
-    private static StoredHold sealedView(UUID id, HoldEnvelope env, HoldStatus status, long approvalTtlSeconds) {
+    private static StoredHold sealedView(UUID id, HoldEnvelope env, HoldStatus status, String statusReason,
+                                         long approvalTtlSeconds) {
         if (env.v() != FORMAT_VERSION || !id.toString().equals(env.id())) {
             throw new IllegalArgumentException("not this hold");
         }
@@ -478,7 +488,7 @@ public class HoldStore {
         }
         return new StoredHold(id, kind, card, status, UUID.fromString(env.task().id()),
                 call != null ? call.mac() : null, env.capability().publicName(), env.tenant(),
-                Instant.ofEpochSecond(env.exp()), env);
+                Instant.ofEpochSecond(env.exp()), env, statusReason);
     }
 
     /** Whether every plain copy in the row equals its sealed value. */

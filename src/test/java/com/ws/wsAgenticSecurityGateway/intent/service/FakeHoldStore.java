@@ -111,11 +111,34 @@ public class FakeHoldStore extends HoldStore {
         int n = 0;
         for (StoredHold r : List.copyOf(rows.values())) {
             if (r.taskId().equals(taskId) && r.status() == HoldStatus.PENDING) {
-                rows.put(r.id(), with(r, HoldStatus.CANCELLED, r.expiresAt()));
+                rows.put(r.id(), withReason(r, HoldStatus.CANCELLED, reason));
                 n++;
             }
         }
         return n;
+    }
+
+    /** A task's holds, newest first in the real store (any order here). */
+    @Override
+    public List<StoredHold> forTask(UUID taskId) {
+        if (failFind != null) {
+            throw failFind;
+        }
+        return rows.values().stream().filter(r -> taskId != null && taskId.equals(r.taskId())).toList();
+    }
+
+    /** Like the real update: only a waiting hold before its expiry, to CANCELLED with the code (M0b). */
+    @Override
+    public synchronized boolean withdraw(UUID id, String code, Instant now) {
+        if (failChange != null) {
+            throw failChange;
+        }
+        StoredHold r = rows.get(id);
+        if (r == null || r.status() != HoldStatus.PENDING || !now.isBefore(r.expiresAt())) {
+            return false;
+        }
+        rows.put(id, withReason(r, HoldStatus.CANCELLED, code));
+        return true;
     }
 
     // ── Answers (piece 9): the same guards as the real updates ─────────────────────────────────────────
@@ -189,6 +212,11 @@ public class FakeHoldStore extends HoldStore {
     public void set(UUID id, HoldStatus status, Instant expiresAt) {
         StoredHold r = rows.get(id);
         rows.put(id, with(r, status, expiresAt != null ? expiresAt : r.expiresAt()));
+    }
+
+    private static StoredHold withReason(StoredHold r, HoldStatus status, String reason) {
+        return new StoredHold(r.id(), r.kind(), r.card(), status, r.taskId(), r.callMac(), r.publicName(), r.tenant(),
+                r.expiresAt(), r.envelope(), reason);
     }
 
     private static StoredHold with(StoredHold r, HoldStatus status, Instant expiresAt) {

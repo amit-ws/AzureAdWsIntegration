@@ -77,6 +77,11 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
         } catch (RuntimeException e) {
             log.warn("Could not read the person's-words headers: {}", e.getClass().getSimpleName());
         }
+        // The console's turn id on its own (M0b): it names the call's run, also when the words can't be used.
+        String turnId = request.getHeader(TURN_ID_HEADER);
+        if (TurnWords.validTurnId(turnId)) {
+            ctx.put(RequestAttributeKeys.TURN_ID, turnId);
+        }
 
         Map<String, String> httpHeaders = captureHttpHeaders(request);
         if (!httpHeaders.isEmpty()) {

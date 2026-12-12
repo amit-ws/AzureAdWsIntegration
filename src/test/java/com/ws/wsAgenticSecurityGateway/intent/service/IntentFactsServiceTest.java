@@ -1029,4 +1029,143 @@ class IntentFactsServiceTest {
         assertThat(IntentFactsService.retypeMatches("READ", "TSLA", "TSLA", env)).isFalse();
         assertThat(IntentFactsService.retypeMatches("UNKNOWN", 10, "10", env)).isFalse();
     }
+
+    // ── The request ran a step with checks off (M0b step 6) ─────────────────────────────────────────────
+
+    @Test
+    @DisplayName("M0b: a step whose request already ran with checks off: not valid, says why, the store isn't asked")
+    void requestRanWithChecksOff() {
+        givenTask(research("TSLA"));
+        Hop withTask = tool(QUOTE, args("symbol", "TSLA"));
+        withTask.markRunOffSeen();
+        assertThat(facts(withTask)).containsEntry(IntentFacts.TASK_VALID, false)
+                .containsEntry(IntentFacts.TASK_STATUS, "STOPPED")
+                .containsEntry(IntentFacts.TASK_ID, taskId.toString())
+                .containsEntry(IntentFacts.REASON, IntentFactsService.OFF_STEP_REASON)
+                .doesNotContainKeys(IntentFacts.OFF_TASK, IntentFacts.STEPS_USED);
+
+        Hop noTask = tool(QUOTE, args("symbol", "TSLA"));
+        noTask.setTaskRef(null);
+        noTask.markRunOffSeen();
+        assertThat(facts(noTask)).containsEntry(IntentFacts.TASK_STATUS, "NONE")
+                .containsEntry(IntentFacts.REASON, IntentFactsService.OFF_STEP_REASON)
+                .doesNotContainKey(IntentFacts.TASK_ID);
+        verify(store, never()).check(any(), any(), any(), any(), any(), any(), anyBoolean());
+        assertThat(state().stepsUsed()).isZero();
+    }
+
+    @Test
+    @DisplayName("M0b: a task stopped because its request ran a step with checks off says so; other stops keep their "
+            + "words")
+    void stoppedForChecksOff() {
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-1", "w", research("TSLA"),
+                exp - 900, exp);
+        when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(new TaskCheck(
+                TaskCheck.Result.STOPPED, new StoredTask(taskId, env, "STOPPED", "trace", TaskStore.STOP_INTENT_OFF)));
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.TASK_STATUS, "STOPPED")
+                .containsEntry(IntentFacts.REASON, IntentFactsService.OFF_STEP_REASON);
+
+        when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(new TaskCheck(
+                TaskCheck.Result.STOPPED, new StoredTask(taskId, env, "STOPPED", "trace", TaskStore.STOP_LOOP)));
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.REASON, "the task was stopped");
+    }
+
+    @Test
+    @DisplayName("M0b: a console turn that got no task because its request started with checks off says why")
+    void noTaskStartedOff() {
+        Hop h = tool(QUOTE, args("symbol", "TSLA"));
+        h.setTaskRef(null);
+        h.setSealOutcome(null);
+        h.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STARTED_OFF, null));
+        assertThat(facts(h)).containsEntry(IntentFacts.TASK_STATUS, "NONE")
+                .containsEntry(IntentFacts.REASON, IntentFactsService.OFF_STEP_REASON);
+    }
+
+    @Test
+    @DisplayName("M0b: a loop's stop is recorded once, under the step's run and state")
+    void loopStopRecordedUnderRun() {
+        givenTask(research("TSLA"));
+        com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
+                org.mockito.Mockito.mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
+        service.setAuditService(audit);
+        when(store.stop(any(), any(), any())).thenReturn(true, false);
+        for (int i = 0; i < 5; i++) {
+            sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
+        }
+        UUID run = UUID.randomUUID();
+        Hop sixth = Steps.stamp(tool(QUOTE, args("symbol", "TSLA")), IntentMode.ON, TENANT);
+        sixth.setRun(run, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
+        facts(sixth);
+        service.finish(sixth);
+        Hop seventh = Steps.stamp(tool(QUOTE, args("symbol", "TSLA")), IntentMode.ON, TENANT);
+        facts(seventh);
+        service.finish(seventh);
+
+        verify(audit, times(1)).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_LOOP),
+                eq(new com.ws.wsAgenticSecurityGateway.audit.service.RunStamp(run, "ON")), any());
+    }
+    // ── Watch only (M0b step 7) ─────────────────────────────────────────────────────────────────────────
+
+    private Hop watch(String name, Map<String, Object> args) {
+        return Steps.stamp(tool(name, args), IntentMode.WATCH, TENANT);
+    }
+
+    @Test
+    @DisplayName("M0b: Watch only works out and counts like On, so its would-have answers match, but never files a "
+            + "step for the person's screens and never stops the request, not even for a loop")
+    void watchCountsButNeverStopsOrFiles() {
+        givenTask(research("TSLA"));
+        for (int i = 1; i <= 5; i++) {
+            assertThat(sent(watch(NEWS, args("tickers", "TSLA")), "news")).as("call %d", i)
+                    .containsEntry(IntentFacts.LOOP_COUNT, (long) i);
+        }
+        Hop sixth = watch(NEWS, args("tickers", "TSLA"));
+        assertThat(facts(sixth, "news", NEWS_SCHEMA)).containsEntry(IntentFacts.LOOP, true)
+                .containsEntry(IntentFacts.LOOP_COUNT, 6L);
+        service.finish(sixth); // not sent: the count is given back, as in On
+        Hop seventh = watch(NEWS, args("tickers", "TSLA"));
+        assertThat(sent(seventh, "news")).as("Off's decision sent it; it still counts")
+                .containsEntry(IntentFacts.LOOP_COUNT, 6L);
+
+        verify(store, never()).stop(any(), any(), any());
+        assertThat(state().isStopped()).isFalse();
+        assertThat(state().stepLog()).as("the person sees Off's screens: no step list").isEmpty();
+        assertThat(state().stepsUsed()).isEqualTo(6);
+    }
+
+    @Test
+    @DisplayName("M0b: the person's own task past its lifetime: the step keeps its envelope, so a Watch only call is "
+            + "still kept with it; other invalid tasks keep nothing")
+    void lapsedTaskKept() {
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-1", "w", research("TSLA"),
+                exp - 900, exp);
+        when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(new TaskCheck(
+                TaskCheck.Result.EXPIRED, new StoredTask(taskId, env, "ACTIVE", "trace")));
+        Hop expired = watch(QUOTE, args("symbol", "TSLA"));
+        assertThat(facts(expired)).containsEntry(IntentFacts.TASK_STATUS, "EXPIRED");
+        assertThat(expired.lapsedTask()).isEqualTo(env);
+        assertThat(expired.intentReservation()).isNull();
+
+        when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(new TaskCheck(
+                TaskCheck.Result.WRONG_OWNER, new StoredTask(taskId, env, "ACTIVE", "trace")));
+        Hop someoneElses = watch(QUOTE, args("symbol", "TSLA"));
+        facts(someoneElses);
+        assertThat(someoneElses.lapsedTask()).isNull();
+    }
+
+    @Test
+    @DisplayName("M0b: a request captured in Watch only is cleared of its Watch only mark at its first On step, once")
+    void firstOnStepMarksEnforced() {
+        givenTask(research("TSLA"));
+        sent(watch(QUOTE, args("symbol", "TSLA")), "advisor");
+        verify(store, never()).markEnforced(any());
+
+        sent(Steps.stamp(tool(QUOTE, args("symbol", "TSLA")), IntentMode.ON, TENANT), "advisor");
+        sent(Steps.stamp(tool(QUOTE, args("symbol", "F")), IntentMode.ON, TENANT), "advisor");
+        sent(watch(QUOTE, args("symbol", "GM")), "advisor");
+
+        verify(store, times(1)).markEnforced(taskId);
+    }
 }

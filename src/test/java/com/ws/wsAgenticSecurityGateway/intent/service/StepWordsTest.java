@@ -186,4 +186,16 @@ class StepWordsTest {
         assertThat(StepWords.step(approved, valid("x"))).isNull();
         assertThat(StepWords.step(hop, null)).isNull();
     }
+
+    @Test
+    @DisplayName("M0b: a step of a request that ran a step with checks off says so, and asks to send it again")
+    void ranWithChecksOff() {
+        Map<String, Object> f = invalid("NONE");
+        f.put(IntentFacts.REASON, IntentFacts.Values.OFF_STEP_REASON);
+        assertThat(deny(IntentRules.NO_VALID_TASK, f).reason()).isEqualTo(StepWords.RAN_WITH_CHECKS_OFF);
+        Map<String, Object> stopped = invalid("STOPPED");
+        stopped.put(IntentFacts.REASON, IntentFacts.Values.OFF_STEP_REASON);
+        assertThat(deny(IntentRules.NO_VALID_TASK, stopped).reason()).isEqualTo(StepWords.RAN_WITH_CHECKS_OFF);
+        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("STOPPED")).reason()).isEqualTo(StepWords.STOPPED);
+    }
 }

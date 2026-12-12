@@ -3,8 +3,10 @@ package com.ws.wsAgenticSecurityGateway.audit.service;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
+import com.ws.wsAgenticSecurityGateway.audit.entity.PdpAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
@@ -76,5 +78,39 @@ class AuditQueryServiceTest {
                 .hasSize(2).allMatch(GatewayAuditLog::isHasOboReceipt);
         assertThat(result.getContent()).filteredOn(r -> "leg-B".equals(r.getCorrelationId()))
                 .allMatch(r -> !r.isHasOboReceipt());
+    }
+    private static PdpAuditLog watchedLedgerRow(String corrId) {
+        return PdpAuditLog.builder()
+                .correlationId(corrId).eventType(AuditEventType.PDP_DECISION_RENDERED)
+                .pdpDecision("ALLOW").pdpPolicyId("allow-all").pdpReason("matched").intentMode("WATCH")
+                .wouldDecision("DENY").wouldPolicyId("intent-loop").wouldReason("loop").wouldDurationUs(1_234)
+                .wouldHold("NOT_HOLDABLE").wouldCard("SEND")
+                .timestamp(LocalDateTime.now()).build();
+    }
+
+    @Test
+    @DisplayName("M0b: a request's trace shows what On would have done on each Watch only decision, from the ledger, "
+            + "whether the gateway's marker is there or only the ledger row")
+    void traceChain_carriesWatchOnlysAnswer() {
+        GatewayAuditLog marker = event("trace-1", "corr-1", 2, AuditEventType.PDP_DECISION_RENDERED);
+        marker.setModule(AuditModule.PDP);
+        marker.setWouldDecision("DENY");
+        GatewayAuditLog other = event("trace-1", "corr-2", 5, AuditEventType.STS_TOKEN_MINTED);
+        when(auditRepo.findByTraceId("trace-1")).thenReturn(List.of(marker, other));
+        when(pdpAuditRepo.findByCorrelationId("corr-1")).thenReturn(List.of(watchedLedgerRow("corr-1")));
+        when(pdpAuditRepo.findByCorrelationId("corr-2")).thenReturn(List.of(watchedLedgerRow("corr-2")));
+
+        List<GatewayAuditLog> chain = service.getTraceChain("trace-1");
+
+        assertThat(chain).filteredOn(r -> r.getModule() == AuditModule.PDP).hasSize(2).allSatisfy(r -> {
+            assertThat(r.getPdpDecision()).isEqualTo("ALLOW");
+            assertThat(r.getWouldDecision()).isEqualTo("DENY");
+            assertThat(r.getWouldPolicyId()).isEqualTo("intent-loop");
+            assertThat(r.getWouldReason()).isEqualTo("loop");
+            assertThat(r.getWouldDurationUs()).isEqualTo(1_234);
+            assertThat(r.getWouldHold()).isEqualTo("NOT_HOLDABLE");
+            assertThat(r.getWouldCard()).isEqualTo("SEND");
+        });
+        assertThat(other.getWouldDecision()).as("only decision rows carry it").isNull();
     }
 }

@@ -58,6 +58,16 @@ final class A2aMessageMapper {
         return TurnWords.fromValues(metaValue(messageMeta, USER_UTTERANCE_KEY), metaValue(messageMeta, TURN_ID_KEY));
     }
 
+    /**
+     * The console's turn id from the message metadata, when it is well-formed (M0b): it names the call's run, also
+     * when the words can't be used. Null otherwise.
+     */
+    static String turnId(MessageSendParams params) {
+        Map<String, Object> messageMeta = params.message() != null ? params.message().metadata() : null;
+        Object value = metaValue(messageMeta, TURN_ID_KEY);
+        return value instanceof String s && TurnWords.validTurnId(s) ? s : null;
+    }
+
     /** The target skill name from the message metadata (then the params metadata), or {@code null} if unnamed. */
     static String resolveSkillName(MessageSendParams params) {
         Object skill = metaValue(params.message() != null ? params.message().metadata() : null, SKILL_ID_KEY);

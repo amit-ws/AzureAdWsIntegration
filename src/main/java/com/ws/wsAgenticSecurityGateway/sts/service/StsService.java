@@ -37,6 +37,8 @@ import java.util.UUID;
 public class StsService {
 
     private static final long DEFAULT_TTL_SECONDS = 120;
+    /** The claim carrying the person's request (run) a token's hop belongs to (M0b). */
+    public static final String RUN_ID_CLAIM = "run_id";
 
     private final StsKeyService keyService;
     private final String issuerBase;
@@ -113,6 +115,12 @@ public class StsService {
             claims.claim(TaskRefClaim.NAME, taskRef);
         } else if (req.taskId() != null) {
             log.warn("Task {} not sealed into the OBO token: its reference isn't well-formed", req.taskId());
+        }
+
+        // Runs (M0b): the person's request this hop belongs to, so the next agent's steps join it. Only when the hop
+        // has one, so a hop without a run mints exactly the token it minted before.
+        if (req.runId() != null) {
+            claims.claim(RUN_ID_CLAIM, req.runId().toString());
         }
 
         try {

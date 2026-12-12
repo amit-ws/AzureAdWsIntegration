@@ -82,15 +82,20 @@ class IntentStartingValueTest {
         assertThat(on.startingModeValue()).isEqualTo(IntentMode.ON);
         assertThat(bound(Map.of("WS_INTENT_STARTING_MODE", "  ", "WS_INTENT_ENABLED", "false")).startingModeValue())
                 .as("blank counts as unset").isEqualTo(IntentMode.OFF);
+        for (String watch : new String[]{"watch", "WATCH", " watch_only "}) {
+            IntentProperties w = bound(Map.of("WS_INTENT_STARTING_MODE", watch, "WS_INTENT_ENABLED", "true"));
+            assertThat(w.startingModeValue()).as(watch).isEqualTo(IntentMode.WATCH);
+            assertThat(w.startingModeKey()).isEqualTo("starting-mode");
+        }
     }
 
     @Test
-    @DisplayName("a value that isn't a state stops startup, naming the setting and the choices; 'watch' too, for now")
+    @DisplayName("a value that isn't a state stops startup, naming the setting and the choices")
     void badValueStopsStartup() throws Exception {
-        for (String bad : new String[]{"maybe", "true", "watch"}) {
+        for (String bad : new String[]{"maybe", "true", "watching"}) {
             IntentProperties p = bound(Map.of("WS_INTENT_STARTING_MODE", bad));
             assertThatThrownBy(p::startingModeValue).as(bad).isInstanceOf(IllegalStateException.class)
-                    .hasMessage("ws.gateway.intent.starting-mode must be off or on");
+                    .hasMessage("ws.gateway.intent.starting-mode must be off, watch or on");
             assertThatThrownBy(() -> new StartingValueModeSource(p)).as(bad)
                     .isInstanceOf(IllegalStateException.class);
         }

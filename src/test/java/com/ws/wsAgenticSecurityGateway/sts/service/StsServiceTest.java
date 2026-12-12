@@ -116,9 +116,42 @@ class StsServiceTest {
 
         JWTClaimsSet c = SignedJWT.parse(sts.mint(req()).token()).getJWTClaimsSet();
 
-        // Pins "intent off ⇒ the same token": no task_ref, and no other claim added or lost.
+        // Pins "a step without a task or a run mints the same token as before": no task_ref, no run_id, and no
+        // other claim added or lost.
         assertThat(c.getClaims().keySet()).containsExactlyInAnyOrder("iss", "sub", "aud", "iat", "nbf", "exp", "jti",
                 "act_chain", "scope", "trace_id", "corr_id", "ws_tenant", "obo_invariants", "act");
+    }
+
+    private MintRequest req(UUID taskId, String taskS256, UUID runId) {
+        MintRequest r = req();
+        return new MintRequest(r.tenant(), r.actChain(), r.targetServer(), r.scope(), r.traceId(),
+                r.correlationId(), r.ttlSeconds(), taskId, taskS256, runId);
+    }
+
+    @Test
+    void mint_withRun_addsOnlyRunId() throws Exception {
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+        UUID runId = UUID.randomUUID();
+
+        SignedJWT jwt = SignedJWT.parse(sts.mint(req(null, null, runId)).token());
+
+        assertThat(jwt.verify(new RSASSAVerifier(signingKey.toPublicJWK()))).isTrue();
+        JWTClaimsSet c = jwt.getJWTClaimsSet();
+        assertThat(c.getStringClaim("run_id")).isEqualTo(runId.toString());
+        assertThat(c.getClaims().keySet()).containsExactlyInAnyOrder("iss", "sub", "aud", "iat", "nbf", "exp", "jti",
+                "act_chain", "scope", "trace_id", "corr_id", "ws_tenant", "obo_invariants", "act", "run_id");
+    }
+
+    @Test
+    void mint_withTaskAndRun_addsBoth() throws Exception {
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+        UUID taskId = UUID.randomUUID();
+        UUID runId = UUID.randomUUID();
+
+        JWTClaimsSet c = SignedJWT.parse(sts.mint(req(taskId, S256, runId)).token()).getJWTClaimsSet();
+
+        assertThat(c.getJSONObjectClaim("task_ref")).isEqualTo(Map.of("id", taskId.toString(), "s256", S256));
+        assertThat(c.getStringClaim("run_id")).isEqualTo(runId.toString());
     }
 
     @Test

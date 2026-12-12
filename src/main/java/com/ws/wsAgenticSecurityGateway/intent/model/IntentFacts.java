@@ -95,6 +95,12 @@ public final class IntentFacts {
         public static final String ON_TASK = "on task";
         /** The longest {@link IntentFacts#REASON} the gateway writes, in characters. */
         public static final int MAX_REASON = 200;
+        /**
+         * {@link IntentFacts#REASON} for a step of a request that already ran a step while task checks were off (M0b):
+         * nothing checked the steps it took meanwhile, so it can't go on once they are on.
+         */
+        public static final String OFF_STEP_REASON =
+                "this request ran while task checks were off; send your message again";
 
         private Values() {
         }

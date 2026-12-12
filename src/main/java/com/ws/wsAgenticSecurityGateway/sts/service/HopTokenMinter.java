@@ -79,7 +79,8 @@ public class HopTokenMinter {
         // or the hop has no task (the hop is non-null from here on: the open-mode skip above returns first).
         TaskRef taskRef = hop.taskRef();
         MintRequest request = new MintRequest(tenant, chain, hop.serverName(), scope, hop.traceId(), correlationId,
-                DEFAULT_TTL_SECONDS, taskRef != null ? taskRef.id() : null, taskRef != null ? taskRef.s256() : null);
+                DEFAULT_TTL_SECONDS, taskRef != null ? taskRef.id() : null, taskRef != null ? taskRef.s256() : null,
+                hop.runId());
         MintedToken minted = stsService.mint(request);
 
         auditService.auditStsTokenMinted(correlationId, sessionId, tenant, hop.serverName(),

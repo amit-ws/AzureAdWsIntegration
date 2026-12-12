@@ -92,7 +92,7 @@ class StepStampTest {
 
     private void remember() {
         for (String k : new String[]{"wsTenant", HopOrchestrator.MDC_INTENT_MODE, HopOrchestrator.MDC_MODE_VERSION,
-                HopOrchestrator.MDC_MODE_SOURCE}) {
+                HopOrchestrator.MDC_MODE_SOURCE, HopOrchestrator.MDC_RUN_ID}) {
             duringStep.put(k, MDC.get(k));
         }
     }
@@ -284,5 +284,71 @@ class StepStampTest {
         public IntentMode startingValue() {
             return mode;
         }
+    }
+
+    // ── The step's run (M0b step 6) ──────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("a step's run is set once: the first wins, a half-given one is ignored")
+    void oneRunPerStep() {
+        Hop h = hop();
+        assertThat(h.runId()).isNull();
+        h.setRun(UUID.randomUUID(), null);
+        h.setRun(null, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
+        assertThat(h.runId()).isNull();
+        UUID first = UUID.randomUUID();
+        h.setRun(first, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
+        h.setRun(UUID.randomUUID(), com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CARRIED);
+        assertThat(h.runId()).isEqualTo(first);
+        assertThat(h.runOrigin()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
+        assertThat(h.runFailed()).isFalse();
+        assertThat(h.runOffSeen()).isFalse();
+    }
+
+    @Test
+    @DisplayName("the step's run is found after its stamp, in the stamped tenant; it is in the log context while the "
+            + "step runs, and the outer one is back after")
+    void runInLogContext() {
+        orchestrator.setIntentModeSource(Steps.modes(IntentMode.ON));
+        com.ws.wsAgenticSecurityGateway.intent.run.RunService runs =
+                mock(com.ws.wsAgenticSecurityGateway.intent.run.RunService.class);
+        UUID run = UUID.randomUUID();
+        when(runs.resolve(any(), any(), any())).thenAnswer(inv -> {
+            Hop h = inv.getArgument(0);
+            assertThat(h.stepMode().tenant()).as("stamped first").isEqualTo(inv.getArgument(1));
+            h.setRun(run, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
+            return null;
+        });
+        orchestrator.setRunService(runs);
+        MDC.put(HopOrchestrator.MDC_RUN_ID, "outer");
+
+        Hop h = hop();
+        orchestrator.handle(h);
+
+        assertThat(h.runId()).isEqualTo(run);
+        assertThat(duringStep).containsEntry(HopOrchestrator.MDC_RUN_ID, run.toString());
+        assertThat(MDC.get(HopOrchestrator.MDC_RUN_ID)).isEqualTo("outer");
+    }
+
+    @Test
+    @DisplayName("a step without a run has none in its log context, also when an outer one was there; a run service "
+            + "that throws leaves the step marked, never thrown at")
+    void noRun() {
+        orchestrator.setIntentModeSource(Steps.modes(IntentMode.OFF));
+        MDC.put(HopOrchestrator.MDC_RUN_ID, "outer");
+        Hop plain = hop();
+        orchestrator.handle(plain);
+        assertThat(plain.runId()).isNull();
+        assertThat(duringStep.get(HopOrchestrator.MDC_RUN_ID)).isNull();
+        assertThat(MDC.get(HopOrchestrator.MDC_RUN_ID)).isEqualTo("outer");
+
+        com.ws.wsAgenticSecurityGateway.intent.run.RunService runs =
+                mock(com.ws.wsAgenticSecurityGateway.intent.run.RunService.class);
+        when(runs.resolve(any(), any(), any())).thenThrow(new IllegalStateException("boom"));
+        orchestrator.setRunService(runs);
+        Hop failing = hop();
+        orchestrator.handle(failing);
+        assertThat(failing.runFailed()).isTrue();
+        assertThat(failing.runId()).isNull();
     }
 }

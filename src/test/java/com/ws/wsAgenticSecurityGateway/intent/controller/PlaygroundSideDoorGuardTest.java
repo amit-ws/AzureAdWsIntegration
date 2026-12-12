@@ -116,6 +116,43 @@ class PlaygroundSideDoorGuardTest {
     }
 
     @Test
+    @DisplayName("Watch only: the dashboard's direct calls go ahead as in Off, each recorded as one On would refuse "
+            + "(server, tool and origin, never the inputs); listing records nothing; a failed record blocks nothing")
+    void watchOnly_letsThrough_andRecords() throws Exception {
+        guard.setIntentModeSource(strictest(() -> com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.WATCH));
+
+        int tool = mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)
+                        .header("Origin", "http://localhost:8899").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"symbol\":\"TSLA\",\"quantity\":1000}"))
+                .andReturn().getResponse().getStatus();
+        int read = mvc.perform(get("/api/mcp/servers/broker/resources/read").param("uri", "demo://x")
+                        .header("X-WS-Tenant", TENANT))
+                .andReturn().getResponse().getStatus();
+        mvc.perform(get("/api/mcp/servers").header("X-WS-Tenant", TENANT));
+
+        assertThat(tool).as("the controller answers, as in Off").isNotEqualTo(403);
+        assertThat(read).isNotEqualTo(403);
+        ArgumentCaptor<String> args = ArgumentCaptor.forClass(String.class);
+        verify(audit, org.mockito.Mockito.times(2)).auditIntentSideDoorWatched(args.capture(), args.capture(),
+                args.capture(), args.capture(), args.capture(), args.capture(), args.capture());
+        assertThat(args.getAllValues().subList(0, 7)).containsExactly(TENANT, "broker", "place_order", "TOOL",
+                "tools/call", "127.0.0.1", "http://localhost:8899");
+        assertThat(args.getAllValues().subList(7, 14)).containsExactly(TENANT, "broker", "demo://x", "RESOURCE",
+                "resources/read", "127.0.0.1", null);
+        assertThat(String.join("|", args.getAllValues().stream().map(String::valueOf).toList()))
+                .doesNotContain("TSLA").doesNotContain("1000");
+        verify(audit, org.mockito.Mockito.never()).auditIntentSideDoorRefused(any(), any(), any(), any(), any(),
+                any(), any());
+
+        org.mockito.Mockito.doThrow(new IllegalStateException("db down")).when(audit)
+                .auditIntentSideDoorWatched(any(), any(), any(), any(), any(), any(), any());
+        int stillThrough = mvc.perform(post("/api/mcp/servers/broker/tools/place_order")
+                        .header("X-WS-Tenant", TENANT).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andReturn().getResponse().getStatus();
+        assertThat(stillThrough).isNotEqualTo(403);
+    }
+
+    @Test
     @DisplayName("a direct tool run: 403 in plain words, as JSON, and nothing is sent to the server")
     void toolRun_refusedWithPlainJson403_nothingSent() throws Exception {
         mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)

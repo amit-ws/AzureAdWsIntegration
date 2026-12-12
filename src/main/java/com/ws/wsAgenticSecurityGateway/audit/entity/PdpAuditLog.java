@@ -114,6 +114,33 @@ public class PdpAuditLog {
     @Column(name = "run_id")
     private UUID runId;
 
+    // Watch only (M0b): what On would have done with this step. Never enforced and never shown to the person; set only
+    // on the decision row of a step that ran in Watch only, null on every other row.
+
+    /** On's decision: ALLOW, DENY or REQUIRE_APPROVAL, or ERROR when the second check failed. */
+    @Column(name = "would_decision", length = 20)
+    private String wouldDecision;
+
+    /** The rule ids (or the engine's marker) behind On's decision, or "once-only check" for an earlier answer. */
+    @Column(name = "would_policy_id", length = 512)
+    private String wouldPolicyId;
+
+    /** On's reason, in the engine's words. */
+    @Column(name = "would_reason", length = 1024)
+    private String wouldReason;
+
+    /** How long Watch only added to the step, in microseconds: applying the request's facts plus the second check. */
+    @Column(name = "would_duration_us")
+    private Integer wouldDurationUs;
+
+    /** What On's hold would have made of it (for example HELD, NOT_HOLDABLE, or ALREADY_HANDLED), or null. */
+    @Column(name = "would_hold", length = 20)
+    private String wouldHold;
+
+    /** The card On would have shown (for example SEND or POLICY), or null. */
+    @Column(name = "would_card", length = 32)
+    private String wouldCard;
+
     @CreationTimestamp
     @Column(name = "timestamp", nullable = false, updatable = false)
     private LocalDateTime timestamp;

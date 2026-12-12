@@ -6,7 +6,9 @@ import java.util.UUID;
 /**
  * A hold as read back (intent-authZ MVP, piece 8). From a lookup, the fields are the row's plain copies and
  * {@link #envelope()} is null. From {@code HoldStore.verify}, every field except {@link #status()} comes from the
- * verified, sealed bytes (the plain copies must match them), and {@link #envelope()} is set.
+ * verified, sealed bytes (the plain copies must match them), and {@link #envelope()} is set. {@link #statusReason()} is
+ * always read from the row, like the status: why the hold is in its state (a code such as {@code intent-off}, or a
+ * phrase), or null.
  */
 public record StoredHold(
         UUID id,
@@ -18,7 +20,22 @@ public record StoredHold(
         String publicName,
         String tenant,
         Instant expiresAt,
-        HoldEnvelope envelope) {
+        HoldEnvelope envelope,
+        String statusReason) {
+
+    /** Why a card was withdrawn because its request took a step while task checks were off (M0b). */
+    public static final String WITHDRAWN_INTENT_OFF = "intent-off";
+
+    /** A hold whose reason for its status isn't known (or doesn't matter to the caller). */
+    public StoredHold(UUID id, HoldKind kind, HoldCard card, HoldStatus status, UUID taskId, String callMac,
+                      String publicName, String tenant, Instant expiresAt, HoldEnvelope envelope) {
+        this(id, kind, card, status, taskId, callMac, publicName, tenant, expiresAt, envelope, null);
+    }
+
+    /** Whether the hold was withdrawn because its request took a step while task checks were off. */
+    public boolean withdrawnForIntentOff() {
+        return status == HoldStatus.CANCELLED && WITHDRAWN_INTENT_OFF.equals(statusReason);
+    }
 
     /** Whether the hold is waiting and not yet past its expiry. */
     public boolean pendingAt(Instant now) {

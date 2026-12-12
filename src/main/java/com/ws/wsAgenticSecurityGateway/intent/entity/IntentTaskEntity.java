@@ -104,4 +104,20 @@ public class IntentTaskEntity {
     /** The trace id the task was created under, for linking screens only; never a key. */
     @Column(name = "trace_id_hint", length = 128)
     private String traceIdHint;
+
+    /**
+     * Captured by a Watch only step (M0b): the person's screens answer as Off does (no request) until an On step uses
+     * the task, which clears it. Carries a default, so the column can be added to a table that has rows.
+     */
+    @Builder.Default
+    @Column(name = "watch_only", nullable = false, columnDefinition = "boolean default false not null")
+    private boolean watchOnly = false;
+
+    /** How long the front door's capture of the person's words took, in milliseconds (M0b, for the run reports). */
+    @Column(name = "capture_ms")
+    private Integer captureMs;
+
+    /** The state of the step that captured the task: OFF, WATCH or ON (M0b, for the run reports). */
+    @Column(name = "capture_mode", length = 8)
+    private String captureMode;
 }

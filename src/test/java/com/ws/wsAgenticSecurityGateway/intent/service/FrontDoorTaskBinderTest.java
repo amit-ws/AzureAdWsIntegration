@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunService;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -48,6 +50,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -174,6 +177,29 @@ class FrontDoorTaskBinderTest {
         assertThat(t.words()).isEqualTo(WORDS);
         assertThat(t.task()).isEqualTo(modelSpec());
         assertThat(t.traceIdHint()).isEqualTo("trace-1");
+    }
+
+    @Test
+    @DisplayName("M0b: a request captured in Watch only is stored marked as such, with the state and how long the "
+            + "capture took; in On it is unmarked")
+    void capturedInWatchMarked() {
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+
+        binder.bind(Steps.stamp(hop(consoleAttrs()), IntentMode.WATCH), humanRoot(SUB, true), "amitdev.local");
+        binder.bind(Steps.stamp(hop(consoleAttrs()), IntentMode.ON), humanRoot(SUB, true), "amitdev.local");
+
+        ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
+        verify(store, times(2)).createTask(task.capture(), any());
+        NewTask watch = task.getAllValues().get(0);
+        NewTask on = task.getAllValues().get(1);
+        assertThat(watch.watchOnly()).isTrue();
+        assertThat(watch.captureMode()).isEqualTo("WATCH");
+        assertThat(watch.captureMs()).isNotNull().isNotNegative();
+        assertThat(on.watchOnly()).isFalse();
+        assertThat(on.captureMode()).isEqualTo("ON");
+        assertThat(on.captureMs()).isNotNull().isNotNegative();
     }
 
     @Test
@@ -621,5 +647,108 @@ class FrontDoorTaskBinderTest {
 
         doThrow(new RuntimeException("boom")).when(store).findForTurn(any(), any(), any(), any(), any());
         assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.STORE_ERROR);
+    }
+
+    // ── Runs (M0b step 6) ─────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("M0b: a step in Off marks its request (and only that); nothing else is read or called")
+    void offStepMarksItsRequest() {
+        RunService runs = mock(RunService.class);
+        binder.setRunService(runs);
+        Hop h = Steps.stamp(hop(consoleAttrs()), IntentMode.OFF);
+
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        verify(runs).noteOffStep(eq(h), any());
+        verifyNoMoreInteractions(runs);
+        assertThat(h.wordsOutcome()).isNull();
+        verifyNoInteractions(store, capture, auth, sts);
+    }
+
+    @Test
+    @DisplayName("M0b: a turn whose request already ran a step with checks off gets no task, and nothing is captured")
+    void requestStartedOff() {
+        Hop h = hop(consoleAttrs());
+        h.markRunOffSeen();
+
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.STARTED_OFF);
+        assertThat(h.taskRef()).isNull();
+        verifyNoInteractions(store, capture);
+    }
+
+    @Test
+    @DisplayName("M0b: a found task whose run was marked Off meanwhile: not used, the step is marked, the outcome names "
+            + "the task")
+    void reusedTaskOfAnOffRun() {
+        RunService runs = mock(RunService.class);
+        binder.setRunService(runs);
+        TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
+        when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS)).thenReturn(Optional.of(ref));
+        when(runs.linkTask(any(), eq(ref.id()), any())).thenReturn(RunService.TaskLink.OFF_SEEN);
+
+        Hop h = hop(consoleAttrs());
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        assertThat(h.taskRef()).isNull();
+        assertThat(h.runOffSeen()).isTrue();
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.STARTED_OFF);
+        assertThat(h.wordsOutcome().taskId()).isEqualTo(ref.id());
+    }
+
+    @Test
+    @DisplayName("M0b: a link that can't be read or written: the step gets no task (store error, says why); a new task "
+            + "is still recorded, so its card isn't lost")
+    void linkFailed() {
+        RunService runs = mock(RunService.class);
+        binder.setRunService(runs);
+        UUID id = UUID.randomUUID();
+        when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS)).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(id, "s256"), true));
+        when(runs.linkTask(any(), eq(id), any())).thenReturn(RunService.TaskLink.FAILED);
+        long now = Instant.now().getEpochSecond();
+        com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope env =
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(1, id.toString(), "amitdev.local",
+                        new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.Owner(SUB, IDP, "agent-console",
+                                "person@example.com"), TURN, "w", modelSpec(), now, now + 300);
+        when(store.findOwnTurn("amitdev.local", SUB, IDP, "agent-console", TURN)).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.model.StoredTask(id, env, "ACTIVE", "trace-1")));
+        com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
+                mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
+        binder.setAuditService(audit);
+        binder.setIntentFactsService(new IntentFactsService(props, store, new TaskStateRegistry(props),
+                mock(ToolLabelCatalog.class)));
+
+        Hop h = hop(consoleAttrs());
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        assertThat(h.taskRef()).isNull();
+        assertThat(h.runOffSeen()).isFalse();
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.STORE_ERROR);
+        assertThat(h.wordsOutcome().detail()).isEqualTo("the request's run couldn't be linked");
+        verify(audit).auditIntentTaskCreated(eq("amitdev.local"), eq("trace-1"), any(), any(), eq("A2A"), any(),
+                any());
+    }
+
+    @Test
+    @DisplayName("M0b: a linked task, or a step with no run, uses the task as before runs")
+    void linkedOrNoRun() {
+        RunService runs = mock(RunService.class);
+        binder.setRunService(runs);
+        TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
+        when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS)).thenReturn(Optional.of(ref));
+
+        when(runs.linkTask(any(), eq(ref.id()), any())).thenReturn(RunService.TaskLink.LINKED);
+        Hop linked = hop(consoleAttrs());
+        binder.bind(linked, humanRoot(SUB, true), "amitdev.local");
+        assertThat(linked.taskRef()).isEqualTo(ref);
+        assertThat(linked.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
+
+        when(runs.linkTask(any(), eq(ref.id()), any())).thenReturn(RunService.TaskLink.NO_RUN);
+        Hop noRun = hop(consoleAttrs());
+        binder.bind(noRun, humanRoot(SUB, true), "amitdev.local");
+        assertThat(noRun.taskRef()).isEqualTo(ref);
     }
 }

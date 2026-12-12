@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
@@ -22,11 +23,14 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.WouldHave;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -83,6 +87,9 @@ import java.util.function.BooleanSupplier;
 @Service
 public class HoldService {
 
+    /** The most cards a task's list shows (HoldStore.forTask); past it, the rest are withdrawn in one statement. */
+    static final int MAX_LISTED_FOR_TASK = 50;
+
     static final String HELD = "Held for the person's approval (ref %s). It runs once if they approve, and the result "
             + "goes to them. Do not retry it.";
     static final String BUDGET_ASKED_TOOL = "This request has used its allowance of steps, so the person was asked "
@@ -95,6 +102,8 @@ public class HoldService {
     static final String DECLINED = "The person declined this action (ref %s). It was not run and won't be.";
     static final String EXPIRED = "Nobody approved this action in time (ref %s). It was not run and won't be.";
     static final String CANCELLED = "This request was stopped (ref %s). This action was not run and won't be.";
+    static final String WITHDRAWN_OFF = "This approval was withdrawn because task checks were switched off (ref %s). "
+            + "Send your message again if you still want this.";
     static final String NOT_HOLDABLE = "This step needs a person's approval, which isn't available for this kind of "
             + "step yet, so it was not run.";
     static final String CAP_REACHED = "Too many actions in this request are already waiting for the person's approval, "
@@ -104,6 +113,8 @@ public class HoldService {
     static final String TOO_LARGE = "This action is too large to hold for the person's approval, so it was not run.";
     static final String NOT_HELD = "This action needs a person's approval but couldn't be held for it, so it was not run.";
     static final String NOT_CHECKED = HoldOutcome.notChecked().detail();
+    /** On, for a call a Watch only step of the same request already sent (M0b): there is no card, so no ref. */
+    static final String WATCH_SENT = "This exact action already ran for this request, so it will not run again.";
     static final String STOPPED = "This request was stopped, so this action was not run and won't be.";
     static final String POLICY_REASON = "an approval rule asked for this action";
     static final String BUDGET_REASON = "this request has used its allowance of steps";
@@ -118,6 +129,14 @@ public class HoldService {
     private final TaskStateRegistry states;
     private final ToolLabelCatalog labels;
     private final GatewayAuditService audit;
+
+    /** The run a card belongs to, for the record of a card withdrawn at its approval (M0b). Optional, for tests. */
+    private volatile RunStore runs;
+
+    @Autowired(required = false)
+    public void setRunStore(RunStore runs) {
+        this.runs = runs;
+    }
 
     public HoldService(IntentProperties properties, HoldStore store, HoldKeys keys, TaskStateRegistry states,
                        ToolLabelCatalog labels, GatewayAuditService audit) {
@@ -287,6 +306,10 @@ public class HoldService {
             if (state.isStopped()) {
                 return refused(HoldOutcome.Result.CANCELLED, STOPPED); // a loop stopped the task while this was decided
             }
+            if (tool && state.watchSent(callMac)) {
+                // A Watch only step of this request already sent this exact call (M0b): no card, so it can't run twice.
+                return refused(HoldOutcome.Result.ALREADY_HANDLED, WATCH_SENT);
+            }
             if (tool) {
                 Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
                 if (existing.isPresent()) {
@@ -315,6 +338,7 @@ public class HoldService {
             HoldStore.Created c = store.create(newHold(q, r, ref, f, HoldKind.CALL, card, asks, askedBy, callMac,
                     argsJson), now);
             if (c.created()) {
+                state.rearmWatchWithdraw();
                 return new HoldOutcome(HoldOutcome.Result.HELD, c.hold().id(), true, String.format(HELD, c.hold().id()));
             }
             return byStatus(q, c.hold(), now);
@@ -354,6 +378,7 @@ public class HoldService {
             StoredHold h = c.hold();
             if (c.created()) {
                 state.questionOpened(h.id());
+                state.rearmWatchWithdraw();
                 return new HoldOutcome(HoldOutcome.Result.BUDGET_ASKED, h.id(), true,
                         String.format(tool ? BUDGET_ASKED_TOOL : BUDGET_ASKED_STEP, h.id()));
             }
@@ -398,7 +423,8 @@ public class HoldService {
                 return refusedRef(HoldOutcome.Result.EXPIRED, h.id(), EXPIRED);
             }
             case CANCELLED -> {
-                return refusedRef(HoldOutcome.Result.CANCELLED, h.id(), CANCELLED);
+                return refusedRef(HoldOutcome.Result.CANCELLED, h.id(),
+                        h.withdrawnForIntentOff() ? WITHDRAWN_OFF : CANCELLED);
             }
             default -> {
                 return refused(HoldOutcome.Result.NOT_HELD, NOT_HELD);
@@ -576,6 +602,12 @@ public class HoldService {
             if (state.isStopped()) {
                 return Claim.STOPPED;
             }
+            if (h.callMac() != null && state.watchSent(h.callMac())) {
+                // A Watch only step of this request already sent this exact call (M0b): the card is withdrawn, as Off
+                // withdraws it, instead of run a second time.
+                withdrawWatchSent(h);
+                return Claim.LOST;
+            }
             if (!change.getAsBoolean()) {
                 return Claim.LOST;
             }
@@ -668,6 +700,316 @@ public class HoldService {
             if (locked) {
                 lock.unlock();
             }
+        }
+    }
+
+    /**
+     * Withdraws a request's waiting cards and its "continue?" question because one of its steps ran while task checks
+     * were off (M0b): nothing that was waiting for the person can run any more, and the person's screens say why. The
+     * task's state is marked stopped first and the withdrawals run under the task's lock, like a stop. Each withdrawn
+     * card is recorded under the request's run. Returns how many were withdrawn. Never throws.
+     *
+     * @param code why the cards were withdrawn (kept on each card; the screens pick their words by it)
+     * @param mode the state of the step that withdrew them, for the records
+     */
+    public int withdrawForRun(UUID taskId, UUID runId, String tenant, String code, Instant now, String mode) {
+        return withdraw(taskId, runId, tenant, code, now, mode, true);
+    }
+
+    /**
+     * Watch only (M0b): the request's first Watch only step withdraws its waiting cards and "continue?" question with
+     * Off's code, exactly as an Off step does, so the person sees what Off shows. Unlike Off it doesn't stop the task:
+     * the request keeps its task and may go on under On. Repeats are harmless (only waiting cards are touched).
+     * Returns how many were withdrawn. Never throws.
+     */
+    public int withdrawForWatch(UUID taskId, UUID runId, String tenant, Instant now) {
+        return withdraw(taskId, runId, tenant, StoredHold.WITHDRAWN_INTENT_OFF, now, IntentMode.WATCH.name(), false);
+    }
+
+    private int withdraw(UUID taskId, UUID runId, String tenant, String code, Instant now, String mode, boolean stop) {
+        if (taskId == null) {
+            return 0;
+        }
+        TaskState state = states.find(taskId).orElse(null);
+        if (state != null && stop) {
+            state.markStopped();
+        }
+        ReentrantLock lock = state != null ? state.holdLock() : null;
+        boolean locked = lock != null && tryLock(lock);
+        int withdrawn = 0;
+        try {
+            if (state != null) {
+                state.clearQuestion();
+            }
+            List<StoredHold> cards = store.forTask(taskId);
+            for (StoredHold h : cards) {
+                if (h.status() != HoldStatus.PENDING || !store.withdraw(h.id(), code, now)) {
+                    continue; // already answered, expired or withdrawn
+                }
+                withdrawn++;
+                withdrawnRecord(h, runId, tenant, mode);
+            }
+            if (cards.size() >= MAX_LISTED_FOR_TASK) {
+                // More than the list shows: the rest go in one statement (recorded together, not one by one).
+                int rest = store.cancelPendingForTask(taskId, code, now);
+                if (rest > 0) {
+                    log.info("Intent hold: {} more waiting hold(s) of task {} withdrawn", rest, taskId);
+                    withdrawn += rest;
+                }
+            }
+            if (withdrawn > 0) {
+                log.info("Intent hold: task {} ran a step {}; {} waiting hold(s) withdrawn", taskId, ranIn(mode),
+                        withdrawn);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: task {} ran a step {}, but its waiting holds couldn't all be withdrawn ({}); {}",
+                    taskId, ranIn(mode), e.getClass().getSimpleName(), stop ? "they can't run, since the task is "
+                            + "stopped" : "one whose action a Watch only step sent is withdrawn when it's approved");
+        } finally {
+            if (locked) {
+                lock.unlock();
+            }
+        }
+        return withdrawn;
+    }
+
+    /** Records one withdrawn card under its held step's trace and the request's run. Never throws. */
+    private void withdrawnRecord(StoredHold h, UUID runId, String tenant, String mode) {
+        try {
+            if (h.kind() == HoldKind.BUDGET) {
+                states.find(h.taskId()).ifPresent(st -> st.questionClosed(h.id()));
+            }
+            String traceId = null;
+            String corr = null;
+            try {
+                HoldCheck check = store.verify(h.id());
+                HoldEnvelope env = check != null && check.isValid() && check.hold() != null
+                        ? check.hold().envelope() : null;
+                if (env != null) {
+                    traceId = env.traceId();
+                    corr = env.correlationId();
+                }
+            } catch (RuntimeException e) {
+                // still recorded, without the held step's trace
+            }
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("holdId", h.id().toString());
+            payload.put("outcome", "WITHDRAWN");
+            payload.put("kind", h.kind().name());
+            payload.put("card", h.card() != null ? h.card().name() : null);
+            payload.put("taskId", h.taskId() != null ? h.taskId().toString() : null);
+            audit.auditIntentHold(AuditEventType.INTENT_HOLD_WITHDRAWN, h.tenant() != null ? h.tenant() : tenant,
+                    traceId, corr, null, null, h.publicName(), null, null, null, null, payload,
+                    "Withdrawn: the request ran a step " + ranIn(mode), LocalDateTime.now(), null,
+                    new RunStamp(runId, mode));
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: couldn't record the withdrawal of hold {} ({})", h.id(),
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /** "with task checks off" or "in Watch only", for the logs and the withdrawal records. */
+    private static String ranIn(String mode) {
+        return IntentMode.WATCH.name().equals(mode) ? "in Watch only" : "while task checks were off";
+    }
+
+    /**
+     * An approved card whose call a Watch only step already sent: withdrawn (Off's code and text) and recorded under its
+     * request's run. Called under the task's lock. Never throws.
+     */
+    private void withdrawWatchSent(StoredHold h) {
+        try {
+            Instant now = Instant.now();
+            if (!store.withdraw(h.id(), StoredHold.WITHDRAWN_INTENT_OFF, now)) {
+                return; // no longer waiting: the answer reads where it is now
+            }
+            if (h.kind() == HoldKind.BUDGET) {
+                states.find(h.taskId()).ifPresent(st -> st.questionClosed(h.id()));
+            }
+            log.info("Intent hold: hold {} withdrawn at its approval; a Watch only step of its request already sent "
+                    + "this exact call", h.id());
+            withdrawnRecord(h, runOf(h), h.tenant(), IntentMode.WATCH.name());
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: couldn't withdraw hold {} whose call a Watch only step sent ({}); it was not run",
+                    h.id(), e.getClass().getSimpleName());
+        }
+    }
+
+    /** The run of a card's request, for its records; null when unknown. Never throws. */
+    private UUID runOf(StoredHold h) {
+        RunStore r = runs;
+        if (r == null || h == null || h.taskId() == null || h.tenant() == null) {
+            return null;
+        }
+        try {
+            return r.runIdForTask(h.tenant(), h.taskId()).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    // ── Watch only (M0b) ─────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Watch only: what On's hold would have made of an approval answer, read-only. It follows {@link #decide} step for
+     * step, but takes no lock and writes nothing: no card, no expiry, no record. Throws if the store can't be read (the
+     * caller records the would-have check as failed).
+     */
+    public WouldHave.Projection project(HoldRequest q) {
+        Hop hop = q != null ? q.hop() : null;
+        IntentReservation r = hop != null ? hop.intentReservation() : null;
+        TaskRef ref = hop != null ? hop.taskRef() : null;
+        Map<String, Object> f = facts(q);
+        if (!validTask(q, r, ref, f) || q.pdpResult() == null || !q.pdpResult().isApprovalRequired()) {
+            return new WouldHave.Projection(HoldOutcome.Result.NO_TASK, null);
+        }
+        if (isTrue(f, IntentFacts.WORDS_WRONG_PLACE) || isTrue(f, IntentFacts.SEND_NOT_ASKED)
+                || isTrue(f, IntentFacts.OFF_TASK) || isTrue(f, IntentFacts.LOOP)) {
+            return new WouldHave.Projection(HoldOutcome.Result.DENY_FACT, null);
+        }
+        boolean tool = hop.capabilityType() == CapabilityType.TOOL;
+        String callMac = null;
+        if (tool) {
+            byte[] argBytes = CanonicalJson.bytes(hop.arguments() != null ? hop.arguments() : Map.of());
+            if (argBytes.length > properties.getMaxHeldArgsBytes()) {
+                return new WouldHave.Projection(HoldOutcome.Result.TOO_LARGE, null);
+            }
+            callMac = callMac(hop, ref.id(), q.inputSchema(), r.envelope());
+        }
+        List<String> askedBy = askedBy(q.pdpResult());
+        List<HoldCard> asks = asks(f, askedBy);
+        boolean budgetAsked = isTrue(f, IntentFacts.BUDGET_REACHED) && askedBy.contains(IntentRules.CALL_BUDGET);
+        boolean onlyBudget = budgetAsked && asks.isEmpty() && askedBy.equals(List.of(IntentRules.CALL_BUDGET));
+        TaskState state = r.state();
+        Instant now = Instant.now();
+        if (state.isStopped()) {
+            return new WouldHave.Projection(HoldOutcome.Result.CANCELLED, null);
+        }
+        if (tool && state.watchSent(callMac)) {
+            return new WouldHave.Projection(HoldOutcome.Result.ALREADY_HANDLED, null);
+        }
+        if (tool) {
+            Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
+            if (existing.isPresent()) {
+                return statusView(existing.get(), now);
+            }
+        }
+        if (budgetAsked) {
+            Optional<StoredHold> waiting = store.pendingQuestion(ref.id());
+            if (waiting.isPresent() && waiting.get().pendingAt(now)) {
+                return new WouldHave.Projection(HoldOutcome.Result.BUDGET_WAITING, HoldCard.BUDGET);
+            }
+            if (onlyBudget) {
+                return new WouldHave.Projection(HoldOutcome.Result.BUDGET_ASKED, HoldCard.BUDGET);
+            }
+        }
+        if (!tool) {
+            return new WouldHave.Projection(HoldOutcome.Result.NOT_HOLDABLE, null);
+        }
+        if (store.pendingCallCount(ref.id(), now) >= properties.getMaxPendingHoldsPerTask()) {
+            return new WouldHave.Projection(HoldOutcome.Result.CAP_REACHED, null);
+        }
+        if (store.callHoldCount(ref.id()) >= properties.getMaxHoldsPerTask()) {
+            return new WouldHave.Projection(HoldOutcome.Result.HOLD_LIMIT, null);
+        }
+        return new WouldHave.Projection(HoldOutcome.Result.HELD, asks.isEmpty() ? HoldCard.POLICY : asks.get(0));
+    }
+
+    /**
+     * Watch only: the read-only twin of {@link #priorHold}. What On's check of an allowed tool call against the person's
+     * earlier answers would have said: empty when On would have gone on. Takes no lock and writes nothing (a waiting
+     * card past its expiry reads as expired, without expiring it). Throws if the store can't be read.
+     */
+    public Optional<WouldHave.Projection> projectPrior(HoldRequest q) {
+        if (q == null || q.hop() == null || q.hop().capabilityType() != CapabilityType.TOOL) {
+            return Optional.empty();
+        }
+        Hop hop = q.hop();
+        IntentReservation r = hop.intentReservation();
+        TaskRef ref = hop.taskRef();
+        if (!validTask(q, r, ref, facts(q))) {
+            return Optional.empty();
+        }
+        if (r.state().isStopped()) {
+            return Optional.of(new WouldHave.Projection(HoldOutcome.Result.CANCELLED, null));
+        }
+        String callMac = callMac(hop, ref.id(), q.inputSchema(), r.envelope());
+        return store.findForCall(ref.id(), callMac).map(h -> statusView(h, Instant.now()));
+    }
+
+    /** {@link #byStatus} without its writes: what an existing hold for the same call would answer. */
+    private static WouldHave.Projection statusView(StoredHold h, Instant now) {
+        HoldOutcome.Result result = switch (h.status()) {
+            case PENDING -> h.pendingAt(now) ? HoldOutcome.Result.SAME : HoldOutcome.Result.EXPIRED;
+            case EXECUTING, DONE, FAILED, OUTCOME_UNKNOWN -> HoldOutcome.Result.ALREADY_HANDLED;
+            case REJECTED -> HoldOutcome.Result.DECLINED;
+            case EXPIRED -> HoldOutcome.Result.EXPIRED;
+            case CANCELLED -> HoldOutcome.Result.CANCELLED;
+            default -> HoldOutcome.Result.NOT_HELD;
+        };
+        return new WouldHave.Projection(result, h.card());
+    }
+
+    /**
+     * A Watch only tool step is about to send its call (after its credentials, before it goes out): its identity, as a
+     * hold keys it, is kept in its task's state for the task's life, so On never runs the same action again through a
+     * card. Uses the step's task, or the task that lapsed while the request ran (cards outlive their task). Nothing
+     * else changes, and the step always goes ahead. Never throws.
+     */
+    public void noteWatchSent(Hop hop, String inputSchema) {
+        if (hop == null || hop.stepMode() == null || hop.stepMode().mode() != IntentMode.WATCH
+                || hop.capabilityType() != CapabilityType.TOOL) {
+            return;
+        }
+        try {
+            IntentReservation r = hop.intentReservation();
+            TaskRef ref = hop.taskRef();
+            TaskState state = null;
+            String callId = null;
+            if (r != null && ref != null && ref.id().equals(r.taskId()) && r.envelope() != null) {
+                state = r.state();
+                callId = callMac(hop, ref.id(), inputSchema, r.envelope());
+            } else {
+                TaskEnvelope lapsed = hop.lapsedTask();
+                if (ref != null && lapsed != null && ref.id().toString().equals(lapsed.id())) {
+                    state = states.get(ref.id(), Instant.ofEpochSecond(lapsed.exp()));
+                    callId = callMac(hop, ref.id(), inputSchema, lapsed);
+                }
+            }
+            if (state != null && !state.noteWatchSent(callId) && state.firstWatchSentOverflow()) {
+                log.warn("Intent hold: task {} sent more than {} different calls in Watch only; later ones aren't kept, "
+                        + "so a card for one of them could still run once under On", ref.id(), TaskState.MAX_WATCH_SENT);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: couldn't note the Watch only call '{}' ({}); a card for it would still run once",
+                    hop.publicName(), e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * A Watch only step with a task (or a task that lapsed while its request ran): the first one in this gateway
+     * withdraws the task's waiting cards, as an Off step does, without stopping the task. Never throws.
+     */
+    public void firstWatchStep(Hop hop, Instant now) {
+        if (hop == null || hop.stepMode() == null || hop.stepMode().mode() != IntentMode.WATCH) {
+            return;
+        }
+        try {
+            TaskRef ref = hop.taskRef();
+            IntentReservation r = hop.intentReservation();
+            TaskState state = null;
+            if (r != null && ref != null && ref.id().equals(r.taskId())) {
+                state = r.state();
+            } else if (ref != null && hop.lapsedTask() != null && ref.id().toString().equals(hop.lapsedTask().id())) {
+                state = states.get(ref.id(), Instant.ofEpochSecond(hop.lapsedTask().exp()));
+            }
+            if (state == null || !state.firstWatchWithdraw()) {
+                return;
+            }
+            withdrawForWatch(ref.id(), hop.runId(), hop.stepMode().tenant(), now);
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: the first Watch only step couldn't withdraw its request's waiting cards ({})",
+                    e.getClass().getSimpleName());
         }
     }
 

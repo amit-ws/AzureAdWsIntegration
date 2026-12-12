@@ -147,7 +147,7 @@ public class HttpTransportConfig {
                 agentRegistryService, capabilityFilterService, auditService, registryService,
                 objectMapper, tokenClassificationService, revocationService, tenantResolver, assertionVerifier));
         registration.addUrlPatterns("/mcp/*");
-        registration.setOrder(2);
+        registration.setOrder(3); // after the token (1) and the run tag (2, M0b)
         registration.setName("mcpAuditFilter");
 
         log.info("MCP audit filter registered for /mcp/*");

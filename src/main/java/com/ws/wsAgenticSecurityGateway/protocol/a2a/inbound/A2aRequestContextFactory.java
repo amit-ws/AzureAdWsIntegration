@@ -40,6 +40,12 @@ final class A2aRequestContextFactory {
      */
     static RequestContext from(HttpServletRequest request, Message message, WorkloadIdentity identity,
                                TurnWords turnWords) {
+        return from(request, message, identity, turnWords, null);
+    }
+
+    /** As above, also carrying the console's turn id when it is well-formed (M0b): it names the call's run. */
+    static RequestContext from(HttpServletRequest request, Message message, WorkloadIdentity identity,
+                               TurnWords turnWords, String turnId) {
         if (request == null) {
             return RequestContext.empty();
         }
@@ -68,6 +74,9 @@ final class A2aRequestContextFactory {
         }
         if (turnWords != null && turnWords.status() != TurnWords.Status.ABSENT) {
             attrs.put(RequestAttributeKeys.TURN_WORDS, turnWords);
+        }
+        if (TurnWords.validTurnId(turnId)) {
+            attrs.put(RequestAttributeKeys.TURN_ID, turnId);
         }
 
         // Multi-hop: carry the inbound token's raw claims (its act_chain / act) so the spine's ActChainBuilder

@@ -116,6 +116,10 @@ public final class InMemoryHoldRepository {
                 return n;
             }
         });
+        when(repository.markWithdrawn(any(), any(), any())).thenAnswer(inv -> change(rows, inv.getArgument(0),
+                r -> "PENDING".equals(r.getStatus())
+                        && r.getExpiresAt().isAfter(inv.getArgument(2, LocalDateTime.class)),
+                "CANCELLED", inv.getArgument(1), inv.getArgument(2), true));
         when(repository.markUnknownAfterRestart(any(), any(), any())).thenAnswer(inv -> {
             synchronized (rows) {
                 int n = 0;

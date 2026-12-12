@@ -32,7 +32,8 @@ import java.util.Set;
  * ({@code INTENT_SIDE_DOOR_REFUSED}, never the call's inputs).
  *
  * <p>Loads in every state (M0b step 5) and follows the strictest state any tenant is in, read on each call, so a
- * switch needs no restart: Off lets the call through as before; any state that reads people's requests refuses it.
+ * switch needs no restart: Off lets the call through as before; Watch only lets it through too, and records that On
+ * would have refused it ({@code INTENT_SIDE_DOOR_WATCHED}); On refuses it.
  * The dashboard's own calls name their tenant in a header rather than a sign-in, so the strictest state is the safe
  * reading. With no state source (a bare test), it acts as On.
  *
@@ -105,7 +106,8 @@ public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfig
         if (ours && OPEN.contains(action)) {
             return true;
         }
-        if (!state().readsRequest()) {
+        IntentMode state = state();
+        if (!state.readsRequest()) {
             return true; // Off: the dashboard's direct calls work as before
         }
         boolean tool = ours && TOOL.equals(action);
@@ -115,6 +117,20 @@ public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfig
                 ? m : Map.of();
         String server = vars.get("serverName") instanceof String s ? s : null;
         String name = resource ? req.getParameter("uri") : (vars.get("toolName") instanceof String t ? t : null);
+        if (!state.enforces()) {
+            // Watch only: the call goes ahead as in Off, recorded as one On would have refused (never its inputs).
+            try {
+                audit.auditIntentSideDoorWatched(TenantContext.get(), server, name,
+                        tool ? "TOOL" : resource ? "RESOURCE" : null,
+                        tool ? "tools/call" : resource ? "resources/read" : action,
+                        req.getRemoteAddr(), req.getHeader("Origin"));
+            } catch (RuntimeException e) {
+                log.warn("Side door: the watched call couldn't be recorded ({})", e.getClass().getSimpleName());
+            }
+            log.info("Side door watched: a dashboard {} went ahead in Watch only (On would refuse it)",
+                    tool ? "tool run" : resource ? "resource read" : "action");
+            return true;
+        }
         try {
             audit.auditIntentSideDoorRefused(TenantContext.get(), server, name,
                     tool ? "TOOL" : resource ? "RESOURCE" : null,

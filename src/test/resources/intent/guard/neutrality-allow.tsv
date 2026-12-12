@@ -1,2 +1,3 @@
 # NeutralityRatchetTest allow list: reviewed finance words that may stay in engine code for good.
 # Columns (tab-separated): path, stream, token, count, reason citing a plan item (M<n>). Starts empty.
+config/RunFilterConfig.java	id	order	1	Spring filter registration (setOrder: the order the request filters run in, not a trade order); M0b runs

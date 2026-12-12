@@ -43,6 +43,7 @@ import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.stored
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -114,6 +115,22 @@ class TaskViewServiceTest {
         assertThat(r.status()).isEqualTo(404);
         assertThat(r.body()).isEqualTo(Map.of("error", "This request wasn't found.", "intent", "off"));
         assertThat(r.retryAfter()).isNull();
+    }
+
+    @Test
+    @DisplayName("M0b: a request captured in Watch only (no On step used it yet) reads as Off shows it: the same 404 "
+            + "and words")
+    void watchOnlyReadsAsOff() {
+        TaskEnvelope env = envelope(taskId, research("TSLA").build()).times(IAT, EXP).build();
+        when(tasks.findOwnTurn(TENANT, SUB, IDP, FRONT_DOOR, TURN)).thenReturn(Optional.of(
+                new StoredTask(taskId, env, "ACTIVE", "trace", null, true)));
+        known();
+
+        ApprovalService.Reply r = reply(DURING);
+
+        assertThat(r.status()).isEqualTo(404);
+        assertThat(r.body()).isEqualTo(Map.of("error", "This request wasn't found.", "intent", "off"));
+        verifyNoInteractions(holds);
     }
 
     @Test
@@ -417,6 +434,51 @@ class TaskViewServiceTest {
             };
             assertThat(a.get("status")).isEqualTo(expected[0]);
             assertThat(a.get("message")).isEqualTo(expected[1]);
+        }
+
+        @Test
+        @DisplayName("M0b: an approval withdrawn because the request ran a step with checks off says why and is marked "
+                + "withdrawn; one cancelled by a stop is not")
+        void withdrawn() {
+            StoredHold stopped = hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.CANCELLED);
+            StoredHold base = hold(HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, HoldStatus.CANCELLED);
+            StoredHold off = new StoredHold(base.id(), base.kind(), base.card(), base.status(), base.taskId(),
+                    base.callMac(), base.publicName(), base.tenant(), base.expiresAt(), base.envelope(),
+                    StoredHold.WITHDRAWN_INTENT_OFF);
+            when(holds.verify(off.id())).thenReturn(new HoldCheck(HoldCheck.Result.VALID, off));
+            when(holds.forTask(taskId)).thenReturn(List.of(off, stopped));
+
+            List<Map<String, Object>> a = approvals(DURING);
+
+            Map<String, Object> w = a.stream().filter(m -> off.id().toString().equals(m.get("id"))).findFirst()
+                    .orElseThrow();
+            assertThat(w).containsEntry("withdrawn", true).containsEntry("status", "cancelled");
+            assertThat((String) w.get("message")).contains("task checks were switched off");
+            Map<String, Object> s = a.stream().filter(m -> stopped.id().toString().equals(m.get("id"))).findFirst()
+                    .orElseThrow();
+            assertThat(s).doesNotContainKey("withdrawn")
+                    .containsEntry("message", "The request was stopped. It won't run.");
+        }
+
+        @ParameterizedTest
+        @org.junit.jupiter.params.provider.ValueSource(strings = {StoredHold.WITHDRAWN_INTENT_OFF, "loop", "person", "the person stopped this request",
+            "the request was stopped: a step repeated too often", "stopped", ""})
+        @DisplayName("M0b: a cancelled approval's text is picked by its reason code: only intent-off reads withdrawn")
+        void cancelledTextByCode(String reason) {
+            StoredHold base = hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.CANCELLED);
+            StoredHold h = new StoredHold(base.id(), base.kind(), base.card(), base.status(), base.taskId(),
+                    base.callMac(), base.publicName(), base.tenant(), base.expiresAt(), base.envelope(), reason);
+            when(holds.verify(h.id())).thenReturn(new HoldCheck(HoldCheck.Result.VALID, h));
+            when(holds.forTask(taskId)).thenReturn(List.of(h));
+
+            Map<String, Object> a = approvals(DURING).get(0);
+
+            if (StoredHold.WITHDRAWN_INTENT_OFF.equals(reason)) {
+                assertThat(a).containsEntry("withdrawn", true).containsEntry("message", ApprovalService.WITHDRAWN_OFF);
+            } else {
+                assertThat(a).doesNotContainKey("withdrawn")
+                        .containsEntry("message", "The request was stopped. It won't run.");
+            }
         }
 
         @Test

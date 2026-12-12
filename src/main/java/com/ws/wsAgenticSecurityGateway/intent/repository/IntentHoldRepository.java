@@ -93,6 +93,17 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
             + "WHERE h.id = :id AND h.status = 'PENDING' AND h.expiresAt <= :at")
     int markExpired(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at);
 
+    /**
+     * One waiting hold to CANCELLED because it was withdrawn (M0b), only while it is still waiting and not yet past its
+     * expiry. {@code code} names why (for example {@code intent-off}); the person's screens pick their words by it.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'CANCELLED', h.statusReason = :code, h.statusChangedAt = :at, "
+            + "h.budgetSlot = NULL, h.version = h.version + 1 "
+            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.expiresAt > :at")
+    int markWithdrawn(@Param("id") UUID id, @Param("code") String code, @Param("at") LocalDateTime at);
+
     /** Every waiting hold of a task to CANCELLED (the request was stopped). Returns how many. */
     @Modifying
     @Transactional

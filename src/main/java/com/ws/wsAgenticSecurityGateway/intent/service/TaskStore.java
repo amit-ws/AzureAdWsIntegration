@@ -17,6 +17,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
@@ -57,6 +58,13 @@ public class TaskStore {
     static final int MAX_TURN_ID_LENGTH = TurnWords.MAX_TURN_ID_LENGTH;
     static final String ACTIVE = "ACTIVE";
     static final String REVOKED = "REVOKED";
+
+    /** Why a task was stopped (kept in the task's status reason). A step repeated too often. */
+    public static final String STOP_LOOP = "loop";
+    /** One of the request's steps ran while task checks were off, so the request can't go on once they are on (M0b). */
+    public static final String STOP_INTENT_OFF = "intent-off";
+    /** The person pressed Stop. */
+    public static final String STOP_PERSON = "stopped by the person";
 
     /**
      * Fixed wrapper put around the words before encrypting. The crypto helper skips text that already looks
@@ -171,6 +179,9 @@ public class TaskStore {
                 .expiresAt(utc(exp))
                 .status(ACTIVE)
                 .traceIdHint(t.traceIdHint())
+                .watchOnly(t.watchOnly())
+                .captureMs(t.captureMs())
+                .captureMode(t.captureMode())
                 .build();
         try {
             repository.save(row);
@@ -179,10 +190,13 @@ public class TaskStore {
             return new Created(findTurnRow(t).map(winner -> sameWordsOrConflict(winner, wordsS256))
                     .orElseThrow(() -> race), false);
         }
-        states.register(id, Instant.ofEpochSecond(exp));
-        log.info("Task {} created: {} task, {} target(s), open={}, send={}, by {}, valid for {}s",
+        TaskState created = states.register(id, Instant.ofEpochSecond(exp));
+        if (!t.watchOnly()) {
+            created.firstEnforcedUse(); // nothing to clear for a task captured outside Watch only (M0b)
+        }
+        log.info("Task {} created: {} task, {} target(s), open={}, send={}, by {}, valid for {}s{}",
                 id, spec.mode(), spec.targets().size(), spec.open(), spec.sendAsked(),
-                spec.capture().method(), ttl.getSeconds());
+                spec.capture().method(), ttl.getSeconds(), t.watchOnly() ? ", in Watch only" : "");
         return new Created(new TaskRef(id, taskS256), true);
     }
 
@@ -234,7 +248,7 @@ public class TaskStore {
             return TaskCheck.of(TaskCheck.Result.EDITED);
         }
 
-        StoredTask task = new StoredTask(taskId, env, row.getStatus(), row.getTraceIdHint());
+        StoredTask task = new StoredTask(taskId, env, row.getStatus(), row.getTraceIdHint(), row.getStatusReason());
         // Owner and tenant first (piece 13): every later answer (stopped, revoked, ended) is then about the caller's
         // own task, so the person's step list may show it. Either way the step has no valid task.
         if (ownerSub == null || ownerIdp == null
@@ -252,6 +266,27 @@ public class TaskStore {
             return new TaskCheck(TaskCheck.Result.EXPIRED, task);
         }
         return new TaskCheck(TaskCheck.Result.VALID, task);
+    }
+
+    /**
+     * An On step used this task (M0b): if a Watch only step captured it, the person's screens show it from now on.
+     * Returns whether it was marked. Never throws.
+     */
+    public boolean markEnforced(UUID taskId) {
+        if (taskId == null) {
+            return false;
+        }
+        try {
+            boolean marked = repository.markEnforced(taskId) > 0;
+            if (marked) {
+                log.info("Task {} captured in Watch only is now used with task checks on", taskId);
+            }
+            return marked;
+        } catch (RuntimeException e) {
+            log.warn("Task {}: couldn't note that task checks are on for it ({}); its screens may stay hidden",
+                    taskId, e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /** Stops an active task (for example after a loop). Returns false if it wasn't active. */
@@ -323,7 +358,8 @@ public class TaskStore {
                             || !frontDoorAzp.equals(env.owner().azp())) {
                         return Optional.empty();
                     }
-                    return Optional.of(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint()));
+                    return Optional.of(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint(),
+                            row.getStatusReason(), row.isWatchOnly()));
                 });
     }
 

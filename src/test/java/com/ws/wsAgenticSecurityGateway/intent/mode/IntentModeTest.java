@@ -22,7 +22,11 @@ class IntentModeTest {
         assertThat(IntentMode.parse("  ")).isEmpty();
         assertThat(IntentMode.parse("maybe")).isEmpty();
         assertThat(IntentMode.parse("true")).as("the old switch's words aren't states").isEmpty();
-        assertThat(IntentMode.parse("watch")).as("refused until Watch only exists").isEmpty();
+        assertThat(IntentMode.parse("watch")).contains(IntentMode.WATCH);
+        assertThat(IntentMode.parse(" Watch_Only ")).contains(IntentMode.WATCH);
+        assertThat(IntentMode.parse("watch-only")).contains(IntentMode.WATCH);
+        assertThat(IntentMode.parse("watchonly")).isEmpty();
+        assertThat(IntentMode.parse("WATCH ONLY")).isEmpty();
     }
 
     @Test
@@ -31,6 +35,10 @@ class IntentModeTest {
         assertThat(IntentMode.stricter(IntentMode.OFF, IntentMode.ON)).isEqualTo(IntentMode.ON);
         assertThat(IntentMode.stricter(IntentMode.ON, IntentMode.OFF)).isEqualTo(IntentMode.ON);
         assertThat(IntentMode.stricter(IntentMode.OFF, IntentMode.OFF)).isEqualTo(IntentMode.OFF);
+        assertThat(IntentMode.stricter(IntentMode.OFF, IntentMode.WATCH)).isEqualTo(IntentMode.WATCH);
+        assertThat(IntentMode.stricter(IntentMode.WATCH, IntentMode.ON)).isEqualTo(IntentMode.ON);
+        assertThat(IntentMode.stricter(IntentMode.ON, IntentMode.WATCH)).isEqualTo(IntentMode.ON);
+        assertThat(IntentMode.stricter(IntentMode.WATCH, IntentMode.OFF)).isEqualTo(IntentMode.WATCH);
         assertThat(IntentMode.stricter(null, IntentMode.OFF)).isEqualTo(IntentMode.OFF);
         assertThat(IntentMode.stricter(IntentMode.ON, null)).isEqualTo(IntentMode.ON);
         assertThat(IntentMode.stricter(null, null)).isNull();
@@ -41,6 +49,8 @@ class IntentModeTest {
     void whatEachStateDoes() {
         assertThat(IntentMode.OFF.readsRequest()).isFalse();
         assertThat(IntentMode.OFF.enforces()).isFalse();
+        assertThat(IntentMode.WATCH.readsRequest()).as("Watch only reads the request, as On does").isTrue();
+        assertThat(IntentMode.WATCH.enforces()).as("but only Off's decision counts").isFalse();
         assertThat(IntentMode.ON.readsRequest()).isTrue();
         assertThat(IntentMode.ON.enforces()).isTrue();
     }
@@ -50,7 +60,8 @@ class IntentModeTest {
     void names() {
         assertThat(IntentMode.OFF.wire()).isEqualTo("off");
         assertThat(IntentMode.ON.wire()).isEqualTo("on");
-        assertThat(IntentMode.choices()).isEqualTo("off or on");
+        assertThat(IntentMode.WATCH.wire()).isEqualTo("watch");
+        assertThat(IntentMode.choices()).isEqualTo("off, watch or on");
         for (IntentMode m : IntentMode.values()) {
             assertThat(IntentMode.parse(m.wire())).contains(m);
         }

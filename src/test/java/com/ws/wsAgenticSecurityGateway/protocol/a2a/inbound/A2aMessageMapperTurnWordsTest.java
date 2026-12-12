@@ -97,4 +97,17 @@ class A2aMessageMapperTurnWordsTest {
         assertThat(args).containsOnlyKeys("input");
         assertThat(args.get("input")).isEqualTo("agent rewrite of the request");
     }
+
+    @Test
+    @DisplayName("M0b: the turn id is read on its own from the message metadata, also without words; a malformed one "
+            + "or one elsewhere is not")
+    void turnIdOnItsOwn() {
+        assertThat(A2aMessageMapper.turnId(params(meta("skillId", "a.b", "turnId", TURN), null))).isEqualTo(TURN);
+        assertThat(A2aMessageMapper.turnId(params(meta("skillId", "a.b", "userUtterance", "hi", "turnId", TURN),
+                null))).isEqualTo(TURN);
+        assertThat(A2aMessageMapper.turnId(params(meta("skillId", "a.b", "turnId", "has space"), null))).isNull();
+        assertThat(A2aMessageMapper.turnId(params(meta("skillId", "a.b", "turnId", 42), null))).isNull();
+        assertThat(A2aMessageMapper.turnId(params(meta("skillId", "a.b"), meta("turnId", TURN)))).isNull();
+        assertThat(A2aMessageMapper.turnId(params(null, null))).isNull();
+    }
 }

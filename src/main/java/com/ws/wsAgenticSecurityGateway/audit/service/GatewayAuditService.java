@@ -15,6 +15,8 @@ import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepositor
 import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.WouldHave;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -1106,7 +1108,33 @@ public class GatewayAuditService {
                         String agentName,
                         LocalDateTime firedAt, Integer eventSequence) {
                 writePdpDecision(correlationId, sessionId, subject, resource, action, decision, decidedBy, reason,
-                                serverName, context, durationMs, requestId, agentName, firedAt, eventSequence, null);
+                                serverName, context, durationMs, requestId, agentName, firedAt, eventSequence, null,
+                                null);
+        }
+
+        /**
+         * Watch only (M0b): the decision of a step whose enforced answer is Off's, with what On would have done beside
+         * it. The enforced columns read exactly as Off's; On's answer goes only into the would-have columns, which are
+         * never enforced and never shown to the person.
+         */
+        @Async("auditExecutor")
+        public void auditPdpDecisionWatched(String correlationId,
+                        String sessionId,
+                        String subject,
+                        String resource,
+                        String action,
+                        String decision,
+                        String decidedBy,
+                        String reason,
+                        String serverName,
+                        Object context,
+                        long durationMs,
+                        String requestId,
+                        String agentName,
+                        LocalDateTime firedAt, Integer eventSequence, WouldHave wouldHave) {
+                writePdpDecision(correlationId, sessionId, subject, resource, action, decision, decidedBy, reason,
+                                serverName, context, durationMs, requestId, agentName, firedAt, eventSequence, null,
+                                wouldHave);
         }
 
         /**
@@ -1132,14 +1160,17 @@ public class GatewayAuditService {
                         LocalDateTime firedAt, Integer eventSequence, String holdId) {
                 writePdpDecision(correlationId, sessionId, subject, resource, action, decision, decidedBy, reason,
                                 serverName, context, durationMs, requestId, agentName, firedAt, eventSequence,
-                                holdId != null ? holdId : "unknown");
+                                holdId != null ? holdId : "unknown", null);
         }
 
-        /** Both decision rows; {@code answeredBy} is the approving hold for an approved run's re-check, else null. */
+        /**
+         * Both decision rows; {@code answeredBy} is the approving hold for an approved run's re-check, else null;
+         * {@code wouldHave} is Watch only's answer for On (M0b), else null.
+         */
         private void writePdpDecision(String correlationId, String sessionId, String subject, String resource,
                         String action, String decision, String decidedBy, String reason, String serverName,
                         Object context, long durationMs, String requestId, String agentName,
-                        LocalDateTime firedAt, Integer eventSequence, String answeredBy) {
+                        LocalDateTime firedAt, Integer eventSequence, String answeredBy, WouldHave wouldHave) {
                 boolean goesAhead = "ALLOW".equalsIgnoreCase(decision) || answeredBy != null;
                 AuditStatus decisionStatus = goesAhead ? AuditStatus.SUCCESS : AuditStatus.DENIED;
                 AuditSeverity decisionSeverity = goesAhead ? AuditSeverity.INFO : AuditSeverity.WARN;
@@ -1164,6 +1195,12 @@ public class GatewayAuditService {
                                 .pdpReason(reason != null && reason.length() > 1024 ? reason.substring(0, 1024) : reason)
                                 .pdpContext(withAnswer(toJson(context), answeredBy))
                                 .durationMs(durationMs)
+                                .wouldDecision(wouldHave != null ? wouldHave.decision() : null)
+                                .wouldPolicyId(wouldHave != null ? wouldHave.decidedBy() : null)
+                                .wouldReason(wouldHave != null ? wouldHave.reason() : null)
+                                .wouldDurationUs(wouldHave != null ? wouldHave.durationMicros() : null)
+                                .wouldHold(wouldHave != null ? wouldHave.hold() : null)
+                                .wouldCard(wouldHave != null ? wouldHave.card() : null)
                                 .build());
 
                 persist(GatewayAuditLog.builder()
@@ -1182,6 +1219,7 @@ public class GatewayAuditService {
                                 // policy + reason are NOT persisted here — they live on pdp_audit_log (authoritative)
                                 // and are merged onto this row in the chain view at read time.
                                 .pdpDecision(decision)
+                                .wouldDecision(wouldHave != null ? wouldHave.decision() : null)
                                 .durationMs(durationMs)
                                 .requestId(requestId)
                                 .responsePayload(withAnswer(toJson(context), answeredBy))
@@ -2057,6 +2095,46 @@ public class GatewayAuditService {
         }
 
         /**
+         * Intent engine M0b: a person's request was stopped, so nothing more runs for it. {@code code} says why:
+         * {@code loop} (a step repeated too often), {@code person} (the person's Stop) or {@code intent-off} (a step of
+         * the request ran while task checks were off). Filed under the request's run. The payload is the task id and the
+         * code only.
+         */
+        @Async("auditExecutor")
+        public void auditIntentTaskStopped(String tenant, java.util.UUID taskId, String code, RunStamp run,
+                        LocalDateTime firedAt) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("taskId", taskId != null ? taskId.toString() : null);
+                payload.put("why", code);
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_TASK_STOPPED)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.SUCCESS)
+                                .severity("loop".equals(code) ? AuditSeverity.WARN : AuditSeverity.INFO)
+                                .wsTenantName(tenant)
+                                .correlationId(generateCorrelationId())
+                                .protocol("MCP")
+                                .protocolMethod("intent/task")
+                                .requestPayload(toJson(payload))
+                                .comment(stoppedComment(code))
+                                .timestamp(firedAt)
+                                .build(), run);
+        }
+
+        private static String stoppedComment(String code) {
+                if (TaskStore.STOP_INTENT_OFF.equals(code)) {
+                        return "The request was stopped: one of its steps ran while task checks were off";
+                }
+                if (TaskStore.STOP_LOOP.equals(code)) {
+                        return "The request was stopped: a step repeated too often";
+                }
+                if (TaskStore.STOP_PERSON.equals(code)) {
+                        return "The request was stopped by the person";
+                }
+                return "The request was stopped";
+        }
+
+        /**
          * Intent-authZ MVP, piece 14: a dashboard call that would have run a tool or read a resource around the checks
          * was refused while intent is on. Filed under the tenant the caller named. Every value from the request is cut to
          * its column, so a long value can't make the row fail to save. Never the call's inputs or body. It isn't part
@@ -2089,6 +2167,47 @@ public class GatewayAuditService {
                                                                 ? "A direct tool run from the dashboard was refused: task checks are on"
                                                                 : "A dashboard action was refused: task checks are on")
                                 .build(), RunStamp.inState("ON"));
+        }
+
+        /**
+         * Intent engine M0b: a dashboard call that ran a tool or read a resource around the checks went ahead in Watch
+         * only, as it does in Off, and On would have refused it. Recorded like a refusal (never the call's inputs), but
+         * as a success, with On's answer in the would-have column. It isn't part of any person's request, so it has no
+         * run.
+         */
+        @Async("auditExecutor")
+        public void auditIntentSideDoorWatched(String tenant, String serverName, String capabilityName,
+                        String capabilityType, String operation, String sourceIp, String origin) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("door", "dashboard");
+                payload.put("operation", operation);
+                payload.put("origin", origin != null ? cut(origin, 256) : "");
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_SIDE_DOOR_WATCHED)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(AuditSeverity.INFO)
+                                .wsTenantName(cut(tenant, 255))
+                                .correlationId(generateCorrelationId())
+                                .serverName(cut(serverName, 128))
+                                .capabilityName(cut(capabilityName, 256))
+                                .capabilityType(capabilityType)
+                                .protocol("MCP")
+                                .protocolMethod("intent/side-door")
+                                .sourceIp(cut(sourceIp, 64))
+                                .requestPayload(toJson(payload))
+                                .wouldDecision("DENY")
+                                .comment("RESOURCE".equals(capabilityType)
+                                                ? "A direct resource read from the dashboard went ahead in Watch only; "
+                                                                + "with task checks on it would have been refused"
+                                                : "TOOL".equals(capabilityType)
+                                                                ? "A direct tool run from the dashboard went ahead in "
+                                                                                + "Watch only; with task checks on it "
+                                                                                + "would have been refused"
+                                                                : "A dashboard action went ahead in Watch only; with "
+                                                                                + "task checks on it would have been "
+                                                                                + "refused")
+                                .build(), RunStamp.inState("WATCH"));
         }
 
         /** The value cut to at most {@code max} characters (null stays null). */

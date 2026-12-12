@@ -2,8 +2,11 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureDefaults;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
@@ -32,6 +35,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -79,6 +83,8 @@ public class IntentFactsService {
     static final int MAX_LISTED = 3;
     static final String ON_TASK = IntentFacts.Values.ON_TASK;
     static final String WRONG_PLACE_REASON = "the person's words came from somewhere other than the console";
+    /** A step of a request that already ran a step while task checks were off (M0b). */
+    public static final String OFF_STEP_REASON = IntentFacts.Values.OFF_STEP_REASON;
     private static final String NO_COMPANY = "a company not in your request";
     private static final Set<String> SELF = Set.of("me", "myself");
     private static final Pattern PLAIN_NUMBER = Pattern.compile("[+-]?\\d{1,30}(\\.\\d{1,30})?");
@@ -92,6 +98,7 @@ public class IntentFactsService {
     private final ObjectMapper json = new ObjectMapper();
     private final Set<String> warnedBrokenLabels = ConcurrentHashMap.newKeySet();
     private volatile HoldService holdService;
+    private volatile GatewayAuditService audit;
 
     public IntentFactsService(IntentProperties properties, TaskStore taskStore, TaskStateRegistry states,
                               ToolLabelCatalog labels) {
@@ -103,6 +110,12 @@ public class IntentFactsService {
     }
 
     /** Piece 8: when a loop stops a task, its waiting holds are cancelled too. Optional, so tests can leave it out. */
+    /** Records a request stopped by a loop (M0b). Absent in unit tests. */
+    @Autowired(required = false)
+    public void setAuditService(GatewayAuditService audit) {
+        this.audit = audit;
+    }
+
     @Autowired(required = false)
     public void setHoldService(HoldService holdService) {
         this.holdService = holdService;
@@ -207,14 +220,19 @@ public class IntentFactsService {
     /**
      * After the step is over (called once from the orchestrator's single exit): a sent step keeps its counts, and a
      * successful one that brought in outside content marks the task; a step that wasn't sent gives everything back,
-     * and if it was a loop the task is stopped. Never throws.
+     * and if it was a loop the task is stopped. Watch only (M0b) keeps the counts the same way, so its would-have
+     * answers match what On would have seen, but never files the step for the person's screens (they show what Off
+     * shows) and never stops the task. Never throws.
      */
     public void finish(Hop hop) {
-        try {
-            recordStep(hop);
-        } catch (RuntimeException e) {
-            log.warn("Intent facts: couldn't file the step for the person's screens ({})",
-                    e.getClass().getSimpleName());
+        boolean watch = hop != null && hop.stepMode() != null && hop.stepMode().mode() == IntentMode.WATCH;
+        if (!watch) {
+            try {
+                recordStep(hop);
+            } catch (RuntimeException e) {
+                log.warn("Intent facts: couldn't file the step for the person's screens ({})",
+                        e.getClass().getSimpleName());
+            }
         }
         IntentReservation r = hop != null ? hop.intentReservation() : null;
         if (r == null) {
@@ -225,15 +243,30 @@ public class IntentFactsService {
                 if (r.commit() && hop.resultOk() && r.marksOutsideContent()) {
                     r.state().markOutsideContentRead(r.source());
                 }
-            } else if (r.release() && r.loop()) {
+            } else if (r.release() && r.loop() && !watch) {
                 Instant now = Instant.now();
-                if (taskStore.stop(r.taskId(), "loop", now)) {
+                if (taskStore.stop(r.taskId(), TaskStore.STOP_LOOP, now)) {
                     stopped(r, now);
+                    recordLoopStop(hop, r.taskId());
                 }
             }
         } catch (RuntimeException e) {
             log.warn("Intent facts: couldn't settle the counts for '{}' ({})", hop.publicName(),
                     e.getClass().getSimpleName());
+        }
+    }
+
+    /** Records a request a loop stopped, under the step's run. Never throws. */
+    private void recordLoopStop(Hop hop, UUID taskId) {
+        GatewayAuditService a = audit;
+        if (a == null) {
+            return;
+        }
+        try {
+            a.auditIntentTaskStopped(hop.stepMode().tenant(), taskId, TaskStore.STOP_LOOP,
+                    new RunStamp(hop.runId(), hop.stepMode().mode().name()), LocalDateTime.now());
+        } catch (RuntimeException e) {
+            log.warn("Intent facts: couldn't record the stopped request ({})", e.getClass().getSimpleName());
         }
     }
 
@@ -308,6 +341,11 @@ public class IntentFactsService {
     private Map<String, Object> compute(Hop hop, ActChain chain, String tenant, String inputSchema,
                                         boolean executingApproval) {
         TaskRef ref = hop.taskRef();
+        if (hop.runOffSeen()) {
+            // The request already ran a step while task checks were off (M0b): its task is stopped, or it has none.
+            return invalid(hop, ref != null ? TaskCheck.Result.STOPPED.name() : TaskCheck.Result.NONE.name(),
+                    OFF_STEP_REASON, ref != null ? ref.id() : null);
+        }
         if (ref == null) {
             return invalid(hop, TaskCheck.Result.NONE.name(), noTaskReason(hop), null);
         }
@@ -317,7 +355,12 @@ public class IntentFactsService {
                 verifiedPerson ? root.idp() : null, tenant, Instant.now(), executingApproval);
         if (check == null || !check.isValid() || check.task() == null || check.task().envelope() == null) {
             TaskCheck.Result result = check != null && check.result() != null ? check.result() : TaskCheck.Result.NONE;
-            return invalid(hop, result.name(), statusReason(result), ref.id());
+            if (result == TaskCheck.Result.EXPIRED && check.task() != null && check.task().envelope() != null) {
+                hop.setLapsedTask(check.task().envelope()); // the person's own task, past its lifetime (M0b, Watch only)
+            }
+            boolean offStop = result == TaskCheck.Result.STOPPED && check.task() != null
+                    && check.task().stoppedForIntentOff();
+            return invalid(hop, result.name(), offStop ? OFF_STEP_REASON : statusReason(result), ref.id());
         }
         TaskEnvelope envelope = check.task().envelope();
         TaskSpec spec = envelope.task();
@@ -351,6 +394,9 @@ public class IntentFactsService {
 
         // Reserve: room for unnamed companies (open task), the repeat count, one step. Given back if anything fails.
         TaskState state = states.get(ref.id(), Instant.ofEpochSecond(envelope.exp()));
+        if (hop.stepMode().mode().enforces() && state.firstEnforcedUse()) {
+            taskStore.markEnforced(ref.id()); // a request captured in Watch only is shown from its first On step (M0b)
+        }
         Set<String> held = Set.of();
         boolean openRefused = false;
         boolean loopReserved = false;
@@ -580,6 +626,9 @@ public class IntentFactsService {
             }
         }
         WordsOutcome words = hop.wordsOutcome();
+        if (words != null && words.outcome() == WordsOutcome.Outcome.STARTED_OFF) {
+            return OFF_STEP_REASON;
+        }
         if (words != null && words.outcome() != null && words.outcome() != WordsOutcome.Outcome.NONE) {
             return "no task could be made for your message";
         }

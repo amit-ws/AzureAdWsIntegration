@@ -141,6 +141,13 @@ public class AuditQueryService {
                 if (r.getPdpPolicyId() == null) r.setPdpPolicyId(pdp.getPdpPolicyId());
                 if (r.getPdpReason() == null) r.setPdpReason(pdp.getPdpReason());
                 if (r.getPdpDecision() == null) r.setPdpDecision(pdp.getPdpDecision());
+                // Watch only (M0b): what On would have done, from the ledger, on the decision marker.
+                if (r.getWouldDecision() == null) r.setWouldDecision(pdp.getWouldDecision());
+                if (r.getWouldPolicyId() == null) r.setWouldPolicyId(pdp.getWouldPolicyId());
+                if (r.getWouldReason() == null) r.setWouldReason(pdp.getWouldReason());
+                if (r.getWouldDurationUs() == null) r.setWouldDurationUs(pdp.getWouldDurationUs());
+                if (r.getWouldHold() == null) r.setWouldHold(pdp.getWouldHold());
+                if (r.getWouldCard() == null) r.setWouldCard(pdp.getWouldCard());
             }
         }
     }
@@ -807,6 +814,12 @@ public class AuditQueryService {
                 .modeVersion(pdp.getModeVersion())
                 .modeSource(pdp.getModeSource())
                 .runId(pdp.getRunId())
+                .wouldDecision(pdp.getWouldDecision())
+                .wouldPolicyId(pdp.getWouldPolicyId())
+                .wouldReason(pdp.getWouldReason())
+                .wouldDurationUs(pdp.getWouldDurationUs())
+                .wouldHold(pdp.getWouldHold())
+                .wouldCard(pdp.getWouldCard())
                 .build();
     }
 }

@@ -13,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
@@ -75,6 +76,9 @@ public class ApprovalService {
     static final String EXPIRED = "This approval expired, so it won't run.";
     static final String BUSY = "This request is busy right now. Nothing was changed; try again in a moment.";
     static final String STOPPED = "This request was stopped, so this won't run.";
+    /** A card withdrawn because its request took a step while task checks were off (M0b). */
+    public static final String WITHDRAWN_OFF = "This approval was withdrawn because task checks were switched off. Send your "
+            + "message again if you still want this.";
     static final String NOT_CHECKED = "This request can't be checked any more, so nothing was changed.";
     static final String USE_CONTINUE = "Answer this one with Continue or Stop.";
     static final String USE_APPROVE = "Answer this one with Approve or Decline.";
@@ -133,10 +137,32 @@ public class ApprovalService {
     }
 
     private volatile IntentModeSource modes;
+    private volatile RunStore runs;
 
     @Autowired(required = false)
     public void setIntentModeSource(IntentModeSource modes) {
         this.modes = modes;
+    }
+
+    /** Where runs are kept (M0b): a card's records name its request's run. Absent in unit tests. */
+    @Autowired(required = false)
+    public void setRunStore(RunStore runs) {
+        this.runs = runs;
+    }
+
+    /** The run of the request a card belongs to, for its records; null when it isn't known. Never throws. */
+    private UUID runOf(Owned o) {
+        RunStore r = runs;
+        if (r == null || o == null) {
+            return null;
+        }
+        try {
+            return r.runIdForTask(o.env().tenant(), o.hold().taskId()).orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: couldn't read the run of hold {} ({})", o.hold().id(),
+                    e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     /**
@@ -210,6 +236,9 @@ public class ApprovalService {
                 item.put("tool", tool);
                 item.put("status", statusWord(o.hold(), now));
                 item.put("message", statusMessage(o, now));
+                if (withdrawn(o.hold())) {
+                    item.put("withdrawn", true);
+                }
                 item.put("heldAt", Instant.ofEpochSecond(o.env().iat()).toString());
                 out.add(item);
             }
@@ -231,6 +260,9 @@ public class ApprovalService {
         body.put("kind", o.hold().kind() == HoldKind.BUDGET ? "continue" : "action");
         body.put("status", statusWord(o.hold(), now));
         body.put("message", statusMessage(o, now));
+        if (withdrawn(o.hold())) {
+            body.put("withdrawn", true);
+        }
         return ok(body);
     }
 
@@ -379,13 +411,21 @@ public class ApprovalService {
                 : states.find(taskId).orElse(null);
         boolean stoppedNow;
         try {
-            stoppedNow = tasks.stop(taskId, "stopped by the person", now);
+            stoppedNow = tasks.stop(taskId, TaskStore.STOP_PERSON, now);
         } catch (RuntimeException e) {
             log.warn("Intent approval: couldn't stop task {} ({})", taskId, e.getClass().getSimpleName());
             return error(503, BUSY, false, true);
         }
         holds.taskStopped(taskId, state, "the person stopped this request", now);
         answered(p, o, answer, null, null, Map.of("requestStopped", stoppedNow));
+        if (stoppedNow) {
+            try {
+                audit.auditIntentTaskStopped(o.env().tenant(), taskId, TaskStore.STOP_PERSON,
+                        new RunStamp(runOf(o), null), LocalDateTime.now());
+            } catch (RuntimeException e) {
+                log.warn("Intent approval: couldn't record the stopped request ({})", e.getClass().getSimpleName());
+            }
+        }
         logAnswer(null, answer, "STOPPED", o);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", "stopped");
@@ -479,7 +519,7 @@ public class ApprovalService {
         ApprovedCall call = new ApprovedCall(o.hold().id(), env.tenant(), new TaskRef(o.hold().taskId(),
                 env.task().s256()), env.capability().publicName(), env.capability().server(),
                 env.capability().original(), env.capability().protocol(), r.agentId(), env.actor().sessionId(),
-                r.chain(), r.request(), env.askedBy(), env.traceId(), env.correlationId());
+                r.chain(), r.request(), env.askedBy(), env.traceId(), env.correlationId(), runOf(o));
         AtomicReference<HoldService.Claim> claimed = new AtomicReference<>();
         BooleanSupplier claim = () -> {
             HoldService.Claim c = holds.claimForRun(o.check(), state, Instant.now());
@@ -657,7 +697,8 @@ public class ApprovalService {
             case DONE, FAILED, OUTCOME_UNKNOWN -> refused(p, o, answer, 409, "NOT_WAITING",
                     "This was already answered and handled.");
             case REJECTED -> refused(p, o, answer, 409, "NOT_WAITING", "This was already declined.");
-            case CANCELLED -> refused(p, o, answer, 409, "NOT_WAITING", STOPPED);
+            case CANCELLED -> refused(p, o, answer, 409, "NOT_WAITING",
+                    h.withdrawnForIntentOff() ? WITHDRAWN_OFF : STOPPED);
         };
     }
 
@@ -671,13 +712,17 @@ public class ApprovalService {
         }
         TaskCheck.Result result = t != null ? t.result() : TaskCheck.Result.NONE;
         if (result == TaskCheck.Result.STOPPED || result == TaskCheck.Result.REVOKED) {
+            // A request stopped because one of its steps ran with task checks off withdraws the card with that reason,
+            // so every screen says why (M0b).
+            boolean off = result == TaskCheck.Result.STOPPED && t.task() != null && t.task().stoppedForIntentOff();
             try {
-                store.close(o.check(), HoldStatus.CANCELLED, "the request was stopped", now);
+                store.close(o.check(), HoldStatus.CANCELLED,
+                        off ? StoredHold.WITHDRAWN_INTENT_OFF : "the request was stopped", now);
             } catch (RuntimeException e) {
                 log.warn("Intent approval: couldn't withdraw hold {} of a stopped request ({})", o.hold().id(),
                         e.getClass().getSimpleName());
             }
-            return refused(p, o, answer, 409, "REQUEST_ENDED", STOPPED);
+            return refused(p, o, answer, 409, "REQUEST_ENDED", off ? WITHDRAWN_OFF : STOPPED);
         }
         return refusedWaiting(p, o, answer, 409, "REQUEST_ENDED", NOT_CHECKED);
     }
@@ -879,8 +924,13 @@ public class ApprovalService {
             case OUTCOME_UNKNOWN -> "Whether it ran is unknown. It won't run again.";
             case REJECTED -> "You declined it. It won't run.";
             case EXPIRED -> "Nobody answered in time. It won't run.";
-            case CANCELLED -> "The request was stopped. It won't run.";
+            case CANCELLED -> h.withdrawnForIntentOff() ? WITHDRAWN_OFF : "The request was stopped. It won't run.";
         };
+    }
+
+    /** Whether a card ended because it was withdrawn (its request took a step while task checks were off). */
+    static boolean withdrawn(StoredHold h) {
+        return h != null && h.withdrawnForIntentOff();
     }
 
     // ── Records ──────────────────────────────────────────────────────────────────────────────────────────
@@ -903,7 +953,7 @@ public class ApprovalService {
         payload.putAll(extra);
         recordQuietly(AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, env.tenant(),
                 traceId != null ? traceId : env.traceId(), runCorrelationId, p, env.capability().publicName(),
-                env.capability().server(), payload, answerComment(answer), RunStamp.NONE);
+                env.capability().server(), payload, answerComment(answer), new RunStamp(runOf(o), null));
     }
 
     private void ranRecord(Owned o, String outcome, ApprovedRun run) {
@@ -923,7 +973,7 @@ public class ApprovalService {
                 run != null && run.traceId() != null ? run.traceId() : env.traceId(),
                 run != null ? run.correlationId() : null, null, env.capability().publicName(),
                 env.capability().server(), payload, runComment(outcome),
-                RunStamp.inState("ON")); // an approved call runs once, in On, in every state
+                new RunStamp(runOf(o), "ON")); // an approved call runs once, in On, in every state
     }
 
     private void recordRefused(ApprovalGuard.Person p, Owned o, String answer, String why, String message) {
@@ -934,7 +984,7 @@ public class ApprovalService {
         recordQuietly(AuditEventType.INTENT_HOLD_ANSWER_REFUSED, AuditStatus.DENIED,
                 o != null ? o.env().tenant() : p.tenant(), o != null ? o.env().traceId() : null, null, p,
                 o != null ? o.env().capability().publicName() : null, o != null ? o.env().capability().server() : null,
-                payload, message, RunStamp.NONE);
+                payload, message, new RunStamp(runOf(o), null));
         log.warn("Intent approval: {} refused ({}) hold={}", answer, why, o != null ? o.hold().id() : "-");
     }
 

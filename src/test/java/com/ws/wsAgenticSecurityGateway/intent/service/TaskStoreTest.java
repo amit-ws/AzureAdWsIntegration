@@ -373,6 +373,24 @@ class TaskStoreTest {
         }
 
         @Test
+        @DisplayName("M0b: why a task was stopped is carried with it, so screens and records can say why")
+        void stopCodeCarried() {
+            TaskRef off = store.create(newTask("turn-1"), NOW);
+            assertThat(store.stop(off.id(), TaskStore.STOP_INTENT_OFF, NOW)).isTrue();
+            TaskCheck c = check(off);
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.STOPPED);
+            assertThat(c.task().stopCode()).isEqualTo(TaskStore.STOP_INTENT_OFF);
+            assertThat(c.task().stoppedForIntentOff()).isTrue();
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", "https://idp.example/realms/r", "agent-console", "turn-1"))
+                    .hasValueSatisfying(t -> assertThat(t.stoppedForIntentOff()).isTrue());
+
+            TaskRef loop = store.create(newTask("turn-2"), NOW);
+            store.stop(loop.id(), TaskStore.STOP_LOOP, NOW);
+            assertThat(check(loop).task().stoppedForIntentOff()).isFalse();
+            assertThat(check(store.create(newTask("turn-3"), NOW)).task().stoppedForIntentOff()).isFalse();
+        }
+
+        @Test
         @DisplayName("any status other than ACTIVE stops the task")
         void unknownStatusStops() {
             TaskRef ref = store.create(newTask("turn-1"), NOW);
@@ -563,6 +581,62 @@ class TaskStoreTest {
             row.setTaskS256(CanonicalJson.s256(row.getTaskJson()));
             assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "turn-1"))
                     .as("the owner is read from the bytes, not the column").isEmpty();
+        }
+    }
+    // ── Watch only (M0b step 7) ──────────────────────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("Watch only")
+    class WatchOnly {
+
+        private static final String IDP = "https://idp.example/realms/r";
+
+        private NewTask captured(String turn, boolean watchOnly, String mode) {
+            return new NewTask("tenant-a", "sub-1", IDP, "agent-console", "person@example.com", "person", turn, WORDS,
+                    readSpec(), "trace-1", watchOnly, 412, mode);
+        }
+
+        @Test
+        @DisplayName("a request captured in Watch only is stored marked, with how long the capture took and in which "
+                + "state; its first On step still has the mark to clear")
+        void capturedInWatch() {
+            TaskRef ref = store.create(captured("turn-w", true, "WATCH"), NOW);
+
+            IntentTaskEntity row = rows.get(ref.id());
+            assertThat(row.isWatchOnly()).isTrue();
+            assertThat(row.getCaptureMs()).isEqualTo(412);
+            assertThat(row.getCaptureMode()).isEqualTo("WATCH");
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "turn-w")).get()
+                    .satisfies(t -> assertThat(t.watchOnly()).isTrue());
+            assertThat(states.get(ref.id(), NOW).firstEnforcedUse()).as("left for the first On step").isTrue();
+        }
+
+        @Test
+        @DisplayName("a request captured in On has no mark, and nothing for an On step to clear")
+        void capturedInOn() {
+            TaskRef ref = store.create(captured("turn-o", false, "ON"), NOW);
+
+            assertThat(rows.get(ref.id()).isWatchOnly()).isFalse();
+            assertThat(rows.get(ref.id()).getCaptureMode()).isEqualTo("ON");
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "turn-o")).get()
+                    .satisfies(t -> assertThat(t.watchOnly()).isFalse());
+            assertThat(states.get(ref.id(), NOW).firstEnforcedUse()).isFalse();
+            assertThat(store.create(newTask("turn-old"), NOW)).as("the older form stores no mark")
+                    .satisfies(r -> assertThat(rows.get(r.id()).isWatchOnly()).isFalse());
+        }
+
+        @Test
+        @DisplayName("clearing the mark: true only when a row changed; never throws")
+        void markEnforced() {
+            UUID id = UUID.randomUUID();
+            when(repository.markEnforced(id)).thenReturn(1, 0);
+            assertThat(store.markEnforced(id)).isTrue();
+            assertThat(store.markEnforced(id)).as("already cleared").isFalse();
+
+            UUID broken = UUID.randomUUID();
+            when(repository.markEnforced(broken)).thenThrow(new IllegalStateException("db down"));
+            assertThat(store.markEnforced(broken)).isFalse();
+            assertThat(store.markEnforced(null)).isFalse();
         }
     }
 }

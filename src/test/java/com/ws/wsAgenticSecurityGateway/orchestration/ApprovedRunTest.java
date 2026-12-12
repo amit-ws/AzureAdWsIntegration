@@ -17,6 +17,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunService;
+import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.McpAdapter;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedCall;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedRun;
@@ -473,5 +475,67 @@ class ApprovedRunTest {
         ApprovedRun notSent = run();
         assertThat(notSent.outcome()).isEqualTo(ApprovedRun.Outcome.FAILED);
         assertThat(notSent.code()).isEqualTo("NOT_SENT");
+    }
+
+    // ── Runs (M0b step 6) ──────────────────────────────────────────────────────────────────────────────────
+
+    private ApprovedCall callInRun(UUID run) {
+        ApprovedCall c = call(List.of("admin-quotes"));
+        return new ApprovedCall(c.holdId(), c.tenant(), c.taskRef(), c.publicName(), c.server(), c.original(),
+                c.protocol(), c.agentId(), c.agentSessionId(), c.chain(), c.request(), c.askedBy(), c.traceId(),
+                c.heldCorrelationId(), run);
+    }
+
+    @Test
+    @DisplayName("M0b: the approved call runs under its request's run: on the step and in the log context, restored after")
+    void runsUnderItsRun() {
+        UUID run = UUID.randomUUID();
+        RunService runs = mock(RunService.class);
+        orchestrator.setRunService(runs);
+        AtomicReference<String> mdcAtFacts = new AtomicReference<>();
+        doAnswer(inv -> {
+            Hop h = inv.getArgument(0);
+            mdcAtFacts.set(MDC.get(HopOrchestrator.MDC_RUN_ID));
+            h.setIntentReservation(new IntentReservation(taskId, state, "k", true, Set.of(), false, false, TOOL,
+                    null));
+            ((PolicyEvaluationRequest) inv.getArgument(3)).setCustomAttributes(new HashMap<>(freshFacts));
+            return null;
+        }).when(facts).applyForApprovedRun(any(), any(), any(), any(), any());
+        MDC.put(HopOrchestrator.MDC_RUN_ID, "caller-run");
+        Hop hop = hop();
+
+        ApprovedRun r = orchestrator.runApproved(callInRun(run), hop, claim(true));
+
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+        assertThat(hop.runId()).isEqualTo(run);
+        assertThat(hop.runOffSeen()).isFalse();
+        assertThat(mdcAtFacts.get()).isEqualTo(run.toString());
+        assertThat(MDC.get(HopOrchestrator.MDC_RUN_ID)).isEqualTo("caller-run");
+        verify(runs).offSeen(run, TENANT);
+
+        Hop noRun = hop();
+        orchestrator.runApproved(call(List.of("admin-quotes")), noRun, claim(true));
+        assertThat(noRun.runId()).isNull();
+        assertThat(mdcAtFacts.get()).isNull();
+    }
+
+    @Test
+    @DisplayName("M0b: a card whose request ran a step with checks off doesn't run, and says it was withdrawn")
+    void offMarkedCardRefused() {
+        UUID run = UUID.randomUUID();
+        RunService runs = mock(RunService.class);
+        when(runs.offSeen(run, TENANT)).thenReturn(true);
+        orchestrator.setRunService(runs);
+        freshFacts.put(IntentFacts.TASK_VALID, false); // what the facts say for such a step (IntentFactsServiceTest)
+        Hop hop = hop();
+
+        ApprovedRun r = orchestrator.runApproved(callInRun(run), hop, claim(true));
+
+        assertThat(hop.runOffSeen()).isTrue();
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.NOT_RUN);
+        assertThat(r.code()).isEqualTo("FACT_TASK");
+        assertThat(r.reason()).isEqualTo(ApprovalService.WITHDRAWN_OFF);
+        assertThat(claims.get()).isZero();
+        nothingSent();
     }
 }

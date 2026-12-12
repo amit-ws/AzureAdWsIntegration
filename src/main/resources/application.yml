@@ -147,7 +147,7 @@ ws:
       max-reconnect-attempts: 3
     intent:
       enabled: ${WS_INTENT_ENABLED:true}  # Fallback starting state when starting-mode is blank: true starts in On, false in Off. Off = the gateway decides exactly as before; On = the person's request is read and the intent rules decide too. Read once at startup
-      starting-mode: ${WS_INTENT_STARTING_MODE:}  # The state the gateway starts in: off or on. Blank = enabled decides. A value that isn't a state stops startup
+      starting-mode: ${WS_INTENT_STARTING_MODE:}  # The state the gateway starts in: off, watch (Watch only: On's decisions are recorded, Off's count) or on. Blank = enabled decides. A value that isn't a state stops startup
       mode-refresh-ms: ${WS_INTENT_MODE_REFRESH_MS:5000}  # How often the stored intent states are read again
       mode-seed-writes: ${WS_INTENT_MODE_SEED_WRITES:false}  # Write the starting state for a tenant that has none stored
       background-jobs: ${WS_INTENT_BACKGROUND_JOBS:true}  # The hold and task clean-up sweeps, and marking at startup the approved runs a stop interrupted

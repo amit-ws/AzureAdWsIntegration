@@ -1,0 +1,53 @@
+package com.ws.wsAgenticSecurityGateway.intent.run;
+
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.time.LocalDateTime;
+import java.util.Optional;
+import java.util.UUID;
+
+/** Runs (M0b). Every lookup names the tenant, so a run is never read across tenants. */
+public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID> {
+
+    /** A new run, unless one with the same key exists (a parallel step of the same request made it first). */
+    @Modifying
+    @Query(value = "insert into ws_agentic_security.intent_run (id, ws_tenant_name, origin, owner_sub, owner_username, "
+            + "front_door_azp, turn_id, started_at, last_activity_at, mode_at_start) values (:id, :tenant, :origin, "
+            + ":sub, :username, :azp, :turnId, :at, :at, :mode) on conflict on constraint uk_intent_run_turn do nothing",
+            nativeQuery = true)
+    int insertIfAbsent(@Param("id") UUID id, @Param("tenant") String tenant, @Param("origin") String origin,
+                       @Param("sub") String sub, @Param("username") String username, @Param("azp") String azp,
+                       @Param("turnId") String turnId, @Param("at") LocalDateTime at, @Param("mode") String mode);
+
+    Optional<IntentRunEntity> findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(String wsTenantName,
+                                                                                    String ownerSub,
+                                                                                    String frontDoorAzp,
+                                                                                    String turnId);
+
+    Optional<IntentRunEntity> findByIdAndWsTenantName(UUID id, String wsTenantName);
+
+    /** The run, locked until the transaction ends: the Off mark and a task's link take this same lock. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from IntentRunEntity r where r.id = :id and r.wsTenantName = :tenant")
+    Optional<IntentRunEntity> lockForUpdate(@Param("id") UUID id, @Param("tenant") String tenant);
+
+    /** Moves the activity time forward (never back). 1 whenever the run exists in this tenant. */
+    @Modifying
+    @Query(value = "update ws_agentic_security.intent_run set last_activity_at = greatest(last_activity_at, :at) "
+            + "where id = :id and ws_tenant_name = :tenant", nativeQuery = true)
+    int touch(@Param("id") UUID id, @Param("tenant") String tenant, @Param("at") LocalDateTime at);
+
+    /** The run a task belongs to. */
+    @Query("select r.id from IntentRunEntity r where r.wsTenantName = :tenant and r.taskId = :taskId")
+    Optional<UUID> findIdByTask(@Param("tenant") String tenant, @Param("taskId") UUID taskId);
+
+    /** How many of the two unique keys exist (2 when the table was created correctly). */
+    @Query(value = "select count(*) from pg_constraint where conname in ('uk_intent_run_turn','uk_intent_run_task') "
+            + "and conrelid = to_regclass('ws_agentic_security.intent_run')", nativeQuery = true)
+    long countRunConstraints();
+}

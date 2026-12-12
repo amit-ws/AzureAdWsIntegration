@@ -151,7 +151,8 @@ public record TurnWords(Status status, String turnId, String words) {
         return new TurnWords(status, null, null);
     }
 
-    private static boolean validTurnId(String t) {
+    /** Whether a turn id has the console's shape: present, short, and only visible ASCII (no spaces). */
+    public static boolean validTurnId(String t) {
         if (t == null || t.isEmpty() || t.length() > MAX_TURN_ID_LENGTH) {
             return false;
         }

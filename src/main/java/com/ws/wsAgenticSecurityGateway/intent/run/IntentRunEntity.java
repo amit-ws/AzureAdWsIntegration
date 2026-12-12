@@ -1,0 +1,85 @@
+package com.ws.wsAgenticSecurityGateway.intent.run;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Index;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+/**
+ * One run (M0b): one person's request from start to end. A console message is one run, keyed like its task (tenant,
+ * person, client, turn), so a run has at most one task. A call that isn't part of a console message gets a run of its
+ * own, keyed by its trace. Downstream steps join their run through the run id the gateway seals into every token it
+ * issues.
+ *
+ * <p>The row also keeps whether the run took a step while task checks were off ({@link #offSeenAt}): such a request
+ * can't go on once the checks are back on. Rows are written with native statements and changed only under a row lock
+ * (except the activity time, which only moves forward). Kinds and states are plain strings. Times are UTC. Table
+ * auto-created by Hibernate {@code ddl-auto: update}; its two unique keys are checked at startup.
+ */
+@Entity
+@Table(name = "intent_run", schema = "ws_agentic_security",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_intent_run_turn",
+                        columnNames = {"ws_tenant_name", "owner_sub", "front_door_azp", "turn_id"}),
+                @UniqueConstraint(name = "uk_intent_run_task", columnNames = {"task_id"})},
+        indexes = @Index(name = "idx_intent_run_tenant_started", columnList = "ws_tenant_name, started_at, id"))
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class IntentRunEntity {
+
+    @Id
+    private UUID id;
+
+    @Column(name = "ws_tenant_name", nullable = false)
+    private String wsTenantName;
+
+    /** CONSOLE or GATEWAY (a carried step never makes a row). */
+    @Column(name = "origin", nullable = false, length = 10)
+    private String origin;
+
+    /** The caller's subject; empty when the call had none. */
+    @Column(name = "owner_sub", nullable = false, length = 256)
+    private String ownerSub;
+
+    /** The caller's user name, for reports only. */
+    @Column(name = "owner_username", length = 256)
+    private String ownerUsername;
+
+    /** The caller's client ({@code azp}); empty when the call had none. */
+    @Column(name = "front_door_azp", nullable = false, length = 128)
+    private String frontDoorAzp;
+
+    /** The console's turn id, or a key made from the trace for a run the gateway started. */
+    @Column(name = "turn_id", nullable = false, length = 128)
+    private String turnId;
+
+    @Column(name = "started_at", nullable = false)
+    private LocalDateTime startedAt;
+
+    /** Moved forward at most every 30 seconds. */
+    @Column(name = "last_activity_at", nullable = false)
+    private LocalDateTime lastActivityAt;
+
+    /** OFF, WATCH or ON: the state of the run's first step. */
+    @Column(name = "mode_at_start", nullable = false, length = 8)
+    private String modeAtStart;
+
+    /** Set once, at the run's first step while task checks were off. */
+    @Column(name = "off_seen_at")
+    private LocalDateTime offSeenAt;
+
+    /** The run's task, set once. */
+    @Column(name = "task_id")
+    private UUID taskId;
+}

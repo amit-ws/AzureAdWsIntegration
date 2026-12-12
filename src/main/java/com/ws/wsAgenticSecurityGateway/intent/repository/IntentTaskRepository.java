@@ -23,4 +23,11 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
     @Query("UPDATE IntentTaskEntity t SET t.status = 'STOPPED', t.statusReason = :reason, "
             + "t.statusChangedAt = :at, t.version = t.version + 1 WHERE t.id = :id AND t.status = 'ACTIVE'")
     int markStopped(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at);
+
+    /** An On step used a task a Watch only step captured (M0b). Returns 1 if it was marked, 0 otherwise. */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentTaskEntity t SET t.watchOnly = false, t.version = t.version + 1 "
+            + "WHERE t.id = :id AND t.watchOnly = true")
+    int markEnforced(@Param("id") UUID id);
 }

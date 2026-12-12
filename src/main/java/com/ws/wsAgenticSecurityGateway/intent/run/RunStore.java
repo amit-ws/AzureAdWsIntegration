@@ -1,0 +1,175 @@
+package com.ws.wsAgenticSecurityGateway.intent.run;
+
+import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import jakarta.annotation.PostConstruct;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Where runs are kept (M0b). Every write is one short transaction bounded at two seconds (the driver gets the time
+ * left as its statement timeout, which also bounds a wait for a row lock), so a slow database can't hold a step for
+ * long. Every lookup names the tenant.
+ *
+ * <p>The Off mark and a task's link take the same row lock, so they can't race: either the link sees the mark (and the
+ * task is stopped with it), or the mark sees the linked task and stops it. A linked, active task on a run that took a
+ * step while task checks were off can't exist.
+ */
+@Service
+public class RunStore {
+
+    /** A run as a step needs it. */
+    public record RunRow(UUID id, boolean offSeen, UUID taskId) {
+    }
+
+    /**
+     * What marking a run's step under Off did.
+     *
+     * @param found       whether the run exists in this tenant
+     * @param firstMark   whether this call set the mark (false when it was already set)
+     * @param taskId      the run's task, or null when it has none
+     * @param stoppedTask whether this call stopped that task (false when it had no task or it was already stopped)
+     */
+    public record OffMark(boolean found, boolean firstMark, UUID taskId, boolean stoppedTask) {
+
+        static OffMark notFound() {
+            return new OffMark(false, false, null, false);
+        }
+    }
+
+    /** What linking a task to its run did. */
+    public enum Link {
+        /** The task is the run's task. */
+        LINKED,
+        /** The run already took a step while task checks were off: the task can't be used (and is stopped). */
+        OFF_SEEN,
+        /** No such run in this tenant. */
+        NO_RUN,
+        /** The run already has another task. */
+        CONFLICT
+    }
+
+    /** What linking did, and whether it stopped the task (only with {@link Link#OFF_SEEN}). */
+    public record LinkResult(Link link, boolean stoppedTask) {
+    }
+
+    private final IntentRunRepository runs;
+    private final IntentTaskRepository tasks;
+
+    public RunStore(IntentRunRepository runs, IntentTaskRepository tasks) {
+        this.runs = runs;
+        this.tasks = tasks;
+    }
+
+    /**
+     * The two unique keys that make runs race-free must exist, or the gateway doesn't start (Hibernate only logs a
+     * warning when it can't create them). Checked in every state.
+     */
+    @PostConstruct
+    void checkConstraints() {
+        long found = runs.countRunConstraints();
+        if (found != 2) {
+            throw new IllegalStateException("The intent_run table is missing its unique keys (found " + found
+                    + " of 2: uk_intent_run_turn, uk_intent_run_task); runs can't be recorded safely");
+        }
+    }
+
+    /** The run with this key, made now when there is none (a parallel step may make it first; both get the same). */
+    @Transactional(timeout = 2)
+    public RunRow findOrCreate(RunKey key, RunOrigin origin, String username, String mode, Instant now) {
+        LocalDateTime at = utc(now);
+        runs.insertIfAbsent(UUID.randomUUID(), key.tenant(), origin.name(), key.sub(), username, key.azp(),
+                key.turnId(), at, mode);
+        IntentRunEntity row = runs.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(key.tenant(), key.sub(),
+                key.azp(), key.turnId()).orElseThrow(() -> new IllegalStateException("the run wasn't stored"));
+        return new RunRow(row.getId(), row.getOffSeenAt() != null, row.getTaskId());
+    }
+
+    /** Notes activity on a run named in a token, and reads it. Empty when the run doesn't exist in this tenant. */
+    @Transactional(timeout = 2)
+    public Optional<RunRow> touch(UUID runId, String tenant, Instant now) {
+        if (runs.touch(runId, tenant, utc(now)) == 0) {
+            return Optional.empty();
+        }
+        return runs.findByIdAndWsTenantName(runId, tenant)
+                .map(r -> new RunRow(r.getId(), r.getOffSeenAt() != null, r.getTaskId()));
+    }
+
+    /**
+     * Marks that the run took a step while task checks were off (once; later marks keep the first time) and stops its
+     * task, in one transaction under the run's lock.
+     */
+    @Transactional(timeout = 2)
+    public OffMark markOffStep(UUID runId, String tenant, Instant now) {
+        Optional<IntentRunEntity> found = runs.lockForUpdate(runId, tenant);
+        if (found.isEmpty()) {
+            return OffMark.notFound();
+        }
+        IntentRunEntity row = found.get();
+        boolean first = row.getOffSeenAt() == null;
+        if (first) {
+            row.setOffSeenAt(utc(now)); // written when the transaction commits
+        }
+        UUID taskId = row.getTaskId();
+        boolean stopped = taskId != null && tasks.markStopped(taskId, TaskStore.STOP_INTENT_OFF, utc(now)) > 0;
+        return new OffMark(true, first, taskId, stopped);
+    }
+
+    /**
+     * Links a task to its run, under the run's lock. When the run already took a step while task checks were off, the
+     * task is stopped in the same transaction and can't be used.
+     */
+    @Transactional(timeout = 2)
+    public LinkResult linkTask(UUID runId, String tenant, UUID taskId, Instant now) {
+        Optional<IntentRunEntity> found = runs.lockForUpdate(runId, tenant);
+        if (found.isEmpty()) {
+            return new LinkResult(Link.NO_RUN, false);
+        }
+        IntentRunEntity row = found.get();
+        if (row.getTaskId() != null && !row.getTaskId().equals(taskId)) {
+            return new LinkResult(Link.CONFLICT, false);
+        }
+        if (row.getTaskId() == null) {
+            row.setTaskId(taskId);
+        }
+        if (row.getOffSeenAt() != null) {
+            boolean stopped = tasks.markStopped(taskId, TaskStore.STOP_INTENT_OFF, utc(now)) > 0;
+            return new LinkResult(Link.OFF_SEEN, stopped);
+        }
+        return new LinkResult(Link.LINKED, false);
+    }
+
+    /** Stops a task because its run took a step while task checks were off. True when this call stopped it. */
+    @Transactional(timeout = 2)
+    public boolean stopTaskForOff(UUID taskId, Instant now) {
+        return taskId != null && tasks.markStopped(taskId, TaskStore.STOP_INTENT_OFF, utc(now)) > 0;
+    }
+
+    /** The run a task belongs to, if it has one. */
+    @Transactional(readOnly = true, timeout = 2)
+    public Optional<UUID> runIdForTask(String tenant, UUID taskId) {
+        if (tenant == null || taskId == null) {
+            return Optional.empty();
+        }
+        return runs.findIdByTask(tenant, taskId);
+    }
+
+    /** One run, only in its own tenant. */
+    @Transactional(readOnly = true, timeout = 2)
+    public Optional<IntentRunEntity> find(UUID runId, String tenant) {
+        if (runId == null || tenant == null) {
+            return Optional.empty();
+        }
+        return runs.findByIdAndWsTenantName(runId, tenant);
+    }
+
+    private static LocalDateTime utc(Instant at) {
+        return LocalDateTime.ofEpochSecond(at.getEpochSecond(), 0, ZoneOffset.UTC);
+    }
+}

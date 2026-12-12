@@ -257,6 +257,38 @@ class HoldStoreDatabaseTest {
     }
 
     @Test
+    @DisplayName("M0b: withdrawing a card: only a waiting one before its time, once, with its code; it frees the question "
+            + "slot and reads back as withdrawn, still verified")
+    void withdraw() {
+        Instant now = now();
+        UUID a = store.create(call(ARGS), now).hold().id();
+        UUID q = store.create(question(), now).hold().id();
+        UUID running = store.create(call("{\"symbol\":\"F\"}"), now).hold().id();
+        store.startExecuting(verified(running), "approved", now);
+
+        assertThat(store.withdraw(a, StoredHold.WITHDRAWN_INTENT_OFF, now)).isTrue();
+        assertThat(store.withdraw(a, StoredHold.WITHDRAWN_INTENT_OFF, now)).as("once").isFalse();
+        assertThat(store.withdraw(q, StoredHold.WITHDRAWN_INTENT_OFF, now)).isTrue();
+        assertThat(store.withdraw(running, StoredHold.WITHDRAWN_INTENT_OFF, now)).as("running").isFalse();
+        assertThat(store.withdraw(UUID.randomUUID(), StoredHold.WITHDRAWN_INTENT_OFF, now)).isFalse();
+
+        assertThat(status(a)).isEqualTo("CANCELLED");
+        assertThat(status(running)).isEqualTo("EXECUTING");
+        assertThat(jdbc.queryForObject("select status_reason from ws_agentic_security.intent_hold where id = ?",
+                String.class, a)).isEqualTo(StoredHold.WITHDRAWN_INTENT_OFF);
+        assertThat(store.verify(a).hold().withdrawnForIntentOff()).isTrue();
+        assertThat(store.forTask(taskId)).filteredOn(h -> h.id().equals(q)).singleElement()
+                .satisfies(h -> assertThat(h.withdrawnForIntentOff()).isTrue());
+        assertThat(store.pendingQuestion(taskId)).isEmpty();
+        assertThat(store.create(question(), now).created()).as("the question slot is free").isTrue();
+
+        UUID late = store.create(call("{\"symbol\":\"GM\"}"), now).hold().id();
+        assertThat(store.withdraw(late, StoredHold.WITHDRAWN_INTENT_OFF, now.plusSeconds(601))).as("past its time")
+                .isFalse();
+        assertThat(status(late)).isEqualTo("PENDING");
+    }
+
+    @Test
     @DisplayName("stopping a request cancels its waiting holds (and frees the question slot), nothing else")
     void cancelForTask() {
         Instant now = now();

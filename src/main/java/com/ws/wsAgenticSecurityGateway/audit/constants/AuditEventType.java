@@ -121,5 +121,14 @@ public enum AuditEventType {
     INTENT_TASK_CREATED,
 
     // Intent-authZ MVP, piece 14: a dashboard tool run or resource read refused while intent is on (a side door)
-    INTENT_SIDE_DOOR_REFUSED
+    INTENT_SIDE_DOOR_REFUSED,
+
+    // Intent engine M0b: a person's request was stopped (a step repeated too often, the person's Stop, or a step that
+    // ran while task checks were off), and a waiting card withdrawn because its request took a step with checks off
+    INTENT_TASK_STOPPED,
+    INTENT_HOLD_WITHDRAWN,
+
+    // Intent engine M0b: a dashboard tool run or resource read that went ahead in Watch only, and that On would have
+    // refused (a side door, watched)
+    INTENT_SIDE_DOOR_WATCHED
 }
