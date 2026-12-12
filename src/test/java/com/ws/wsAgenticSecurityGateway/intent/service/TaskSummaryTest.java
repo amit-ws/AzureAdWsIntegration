@@ -1,0 +1,286 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureDefaults;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.order;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.research;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The plain summary of a request the person sees on their chip and in the request record. It must say what was asked
+ * (research or an order, which companies, which side and how many, whether to send) in the person's own terms, and
+ * never leak an address, a span or how the request was captured.
+ */
+class TaskSummaryTest {
+
+    private static final Predicate<String> TICKER =
+            Pattern.compile(IntentCaptureDefaults.TARGET_PATTERN).asMatchPredicate();
+    private static final long IAT = Instant.parse("2026-11-28T10:00:00Z").getEpochSecond();
+    private static final long EXP = IAT + 900;
+
+    private static Map<String, Object> summary(TaskSpec spec) {
+        return summary(spec, TaskFixtures.EMAIL);
+    }
+
+    private static Map<String, Object> summary(TaskSpec spec, String ownerEmail) {
+        return TaskSummary.of(spec, ownerEmail, IAT, EXP, TICKER, 3, 10);
+    }
+
+    @Test
+    @DisplayName("always the same 11 keys, in the same order, and nothing else")
+    void keys() {
+        assertThat(summary(research("TSLA").build()).keySet()).containsExactly("kind", "companies", "moreCompanies",
+                "open", "openLimit", "fallback", "side", "quantity", "send", "createdAt", "expiresAt");
+        assertThat(summary(order("TSLA", "BUY", "10").send("me").build()).keySet()).hasSize(11);
+    }
+
+    @Test
+    @DisplayName("research names its companies, isn't open, and has no side, quantity or send")
+    void research_() {
+        Map<String, Object> s = summary(research("TSLA", "F").build());
+        assertThat(s.get("kind")).isEqualTo("research");
+        assertThat(s.get("companies")).isEqualTo(List.of("TSLA", "F"));
+        assertThat(s.get("moreCompanies")).isEqualTo(0);
+        assertThat(s.get("open")).isEqualTo(false);
+        assertThat(s.get("openLimit")).isNull();
+        assertThat(s.get("fallback")).isEqualTo(false);
+        assertThat(s.get("side")).isNull();
+        assertThat(s.get("quantity")).isNull();
+        assertThat(s.get("send")).isNull();
+        assertThat(s.get("createdAt")).isEqualTo("2026-11-28T10:00:00Z");
+        assertThat(s.get("expiresAt")).isEqualTo("2026-11-28T10:15:00Z");
+    }
+
+    @Test
+    @DisplayName("a missing mode reads as research")
+    void nullMode() {
+        TaskSpec spec = new TaskSpec(null, false, List.of(), null, null, false, null, TaskFixtures.modelCapture());
+        assertThat(summary(spec).get("kind")).isEqualTo("research");
+    }
+
+    @Test
+    @DisplayName("side and quantity are read only for an order, never for research")
+    void sideAndQuantityOnlyForOrders() {
+        TaskSpec spec = new TaskSpec(TaskMode.READ, false, List.of(TaskFixtures.target("TSLA")),
+                TaskFixtures.slot("BUY"), TaskFixtures.slot("10"), false, null, TaskFixtures.modelCapture());
+        assertThat(summary(spec).get("side")).isNull();
+        assertThat(summary(spec).get("quantity")).isNull();
+        Map<String, Object> o = summary(order("TSLA", "BUY", "10").build());
+        assertThat(o.get("kind")).isEqualTo("order");
+        assertThat(o.get("side")).isEqualTo("BUY");
+        assertThat(o.get("quantity")).isEqualTo("10");
+    }
+
+    @Nested
+    @DisplayName("open and fallback requests")
+    class OpenAndFallback {
+
+        @Test
+        @DisplayName("an open request shows its limit")
+        void open() {
+            Map<String, Object> s = summary(research().open().build());
+            assertThat(s.get("open")).isEqualTo(true);
+            assertThat(s.get("openLimit")).isEqualTo(10);
+            assertThat(s.get("fallback")).isEqualTo(false);
+        }
+
+        @Test
+        @DisplayName("a fallback request is open even when the spec says it isn't, and says so")
+        void fallback() {
+            TaskSpec closedFallback = research("TSLA").capture(TaskFixtures.fallbackCapture("timeout")).build();
+            Map<String, Object> s = summary(closedFallback);
+            assertThat(s.get("open")).isEqualTo(true);
+            assertThat(s.get("openLimit")).isEqualTo(10);
+            assertThat(s.get("fallback")).isEqualTo(true);
+            assertThat(summary(TaskFixtures.fallback("model-down")).get("fallback")).isEqualTo(true);
+        }
+
+        @Test
+        @DisplayName("a missing capture record is not a fallback")
+        void noCapture() {
+            TaskSpec spec = new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null, null);
+            assertThat(summary(spec).get("fallback")).isEqualTo(false);
+            assertThat(summary(spec).get("open")).isEqualTo(false);
+        }
+    }
+
+    @Nested
+    @DisplayName("companies")
+    class Companies {
+
+        @Test
+        @DisplayName("cleaned (trimmed, upper case), de-duplicated after cleaning, first-seen order kept")
+        void cleaned() {
+            Map<String, Object> s = summary(research(" tsla ", "TSLA", "f", "Tsla").build());
+            assertThat(s.get("companies")).isEqualTo(List.of("TSLA", "F"));
+            assertThat(s.get("moreCompanies")).isEqualTo(0);
+        }
+
+        @Test
+        @DisplayName("null and blank values are skipped; a null list is none")
+        void skipped() {
+            List<TaskTarget> withGaps = Arrays.asList(null, new TaskTarget(null, 0, 1, TaskTarget.Provenance.LITERAL),
+                    new TaskTarget("  ", 0, 1, TaskTarget.Provenance.LITERAL), TaskFixtures.target("GM"));
+            TaskSpec spec = new TaskSpec(TaskMode.READ, false, withGaps, null, null, false, null,
+                    TaskFixtures.modelCapture());
+            assertThat(summary(spec).get("companies")).isEqualTo(List.of("GM"));
+            TaskSpec none = new TaskSpec(TaskMode.READ, false, null, null, null, false, null,
+                    TaskFixtures.modelCapture());
+            assertThat(summary(none).get("companies")).isEqualTo(List.of());
+            assertThat(summary(none).get("moreCompanies")).isEqualTo(0);
+        }
+
+        @Test
+        @DisplayName("at most 3 shown; the rest, and anything that isn't a company code, are counted")
+        void shownAndCounted() {
+            Map<String, Object> s = summary(research("TSLA", "F", "GM", "NVDA", "tesla motors inc").build());
+            assertThat(s.get("companies")).isEqualTo(List.of("TSLA", "F", "GM"));
+            assertThat(s.get("moreCompanies")).isEqualTo(2);
+        }
+
+        @Test
+        @DisplayName("a value that isn't a company code is counted even when there is room")
+        void notShapedCounted() {
+            Map<String, Object> s = summary(research("tesla motors inc", "TSLA").build());
+            assertThat(s.get("companies")).isEqualTo(List.of("TSLA"));
+            assertThat(s.get("moreCompanies")).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("with no room the shape check isn't even asked")
+        void noRoom() {
+            AtomicInteger asked = new AtomicInteger();
+            Map<String, Object> s = TaskSummary.of(research("TSLA", "F").build(), null, IAT, EXP,
+                    v -> asked.incrementAndGet() > 0, 0, 10);
+            assertThat(s.get("companies")).isEqualTo(List.of());
+            assertThat(s.get("moreCompanies")).isEqualTo(2);
+            assertThat(asked.get()).isZero();
+        }
+    }
+
+    @Nested
+    @DisplayName("an order's side and quantity")
+    class SideAndQuantity {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"BUY", "buy", " sell ", "Sell"})
+        @DisplayName("buy or sell, any case or spacing")
+        void sides(String side) {
+            Object shown = summary(order("TSLA", side, "10").build()).get("side");
+            assertThat(shown).isEqualTo(side.trim().toUpperCase());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"hold", "short", "", "BUY 10"})
+        @DisplayName("anything else isn't shown")
+        void otherSides(String side) {
+            assertThat(summary(order("TSLA", side, "10").build()).get("side")).isNull();
+        }
+
+        @Test
+        @DisplayName("no side at all isn't shown")
+        void noSide() {
+            TaskSpec spec = new TaskSpec(TaskMode.WRITE, false, List.of(TaskFixtures.target("TSLA")), null,
+                    new TaskSlot(null, 0, 1), false, null, TaskFixtures.modelCapture());
+            assertThat(summary(spec).get("side")).isNull();
+            assertThat(summary(spec).get("quantity")).isNull();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"1", "10", " 7 ", "123456789"})
+        @DisplayName("a whole number from 1 to 9 digits is shown, trimmed")
+        void quantities(String quantity) {
+            assertThat(summary(order("TSLA", "BUY", quantity).build()).get("quantity")).isEqualTo(quantity.trim());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"0", "010", "1e3", "10.5", "-1", "1234567890", "ten", ""})
+        @DisplayName("anything else isn't shown")
+        void otherQuantities(String quantity) {
+            assertThat(summary(order("TSLA", "BUY", quantity).build()).get("quantity")).isNull();
+        }
+    }
+
+    @Nested
+    @DisplayName("sending")
+    class Sending {
+
+        @Test
+        @DisplayName("no send asked: nothing shown, even with a recipient in the spec")
+        void notAsked() {
+            TaskSpec spec = new TaskSpec(TaskMode.READ, false, List.of(), null, null, false,
+                    TaskFixtures.slot("someone@example.com"), TaskFixtures.modelCapture());
+            assertThat(summary(spec).get("send")).isNull();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"me", "ME", "myself", " Myself "})
+        @DisplayName("'me' or 'myself' is you")
+        void me(String to) {
+            assertThat(summary(research().send(to).build()).get("send")).isEqualTo(Map.of("to", "you"));
+        }
+
+        @Test
+        @DisplayName("your own address, any case, is you")
+        void ownAddress() {
+            assertThat(summary(research().send("Person@Example.com").build()).get("send"))
+                    .isEqualTo(Map.of("to", "you"));
+        }
+
+        @Test
+        @DisplayName("any other address is 'named' and the address itself is never shown")
+        void named() {
+            Map<String, Object> s = summary(research().send("attacker@evil.example").build());
+            assertThat(s.get("send")).isEqualTo(Map.of("to", "named"));
+            assertThat(s.toString()).doesNotContain("attacker").doesNotContain("evil");
+        }
+
+        @Test
+        @DisplayName("with no owner email, only 'me' is you; an address is named")
+        void noOwnerEmail() {
+            assertThat(summary(research().send(TaskFixtures.EMAIL).build(), null).get("send"))
+                    .isEqualTo(Map.of("to", "named"));
+            assertThat(summary(research().send(TaskFixtures.EMAIL).build(), "  ").get("send"))
+                    .isEqualTo(Map.of("to", "named"));
+            assertThat(summary(research().send("me").build(), null).get("send")).isEqualTo(Map.of("to", "you"));
+        }
+
+        @Test
+        @DisplayName("a send with no one named, or a blank name, is 'unnamed'")
+        void unnamed() {
+            assertThat(summary(research().send(null).build()).get("send")).isEqualTo(Map.of("to", "unnamed"));
+            assertThat(summary(research().send("   ").build()).get("send")).isEqualTo(Map.of("to", "unnamed"));
+            TaskSpec nullValue = new TaskSpec(TaskMode.READ, false, List.of(), null, null, true,
+                    new TaskSlot(null, 0, 1), TaskFixtures.modelCapture());
+            assertThat(summary(nullValue).get("send")).isEqualTo(Map.of("to", "unnamed"));
+        }
+    }
+
+    @Test
+    @DisplayName("nothing private in the summary: no spans, model, fallback cause or address")
+    void nothingPrivate() {
+        TaskSpec spec = research("TSLA").send("someone@example.com")
+                .capture(TaskFixtures.fallbackCapture("model-down")).build();
+        String text = summary(spec).toString();
+        assertThat(text).doesNotContain("someone").doesNotContain("model-down").doesNotContain("start")
+                .doesNotContain("LITERAL").doesNotContain("validator");
+    }
+}

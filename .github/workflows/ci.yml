@@ -1,0 +1,72 @@
+# Builds the gateway and runs its tests on every push.
+# Left out: tests that need the shared dev database (@SharedDevDatabaseTest, tag shared-dev-db), since CI has no
+# database yet (they join later, on a throwaway database), and the fact contract's checks of the dashboard and
+# agents repos (tag sibling-repos), which are private: those run locally, where the repos sit side by side.
+# Checks of the safety net itself: before the build, the self-tests of the two scripts in .github/scripts, then that
+# no finance word's total in the baseline is higher than at the merge base with the default branch, at the previous
+# push or in the baseline's first version; after the tests, that the safety net's named checks really ran. Nothing
+# here needs a secret.
+#
+# The workflow has no concurrency group, so a newer push never cancels the run of the push before it: the finance-word
+# check compares each push with the one before it, so each push needs a run of its own that gets to the end (on a
+# public repo, standard runners' minutes cost nothing). A run can still be cancelled by hand; the script lists what
+# that leaves uncovered.
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # every branch and all history: the finance-word check reads the baseline at older commits
+
+      # These two run first, since they need no build: a run that times out or is cancelled by hand during the build
+      # has already run them. The rise check, the build and the tests run even when a step before them fails.
+      - name: Self-tests of the CI scripts (throwaway git repos and test reports, standard library only)
+        timeout-minutes: 3
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+
+      - name: No finance word's total in the baseline is higher than at the merge base, at the previous push or in its first version
+        if: ${{ !cancelled() }}
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BEFORE: ${{ github.event.before }}
+        run: python3 -B .github/scripts/neutrality_rises.py "$DEFAULT_BRANCH" "$BEFORE"
+
+      - uses: actions/setup-java@v6
+        if: ${{ !cancelled() }}
+        with:
+          distribution: microsoft  # the JDK the gateway is built with locally; the pom compiles for Java 17
+          java-version: '21'
+          cache: maven
+
+      - name: Compile and run the tests (database and other-repo tests left out)
+        id: tests
+        if: ${{ !cancelled() }}
+        run: ./mvnw -B -ntp test -DexcludedGroups=shared-dev-db,sibling-repos
+
+      - name: The safety-net tests ran, none skipped, and their named checks passed
+        if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+        run: python3 -B .github/scripts/safety_net_ran.py
+
+      - name: Keep the test reports and the golden net's new version
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports
+          path: |
+            target/surefire-reports/
+            target/intent-golden/
+          if-no-files-found: ignore
+          retention-days: 7

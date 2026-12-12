@@ -148,8 +148,10 @@ tool's inputs mean, and deciding what to do with "outside, but maybe fine".
 | 5. Checks the content | Partly. Company, read/order/send, side, quantity, recipient on tool calls; not handovers, conditions or where data goes |
 | 6. Can't be talked out of it | Yes. Plain code decides every step; the model only reads the person's words |
 | 7. Asks when unsure | Partly. Orders and sends ask; off-task lookups are hard-blocked |
-| 8. Ends with the request | Yes. Expiry, loop stop, approvals run once |
+| 8. Ends with the request | Partly. A request ends when it expires (5 minutes for a change or send, 15 for reads), when the same call from the same agent has already gone through 5 times and comes a 6th time (a held or refused call gives its count back, so retrying one call after another never ends the request, though six identical calls sent at once can; engine plan M1 changes that), or when the person presses Stop on the "continue?" card. A new message doesn't end the one before, so agents can keep working under it until it expires. Approved actions run once |
 | 9. Explains itself | Yes. Plain reasons under every answer |
+
+*Row 8 corrected 2026-12-12: the first version said "Yes", while section 5 lists the leak.*
 
 The mechanism is real. What's narrow is how much of a request we understand, and that's a widening job (more fields,
 labels, data flow), not a redesign.
@@ -190,7 +192,7 @@ We had every claim above checked against the code. A second pass tried to knock 
 - Nothing checks the ticker the model picks.
 - A new message doesn't end the previous task.
 
-So "7 of 9" in section 3 is generous. Read it as "real but narrow", not as a score.
+So "7 of 9" in section 3 was generous, and row 8 now says "Partly". Read it as "real but narrow", not as a score.
 
 **Candidate fixes.** We'll pick the best few for the working MVP and grow from there.
 1. Comparison words and capture failures ask instead of opening reads, and an off-task read gets an "Add Microsoft?" card.
@@ -214,11 +216,11 @@ So "7 of 9" in section 3 is generous. Read it as "real but narrow", not as a sco
 - one global on/off switch;
 - two copies of the code that have drifted apart;
 - a gate that relies on our engine treating a missing value as false (real Cedar needs a `has` guard);
-- no CI.
+- no CI (added in M0, 2026-12-12; tests that start the whole gateway aren't in it yet).
 
 ## 6. Enterprise playbook test (2026-12-10)
 
-We took four real enterprise playbooks through the system step by step:
+We walked four real enterprise workflows through the code on paper, step by step, assuming every tool and skill had the best label today's design allows:
 - an IT service desk, including a version that a new ticket starts on its own;
 - support refunds;
 - incident response;
@@ -226,7 +228,7 @@ We took four real enterprise playbooks through the system step by step:
 
 A separate reviewer then attacked each walk.
 
-**Today, outside finance, it isn't intent authZ yet.** Of 114 steps, 48 were right, 40 honest steps were blocked, 14 wrong steps got through and 12 weren't handled. The capture form only knows stocks, so every request becomes "open, read-only". Reads pass whatever was asked, and changes and sends are blocked whatever was asked. That fails our own test in all four playbooks. On 19 ops requests, the real capture model pinned the named service in 0 of the 17 that named one. With a draft ops form, the same model did find the named service, but a reviewer's re-run still caught mistakes ("all pods" taken as a target, a missed "don't", scope taken from pasted text). So the code check and the one-time confirmation stay.
+**Today, outside finance, it isn't intent authZ yet.** Of 114 steps, 48 were right, 40 honest steps were blocked, 14 wrong steps got through and 12 weren't handled. The capture form only knows stocks, so every request becomes "open, read-only". With the labels the walk assumed, reads pass whatever was asked, and changes and sends are blocked whatever was asked. Without them, which is the code today, only the 16 finance tools and skills have labels: any other tool step stops at the same "a tool nobody has reviewed" card whatever was asked, any other skill is refused, and prompts and resources pass as reads. Either way the decision doesn't follow the request, so it fails our own test in all four. On 19 ops requests, the real capture model pinned the named service in 0 of the 17 that named one. With a draft ops form, the same model did find the named service, but a reviewer's re-run still caught mistakes ("all pods" taken as a target, a missed "don't", scope taken from pasted text). So the code check and the one-time confirmation stay.
 
 **What carries over unchanged:**
 - words only from the front door;
@@ -300,10 +302,10 @@ We won't build every playbook. Finance is pack 1. One small second pack, support
 7. **Proof.** The second pack, plus the numbers from item 8 in §5, run as tests on both packs.
 8. **Later track: runs that start on their own.** These are alerts, sensors and schedules, common in manufacturing and airport operations. They have no person's words, so they need an admin-approved playbook with limits, reported apart from intent. The engine keeps a slot for it now: a task can come from a person's words or from an approved playbook, and everything after that is the same. Until that track is built, runs with no person stay blocked while intent is on.
 
-**Agent-to-agent calls today (checked in code, 2026-12-10).**
+**Agent-to-agent calls today (checked in code 2026-12-10, corrected 2026-12-12).**
 - **Intent runs on them,** just as on tools, prompts and resources. `HopOrchestrator.handleSkillInvocation` binds the task and adds intent facts before the policy check.
-- **What it checks:** a valid task from a real person rides on the call, and the skill's label fits the request. A skill that changes or sends something is blocked under a research request.
+- **What it checks:** a valid task from a real person rides on the call, and the skill's label fits the request. A skill label can't name a company or a recipient. So whenever the local model captured the request, a skill labelled as a change is blocked as off the request, even when the person asked for an order. A skill labelled as a send is always blocked: either the person didn't ask to send anything, or the skill can't show the recipient they asked for. Only after a failed capture does a change skill ask instead, and that ask is refused (below), as is the ask for a skill with no label. All four skills labelled today are reads, so the demo never hits these cases.
 - **What it doesn't check:**
-  - The message text. A skill label can't name an input (`ToolLabelCatalog`: "a skill carries only free text").
-  - An ask can't wait for a person on an agent call. It becomes a block, because `HoldService` holds tool calls only.
+  - The message itself, its text or any structured arguments. A skill label can't name an input (`ToolLabelCatalog`: "a skill carries only free text").
+  - An ask can't wait for a person on an agent call. It's refused, because `HoldService` holds tool calls only. The one exception is the step allowance: when it's the only reason to ask, the person still gets the "continue?" card, but the skill step doesn't run, and the agent has to send it again once they continue.
 - **Downstream,** the next agent's tool calls are still checked against the same sealed task.

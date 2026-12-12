@@ -75,9 +75,9 @@ import java.util.regex.Pattern;
 @Service
 public class IntentFactsService {
 
-    static final int MAX_REASON = 200;
+    static final int MAX_REASON = IntentFacts.Values.MAX_REASON;
     static final int MAX_LISTED = 3;
-    static final String ON_TASK = "on task";
+    static final String ON_TASK = IntentFacts.Values.ON_TASK;
     static final String WRONG_PLACE_REASON = "the person's words came from somewhere other than the console";
     private static final String NO_COMPANY = "a company not in your request";
     private static final Set<String> SELF = Set.of("me", "myself");
@@ -168,7 +168,7 @@ public class IntentFactsService {
             releaseQuietly(hop);
             log.warn("Intent facts: couldn't check '{}' against the task ({}); it counts as having no valid task",
                     hop.publicName(), e.getClass().getSimpleName());
-            facts = invalid(hop, "ERROR", "the task couldn't be checked",
+            facts = invalid(hop, IntentFacts.Values.STATUS_ERROR, "the task couldn't be checked",
                     hop.taskRef() != null ? hop.taskRef().id() : null);
         }
         try {
@@ -392,10 +392,10 @@ public class IntentFactsService {
             boolean budgetReached = step > allowance;
 
             Map<String, Object> facts = always(hop, TaskCheck.Result.VALID.name(), ref.id());
-            facts.put(IntentFacts.TASK_MODE, spec.mode() != null ? spec.mode().name() : "UNKNOWN");
+            facts.put(IntentFacts.TASK_MODE, spec.mode() != null ? spec.mode().name() : IntentFacts.Values.UNKNOWN);
             facts.put(IntentFacts.OPEN_TASK, open);
             facts.put(IntentFacts.FALLBACK, fallback);
-            facts.put(IntentFacts.EFFECT, effect != null ? effect.name() : "UNKNOWN");
+            facts.put(IntentFacts.EFFECT, effect != null ? effect.name() : IntentFacts.Values.UNKNOWN);
             facts.put(IntentFacts.UNLABELLED, unlabelled);
             facts.put(IntentFacts.LABEL_BROKEN, broken);
             facts.put(IntentFacts.OFF_TASK, offTask);
@@ -512,8 +512,9 @@ public class IntentFactsService {
         WordsOutcome words = hop.wordsOutcome();
         SealOutcome seal = hop.sealOutcome();
         facts.put(IntentFacts.WORDS_OUTCOME, words != null && words.outcome() != null
-                ? words.outcome().name() : "UNKNOWN");
-        facts.put(IntentFacts.SEAL_OUTCOME, seal != null && seal.outcome() != null ? seal.outcome().name() : "UNKNOWN");
+                ? words.outcome().name() : IntentFacts.Values.UNKNOWN);
+        facts.put(IntentFacts.SEAL_OUTCOME, seal != null && seal.outcome() != null
+                ? seal.outcome().name() : IntentFacts.Values.UNKNOWN);
         facts.put(IntentFacts.WORDS_WRONG_PLACE, wrongPlace(hop));
         return facts;
     }

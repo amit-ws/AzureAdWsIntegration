@@ -50,7 +50,7 @@ public final class StepWords {
 
     /** A name shown on screen: what registries normally hold. Anything else is shown as "a tool" or "an agent". */
     private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z0-9._-]{1,64}");
-    private static final String ON_TASK = "on task";
+    private static final String ON_TASK = IntentFacts.Values.ON_TASK;
 
     /** What happened to a step and why. */
     public record Outcome(TaskStep.Status status, String reason, UUID holdId) {

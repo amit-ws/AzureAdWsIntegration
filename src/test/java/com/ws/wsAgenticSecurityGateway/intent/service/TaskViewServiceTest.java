@@ -1,0 +1,475 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.EMAIL;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.FRONT_DOOR;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.IDP;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.REVOKED;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.STOPPED;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.SUB;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.TENANT;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.TURN;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.envelope;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.fallback;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.order;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.research;
+import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.stored;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * The person's view of one request (piece 13): what they asked, where it stands, the steps the assistant took and
+ * the approvals it raised. Only their own request, and never a value, an address, a rule id or a fact name.
+ */
+class TaskViewServiceTest {
+
+    private static final long IAT = Instant.parse("2026-11-28T10:00:00Z").getEpochSecond();
+    private static final long EXP = IAT + 900;
+    private static final Instant DURING = Instant.ofEpochSecond(IAT + 60);
+
+    private final IntentProperties props = new IntentProperties();
+    private final TaskStore tasks = mock(TaskStore.class);
+    private final HoldStore holds = mock(HoldStore.class);
+    private TaskStateRegistry registry;
+    private TaskViewService view;
+    private final ApprovalGuard.Person person = new ApprovalGuard.Person(SUB, IDP, TENANT, "person", DURING);
+    private final UUID taskId = UUID.randomUUID();
+
+    @BeforeEach
+    void setUp() {
+        registry = new TaskStateRegistry(props);
+        IntentFactsService facts = new IntentFactsService(props, tasks, registry, mock(ToolLabelCatalog.class));
+        view = new TaskViewService(tasks, registry, holds, facts, props);
+        when(holds.forTask(any())).thenReturn(List.of());
+    }
+
+    private StoredTask given(TaskSpec spec, String status) {
+        TaskEnvelope env = envelope(taskId, spec).times(IAT, EXP).build();
+        StoredTask t = stored(env, status);
+        when(tasks.findOwnTurn(TENANT, SUB, IDP, FRONT_DOOR, TURN)).thenReturn(Optional.of(t));
+        return t;
+    }
+
+    private StoredTask given(TaskSpec spec) {
+        return given(spec, "ACTIVE");
+    }
+
+    private TaskState known() {
+        return registry.register(taskId, Instant.ofEpochSecond(EXP));
+    }
+
+    private ApprovalService.Reply reply(Instant now) {
+        return view.forTurn(person, TURN, now);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(Object o) {
+        return (Map<String, Object>) o;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> list(Object o) {
+        return (List<Map<String, Object>>) o;
+    }
+
+    private Map<String, Object> task(Instant now) {
+        return map(reply(now).body().get("task"));
+    }
+
+    // ── Not found ────────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("not found, not theirs or not verifiable: the same 404 and the same words")
+    void notFound() {
+        ApprovalService.Reply r = reply(DURING);
+        assertThat(r.status()).isEqualTo(404);
+        assertThat(r.body()).isEqualTo(Map.of("error", "This request wasn't found."));
+        assertThat(r.retryAfter()).isNull();
+    }
+
+    @Test
+    @DisplayName("the lookup is keyed by the person, their IdP and the configured front door")
+    void frontDoorFromSettings() {
+        given(research("TSLA").build());
+        assertThat(reply(DURING).status()).isEqualTo(200);
+        props.setFrontDoorAzp("another-console");
+        assertThat(reply(DURING).status()).isEqualTo(404);
+    }
+
+    // ── The request ──────────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("body: task, steps, stepsDropped, approvals, in that order; the task has the summary plus status "
+            + "and steps")
+    void shape() {
+        given(research("TSLA").build());
+        known();
+        ApprovalService.Reply r = reply(DURING);
+        assertThat(r.status()).isEqualTo(200);
+        assertThat(r.retryAfter()).isNull();
+        assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals");
+        assertThat(map(r.body().get("task")).keySet()).containsExactly("kind", "companies", "moreCompanies", "open",
+                "openLimit", "fallback", "side", "quantity", "send", "createdAt", "expiresAt", "status", "steps");
+    }
+
+    @Test
+    @DisplayName("an order sent to someone else: side, quantity and 'named', never the address")
+    void orderSummary() throws Exception {
+        given(order("TSLA", "BUY", "10").send("someone@example.com").build());
+        known();
+        Map<String, Object> t = task(DURING);
+        assertThat(t.get("kind")).isEqualTo("order");
+        assertThat(t.get("companies")).isEqualTo(List.of("TSLA"));
+        assertThat(t.get("side")).isEqualTo("BUY");
+        assertThat(t.get("quantity")).isEqualTo("10");
+        assertThat(t.get("send")).isEqualTo(Map.of("to", "named"));
+        String json = new ObjectMapper().writeValueAsString(reply(DURING).body());
+        assertThat(json).doesNotContain("someone").doesNotContain(taskId.toString()).doesNotContain(EMAIL)
+                .doesNotContain("trace-1").doesNotContain("intent-");
+    }
+
+    @Test
+    @DisplayName("at most 3 companies are listed; the rest are counted")
+    void companiesCapped() {
+        given(research("TSLA", "F", "GM", "NVDA", "AAPL").build());
+        Map<String, Object> t = task(DURING);
+        assertThat(t.get("companies")).isEqualTo(List.of("TSLA", "F", "GM"));
+        assertThat(t.get("moreCompanies")).isEqualTo(2);
+    }
+
+    @Nested
+    @DisplayName("status")
+    class Status {
+
+        @Test
+        @DisplayName("active until it ends")
+        void active() {
+            given(research("TSLA").build());
+            assertThat(task(DURING).get("status")).isEqualTo("active");
+            assertThat(task(Instant.ofEpochSecond(EXP - 1)).get("status")).isEqualTo("active");
+        }
+
+        @Test
+        @DisplayName("ended exactly at its end time")
+        void endedAtExp() {
+            given(research("TSLA").build());
+            assertThat(task(Instant.ofEpochSecond(EXP)).get("status")).isEqualTo("ended");
+        }
+
+        @Test
+        @DisplayName("stopped or revoked reads 'stopped', even after its end time")
+        void stopped() {
+            given(research("TSLA").build(), STOPPED);
+            assertThat(task(DURING).get("status")).isEqualTo("stopped");
+            assertThat(task(Instant.ofEpochSecond(EXP + 10)).get("status")).isEqualTo("stopped");
+            given(research("TSLA").build(), REVOKED);
+            assertThat(task(DURING).get("status")).isEqualTo("stopped");
+            given(research("TSLA").build(), null);
+            assertThat(task(DURING).get("status")).isEqualTo("stopped");
+        }
+    }
+
+    @Nested
+    @DisplayName("step counts")
+    class Counts {
+
+        @Test
+        @DisplayName("known: steps used and the allowance (30 per named company)")
+        void known_() {
+            given(research("TSLA").build());
+            TaskState s = known();
+            s.reserveStep();
+            s.reserveStep();
+            assertThat(task(DURING).get("steps")).isEqualTo(Map.of("used", 2, "allowance", 30L, "detail", "full"));
+        }
+
+        @Test
+        @DisplayName("each 'continue' adds one more allowance")
+        void granted() {
+            given(research("TSLA").build());
+            known().grantAllowance();
+            assertThat(map(task(DURING).get("steps")).get("allowance")).isEqualTo(60L);
+        }
+
+        @Test
+        @DisplayName("capped at 100, and an open or fallback request gets the full 100")
+        void capped() {
+            given(research("TSLA", "F", "GM", "NVDA").build());
+            known();
+            assertThat(map(task(DURING).get("steps")).get("allowance")).isEqualTo(100L);
+            given(fallback("timeout"));
+            assertThat(map(task(DURING).get("steps")).get("allowance")).isEqualTo(100L);
+            given(research().open().build());
+            assertThat(map(task(DURING).get("steps")).get("allowance")).isEqualTo(100L);
+        }
+
+        @Test
+        @DisplayName("details lost (after a restart): 'partial', no counts")
+        void partial() {
+            given(research("TSLA").build());
+            registry.get(taskId, Instant.ofEpochSecond(EXP)); // an unknown state, as after a restart
+            Map<String, Object> counts = map(task(DURING).get("steps"));
+            assertThat(counts).containsEntry("detail", "partial");
+            assertThat(counts.get("used")).isNull();
+            assertThat(counts.get("allowance")).isNull();
+        }
+
+        @Test
+        @DisplayName("no details kept: 'none', and reading creates none")
+        void none() {
+            given(research("TSLA").build());
+            Map<String, Object> counts = map(task(DURING).get("steps"));
+            assertThat(counts).containsEntry("detail", "none");
+            assertThat(counts.get("used")).isNull();
+            assertThat(registry.find(taskId)).isEmpty();
+            assertThat(reply(DURING).body().get("steps")).isEqualTo(List.of());
+            assertThat(reply(DURING).body().get("stepsDropped")).isEqualTo(0);
+        }
+    }
+
+    @Nested
+    @DisplayName("the step list")
+    class Steps {
+
+        private TaskStep step(long at, String action, TaskStep.Status status, String reason, UUID hold) {
+            return TaskStep.of(Instant.ofEpochSecond(at), "tool", "broker", action, false, status, reason, hold);
+        }
+
+        @Test
+        @DisplayName("in the order they were decided, nulls last, ties keep filing order")
+        void order() {
+            given(research("TSLA").build());
+            TaskState s = known();
+            s.recordStep(step(IAT + 30, "second", TaskStep.Status.DONE, null, null));
+            s.recordStep(TaskStep.of(null, "tool", "broker", "undated", false, TaskStep.Status.DONE, null, null));
+            s.recordStep(step(IAT + 10, "first", TaskStep.Status.DONE, null, null));
+            s.recordStep(step(IAT + 30, "second-tie", TaskStep.Status.DONE, null, null));
+            assertThat(list(reply(DURING).body().get("steps"))).extracting(r -> r.get("action"))
+                    .containsExactly("first", "second", "second-tie", "undated");
+        }
+
+        @Test
+        @DisplayName("each row: 10 keys, the status in lower case, the approval as text")
+        void rows() {
+            given(research("TSLA").build());
+            TaskState s = known();
+            UUID hold = UUID.randomUUID();
+            s.recordStep(step(IAT + 1, "a", TaskStep.Status.DONE, null, null));
+            s.recordStep(step(IAT + 2, "b", TaskStep.Status.FAILED, "it didn't go through", null));
+            s.recordStep(step(IAT + 3, "c", TaskStep.Status.BLOCKED, "outside the request", null));
+            s.recordStep(step(IAT + 4, "d", TaskStep.Status.WAITING, null, hold));
+            s.recordStep(step(IAT + 5, "e", TaskStep.Status.NOT_RUN, "you declined this exact action earlier", hold));
+            List<Map<String, Object>> rows = list(reply(DURING).body().get("steps"));
+            assertThat(rows).extracting(r -> r.get("status"))
+                    .containsExactly("done", "failed", "blocked", "waiting", "not_run");
+            assertThat(rows.get(0).keySet()).containsExactly("at", "lastAt", "count", "kind", "service", "action",
+                    "fromYou", "status", "reason", "approvalId");
+            assertThat(rows.get(0).get("at")).isEqualTo(Instant.ofEpochSecond(IAT + 1).toString());
+            assertThat(rows.get(0).get("approvalId")).isNull();
+            assertThat(rows.get(3).get("approvalId")).isEqualTo(hold.toString());
+            assertThat(rows.get(2).get("reason")).isEqualTo("outside the request");
+        }
+
+        @Test
+        @DisplayName("the same step again is one row with a count and the latest time")
+        void merged() {
+            given(research("TSLA").build());
+            TaskState s = known();
+            s.recordStep(step(IAT + 1, "quote", TaskStep.Status.DONE, null, null));
+            s.recordStep(step(IAT + 9, "quote", TaskStep.Status.DONE, null, null));
+            List<Map<String, Object>> rows = list(reply(DURING).body().get("steps"));
+            assertThat(rows).hasSize(1);
+            assertThat(rows.get(0).get("count")).isEqualTo(2);
+            assertThat(rows.get(0).get("at")).isEqualTo(Instant.ofEpochSecond(IAT + 1).toString());
+            assertThat(rows.get(0).get("lastAt")).isEqualTo(Instant.ofEpochSecond(IAT + 9).toString());
+        }
+
+        @Test
+        @DisplayName("past the row limit the dropped rows are counted")
+        void dropped() {
+            given(research("TSLA").build());
+            TaskState s = known();
+            for (int i = 0; i < TaskState.MAX_STEP_ROWS + 5; i++) {
+                s.recordStep(step(IAT + i, "a" + i, TaskStep.Status.DONE, null, null));
+            }
+            ApprovalService.Reply r = reply(DURING);
+            assertThat(r.body().get("stepsDropped")).isEqualTo(5);
+            assertThat(list(r.body().get("steps"))).hasSize(TaskState.MAX_STEP_ROWS);
+        }
+    }
+
+    @Nested
+    @DisplayName("approvals")
+    class Approvals {
+
+        private final List<StoredHold> newestFirst = new ArrayList<>();
+
+        private StoredHold hold(HoldKind kind, HoldCard card, HoldStatus status, boolean carriesCall,
+                                String ownerSub, String tenant, UUID forTask, long exp) {
+            UUID id = UUID.randomUUID();
+            HoldEnvelope env = new HoldEnvelope(1, id.toString(), tenant, new HoldEnvelope.Task(forTask.toString(), "s"),
+                    new HoldEnvelope.Owner(ownerSub, IDP), kind.name(), card.name(), List.of(), List.of(), null,
+                    new HoldEnvelope.Capability("TOOL", "broker_place_order", "broker", "place_order", "MCP"),
+                    new HoldEnvelope.Actor("k", null, "session", false),
+                    carriesCall ? new HoldEnvelope.Call("mac", "argsMac", "pdpMac") : null,
+                    new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, "corr", "trace",
+                    IAT, exp);
+            StoredHold h = new StoredHold(id, kind, card, status, forTask, "mac", "broker_place_order", tenant,
+                    Instant.ofEpochSecond(exp), env);
+            when(holds.verify(id)).thenReturn(new HoldCheck(HoldCheck.Result.VALID, h));
+            newestFirst.add(0, h);
+            when(holds.forTask(taskId)).thenReturn(List.copyOf(newestFirst));
+            return h;
+        }
+
+        private StoredHold hold(HoldKind kind, HoldCard card, HoldStatus status) {
+            return hold(kind, card, status, kind == HoldKind.CALL, SUB, TENANT, taskId, IAT + 600);
+        }
+
+        private List<Map<String, Object>> approvals(Instant now) {
+            return list(reply(now).body().get("approvals"));
+        }
+
+        @BeforeEach
+        void task() {
+            given(order("TSLA", "BUY", "10").build());
+            known();
+        }
+
+        @Test
+        @DisplayName("oldest first, each with 9 keys, the short reference and the tool, never its arguments")
+        void shapeAndOrder() {
+            StoredHold first = hold(HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, HoldStatus.PENDING);
+            StoredHold second = hold(HoldKind.BUDGET, HoldCard.BUDGET, HoldStatus.PENDING);
+            List<Map<String, Object>> a = approvals(DURING);
+            assertThat(a).extracting(m -> m.get("id")).containsExactly(first.id().toString(), second.id().toString());
+            assertThat(a.get(0).keySet()).containsExactly("id", "ref", "kind", "title", "status", "message",
+                    "carriesCall", "expiresAt", "tool");
+            assertThat(a.get(0).get("ref")).isEqualTo(first.id().toString().substring(0, 8));
+            assertThat(a.get(0).get("kind")).isEqualTo("action");
+            assertThat(a.get(0).get("carriesCall")).isEqualTo(true);
+            assertThat(a.get(0).get("expiresAt")).isEqualTo(Instant.ofEpochSecond(IAT + 600).toString());
+            assertThat(a.get(0).get("tool")).isEqualTo(Map.of("service", "broker", "action", "place_order"));
+            assertThat(a.get(1).get("kind")).isEqualTo("continue");
+            assertThat(a.get(1).get("carriesCall")).isEqualTo(false);
+        }
+
+        @ParameterizedTest
+        @EnumSource(HoldCard.class)
+        @DisplayName("every card has its plain title")
+        void titles(HoldCard card) {
+            hold(card == HoldCard.BUDGET ? HoldKind.BUDGET : HoldKind.CALL, card, HoldStatus.PENDING);
+            String title = (String) approvals(DURING).get(0).get("title");
+            assertThat(title).isEqualTo(switch (card) {
+                case UNLABELLED -> "This uses a tool nobody has reviewed yet";
+                case CHANGE_IN_RESEARCH -> "This places an order, but your request was research-only";
+                case CHANGE_NOT_CONFIRMED -> "Confirm this order";
+                case SEND -> "Confirm this send";
+                case BUDGET -> "This request needs more lookups. Continue?";
+                case POLICY -> "An approval rule asks you to confirm this action";
+            });
+        }
+
+        @ParameterizedTest
+        @EnumSource(HoldStatus.class)
+        @DisplayName("every status has its word and message, for an action")
+        void statuses(HoldStatus status) {
+            hold(HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, status);
+            Map<String, Object> a = approvals(DURING).get(0);
+            String[] expected = switch (status) {
+                case PENDING -> new String[] {"waiting", "Waiting for your answer."};
+                case EXECUTING -> new String[] {"running", "It's running now."};
+                case DONE -> new String[] {"done", "It ran once."};
+                case FAILED -> new String[] {"failed", "It didn't go through."};
+                case OUTCOME_UNKNOWN -> new String[] {"unknown", "Whether it ran is unknown. It won't run again."};
+                case REJECTED -> new String[] {"declined", "You declined it. It won't run."};
+                case EXPIRED -> new String[] {"expired", "Nobody answered in time. It won't run."};
+                case CANCELLED -> new String[] {"cancelled", "The request was stopped. It won't run."};
+            };
+            assertThat(a.get("status")).isEqualTo(expected[0]);
+            assertThat(a.get("message")).isEqualTo(expected[1]);
+        }
+
+        @Test
+        @DisplayName("a waiting approval past its time reads 'expired'")
+        void pendingExpired() {
+            hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.PENDING);
+            Map<String, Object> a = approvals(Instant.ofEpochSecond(IAT + 600)).get(0);
+            assertThat(a.get("status")).isEqualTo("expired");
+            assertThat(a.get("message")).isEqualTo("Nobody answered in time. It won't run.");
+        }
+
+        @Test
+        @DisplayName("a 'continue?' question: its own words when done or failed")
+        void continueWords() {
+            hold(HoldKind.BUDGET, HoldCard.BUDGET, HoldStatus.DONE, false, SUB, TENANT, taskId, IAT + 600);
+            hold(HoldKind.BUDGET, HoldCard.BUDGET, HoldStatus.DONE, true, SUB, TENANT, taskId, IAT + 600);
+            hold(HoldKind.BUDGET, HoldCard.BUDGET, HoldStatus.FAILED, true, SUB, TENANT, taskId, IAT + 600);
+            assertThat(approvals(DURING)).extracting(m -> m.get("message")).containsExactly(
+                    "You continued this request.",
+                    "It ran once.",
+                    "You continued this request, but its waiting lookup didn't go through.");
+        }
+
+        @Test
+        @DisplayName("someone else's, another tenant's, another request's or an edited approval is left out")
+        void onlyOwnIntact() {
+            StoredHold own = hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.PENDING);
+            hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.PENDING, true, "someone-else", TENANT, taskId, IAT + 600);
+            hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.PENDING, true, SUB, "other-tenant", taskId, IAT + 600);
+            hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.PENDING, true, SUB, TENANT, UUID.randomUUID(), IAT + 600);
+            StoredHold edited = hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.PENDING);
+            when(holds.verify(edited.id())).thenReturn(HoldCheck.of(HoldCheck.Result.EDITED));
+            StoredHold gone = hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.PENDING);
+            when(holds.verify(gone.id())).thenReturn(HoldCheck.of(HoldCheck.Result.NONE));
+            assertThat(approvals(DURING)).extracting(m -> m.get("id")).containsExactly(own.id().toString());
+        }
+
+        @Test
+        @DisplayName("the approvals store failing: no approvals, still a 200 with the rest of the request")
+        void storeFails() {
+            when(holds.forTask(taskId)).thenThrow(new IllegalStateException("db down"));
+            ApprovalService.Reply r = reply(DURING);
+            assertThat(r.status()).isEqualTo(200);
+            assertThat(r.body().get("approvals")).isEqualTo(List.of());
+            assertThat(map(r.body().get("task")).get("kind")).isEqualTo("order");
+        }
+
+        @Test
+        @DisplayName("failing midway keeps what was read, oldest first")
+        void failsMidway() {
+            StoredHold older = hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.PENDING);
+            StoredHold newer = hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.DONE);
+            when(holds.verify(older.id())).thenThrow(new IllegalStateException("db down"));
+            assertThat(approvals(DURING)).extracting(m -> m.get("id")).containsExactly(newer.id().toString());
+        }
+    }
+}

@@ -1,0 +1,2 @@
+# NeutralityRatchetTest allow list: reviewed finance words that may stay in engine code for good.
+# Columns (tab-separated): path, stream, token, count, reason citing a plan item (M<n>). Starts empty.

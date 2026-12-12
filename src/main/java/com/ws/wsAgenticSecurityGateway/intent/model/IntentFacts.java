@@ -78,6 +78,28 @@ public final class IntentFacts {
     private IntentFacts() {
     }
 
+    /**
+     * The writer's own values for odd cases, beside each fact's enum values, and the fixed word and length limit of
+     * {@link IntentFacts#REASON}. The fact contract lists them, so changing one needs a new contract version that
+     * declares it (VALUES_CHANGED, SENTINELS_CHANGED or MAX_LENGTH_CHANGED). (Kept apart from the fact names above,
+     * which the contract reads from this class's own constants.)
+     */
+    public static final class Values {
+
+        /** {@link IntentFacts#TASK_STATUS} when the task couldn't be checked at all. */
+        public static final String STATUS_ERROR = "ERROR";
+        /** {@link IntentFacts#TASK_MODE}, {@link IntentFacts#EFFECT}, {@link IntentFacts#WORDS_OUTCOME} or
+         * {@link IntentFacts#SEAL_OUTCOME} when there is no value. */
+        public static final String UNKNOWN = "UNKNOWN";
+        /** {@link IntentFacts#REASON} when nothing is wrong with the step: a fixed word screens compare against. */
+        public static final String ON_TASK = "on task";
+        /** The longest {@link IntentFacts#REASON} the gateway writes, in characters. */
+        public static final int MAX_REASON = 200;
+
+        private Values() {
+        }
+    }
+
     /** Whether a name is reserved for the gateway's facts (starts with "intent", in any case). */
     public static boolean isReserved(String name) {
         return name != null && name.regionMatches(true, 0, PREFIX, 0, PREFIX.length());

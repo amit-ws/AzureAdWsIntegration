@@ -3,6 +3,7 @@ package com.ws;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.GatewayShutdownHook;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpClientInitializer;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRotationService;
+import org.junit.jupiter.api.Tag;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 
@@ -24,14 +25,21 @@ import java.lang.annotation.Target;
  *   <li>intent off: its startup marks a running gateway's in-flight approved runs as interrupted.</li>
  * </ul>
  * Tests still create and delete their own rows, under their own tenant names.
+ * <p>
+ * Tagged {@value #TAG}: CI has no database, so it leaves these tests out ({@code -DexcludedGroups=shared-dev-db});
+ * a plain {@code ./mvnw test} on a dev machine still runs them.
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
 @Documented
+@Tag(SharedDevDatabaseTest.TAG)
 @SpringBootTest(properties = {
         "ws.gateway.intent.enabled=false",
         "ws.gateway.session.cleanup-on-startup=false",
         "ws.gateway.session.reaper-enabled=false"})
 @MockBean({McpClientInitializer.class, GatewayShutdownHook.class, StsRotationService.class})
 public @interface SharedDevDatabaseTest {
+
+    /** The JUnit tag on every test that uses the shared dev database. */
+    String TAG = "shared-dev-db";
 }

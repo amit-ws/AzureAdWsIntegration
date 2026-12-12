@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.contract.IntentFactContract;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
@@ -182,7 +183,14 @@ class IntentFactsServiceTest {
     private Map<String, Object> facts(Hop hop, String actor, String schema) {
         PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().build();
         service.apply(hop, chain(actor), TENANT, request, schema);
-        return request.getCustomAttributes();
+        Map<String, Object> out = request.getCustomAttributes();
+        if (out != null && !out.isEmpty()) {
+            // Whatever the writer produces here, odd cases included, follows the fact contract: a new value (say a
+            // literal that bypasses IntentFacts.Values.STATUS_ERROR) fails until a contract version lists it.
+            assertThat(IntentFactContract.conformance(out, IntentFactContract.newest()))
+                    .as("the facts follow the contract").isEmpty();
+        }
+        return out;
     }
 
     private static String schemaFor(String name) {

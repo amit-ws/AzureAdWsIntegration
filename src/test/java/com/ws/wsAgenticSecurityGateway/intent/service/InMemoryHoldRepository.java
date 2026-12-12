@@ -17,16 +17,17 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * The hold table in memory, for tests that run the real {@link HoldStore} (intent-authZ MVP, pieces 8 and 9): the two
+ * The hold table in memory, for tests that run the real {@link HoldStore} (intent-authZ MVP, pieces 8 and 9, and the
+ * finance golden net): the two
  * unique keys, the lookups, and every guarded status change with the same conditions as the real queries, each one
  * atomic, so only one caller can win it. The real queries have their own database tests.
  */
-final class InMemoryHoldRepository {
+public final class InMemoryHoldRepository {
 
     private InMemoryHoldRepository() {
     }
 
-    static IntentHoldRepository over(Map<UUID, IntentHoldEntity> rows) {
+    public static IntentHoldRepository over(Map<UUID, IntentHoldEntity> rows) {
         IntentHoldRepository repository = mock(IntentHoldRepository.class);
         when(repository.save(any())).thenAnswer(inv -> {
             IntentHoldEntity e = inv.getArgument(0);

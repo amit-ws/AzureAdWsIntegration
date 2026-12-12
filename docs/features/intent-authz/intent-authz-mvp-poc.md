@@ -217,7 +217,7 @@ Paths: `GW` = `AzureAdWsIntegration/src/main/java/com/ws/wsAgenticSecurityGatewa
   - `IntentCaptureService.capture(words)` never throws. It always returns a task the store accepts.
   - `CaptureModelClient` sends one call to `/v1/chat/completions`: the fixed instructions as the system message, the words as the only user message, the output form forced by `response_format` json_schema, thinking off, temperature 0, `top_k` 1, no log-probabilities. It uses HTTP/1.1, has no retries, and the whole call is bounded by the timeout.
   - The checks (`CaptureValidator`) are listed below.
-- **Versioned files:** the instructions and output form are `intent/capture-prompt-v1.txt` and `intent/capture-schema-v1.json`. Every task records `capture-v1/<fingerprint of both>` and `validator-v1`.
+- **Versioned files:** the instructions and output form are `intent/capture-prompt-v1.txt` and `intent/capture-schema-v1.json`. Every task records `capture-v1/<fingerprint of both>` and the version of the checks, `validator-v2` since piece 12 (`validator-v1` before it).
 - **The model only copies quotes; code does the rest.**
   - Code finds each quote in the exact words: whole words, exact case first, then any case. It computes the positions itself.
   - **Targets:**
