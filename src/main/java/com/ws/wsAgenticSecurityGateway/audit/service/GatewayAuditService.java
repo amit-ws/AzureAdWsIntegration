@@ -2265,6 +2265,66 @@ public class GatewayAuditService {
                                 .build(), RunStamp.NONE);
         }
 
+        /**
+         * Intent engine M0b: an admin changed a tenant's intent state. Mirrors the change into the audit trail; the
+         * state history is the record that decides. Turning the checks down (On to Watch only or Off, Watch only to
+         * Off) is written as a warning, turning them up as information.
+         */
+        @Async("auditExecutor")
+        public void auditIntentModeChanged(String tenant, String fromState, String toState, long version,
+                        String adminSubject, String adminName, String reason, String requestId) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("from", fromState != null ? fromState : "");
+                payload.put("to", toState != null ? toState : "");
+                payload.put("version", version);
+                payload.put("reason", reason != null ? cut(reason, 500) : "");
+                boolean weaker = rank(toState) < rank(fromState);
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_MODE_CHANGED)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(weaker ? AuditSeverity.WARN : AuditSeverity.INFO)
+                                .wsTenantName(cut(tenant, 255))
+                                .correlationId(generateCorrelationId())
+                                .requestId(cut(requestId, 64))
+                                .protocol("HTTP")
+                                .protocolMethod("admin")
+                                .userIdentity(cut(adminName != null && !adminName.isBlank() ? adminName : adminSubject,
+                                                255))
+                                .authIdentity(cut(adminSubject, 255))
+                                .requestPayload(toJson(payload))
+                                .comment(cut("Intent state changed from " + stateName(fromState) + " to "
+                                                + stateName(toState) + " (version " + version + "): "
+                                                + (reason != null ? reason : ""), 1000))
+                                .build(), RunStamp.NONE);
+        }
+
+        /** Off, Watch only, On: the order of strictness, for telling a step down from a step up. */
+        private static int rank(String state) {
+                if (state == null) {
+                        return -1;
+                }
+                return switch (state.trim().toLowerCase(java.util.Locale.ROOT)) {
+                        case "off" -> 0;
+                        case "watch" -> 1;
+                        case "on" -> 2;
+                        default -> -1;
+                };
+        }
+
+        /** The state as people read it. */
+        private static String stateName(String state) {
+                if (state == null) {
+                        return "none";
+                }
+                return switch (state.trim().toLowerCase(java.util.Locale.ROOT)) {
+                        case "off" -> "Off";
+                        case "watch" -> "Watch only";
+                        case "on" -> "On";
+                        default -> state;
+                };
+        }
+
         /** The value cut to at most {@code max} characters (null stays null). */
         private static String cut(String s, int max) {
                 return s == null || s.length() <= max ? s : s.substring(0, max);

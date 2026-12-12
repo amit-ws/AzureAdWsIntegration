@@ -23,13 +23,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Admin tokens for the tests, signed the way the identity provider signs them (RS256 with a key of its own). */
-final class TestTokens {
+/**
+ * Admin tokens for the tests, signed the way the identity provider signs them (RS256 with a key of its own). Public
+ * for the tests that drive the admin routes from other packages.
+ */
+public final class TestTokens {
 
-    static final String ISSUER = "http://localhost:8180/realms/ws-gateway";
-    static final String TENANT = "amitdev.local";
-    static final String SUB = "sub-admin";
-    static final RSAKey KEY = generate("k1");
+    public static final String ISSUER = "http://localhost:8180/realms/ws-gateway";
+    public static final String TENANT = "amitdev.local";
+    public static final String SUB = "sub-admin";
+    public static final RSAKey KEY = generate("k1");
     static final RSAKey OTHER_KEY = generate("k2");
 
     private TestTokens() {
@@ -44,7 +47,7 @@ final class TestTokens {
     }
 
     /** A gateway admin's token from the dashboard's sign-in, signed in a minute before {@code now}. */
-    static JWTClaimsSet.Builder admin(Instant now) {
+    public static JWTClaimsSet.Builder admin(Instant now) {
         return new JWTClaimsSet.Builder()
                 .issuer(ISSUER)
                 .subject(SUB)
@@ -60,11 +63,11 @@ final class TestTokens {
     }
 
     /** A person's token from the console's sign-in: not an admin token. */
-    static JWTClaimsSet.Builder console(Instant now) {
+    public static JWTClaimsSet.Builder console(Instant now) {
         return admin(now).audience(List.of("account")).claim("azp", "agent-console");
     }
 
-    static String sign(JWTClaimsSet.Builder claims) {
+    public static String sign(JWTClaimsSet.Builder claims) {
         return sign(claims.build(), KEY, JWSAlgorithm.RS256, JOSEObjectType.JWT);
     }
 
@@ -99,7 +102,7 @@ final class TestTokens {
     }
 
     /** Checks only the signature, the way the gateway's per-issuer check does; the claims are checked afterwards. */
-    static JwtDecoder verifier(RSAKey key) {
+    public static JwtDecoder verifier(RSAKey key) {
         try {
             NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey(key.toRSAPublicKey())
                     .signatureAlgorithm(SignatureAlgorithm.RS256)

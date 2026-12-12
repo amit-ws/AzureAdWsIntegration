@@ -28,14 +28,22 @@ public class IntentProperties {
      */
     private boolean enabled = true;
 
-    /** The state the gateway starts in: "off", "watch" (Watch only) or "on". Blank: {@link #enabled} decides. */
+    /**
+     * The state a tenant runs in until its own state is stored: "off", "watch" (Watch only) or "on". Blank:
+     * {@link #enabled} decides. Once a tenant's state is stored, admins switch it on the dashboard, and this no
+     * longer applies to that tenant.
+     */
     private String startingMode = "";
 
     /** How often the stored intent states are read again, in milliseconds. */
     private long modeRefreshMs = 5000;
 
-    /** Whether a tenant without a stored intent state gets one written, in the starting state. */
-    private boolean modeSeedWrites = false;
+    /**
+     * Whether a tenant with a sign-in but no stored intent state gets one written, in the starting state, by the
+     * refresh (only where {@link #backgroundJobs} is on too; never while serving a request). Once written, the stored
+     * state is what counts for that tenant, whatever the starting state later becomes.
+     */
+    private boolean modeSeedWrites = true;
 
     /**
      * Whether this gateway runs the intent background jobs: the hold and task clean-up sweeps, and marking at startup

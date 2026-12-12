@@ -153,9 +153,9 @@ ws:
       allowed-origins: ${WS_ADMIN_ALLOWED_ORIGINS:http://localhost:8899}  # Browser pages allowed to call the admin routes (the dashboard's address)
     intent:
       enabled: ${WS_INTENT_ENABLED:true}  # Fallback starting state when starting-mode is blank: true starts in On, false in Off. Off = the gateway decides exactly as before; On = the person's request is read and the intent rules decide too. Read once at startup
-      starting-mode: ${WS_INTENT_STARTING_MODE:}  # The state the gateway starts in: off, watch (Watch only: On's decisions are recorded, Off's count) or on. Blank = enabled decides. A value that isn't a state stops startup
+      starting-mode: ${WS_INTENT_STARTING_MODE:}  # The state a tenant runs in until its own is stored (admins then switch it on the dashboard): off, watch (Watch only: On's decisions are recorded, Off's count) or on. Blank = enabled decides. A value that isn't a state stops startup
       mode-refresh-ms: ${WS_INTENT_MODE_REFRESH_MS:5000}  # How often the stored intent states are read again
-      mode-seed-writes: ${WS_INTENT_MODE_SEED_WRITES:false}  # Write the starting state for a tenant that has none stored
+      mode-seed-writes: ${WS_INTENT_MODE_SEED_WRITES:true}  # Store the starting state for a tenant with a sign-in and none stored
       background-jobs: ${WS_INTENT_BACKGROUND_JOBS:true}  # The hold and task clean-up sweeps, and marking at startup the approved runs a stop interrupted
       front-door-azp: ${WS_INTENT_FRONT_DOOR_AZP:agent-console}  # The console client whose sign-in may carry the person's words
       loop-cap: ${WS_INTENT_LOOP_CAP:5}  # The same agent may send the exact same call this many times per task; the next one is a loop

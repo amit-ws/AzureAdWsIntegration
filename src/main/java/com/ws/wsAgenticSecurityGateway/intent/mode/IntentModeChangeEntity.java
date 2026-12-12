@@ -3,7 +3,6 @@ package com.ws.wsAgenticSecurityGateway.intent.mode;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
-import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import jakarta.persistence.UniqueConstraint;
@@ -25,10 +24,9 @@ import java.util.UUID;
 @Entity
 @Immutable
 @Table(name = "intent_mode_change", schema = "ws_agentic_security",
+        // the version key also serves the history pages, newest version first
         uniqueConstraints = @UniqueConstraint(name = "uk_intent_mode_change_version",
-                columnNames = {"ws_tenant_name", "to_version"}),
-        indexes = @Index(name = "idx_intent_mode_change_tenant_time",
-                columnList = "ws_tenant_name, changed_at, id"))
+                columnNames = {"ws_tenant_name", "to_version"}))
 @Getter
 @NoArgsConstructor
 @AllArgsConstructor

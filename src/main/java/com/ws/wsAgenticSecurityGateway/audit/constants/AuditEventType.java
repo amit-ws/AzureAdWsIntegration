@@ -137,5 +137,9 @@ public enum AuditEventType {
 
     // Intent engine M0b: a tenant's stored intent state disagrees with its own history (changed outside the gateway);
     // the history keeps deciding
-    INTENT_MODE_OUTSIDE_CHANGE
+    INTENT_MODE_OUTSIDE_CHANGE,
+
+    // Intent engine M0b: an admin changed a tenant's intent state (Off, Watch only or On); the state history is the
+    // record that decides, this row mirrors it into the audit trail
+    INTENT_MODE_CHANGED
 }

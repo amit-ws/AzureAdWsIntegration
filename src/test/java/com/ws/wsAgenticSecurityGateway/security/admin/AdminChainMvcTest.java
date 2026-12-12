@@ -20,6 +20,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
@@ -47,10 +48,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -247,6 +250,142 @@ class AdminChainMvcTest {
             r.setRemoteAddr(address);
             return r;
         });
+    }
+
+    // ---- changing the setting (step 9)
+
+    private static final String WHY = "switching on after the trial";
+    private static final String GOOD = "{\"state\":\"on\",\"reason\":\"" + WHY + "\"}";
+
+    private static MockHttpServletRequestBuilder change(String body, String ifMatch) {
+        MockHttpServletRequestBuilder request = put(MODE).contentType(MediaType.APPLICATION_JSON).content(body);
+        return ifMatch == null ? request : request.header("If-Match", ifMatch);
+    }
+
+    private static ModeView setting(String state, long version) {
+        return new ModeView(TestTokens.TENANT, state, version, Instant.parse("2026-12-13T05:00:00Z"), "gw-admin", WHY,
+                true, List.of());
+    }
+
+    @Test
+    @DisplayName("a change must name the version it was made from, exactly as the read gave it; otherwise 428, and "
+            + "the setting isn't asked")
+    void changeNeedsTheVersionRead() throws Exception {
+        MockMvc mvc = mvc();
+        for (String ifMatch : new String[]{null, "", "*", "W/\"v3\"", "v3", "\"3\"", "\"v3\", \"v4\"", "\"v-1\"",
+                "\"v1234567890123456789\""}) {
+            mvc.perform(bearer(change(GOOD, ifMatch), admin()))
+                    .andExpect(status().is(428))
+                    .andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(jsonPath("$.error").value("Reload the setting before changing it."));
+        }
+        verify(bean(IntentModeService.class), never())
+                .change(any(), any(), anyLong(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a change is made as the signed-in admin, in their tenant, with the request's id; the answer is the new "
+            + "setting with its version, readable from the dashboard")
+    void changeMade() throws Exception {
+        MockMvc mvc = mvc();
+        when(bean(IntentModeService.class).change(eq(TestTokens.TENANT), eq(IntentMode.ON), eq(3L), eq(WHY),
+                eq(TestTokens.SUB), eq("gw-admin"), eq("req-123")))
+                .thenReturn(new IntentModeService.Changed(setting("on", 4L)));
+        mvc.perform(bearer(change(GOOD, " \"v3\" "), admin()).header("X-Request-Id", "req-123")
+                        .header("Origin", DASHBOARD))
+                .andExpect(status().isOk())
+                .andExpect(header().string("ETag", "\"v4\""))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("Access-Control-Allow-Origin", DASHBOARD))
+                .andExpect(header().string("Access-Control-Expose-Headers", containsString("ETag")))
+                .andExpect(jsonPath("$.state").value("on"))
+                .andExpect(jsonPath("$.version").value(4));
+    }
+
+    @Test
+    @DisplayName("a request id that isn't a short plain token is replaced with a new one; \"watch_only\" means Watch only")
+    void requestIdReplaced() throws Exception {
+        MockMvc mvc = mvc();
+        IntentModeService modes = bean(IntentModeService.class);
+        when(modes.change(any(), any(), anyLong(), any(), any(), any(), any()))
+                .thenReturn(new IntentModeService.Changed(setting("watch", 4L)));
+        mvc.perform(bearer(change("{\"state\":\"watch_only\",\"reason\":\"" + WHY + "\"}", "\"v3\""), admin())
+                        .header("X-Request-Id", "id with spaces <b>" + "x".repeat(80)))
+                .andExpect(status().isOk());
+        ArgumentCaptor<String> id = ArgumentCaptor.forClass(String.class);
+        verify(modes).change(eq(TestTokens.TENANT), eq(IntentMode.WATCH), eq(3L), eq(WHY), eq(TestTokens.SUB),
+                eq("gw-admin"), id.capture());
+        assertThat(id.getValue()).matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    }
+
+    @Test
+    @DisplayName("a change made from an old reading: 412 with a plain sentence, and the setting now with its version")
+    void changeFromOldReading() throws Exception {
+        MockMvc mvc = mvc();
+        when(bean(IntentModeService.class).change(any(), any(), anyLong(), any(), any(), any(), any()))
+                .thenReturn(new IntentModeService.Conflict(setting("off", 5L)));
+        mvc.perform(bearer(change(GOOD, "\"v3\""), admin()))
+                .andExpect(status().isPreconditionFailed())
+                .andExpect(header().string("ETag", "\"v5\""))
+                .andExpect(jsonPath("$.error").value("Someone else changed this setting. Reload it and try again."))
+                .andExpect(jsonPath("$.current.state").value("off"))
+                .andExpect(jsonPath("$.current.version").value(5));
+    }
+
+    @Test
+    @DisplayName("a state that isn't Off, Watch only or On, no body or one that can't be read, or a reason the gateway "
+            + "refuses: 400 with one plain sentence")
+    void badChange() throws Exception {
+        MockMvc mvc = mvc();
+        IntentModeService modes = bean(IntentModeService.class);
+        String sentence = "Choose Off, Watch only or On and give a reason of 10 to 500 characters.";
+        for (String body : new String[]{"{\"state\":\"maybe\",\"reason\":\"" + WHY + "\"}",
+                "{\"reason\":\"" + WHY + "\"}", "", "not json at all", "{\"state\":[\"on\"]}"}) {
+            mvc.perform(bearer(change(body, "\"v3\""), admin()))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value(sentence));
+        }
+        verify(modes, never()).change(any(), any(), anyLong(), any(), any(), any(), any());
+        when(modes.change(any(), any(), anyLong(), any(), any(), any(), any()))
+                .thenReturn(new IntentModeService.InvalidReason());
+        mvc.perform(bearer(change("{\"state\":\"off\",\"reason\":\"short\"}", "\"v3\""), admin()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(sentence));
+    }
+
+    @Test
+    @DisplayName("a tenant without a working sign-in: 403; the database unavailable: 503 with when to try again; the "
+            + "same state again: 200 with the setting")
+    void otherAnswers() throws Exception {
+        MockMvc mvc = mvc();
+        IntentModeService modes = bean(IntentModeService.class);
+        when(modes.change(any(), any(), anyLong(), any(), any(), any(), any()))
+                .thenReturn(new IntentModeService.NotLinked())
+                .thenReturn(new IntentModeService.Unavailable())
+                .thenReturn(new IntentModeService.Unchanged(setting("on", 3L)));
+        mvc.perform(bearer(change(GOOD, "\"v3\""), admin()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error")
+                        .value("This tenant has no sign-in set up, so its setting can't be changed here."));
+        mvc.perform(bearer(change(GOOD, "\"v3\""), admin()))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(header().string("Retry-After", "5"))
+                .andExpect(jsonPath("$.error").value("The setting can't be changed right now. Try again shortly."));
+        mvc.perform(bearer(change(GOOD, "\"v3\""), admin()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("ETag", "\"v3\""))
+                .andExpect(jsonPath("$.state").value("on"));
+    }
+
+    @Test
+    @DisplayName("a change without a sign-in, or with a console sign-in, never reaches the setting")
+    void changeNeedsTheAdmin() throws Exception {
+        MockMvc mvc = mvc();
+        mvc.perform(change(GOOD, "\"v3\"")).andExpect(status().isUnauthorized());
+        mvc.perform(bearer(change(GOOD, "\"v3\""), token(TestTokens.console(Instant.now()))))
+                .andExpect(status().isUnauthorized());
+        verify(bean(IntentModeService.class), never())
+                .change(any(), any(), anyLong(), any(), any(), any(), any());
     }
 
     // ---- who may read and change

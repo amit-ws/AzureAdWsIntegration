@@ -60,7 +60,8 @@ class IntentStartingValueTest {
     /** The gateway's intent states with nothing stored: every tenant runs in the starting value. */
     private static IntentModeService modes(IntentProperties p) {
         return new IntentModeService(p, mock(IntentModeRepository.class), mock(IntentModeChangeRepository.class),
-                mock(IssuerTenants.class), mock(GatewayAuditService.class));
+                mock(IssuerTenants.class), mock(GatewayAuditService.class),
+                mock(org.springframework.transaction.PlatformTransactionManager.class), event -> { });
     }
 
     @Test
