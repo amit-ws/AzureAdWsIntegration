@@ -1,13 +1,11 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
-import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import com.ws.wsAgenticSecurityGateway.intent.service.PersonTrailService;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.annotation.Conditional;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -26,7 +24,8 @@ import java.util.Map;
  * The person's own view of a chat turn's request (intent-authZ MVP, piece 13): {@code GET /api/tasks/turn/{turnId}}
  * returns the task as captured, each step the gateway checked for it and what happened, and its approvals. Only the
  * person may call it, with their own console sign-in ({@link ApprovalGuard}, the same checks as reading approvals; no
- * recent sign-in is needed to read). Exists only while intent is on: with intent off the path answers 404.
+ * recent sign-in is needed to read). Loads in every state (M0b step 5): a turn with no request on record (Off keeps
+ * none) answers 404 with {@code "intent": "off"}, the same answer as a request that isn't the person's.
  *
  * <p>{@code GET /api/tasks/trace/{traceId}} returns the person's own records under a chat turn's trace for the
  * console's governance trail ({@link PersonTrailService}), with the same sign-in checks.
@@ -37,7 +36,6 @@ import java.util.Map;
 @Slf4j
 @RestController
 @RequestMapping(path = "/api/tasks", produces = MediaType.APPLICATION_JSON_VALUE)
-@Conditional(IntentEnabledCondition.class)
 public class TaskController {
 
     private final ApprovalGuard guard;

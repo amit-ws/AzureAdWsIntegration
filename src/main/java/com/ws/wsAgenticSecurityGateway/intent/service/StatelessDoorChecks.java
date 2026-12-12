@@ -2,33 +2,27 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
-import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
-import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
 
 /**
- * The stateless MCP door's checks while intent is on (intent-authZ MVP, piece 14), so an agent's step there is treated
+ * The stateless MCP door's checks, in every state (intent-authZ MVP piece 14; M0b step 5), so an agent's step there is treated
  * like one on the session door ({@code /mcp}):
  * <ul>
- *   <li><b>Tenant</b> ({@link #sealedTenant}): a token the gateway issued takes its tenant from its signed
- *       {@code ws_tenant}, so the sealed task is read for the right tenant (the header still wins, as on {@code /mcp});</li>
  *   <li><b>Sender</b> ({@link #requireBoundPresenter}): a token bound to one agent ({@code cnf.workload_id}) counts only
  *       when presented with that agent's own verified credential, so a stolen pass is useless on this door too;</li>
  *   <li><b>Person</b> ({@link #requireActivePerson}): a blocked person, or one waiting for an administrator's approval,
  *       is refused.</li>
  * </ul>
- * The tenant and sender checks ship together: taking the tenant from the token without the sender check would let a
- * stolen pass run steps with no header at all. The bean exists only while intent is on; with it off, the door works
- * exactly as before. A refusal is the door's existing blocked-at-the-door answer, never a generic error.
+ * The tenant comes from the sign-in on every door and in every state (TenantResolver, M0b step 4), so it isn't checked
+ * here. They don't depend on the intent state: they check who is calling, not what was asked. A refusal is the door's
+ * existing blocked-at-the-door answer, never a generic error.
  */
 @Slf4j
 @Component
-@Conditional(IntentEnabledCondition.class)
 public class StatelessDoorChecks {
 
     static final String METHOD = "stateless/mcp";
@@ -38,36 +32,16 @@ public class StatelessDoorChecks {
     static final String PERSON_BLOCKED = "The person this request acts for has been blocked by an administrator.";
     static final String PERSON_PENDING = "The person this request acts for is waiting for an administrator's approval.";
 
-    private final StsJwtDecoder sts;
     private final AgentAssertionVerifier verifier;
     private final AgentRegistryService registry;
     private final GatewayAuditService audit;
 
-    public StatelessDoorChecks(StsJwtDecoder sts, AgentAssertionVerifier verifier, AgentRegistryService registry,
+    public StatelessDoorChecks(AgentAssertionVerifier verifier, AgentRegistryService registry,
                                GatewayAuditService audit) {
-        this.sts = sts;
         this.verifier = verifier;
         this.registry = registry;
         this.audit = audit;
-        log.info("Task checks are on: the stateless tool door reads a gateway token's own tenant and checks its sender "
-                + "and person");
-    }
-
-    /**
-     * The tenant of a token the gateway issued: its signed {@code ws_tenant}, only when it names the same tenant as the
-     * token's issuer (whose keys verified it). {@code null} for any other token, so an identity provider's token never
-     * chooses its tenant by claim here.
-     */
-    public String sealedTenant(String issuer, Map<String, Object> rawClaims) {
-        if (issuer == null || rawClaims == null) {
-            return null;
-        }
-        String issuerTenant = sts.tenantOf(issuer);
-        if (issuerTenant == null) {
-            return null;
-        }
-        Object claim = rawClaims.get("ws_tenant");
-        return claim instanceof String s && !s.isBlank() && s.equals(issuerTenant) ? s : null;
+        log.info("Stateless door checks loaded: a gateway token's sender and the person are checked on every call");
     }
 
     /**

@@ -40,7 +40,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * The side-door guard in the real Spring MVC chain (intent-authZ MVP, piece 14), with the gateway's own CORS and tenant
  * configuration: the refusal keeps the CORS headers (so the dashboard shows the sentence), a preflight passes, the
- * tenant check still answers first, and with intent off the guard doesn't exist and a tool run reaches the controller.
+ * tenant check still answers first, and with intent off the guard is loaded but lets a tool run reach the controller
+ * (M0b step 5: the guard loads in every state and follows the strictest one).
  */
 class SideDoorMvcChainTest {
 
@@ -60,6 +61,32 @@ class SideDoorMvcChainTest {
         GatewayAuditService gatewayAuditService() {
             return mock(GatewayAuditService.class);
         }
+
+        /** Every tenant in the state the test names ({@code test.intent.mode}: on or off). */
+        @Bean
+        com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource intentModeSource(
+                org.springframework.core.env.Environment env) {
+            com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode mode = "off".equals(
+                    env.getProperty("test.intent.mode")) ? com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.OFF
+                    : com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON;
+            return new com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource() {
+                @Override
+                public com.ws.wsAgenticSecurityGateway.intent.mode.StepMode modeFor(String tenant) {
+                    return new com.ws.wsAgenticSecurityGateway.intent.mode.StepMode(tenant, mode, 1L,
+                            com.ws.wsAgenticSecurityGateway.intent.mode.StepMode.Source.STORED);
+                }
+
+                @Override
+                public com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode strictest() {
+                    return mode;
+                }
+
+                @Override
+                public com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode startingValue() {
+                    return mode;
+                }
+            };
+        }
     }
 
     private AnnotationConfigWebApplicationContext ctx;
@@ -67,10 +94,8 @@ class SideDoorMvcChainTest {
     private MockMvc mvc(boolean intentOn) {
         ctx = new AnnotationConfigWebApplicationContext();
         ctx.setServletContext(new MockServletContext());
-        if (intentOn) {
-            ctx.getEnvironment().getPropertySources().addFirst(
-                    new MapPropertySource("test", Map.of("ws.gateway.intent.enabled", "true")));
-        }
+        ctx.getEnvironment().getPropertySources().addFirst(
+                new MapPropertySource("test", Map.of("test.intent.mode", intentOn ? "on" : "off")));
         ctx.register(Chain.class);
         ctx.refresh();
         return MockMvcBuilders.webAppContextSetup(ctx).build();
@@ -146,10 +171,11 @@ class SideDoorMvcChainTest {
     }
 
     @Test
-    @DisplayName("intent off: no guard, and a tool run reaches the controller exactly as before")
+    @DisplayName("intent off: the guard is loaded, lets the call through, and a tool run reaches the controller exactly "
+            + "as before, with nothing recorded")
     void intentOff_toolRun_reachesTheController() throws Exception {
         MockMvc mvc = mvc(false);
-        assertThat(ctx.getBeanNamesForType(PlaygroundSideDoorGuard.class)).isEmpty();
+        assertThat(ctx.getBeanNamesForType(PlaygroundSideDoorGuard.class)).hasSize(1);
         when(ctx.getBean(McpClientService.class).callTool(any(), eq("broker"), eq("news_sentiment"), any(), any(),
                 any())).thenReturn(List.of());
         mvc.perform(post("/api/mcp/servers/broker/tools/news_sentiment").header("X-WS-Tenant", TENANT)
@@ -158,5 +184,6 @@ class SideDoorMvcChainTest {
                 .andExpect(header().string("Access-Control-Allow-Origin", "*"));
         verify(ctx.getBean(McpClientService.class)).callTool(any(), eq("broker"), eq("news_sentiment"), any(), any(),
                 any());
+        verifyNoInteractions(ctx.getBean(GatewayAuditService.class));
     }
 }

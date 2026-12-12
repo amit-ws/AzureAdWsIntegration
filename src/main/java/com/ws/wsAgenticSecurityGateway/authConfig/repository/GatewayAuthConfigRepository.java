@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.authConfig.entity.GatewayAuthConfigEntity
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -23,4 +24,7 @@ public interface GatewayAuthConfigRepository extends JpaRepository<GatewayAuthCo
     boolean existsByIdNotAndWsTenantName(UUID id, String wsTenantName);
 
     Optional<GatewayAuthConfigEntity> findFirstByIssuerUri(String issuerUri);
+
+    /** The enabled sign-in rows in one sign-in mode: what links each issuer to its tenant (see IssuerTenants). */
+    List<GatewayAuthConfigEntity> findByEnabledTrueAndAuthMode(String authMode);
 }

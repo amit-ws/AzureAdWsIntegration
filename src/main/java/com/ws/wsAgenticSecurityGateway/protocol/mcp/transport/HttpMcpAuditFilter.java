@@ -214,6 +214,16 @@ public class HttpMcpAuditFilter implements Filter {
             wrappedRequest.setAttribute(GatewayOAuth2Filter.ATTR_GROUPS, presenter.groups());
         }
 
+        // One tenant rule (M0b, step 4): a signed-in request's tenant comes from its verified sign-in, and a tenant
+        // header may only agree with it. A session opened under one tenant can't be used with another tenant's
+        // sign-in. With sign-in off, the header (else "default") decides, as before.
+        TenantResolver.Decision tenantDecision = TenantResolver.onSession(tenantResolver.decide(wrappedRequest),
+                sessionId != null ? sessionToTenant.get(sessionId) : null);
+        if (tenantDecision.refused()) {
+            refuseTenant(httpResponse, requestIdRaw, sessionId, requestId, protocolMethod, tenantDecision);
+            return;
+        }
+
         boolean isExecutionMethod = EXECUTION_METHODS.contains(protocolMethod);
         String reqJwtSubject = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_SUBJECT);
 
@@ -483,12 +493,14 @@ public class HttpMcpAuditFilter implements Filter {
     @SuppressWarnings("unchecked")
     private void handleInitialize(JsonNode json, String sessionId, String requestId,
                                   HttpServletRequest httpRequest) {
-        knownSessionIds.add(sessionId);
-
-        // Reuse the shared resolver: header → gateway-OBO ws_tenant claim → IdP issuer (auth-config) → default.
-        // The ws_tenant-claim step is what lets a gateway-minted OBO (e.g. a specialist agent forwarding its
-        // delegation token on the MCP leg) resolve to its true tenant instead of falling through to "default".
+        // The tenant the door decided for this request before it went through (M0b, step 4): the sign-in's own
+        // tenant, or with sign-in off the header, else "default". A refused request never gets here.
         String wsTenantName = tenantResolver.resolve(httpRequest);
+        if (wsTenantName == null) {
+            log.error("Session {} was opened without a decided tenant, so it isn't registered", sessionId);
+            return;
+        }
+        knownSessionIds.add(sessionId);
         sessionToTenant.put(sessionId, wsTenantName);
 
         String authClientId = (String) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
@@ -854,6 +866,16 @@ public class HttpMcpAuditFilter implements Filter {
         response.getWriter().write(
                 "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32001,\"message\":\"" + errorMessage + "\"},\"id\":"
                         + (requestId != null ? requestId : "null") + "}");
+    }
+
+    /** Refuses a request whose tenant couldn't be decided or doesn't match, with a record of why. */
+    private void refuseTenant(HttpServletResponse response, String requestIdRaw, String sessionId, String requestId,
+                              String protocolMethod, TenantResolver.Decision decision) throws IOException {
+        log.warn("Request rejected — tenant: {} (session={}, method={}, recorded under tenant={})", decision.why(),
+                sessionId, protocolMethod, decision.tenant());
+        auditService.auditTenantRefused(sessionId, requestId, resolveAgentName(sessionId), protocolMethod, "HTTP",
+                decision.code(), decision.why(), decision.tenant());
+        rejectBlocked(response, requestIdRaw, decision.code(), decision.message());
     }
 
     private void rejectBlocked(HttpServletResponse response, String requestIdRaw,

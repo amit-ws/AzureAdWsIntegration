@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.authConfig.controller;
 
 import com.ws.wsAgenticSecurityGateway.authConfig.dto.*;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.IssuerInUseException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
@@ -38,6 +39,8 @@ public class AuthConfigController {
             AuthConfigResponse response = authConfigService.createAuthConfig(request, adminIdentity, sourceIp);
             log.info("Auth config created by {} from {}", adminIdentity, sourceIp);
             return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        } catch (IssuerInUseException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(errorMap(e.getMessage()));
         } catch (IllegalStateException e) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(errorMap(e.getMessage()));
         } catch (Exception e) {
@@ -55,6 +58,8 @@ public class AuthConfigController {
             AuthConfigResponse response = authConfigService.updateAuthConfig(request, adminIdentity, sourceIp);
             log.info("Auth config updated by {} from {}", adminIdentity, sourceIp);
             return ResponseEntity.ok(response);
+        } catch (IssuerInUseException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(errorMap(e.getMessage()));
         } catch (IllegalStateException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorMap(e.getMessage()));
         } catch (ObjectOptimisticLockingFailureException e) {

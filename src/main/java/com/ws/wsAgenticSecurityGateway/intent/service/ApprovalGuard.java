@@ -1,19 +1,16 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
-import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
+import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.DelegatingJwtDecoder;
-import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
-import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.context.annotation.Conditional;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Component;
 
@@ -52,7 +49,6 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 @Component
-@Conditional(IntentEnabledCondition.class)
 public class ApprovalGuard {
 
     static final String TENANT_HEADER = "X-WS-Tenant";
@@ -67,6 +63,9 @@ public class ApprovalGuard {
 
     static final String NOT_A_PERSON = "Approvals need your own sign-in from the console.";
     static final String STALE_SIGN_IN = "Please sign in again to answer: answers need a recent sign-in.";
+    static final String NO_TENANT = "This sign-in isn't set up for any tenant on the gateway, so it can't answer "
+            + "approvals.";
+    static final String APPROVALS_UNAVAILABLE = "Approvals aren't available right now.";
 
     private static final Pattern BEARER = Pattern.compile("(?i)^Bearer ([A-Za-z0-9._~+/=-]+)$");
 
@@ -77,7 +76,7 @@ public class ApprovalGuard {
     private final TokenClassificationService classifier;
     private final AgentRegistryService registry;
     private final StsRevocationService revocation;
-    private final GatewayAuthConfigRepository authConfigRepository;
+    private final IssuerTenants issuerTenants;
     private final AtomicBoolean warnedNoSignInTime = new AtomicBoolean();
 
     /** The person who may answer: their id, sign-in provider (as the task sealed it), tenant, name and sign-in time. */
@@ -106,7 +105,7 @@ public class ApprovalGuard {
     public ApprovalGuard(@Qualifier("delegatingJwtDecoder") DelegatingJwtDecoder idpDecoder, StsJwtDecoder stsDecoder,
                          AuthConfigService authConfig, IntentProperties properties,
                          TokenClassificationService classifier, AgentRegistryService registry,
-                         StsRevocationService revocation, GatewayAuthConfigRepository authConfigRepository) {
+                         StsRevocationService revocation, IssuerTenants issuerTenants) {
         this.idpDecoder = idpDecoder;
         this.stsDecoder = stsDecoder;
         this.authConfig = authConfig;
@@ -114,7 +113,7 @@ public class ApprovalGuard {
         this.classifier = classifier;
         this.registry = registry;
         this.revocation = revocation;
-        this.authConfigRepository = authConfigRepository;
+        this.issuerTenants = issuerTenants;
     }
 
     /**
@@ -160,7 +159,18 @@ public class ApprovalGuard {
         }
         String sub = jwt.getSubject();
         String username = text(jwt.getClaims().get("preferred_username"));
-        String tenant = tenantFor(iss);
+        // The tenant the issuer is linked to, as on every door (M0b, step 4): exactly one, or no answer is taken.
+        IssuerTenants.Lookup linked = issuerTenants.lookup(iss);
+        if (linked.outcome() == IssuerTenants.Outcome.UNAVAILABLE) {
+            return refuse(503, "SIGN_IN_SETTINGS_UNAVAILABLE", APPROVALS_UNAVAILABLE, null, null,
+                    "the sign-in settings couldn't be read");
+        }
+        if (!linked.found()) {
+            return refuse(403, "TENANT_UNKNOWN", NO_TENANT, null, null,
+                    "the issuer is linked to " + (linked.outcome() == IssuerTenants.Outcome.AMBIGUOUS
+                            ? "more than one tenant" : "no tenant"));
+        }
+        String tenant = linked.tenant();
         Person seen = sub != null && !sub.isBlank() && sub.length() <= MAX_SUB
                 ? new Person(sub, iss, tenant, username, null) : null;
 
@@ -248,18 +258,6 @@ public class ApprovalGuard {
         TokenClassificationService.ClassificationResult kind =
                 classifier.classifyFromJwtSignals(new HashMap<>(jwt.getClaims()), null);
         return kind != null && TokenClassificationService.TOKEN_TYPE_HUMAN.equals(kind.tokenType());
-    }
-
-    /** The tenant the issuer's sign-in settings name, as for the console's own calls; "default" when none. */
-    private String tenantFor(String iss) {
-        try {
-            return authConfigRepository.findFirstByIssuerUri(iss)
-                    .map(c -> c.getWsTenantName())
-                    .filter(name -> name != null && !name.isBlank())
-                    .orElse(TenantResolver.DEFAULT_TENANT);
-        } catch (RuntimeException e) {
-            return TenantResolver.DEFAULT_TENANT;
-        }
     }
 
     /** The issuer exactly as the front door recorded it when it sealed the task's owner. */

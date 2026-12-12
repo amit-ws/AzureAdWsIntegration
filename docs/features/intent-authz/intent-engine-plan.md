@@ -316,7 +316,7 @@ Every milestone ends with the finance demo and `mvn test` (including test-compil
 
 **What people see.** An Intent setting in the dashboard (Off, Watch only, On) with its change history, and a report for any run. In Watch only, the steps intent would have stopped are marked.
 
-**Status (2026-12-12).** In progress. Part 1 (steps 1 to 3 of 11) is built and checked on this Mac: each step reads the state once, the rules are read as one view per step, and every record says which state decided it, with failed checks recorded as refusals and lost records counted.
+**Status (2026-12-13).** In progress. Part 1 (steps 1 to 3 of 11) is built and checked on this Mac: each step reads the state once, the rules are read as one view per step, and every record says which state decided it, with failed checks recorded as refusals and lost records counted. Part 2 (steps 4 and 5) is built and checked: the tenant comes from the sign-in on every door (a header naming another tenant is refused and recorded), and the people-facing pieces (approvals, the request view, the trail, the door checks) load in every state, with the console and the demo tools no longer reading the state from whether those pieces exist.
 
 *Fixes gaps: #29 (per tenant; per door in M6), part of #3 (sign-in for the setting) and part of #25 (reports from the gateway's records). Folds in: the 12-11 demo decisions. Effort: L.*
 

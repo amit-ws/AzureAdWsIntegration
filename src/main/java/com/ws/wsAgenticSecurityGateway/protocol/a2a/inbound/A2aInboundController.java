@@ -84,10 +84,13 @@ public class A2aInboundController {
      */
     @PostMapping(value = "/a2a", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public String handle(@RequestBody String body, HttpServletRequest request) throws Exception {
-        // Resolve the tenant for this request (header → token issuer via DB → "default") and carry it on the
-        // request thread, so the spine's tenant-partitioned PDP and the STS OBO mint (which skips minting when
-        // no tenant is resolved) see it — the session-less A2A plane has no per-session cache to read it from.
-        TenantContext.set(tenantResolver.resolve(request));
+        // One tenant rule (M0b, step 4): the tenant comes from the verified sign-in (a gateway token's signing
+        // tenant, or the one tenant the identity provider's issuer is linked to), and a tenant header may only
+        // agree. It's carried on the request thread, so the spine's tenant-partitioned PDP and the STS OBO mint
+        // (which skips minting when no tenant is resolved) see it: the session-less A2A plane has no per-session
+        // cache to read it from. A request whose tenant can't be decided is refused below, after the sender gate.
+        TenantResolver.Decision tenantDecision = tenantResolver.decide(request);
+        TenantContext.set(tenantDecision.refused() ? null : tenantDecision.tenant());
         try {
             JsonNode envelope = objectMapper.readTree(body);
             JsonNode idNode = envelope.get("id");
@@ -114,6 +117,17 @@ public class A2aInboundController {
                 return jsonRpcError(idNode, GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION.getCode(),
                         "This delegation token is bound to agent '" + boundWorkloadId
                                 + "'. It must be presented with that agent's own credential (X-Agent-Assertion).");
+            }
+            if (tenantDecision.refused()) {
+                log.warn("A2A rejected — tenant: {} (sign-in tenant={})", tenantDecision.why(),
+                        tenantDecision.tenant());
+                try {
+                    auditService.auditTenantRefused(null, idNode != null ? idNode.asText() : null, presenterId,
+                            method, "A2A", tenantDecision.code(), tenantDecision.why(), tenantDecision.tenant());
+                } catch (RuntimeException e) {
+                    log.warn("A2A: couldn't record the refusal ({})", e.getClass().getSimpleName());
+                }
+                return jsonRpcError(idNode, tenantDecision.code().getCode(), tenantDecision.message());
             }
             if (presenter != null) {
                 // The delegated OBO carries no roles/groups; the calling agent's OWN verified assertion supplies

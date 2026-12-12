@@ -5,7 +5,6 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayHumanUser
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditQueryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
-import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.DelegatingJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
@@ -17,11 +16,13 @@ import com.ws.wsAgenticSecurityGateway.intent.service.PersonTrailService;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import com.ws.wsAgenticSecurityGateway.orchestration.HopOrchestrator;
+import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
+import org.springframework.test.context.TestPropertySource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -50,9 +51,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The approvals API's wiring (intent-authZ MVP, piece 9): it exists only while intent is on (off, the path is unmapped,
- * as before), and its HTTP replies carry the guard's and the service's answers exactly: the step-up challenge on a 401,
- * Retry-After on a 503, plain-words errors.
+ * The approvals API's wiring (intent-authZ MVP, piece 9; M0b step 5): it loads in every state (a waiting card can outlive
+ * a switch to Off), and its HTTP replies carry the guard's and the service's answers exactly: the step-up challenge on a
+ * 401, Retry-After on a 503, plain-words errors.
  */
 class ApprovalWiringTest {
 
@@ -67,7 +68,7 @@ class ApprovalWiringTest {
             .withBean(TokenClassificationService.class, () -> mock(TokenClassificationService.class))
             .withBean(AgentRegistryService.class, () -> mock(AgentRegistryService.class))
             .withBean(StsRevocationService.class, () -> mock(StsRevocationService.class))
-            .withBean(GatewayAuthConfigRepository.class, () -> mock(GatewayAuthConfigRepository.class))
+            .withBean(IssuerTenants.class, () -> mock(IssuerTenants.class))
             .withBean(HoldStore.class, () -> mock(HoldStore.class))
             .withBean(HoldService.class, () -> mock(HoldService.class))
             .withBean(TaskStore.class, () -> mock(TaskStore.class))
@@ -76,7 +77,7 @@ class ApprovalWiringTest {
             .withBean(GatewayAuditService.class, () -> mock(GatewayAuditService.class));
 
     @Test
-    @DisplayName("piece 13: the person's task view exists only while intent is on")
+    @DisplayName("piece 13: the person's task view loads in every state")
     void taskViewWiring() {
         ApplicationContextRunner tasks = runner.withUserConfiguration(TaskController.class,
                         com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class, PersonTrailService.class)
@@ -84,15 +85,14 @@ class ApprovalWiringTest {
                         () -> mock(com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService.class))
                 .withBean(AuditQueryService.class, () -> mock(AuditQueryService.class))
                 .withBean(GatewayHumanUserRepository.class, () -> mock(GatewayHumanUserRepository.class));
-        tasks.run(ctx -> assertThat(ctx).doesNotHaveBean(TaskController.class)
-                .doesNotHaveBean(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class)
-                .doesNotHaveBean(PersonTrailService.class));
-        tasks.withPropertyValues("ws.gateway.intent.enabled=off").run(ctx -> assertThat(ctx)
-                .doesNotHaveBean(TaskController.class).doesNotHaveBean(PersonTrailService.class));
-        tasks.withPropertyValues("ws.gateway.intent.enabled=true").run(ctx -> assertThat(ctx).hasNotFailed()
-                .hasSingleBean(TaskController.class)
-                .hasSingleBean(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class)
-                .hasSingleBean(PersonTrailService.class));
+        for (String value : new String[]{null, "off", "true"}) {
+            ApplicationContextRunner r = value == null ? tasks
+                    : tasks.withPropertyValues("ws.gateway.intent.enabled=" + value);
+            r.run(ctx -> assertThat(ctx).as(String.valueOf(value)).hasNotFailed()
+                    .hasSingleBean(TaskController.class)
+                    .hasSingleBean(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class)
+                    .hasSingleBean(PersonTrailService.class));
+        }
     }
 
     @Test
@@ -142,33 +142,14 @@ class ApprovalWiringTest {
     }
 
     @Test
-    @DisplayName("intent off (or unset): no approvals controller, guard or service")
-    void offMeansNoApi() {
-        runner.run(ctx -> assertThat(ctx).doesNotHaveBean(ApprovalController.class)
-                .doesNotHaveBean(ApprovalGuard.class).doesNotHaveBean(ApprovalService.class));
-        runner.withPropertyValues("ws.gateway.intent.enabled=false").run(ctx -> assertThat(ctx)
-                .doesNotHaveBean(ApprovalController.class).doesNotHaveBean(ApprovalService.class));
-    }
-
-    @Test
-    @DisplayName("intent on: all three, with the guard on the identity provider's own decoder")
-    void onMeansTheApi() {
-        runner.withPropertyValues("ws.gateway.intent.enabled=true").run(ctx -> {
-            assertThat(ctx).hasNotFailed().hasSingleBean(ApprovalController.class).hasSingleBean(ApprovalGuard.class)
-                    .hasSingleBean(ApprovalService.class);
-        });
-    }
-
-    @Test
-    @DisplayName("the switch is read the way the intent settings read it: on, yes and 1 mean on; off, no, 0 mean off")
-    void switchSpellings() {
-        for (String on : new String[]{"on", "yes", "1", "TRUE"}) {
-            runner.withPropertyValues("ws.gateway.intent.enabled=" + on).run(ctx -> assertThat(ctx).as(on)
-                    .hasNotFailed().hasSingleBean(ApprovalController.class).hasSingleBean(ApprovalService.class));
-        }
-        for (String off : new String[]{"off", "no", "0", "false", "maybe"}) {
-            runner.withPropertyValues("ws.gateway.intent.enabled=" + off).run(ctx -> assertThat(ctx).as(off)
-                    .doesNotHaveBean(ApprovalController.class).doesNotHaveBean(ApprovalService.class));
+    @DisplayName("the approvals controller, guard and service load in every state, so a switch needs no restart")
+    void apiLoadsInEveryState() {
+        runner.run(ctx -> assertThat(ctx).as("unset").hasNotFailed().hasSingleBean(ApprovalController.class)
+                .hasSingleBean(ApprovalGuard.class).hasSingleBean(ApprovalService.class));
+        for (String value : new String[]{"true", "false", "on", "off"}) {
+            runner.withPropertyValues("ws.gateway.intent.enabled=" + value).run(ctx -> assertThat(ctx).as(value)
+                    .hasNotFailed().hasSingleBean(ApprovalController.class).hasSingleBean(ApprovalGuard.class)
+                    .hasSingleBean(ApprovalService.class));
         }
     }
 
@@ -266,19 +247,25 @@ class ApprovalWiringTest {
     @Nested
     @SharedDevDatabaseTest
     @AutoConfigureMockMvc
+    @TestPropertySource(properties = "ws.gateway.intent.starting-mode=off")
     class IntentOff {
 
         @Autowired
         private MockMvc app;
 
         @Test
-        @DisplayName("intent off, in the running application: the approvals path isn't there, as before")
-        void notMapped() throws Exception {
-            int list = app.perform(get("/api/approvals")).andReturn().getResponse().getStatus();
-            int approve = app.perform(post("/api/approvals/" + java.util.UUID.randomUUID() + "/approve")
-                    .contentType(MediaType.APPLICATION_JSON).content("{}")).andReturn().getResponse().getStatus();
-            assertThat(list).isEqualTo(404);
-            assertThat(approve).isIn(404, 405);
+        @DisplayName("intent off, in the running application: the person's routes are there and ask for their "
+                + "sign-in, so waiting cards stay answerable after a switch to Off and the console reads one answer")
+        void mappedAndAsksForASignIn() throws Exception {
+            app.perform(get("/api/approvals")).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.signInAgain").value(true));
+            app.perform(post("/api/approvals/" + java.util.UUID.randomUUID() + "/stop"))
+                    .andExpect(status().isUnauthorized());
+            // The task reads load in every state too: Off answers them as On does, never with a missing route.
+            app.perform(get("/api/tasks/turn/" + java.util.UUID.randomUUID())).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.signInAgain").value(true));
+            app.perform(get("/api/tasks/trace/" + "a".repeat(32))).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.signInAgain").value(true));
         }
     }
 }

@@ -125,23 +125,4 @@ class IntentStartingValueTest {
             logger.setLevel(before);
         }
     }
-
-    @Test
-    @DisplayName("the people-facing intent services load exactly when the starting state reads the request")
-    void peopleFacingServicesFollowTheStartingState() throws Exception {
-        assertThat(conditionMatches(Map.of())).isTrue();
-        assertThat(conditionMatches(Map.of("WS_INTENT_ENABLED", "false"))).isFalse();
-        assertThat(conditionMatches(Map.of("WS_INTENT_STARTING_MODE", "on", "WS_INTENT_ENABLED", "false"))).isTrue();
-        assertThat(conditionMatches(Map.of("WS_INTENT_STARTING_MODE", "off"))).isFalse();
-        assertThat(conditionMatches(Map.of("WS_INTENT_STARTING_MODE", "maybe")))
-                .as("a bad value loads nothing (and startup stops anyway)").isFalse();
-    }
-
-    private static boolean conditionMatches(Map<String, Object> overrides) throws Exception {
-        StandardEnvironment env = shippedSettings(overrides);
-        org.springframework.context.annotation.ConditionContext context =
-                org.mockito.Mockito.mock(org.springframework.context.annotation.ConditionContext.class);
-        org.mockito.Mockito.when(context.getEnvironment()).thenReturn(env);
-        return new IntentEnabledCondition().matches(context, null);
-    }
 }

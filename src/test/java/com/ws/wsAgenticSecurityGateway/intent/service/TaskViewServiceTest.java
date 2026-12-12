@@ -107,11 +107,12 @@ class TaskViewServiceTest {
     // ── Not found ────────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("not found, not theirs or not verifiable: the same 404 and the same words")
+    @DisplayName("not found, not theirs or not verifiable: the same 404 and the same words, with intent off (no task "
+            + "view for this turn; Off keeps no requests, M0b step 5)")
     void notFound() {
         ApprovalService.Reply r = reply(DURING);
         assertThat(r.status()).isEqualTo(404);
-        assertThat(r.body()).isEqualTo(Map.of("error", "This request wasn't found."));
+        assertThat(r.body()).isEqualTo(Map.of("error", "This request wasn't found.", "intent", "off"));
         assertThat(r.retryAfter()).isNull();
     }
 

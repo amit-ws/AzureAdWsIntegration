@@ -4,10 +4,16 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
-import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
+import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
+import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsKeyService;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import io.modelcontextprotocol.common.McpTransportContext;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -31,7 +37,11 @@ class StatelessIdentityServiceTest {
 
     private final AgentRegistryService agentRegistry = mock(AgentRegistryService.class);
     private final GatewayAuditService auditService = mock(GatewayAuditService.class);
-    private final GatewayAuthConfigRepository authConfigRepository = mock(GatewayAuthConfigRepository.class);
+    // The one tenant rule (M0b, step 4): sign-in on, the identity provider's issuer linked to one tenant.
+    private final AuthConfigService authConfig = mock(AuthConfigService.class);
+    private final IssuerTenants issuerTenants = mock(IssuerTenants.class);
+    private final TenantResolver tenantResolver = new TenantResolver(authConfig, issuerTenants,
+            new StsJwtDecoder(mock(StsKeyService.class), "https://gateway.local"));
     // Nothing revoked by default (mock returns false) — these tests cover the identity-bootstrap paths.
     private final StsRevocationService revocationService = mock(StsRevocationService.class);
 
@@ -39,16 +49,26 @@ class StatelessIdentityServiceTest {
      * bootstrap puts the tenant in the thread's logging context, and only cleanup takes it out. A test that leaves it
      * there hands its tenant to the next test on the thread, which a step then takes as its own.
      */
+    @BeforeEach
+    void signInOn() {
+        when(authConfig.getEffectiveMode()).thenReturn("oauth2");
+        when(issuerTenants.lookup(any())).thenReturn(new IssuerTenants.Lookup(null, IssuerTenants.Outcome.NONE));
+        when(issuerTenants.lookup("https://kc/realms/ws"))
+                .thenReturn(new IssuerTenants.Lookup("amitdev.local", IssuerTenants.Outcome.ONE));
+        when(issuerTenants.lookup(IDP_ISSUER))
+                .thenReturn(new IssuerTenants.Lookup("idp.tenant", IssuerTenants.Outcome.ONE));
+    }
+
     @AfterEach
     void clearTenant() {
         org.slf4j.MDC.remove("wsTenant");
     }
 
     private final StatelessIdentityService service =
-            new StatelessIdentityService(agentRegistry, auditService, authConfigRepository, revocationService);
+            new StatelessIdentityService(agentRegistry, auditService, tenantResolver, revocationService);
 
     @Test
-    void bootstrap_resolvesJwtIdentity_linksInMemory_withTenantFromHeader() {
+    void bootstrap_resolvesJwtIdentity_linksInMemory_withTenantFromTheSignIn_headerAgreeing() {
         UUID agentId = UUID.randomUUID();
         UUID humanId = UUID.randomUUID();
         when(agentRegistry.discoverAgent(any(), any(), any(), any(), any(), any(), any()))
@@ -68,8 +88,9 @@ class StatelessIdentityServiceTest {
 
         // agent + human resolved from the JWT, linked in-memory (no DB session), authIdentity = subject
         verify(agentRegistry).linkSessionIdentity("stateless-1", agentId, humanId, null, "sarah@acme.com");
-        // tenant (from the X-WS-Tenant header) cached for STS/audit resolution
-        verify(auditService).registerSessionIdentity(org.mockito.ArgumentMatchers.eq("stateless-1"), any());
+        // tenant (the sign-in's, which the X-WS-Tenant header agrees with) cached for STS/audit resolution
+        verify(auditService).registerSessionIdentity(org.mockito.ArgumentMatchers.eq("stateless-1"),
+                org.mockito.ArgumentMatchers.argThat(id -> "amitdev.local".equals(id.wsTenantName())));
     }
 
     @Test
@@ -88,10 +109,11 @@ class StatelessIdentityServiceTest {
                 .thenThrow(new AgentRegistryService.AgentBlockedException("blocked"));
 
         McpTransportContext ctx = McpTransportContext.create(Map.of(
-                "agentClientId", "rogue-agent", "tokenType", "AUTOMATED_AGENT"));
+                "agentClientId", "rogue-agent", "tokenType", "AUTOMATED_AGENT", "idpIssuer", IDP_ISSUER));
 
         assertThatThrownBy(() -> service.bootstrap(ctx, "stateless-2"))
-                .isInstanceOf(AgentRegistryService.AgentBlockedException.class);
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessage("blocked");
     }
 
     // ── Piece 14 (intent-authZ MVP): the door's checks while intent is on ─────────────────────────────────────────
@@ -105,10 +127,8 @@ class StatelessIdentityServiceTest {
     /** The door as it runs with intent on: the real checks, the real issuer test, a stand-in credential verifier. */
     private StatelessIdentityService withChecks() {
         StatelessIdentityService door =
-                new StatelessIdentityService(agentRegistry, auditService, authConfigRepository, revocationService);
+                new StatelessIdentityService(agentRegistry, auditService, tenantResolver, revocationService);
         door.setDoorChecks(new com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks(
-                new com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder(
-                        mock(com.ws.wsAgenticSecurityGateway.sts.service.StsKeyService.class), "https://gateway.local"),
                 verifier, agentRegistry, auditService));
         return door;
     }
@@ -145,11 +165,12 @@ class StatelessIdentityServiceTest {
         return tenant.getValue();
     }
 
+    /** M0b step 4: the tenant comes from the sign-in in every state, so without the checks too (no "default"). */
     @Test
-    void noChecks_gatewayTokenWithoutHeader_staysInDefault_asBefore() {
+    void noChecks_gatewayTokenWithoutHeader_usesItsSigningTenant() {
         agentAndPersonFound();
-        service.bootstrap(gatewayStep(false, Map.of()), "stateless-3"); // no credential, no refusal: as before
-        assertThat(tenantGivenToTheRegistry()).isEqualTo("default");
+        service.bootstrap(gatewayStep(false, Map.of()), "stateless-3"); // no credential, no sender refusal: as before
+        assertThat(tenantGivenToTheRegistry()).isEqualTo("amitdev.local");
         org.mockito.Mockito.verifyNoInteractions(verifier);
         service.cleanup("stateless-3");
     }
@@ -164,20 +185,58 @@ class StatelessIdentityServiceTest {
         org.slf4j.MDC.remove("wsTenant");
     }
 
+    /** M0b step 4: a tenant header may only agree with the sign-in; one that differs is refused before any write. */
     @Test
-    void checks_headerStillWins() {
+    void aHeaderNamingAnotherTenant_isRefused_withARecord_beforeAnyRegistryWrite() {
         agentAndPersonFound();
-        withChecks().bootstrap(gatewayStep(true, Map.of("X-WS-Tenant", "other.tenant")), "stateless-5");
-        assertThat(tenantGivenToTheRegistry()).isEqualTo("other.tenant");
-        org.slf4j.MDC.remove("wsTenant");
+        for (StatelessIdentityService door : new StatelessIdentityService[] {service, withChecks()}) {
+            assertThatThrownBy(() -> door.bootstrap(gatewayStep(true, Map.of("X-WS-Tenant", "other.tenant")),
+                    "stateless-5"))
+                    .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                    .hasMessage("This sign-in doesn't match the tenant the request names.");
+            assertThat(org.slf4j.MDC.get("wsTenant")).isNull();
+        }
+        verify(auditService, org.mockito.Mockito.times(2)).auditTenantRefused(eq("stateless-5"), isNull(), eq("news"),
+                eq("stateless/mcp"), eq("HTTP-STATELESS"), eq(GatewayErrorCode.TENANT_MISMATCH), any(),
+                eq("amitdev.local"));
+        verify(agentRegistry, never()).discoverAgent(any(), any(), any(), any(), any(), any(), any());
+        verify(auditService, never()).registerSessionIdentity(any(), any());
+    }
+
+    /** M0b step 4: an identity provider's issuer that no tenant names is refused, never put in "default". */
+    @Test
+    void anIssuerNoTenantNames_isRefused_neverDefault() {
+        agentAndPersonFound();
+        McpTransportContext ctx = McpTransportContext.create(Map.of(
+                "jwtSubject", "person-sub", "agentClientId", "agent-console", "tokenType", "HUMAN_DELEGATED",
+                "idpIssuer", "https://unknown.example/realms/x"));
+        assertThatThrownBy(() -> service.bootstrap(ctx, "stateless-12"))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessage("The gateway doesn't know which tenant this sign-in belongs to.");
+        verify(auditService).auditTenantRefused(eq("stateless-12"), isNull(), eq("agent-console"), eq("stateless/mcp"),
+                eq("HTTP-STATELESS"), eq(GatewayErrorCode.TENANT_UNKNOWN), any(), isNull());
+        verify(agentRegistry, never()).discoverAgent(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    /** With sign-in off on the gateway (mode none), nothing changes: the header, else "default". */
+    @Test
+    void signInOff_headerElseDefault_asBefore() {
+        when(authConfig.getEffectiveMode()).thenReturn("none");
+        agentAndPersonFound();
+        service.bootstrap(McpTransportContext.create(Map.of("agentClientId", "news",
+                "_httpHeaders", Map.of("X-WS-Tenant", "named.tenant"))), "stateless-13");
+        service.bootstrap(McpTransportContext.create(Map.of("agentClientId", "news")), "stateless-14");
+        org.mockito.ArgumentCaptor<String> tenant = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(agentRegistry, org.mockito.Mockito.times(2))
+                .discoverAgent(any(), any(), any(), any(), any(), any(), tenant.capture());
+        assertThat(tenant.getAllValues()).containsExactly("named.tenant", "default");
+        service.cleanup("stateless-13");
+        service.cleanup("stateless-14");
     }
 
     @Test
     void checks_identityProviderTokenWithWsTenantClaim_usesIssuer() {
         agentAndPersonFound();
-        when(authConfigRepository.findFirstByIssuerUri(IDP_ISSUER)).thenReturn(java.util.Optional.of(
-                com.ws.wsAgenticSecurityGateway.authConfig.entity.GatewayAuthConfigEntity.builder()
-                        .wsTenantName("idp.tenant").build()));
         McpTransportContext ctx = McpTransportContext.create(Map.of(
                 "jwtSubject", "person-sub", "agentClientId", "agent-console", "tokenType", "HUMAN_DELEGATED",
                 "idpIssuer", IDP_ISSUER, "rawJwtClaims", Map.of("ws_tenant", "chosen.by.claim")));

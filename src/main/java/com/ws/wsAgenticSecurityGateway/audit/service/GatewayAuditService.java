@@ -1594,6 +1594,32 @@ public class GatewayAuditService {
                                 .build());
         }
 
+        /**
+         * A door refused a request because of its tenant (M0b, step 4): the sign-in belongs to no tenant, or not to
+         * the tenant the request names. The record carries the refusal's own code, and is filed under the sign-in's
+         * own tenant when it's known ({@code tenant}), else as other door refusals are.
+         */
+        public void auditTenantRefused(String sessionId, String requestId, String agentName, String method,
+                        String transport, GatewayErrorCode code, String why, String tenant) {
+                persist(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.AGENT_CONNECTION_REJECTED)
+                                .module(AuditModule.AGENT_REGISTRY)
+                                .status(AuditStatus.DENIED)
+                                .severity(AuditSeverity.WARN)
+                                .sessionId(sessionId)
+                                .requestId(requestId)
+                                .agentName(agentName != null && !agentName.isBlank() ? agentName : "unknown")
+                                .protocolMethod(method != null && !method.isBlank() ? method : "unknown")
+                                .correlationId(generateCorrelationId())
+                                .errorCode(code != null ? code.getCode() : GatewayErrorCode.TENANT_UNKNOWN.getCode())
+                                .errorMessage(why != null ? why : "Refused: the request's tenant couldn't be decided")
+                                .wsTenantName(tenant != null && !tenant.isBlank() ? tenant : null)
+                                .requestPayload(toJson(Map.of(
+                                                "agentName", agentName != null ? agentName : "unknown",
+                                                "transport", transport != null ? transport : "HTTP")))
+                                .build());
+        }
+
         @Async("auditExecutor")
         public void auditHumanUserBlocked(UUID humanUserId, String preferredUsername, String idpSubject,
                         String previousStatus, String reason, String adminActor, String adminIp,

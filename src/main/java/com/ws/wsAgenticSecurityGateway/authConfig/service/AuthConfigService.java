@@ -9,16 +9,18 @@ import com.ws.wsAgenticSecurityGateway.authConfig.entity.GatewayAuthConfigEntity
 import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
@@ -35,16 +37,20 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 @Slf4j
-public class AuthConfigService {
+public class AuthConfigService implements SmartInitializingSingleton {
 
     private static final String SECRET_MASK = "***REDACTED***";
     private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(10);
+    static final String STARTUP_READ_FAILED =
+            "The sign-in settings couldn't be read from the database, so the gateway didn't start.";
+    private static final String SIGN_IN_MODE = "oauth2";
 
     private final GatewayAuthConfigRepository repository;
     private final SecretCryptoService cryptoService;
@@ -53,6 +59,7 @@ public class AuthConfigService {
     private final HttpClient httpClient;
     private final RestTemplate trustAllRestTemplate;
     private final AgentRegistryService agentRegistryService;
+    private final IssuerTenants issuerTenants;
 
     @Value("${ws.gateway.auth.mode:none}")
     private String envAuthMode;
@@ -70,12 +77,14 @@ public class AuthConfigService {
                              SecretCryptoService cryptoService,
                              GatewayAuditService auditService,
                              ObjectMapper objectMapper,
-                             AgentRegistryService agentRegistryService) {
+                             AgentRegistryService agentRegistryService,
+                             IssuerTenants issuerTenants) {
         this.repository = repository;
         this.cryptoService = cryptoService;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.agentRegistryService = agentRegistryService;
+        this.issuerTenants = issuerTenants;
         this.httpClient = buildTrustingHttpClient();
         this.trustAllRestTemplate = buildTrustAllRestTemplate();
     }
@@ -84,10 +93,26 @@ public class AuthConfigService {
         this.delegatingJwtDecoder = decoder;
     }
 
-    @EventListener(ApplicationReadyEvent.class)
+    /**
+     * Loads the sign-in settings once every bean exists and before the gateway opens its port (M0b, step 4), so no
+     * request is ever served under the "none" default while a sign-in is configured. Runs after the delegating decoder
+     * was handed to this service, so the decoder is ready too. A settings row that can't be read stops startup; an
+     * identity provider that can't be reached doesn't (its decoder then refuses every token until it's reachable).
+     */
+    @Override
     @Transactional(readOnly = true)
-    public void initializeOnStartup() {
-        Optional<GatewayAuthConfigEntity> dbConfig = repository.findFirstByEnabledTrueOrderByCreatedAtAsc();
+    public void afterSingletonsInstantiated() {
+        Optional<GatewayAuthConfigEntity> dbConfig;
+        try {
+            dbConfig = repository.findFirstByEnabledTrueOrderByCreatedAtAsc();
+            issuerTenants.loadAtStartup();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(STARTUP_READ_FAILED, e);
+        }
+        initializeOnStartup(dbConfig);
+    }
+
+    private void initializeOnStartup(Optional<GatewayAuthConfigEntity> dbConfig) {
         if (dbConfig.isPresent()) {
             GatewayAuthConfigEntity config = dbConfig.get();
             cachedEffectiveMode.set(config.getAuthMode());
@@ -102,6 +127,10 @@ public class AuthConfigService {
             cachedEffectiveMode.set(envAuthMode);
             applyDecoderFromEnvVars();
             log.info("Auth config loaded from ENVIRONMENT: mode={}, issuer={}", envAuthMode, envIssuerUri);
+            if (SIGN_IN_MODE.equals(envAuthMode) && issuerTenants.tenantOf(envIssuerUri) == null) {
+                log.warn("Sign-in is on from the environment with issuer {}, but no tenant's sign-in settings name "
+                        + "that issuer: requests signed by it are refused until one tenant's settings do", envIssuerUri);
+            }
             return;
         }
 
@@ -177,7 +206,9 @@ public class AuthConfigService {
                 .enabled(request.getEnabled() != null ? request.getEnabled() : true)
                 .build();
 
+        requireIssuerFree(null, tenant, entity.getEnabled(), entity.getAuthMode(), entity.getIssuerUri());
         entity = repository.save(entity);
+        tenantsChanged();
         log.info("Auth config CREATED: mode={}, issuer={}", entity.getAuthMode(), entity.getIssuerUri());
 
         cachedEffectiveMode.set(entity.getAuthMode());
@@ -196,6 +227,10 @@ public class AuthConfigService {
                                                 String adminIdentity, String sourceIp) {
         GatewayAuthConfigEntity existing = repository.findFirstByWsTenantNameOrderByCreatedAtAsc(TenantContext.get())
                 .orElseThrow(() -> new IllegalStateException("No auth config exists — create first"));
+
+        requireIssuerFree(existing.getId(), existing.getWsTenantName(),
+                request.getEnabled() != null ? request.getEnabled() : existing.getEnabled(),
+                request.getAuthMode(), request.getIssuerUri());
 
         Map<String, Object> changedFields = new LinkedHashMap<>();
         String oldMode = existing.getAuthMode();
@@ -242,6 +277,7 @@ public class AuthConfigService {
         }
 
         existing = repository.save(existing);
+        tenantsChanged();
         log.info("Auth config UPDATED: mode={}, issuer={}, changedFields={}",
                 existing.getAuthMode(), existing.getIssuerUri(), changedFields.keySet());
 
@@ -277,6 +313,7 @@ public class AuthConfigService {
         String oldIssuer = existing.getIssuerUri();
 
         repository.delete(existing);
+        tenantsChanged();
         log.info("Auth config DELETED — reverting to env vars or defaults");
 
         if (envAuthMode != null && !envAuthMode.isBlank() && !"none".equals(envAuthMode)) {
@@ -454,6 +491,7 @@ public class AuthConfigService {
             Optional<GatewayAuthConfigEntity> dbConfig = repository.findFirstByOrderByCreatedAtAsc();
             if (dbConfig.isEmpty()) {
                 if (cachedUpdatedAt.get() != null) {
+                    issuerTenants.invalidate();
                     log.info("Auth config DB row removed — reverting to env vars or defaults");
                     cachedUpdatedAt.set(null);
                     if (envAuthMode != null && !"none".equals(envAuthMode)) {
@@ -474,6 +512,7 @@ public class AuthConfigService {
 
             if (lastKnown == null || (config.getUpdatedAt() != null && config.getUpdatedAt().isAfter(lastKnown))) {
                 log.info("Auth config change detected via polling — reloading (updatedAt={})", config.getUpdatedAt());
+                issuerTenants.invalidate();
                 cachedEffectiveMode.set(config.getEnabled() ? config.getAuthMode() : "none");
                 cachedUpdatedAt.set(config.getUpdatedAt());
                 applyDecoderFromConfig(config);
@@ -554,6 +593,8 @@ public class AuthConfigService {
                 NimbusJwtDecoder newDecoder = NimbusJwtDecoder.withJwkSetUri(jwksUri).build();
                 int graceMins = config.getGracePeriodMinutes() != null ? config.getGracePeriodMinutes() : 30;
                 delegatingJwtDecoder.swapDecoder(newDecoder, graceMins, oldIssuer);
+                issuerTenants.holdRetiredIssuer(oldIssuer, config.getWsTenantName(),
+                        Instant.now().plusSeconds(graceMins * 60L));
                 int activeSessions = agentRegistryService.getConnectedSessions().size();
                 auditService.auditAuthGracePeriodStarted(oldIssuer, config.getIssuerUri(),
                         graceMins, activeSessions);
@@ -562,6 +603,39 @@ public class AuthConfigService {
             }
         } catch (Exception e) {
             log.error("Failed to swap JwtDecoder with grace period: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Refuses a save that would give an issuer a second tenant: an enabled oauth2 row whose issuer another tenant's
+     * enabled oauth2 row already names. Each issuer belongs to one tenant, so a sign-in's tenant is never a guess.
+     */
+    private void requireIssuerFree(UUID id, String tenant, Boolean enabled, String authMode, String issuer) {
+        if (!Boolean.TRUE.equals(enabled) || !SIGN_IN_MODE.equals(authMode) || issuer == null || issuer.isBlank()) {
+            return;
+        }
+        boolean taken = repository.findByEnabledTrueAndAuthMode(SIGN_IN_MODE).stream()
+                .filter(other -> other != null && !Objects.equals(other.getId(), id)
+                        && Boolean.TRUE.equals(other.getEnabled()) && SIGN_IN_MODE.equals(other.getAuthMode()))
+                .anyMatch(other -> issuer.equals(other.getIssuerUri())
+                        && !Objects.equals(other.getWsTenantName(), tenant));
+        if (taken) {
+            log.warn("Sign-in settings refused for tenant {}: issuer {} is already used by another tenant", tenant,
+                    issuer);
+            throw new IssuerInUseException();
+        }
+    }
+
+    /** The sign-in settings changed: the issuer list is read again now, and again once the change is committed. */
+    private void tenantsChanged() {
+        issuerTenants.invalidate();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    issuerTenants.invalidate();
+                }
+            });
         }
     }
 

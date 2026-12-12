@@ -1,6 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
-import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
@@ -9,7 +8,6 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -33,7 +31,6 @@ import java.util.Optional;
  */
 @Slf4j
 @Service
-@Conditional(IntentEnabledCondition.class)
 public class TaskViewService {
 
     static final String NOT_FOUND = "This request wasn't found.";
@@ -55,12 +52,23 @@ public class TaskViewService {
         this.properties = properties;
     }
 
+    /**
+     * The 404 for a turn with no request the person can see: {@code "intent": "off"} tells the console there's no task
+     * view for this turn (Off keeps no requests; one that isn't the person's gets the same answer).
+     */
+    static ApprovalService.Reply notFound() {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", NOT_FOUND);
+        body.put("intent", "off");
+        return new ApprovalService.Reply(404, body, null);
+    }
+
     /** The person's request for one console turn. 404 when it isn't theirs, doesn't exist or can't be verified. */
     public ApprovalService.Reply forTurn(ApprovalGuard.Person p, String turnId, Instant now) {
         Optional<StoredTask> found = tasks.findOwnTurn(p.tenant(), p.sub(), p.iss(), properties.getFrontDoorAzp(),
                 turnId);
         if (found.isEmpty()) {
-            return ApprovalService.error(404, NOT_FOUND);
+            return notFound();
         }
         StoredTask t = found.get();
         TaskEnvelope env = t.envelope();

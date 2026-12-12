@@ -1,11 +1,9 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
-import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.annotation.Conditional;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -27,7 +25,8 @@ import java.util.Map;
 /**
  * The person's approvals (intent-authZ MVP, piece 9): the list of waiting actions, one action's status, and the four
  * answers. Only the person may call it, with their own console sign-in ({@link ApprovalGuard}), and every answer needs
- * a recent sign-in. Exists only while intent is on: with intent off the path answers 404 as before.
+ * a recent sign-in. Loads in every state (M0b step 5): a waiting card can outlive a switch to Off, so cards are
+ * listed and answerable in every state, and the list says whether the person's tenant is On ({@code "intent"}).
  *
  * <ul>
  *   <li>{@code GET /api/approvals}: the waiting actions;</li>
@@ -43,7 +42,6 @@ import java.util.Map;
 @Slf4j
 @RestController
 @RequestMapping(path = "/api/approvals", produces = MediaType.APPLICATION_JSON_VALUE)
-@Conditional(IntentEnabledCondition.class)
 public class ApprovalController {
 
     private final ApprovalGuard guard;

@@ -3,12 +3,13 @@ package com.ws.wsAgenticSecurityGateway.intent.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
-import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.controller.McpClientController;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.annotation.Conditional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -24,21 +25,25 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Closes the dashboard's side doors while intent is on (intent-authZ MVP, piece 14). The dashboard's direct endpoints
- * under {@code /api/mcp} could run any tool on a connected server, and read any resource, with the server's own
- * credentials and no decision at all: no request, no check, no hold. While intent is on they answer 403 in plain words
- * before the request body is even read, nothing reaches the server, and the attempt is recorded
+ * Closes the dashboard's side doors while task checks are on (intent-authZ MVP, piece 14). The dashboard's direct
+ * endpoints under {@code /api/mcp} could run any tool on a connected server, and read any resource, with the server's
+ * own credentials and no decision at all: no request, no check, no hold. While task checks are on they answer 403 in
+ * plain words before the request body is even read, nothing reaches the server, and the attempt is recorded
  * ({@code INTENT_SIDE_DOOR_REFUSED}, never the call's inputs).
+ *
+ * <p>Loads in every state (M0b step 5) and follows the strictest state any tenant is in, read on each call, so a
+ * switch needs no restart: Off lets the call through as before; any state that reads people's requests refuses it.
+ * The dashboard's own calls name their tenant in a header rather than a sign-in, so the strictest state is the safe
+ * reading. With no state source (a bare test), it acts as On.
  *
  * <p>Default-deny under {@code /api/mcp/**}: only the handlers that make no server run anything stay open (listing,
  * status, session info, disconnect, health); any other application handler mapped there is refused until someone
  * classifies it. Spring's own handlers (CORS preflight, OPTIONS) pass. Registered after the tenant check, so a call
  * with no tenant still gets its 400 first; as an MVC interceptor the refusal keeps the CORS headers, so the dashboard
- * can show the sentence. With intent off the bean doesn't exist and the endpoints work exactly as before.
+ * can show the sentence.
  */
 @Slf4j
 @Component
-@Conditional(IntentEnabledCondition.class)
 public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfigurer {
 
     /** {@link McpClientController} handlers that make no tool server run anything. */
@@ -56,10 +61,32 @@ public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfig
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final GatewayAuditService audit;
+    private volatile IntentModeSource modes;
 
     public PlaygroundSideDoorGuard(GatewayAuditService audit) {
         this.audit = audit;
-        log.info("Task checks are on: the dashboard's direct tool runs and resource reads are switched off");
+        log.info("Dashboard side-door guard loaded: direct tool runs and resource reads are refused while task "
+                + "checks are on");
+    }
+
+    @Autowired(required = false)
+    public void setIntentModeSource(IntentModeSource modes) {
+        this.modes = modes;
+    }
+
+    /** The state the side doors follow: the strictest any tenant is in; On when no source is known. */
+    private IntentMode state() {
+        IntentModeSource source = modes;
+        if (source == null) {
+            return IntentMode.ON;
+        }
+        try {
+            IntentMode strictest = source.strictest();
+            return strictest != null ? strictest : IntentMode.ON;
+        } catch (RuntimeException e) {
+            log.warn("Side door: the intent state couldn't be read ({}); refusing", e.getClass().getSimpleName());
+            return IntentMode.ON;
+        }
     }
 
     @Override
@@ -77,6 +104,9 @@ public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfig
         boolean ours = McpClientController.class.isAssignableFrom(hm.getBeanType());
         if (ours && OPEN.contains(action)) {
             return true;
+        }
+        if (!state().readsRequest()) {
+            return true; // Off: the dashboard's direct calls work as before
         }
         boolean tool = ours && TOOL.equals(action);
         boolean resource = ours && RESOURCE.equals(action);

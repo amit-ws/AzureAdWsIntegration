@@ -4,15 +4,18 @@ import com.ws.SharedDevDatabaseTest;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
-import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.StatelessIdentityService;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
+import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import io.modelcontextprotocol.common.McpTransportContext;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
+import org.springframework.test.context.TestPropertySource;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,43 +44,40 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Piece 14's wiring (intent-authZ MVP): the dashboard's side-door guard and the stateless door's checks exist only while
- * intent is on; the stateless door picks its checks up only then; and with intent off, in the running application, the
- * dashboard's endpoints and the stateless door answer exactly as before.
+ * Piece 14's wiring (intent-authZ MVP), as of M0b step 5: the dashboard's side-door guard and the stateless door's
+ * checks load in every state; the stateless door always has its checks; and with intent off, in the running
+ * application, the guard lets the dashboard's calls through, so they answer exactly as before.
  */
 class SideDoorWiringTest {
 
     private static final String GATEWAY_ISSUER = "https://gateway.local/sts/amitdev.local";
 
     private final StsJwtDecoder sts = mock(StsJwtDecoder.class);
+    private final AuthConfigService signInOn = mock(AuthConfigService.class);
     private final AgentAssertionVerifier verifier = mock(AgentAssertionVerifier.class);
     private final AgentRegistryService registry = mock(AgentRegistryService.class);
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(PlaygroundSideDoorGuard.class, StatelessDoorChecks.class,
-                    StatelessIdentityService.class)
+                    StatelessIdentityService.class, TenantResolver.class)
             .withBean(GatewayAuditService.class, () -> mock(GatewayAuditService.class))
             .withBean(StsJwtDecoder.class, () -> sts)
             .withBean(AgentAssertionVerifier.class, () -> verifier)
             .withBean(AgentRegistryService.class, () -> registry)
-            .withBean(GatewayAuthConfigRepository.class, () -> mock(GatewayAuthConfigRepository.class))
+            .withBean(AuthConfigService.class, () -> signInOn)
+            .withBean(IssuerTenants.class, () -> mock(IssuerTenants.class))
             .withBean(StsRevocationService.class, () -> mock(StsRevocationService.class));
 
     @Test
-    @DisplayName("both exist only while intent is on, with the switch read as the intent settings read it")
-    void beansExistOnlyWithIntentOn() {
-        for (String on : new String[]{"true", "on", "yes", "1", "TRUE"}) {
-            runner.withPropertyValues("ws.gateway.intent.enabled=" + on).run(ctx -> assertThat(ctx).as(on)
+    @DisplayName("both load in every state: a switch needs no restart (M0b step 5)")
+    void beansLoadInEveryState() {
+        for (String value : new String[]{"true", "false", "off", "on"}) {
+            runner.withPropertyValues("ws.gateway.intent.enabled=" + value).run(ctx -> assertThat(ctx).as(value)
                     .hasNotFailed().hasSingleBean(PlaygroundSideDoorGuard.class)
                     .hasSingleBean(StatelessDoorChecks.class));
         }
-        for (String off : new String[]{"false", "off", "no", "0", "maybe"}) {
-            runner.withPropertyValues("ws.gateway.intent.enabled=" + off).run(ctx -> assertThat(ctx).as(off)
-                    .hasNotFailed().doesNotHaveBean(PlaygroundSideDoorGuard.class)
-                    .doesNotHaveBean(StatelessDoorChecks.class));
-        }
-        runner.run(ctx -> assertThat(ctx).as("unset").hasNotFailed().doesNotHaveBean(PlaygroundSideDoorGuard.class)
-                .doesNotHaveBean(StatelessDoorChecks.class));
+        runner.run(ctx -> assertThat(ctx).as("unset").hasNotFailed().hasSingleBean(PlaygroundSideDoorGuard.class)
+                .hasSingleBean(StatelessDoorChecks.class));
     }
 
     /** What the stateless door sees for an agent's step with a token the gateway issued, bound to "news". */
@@ -94,8 +94,11 @@ class SideDoorWiringTest {
     }
 
     @Test
-    @DisplayName("the stateless door gets its checks only while intent is on: the token's own tenant and its sender")
-    void statelessService_getsTheChecks_onlyWithIntentOn() {
+    @DisplayName("the stateless door has its checks in every state (the sender: a stolen pass is refused in both); the "
+            + "token's own tenant comes from the sign-in in both states (M0b steps 4 and 5)")
+    void statelessService_hasItsChecksInEveryState() {
+        when(signInOn.getEffectiveMode()).thenReturn("oauth2");
+        when(sts.handles(GATEWAY_ISSUER)).thenReturn(true);
         when(sts.tenantOf(GATEWAY_ISSUER)).thenReturn("amitdev.local");
         when(verifier.verifyHeaderValue("Bearer own")).thenReturn(
                 new AgentAssertionVerifier.VerifiedAgent("news", List.of(), List.of()));
@@ -118,11 +121,15 @@ class SideDoorWiringTest {
         org.mockito.Mockito.clearInvocations(registry);
         runner.withPropertyValues("ws.gateway.intent.enabled=false").run(ctx -> {
             StatelessIdentityService door = ctx.getBean(StatelessIdentityService.class);
-            assertThat(ReflectionTestUtils.getField(door, "doorChecks")).isNull();
-            assertThatCode(() -> door.bootstrap(gatewayTokenStep(false), "stateless-off")).doesNotThrowAnyException();
+            assertThat(ReflectionTestUtils.getField(door, "doorChecks")).isNotNull();
+            assertThatCode(() -> door.bootstrap(gatewayTokenStep(true), "stateless-off")).doesNotThrowAnyException();
             door.cleanup("stateless-off");
+            assertThatThrownBy(() -> door.bootstrap(gatewayTokenStep(false), "stateless-off-stolen"))
+                    .isInstanceOf(AgentRegistryService.AgentBlockedException.class);
+            door.cleanup("stateless-off-stolen");
         });
-        verify(registry).discoverAgent(eq("news"), eq("stateless"), any(), any(), eq("news"), any(), eq("default"));
+        verify(registry).discoverAgent(eq("news"), eq("stateless"), any(), any(), eq("news"), any(),
+                eq("amitdev.local"));
     }
 
     // ── The running application with intent off ───────────────────────────────────────────────────────────
@@ -130,6 +137,7 @@ class SideDoorWiringTest {
     @Nested
     @SharedDevDatabaseTest
     @AutoConfigureMockMvc
+    @TestPropertySource(properties = "ws.gateway.intent.starting-mode=off")
     class IntentOff {
 
         @Autowired
@@ -151,12 +159,13 @@ class SideDoorWiringTest {
         }
 
         @Test
-        @DisplayName("intent off, in the running application: no guard, no checks, and the stateless door has none")
-        void noSideDoorBeans_andNoChecksOnTheStatelessDoor() {
-            assertThat(context.getBeanNamesForType(PlaygroundSideDoorGuard.class)).isEmpty();
-            assertThat(context.getBeanNamesForType(StatelessDoorChecks.class)).isEmpty();
+        @DisplayName("intent off, in the running application: the guard and the checks are loaded, and the stateless "
+                + "door has its checks")
+        void sideDoorBeansLoaded_andTheStatelessDoorHasItsChecks() {
+            assertThat(context.getBeanNamesForType(PlaygroundSideDoorGuard.class)).hasSize(1);
+            assertThat(context.getBeanNamesForType(StatelessDoorChecks.class)).hasSize(1);
             assertThat(ReflectionTestUtils.getField(context.getBean(StatelessIdentityService.class), "doorChecks"))
-                    .isNull();
+                    .isNotNull();
         }
     }
 }

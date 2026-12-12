@@ -30,6 +30,8 @@ public enum GatewayErrorCode {
     NHI_PENDING_APPROVAL(-33014, "Service identity is pending admin approval"),
     TOKEN_REVOKED(-33015, "Delegation token or session has been revoked by admin"),
     SENDER_CONSTRAINT_VIOLATION(-33016, "Delegation token is bound to a different agent — presenter identity does not match its cnf"),
+    TENANT_MISMATCH(-33017, "This sign-in doesn't match the tenant the request names."),
+    TENANT_UNKNOWN(-33018, "The gateway doesn't know which tenant this sign-in belongs to."),
     APPROVAL_REQUIRED(-33020, "Waiting for approval");
 
     private final int code;

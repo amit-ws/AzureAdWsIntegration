@@ -3,8 +3,6 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
-import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
-import com.ws.wsAgenticSecurityGateway.sts.service.StsKeyService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -28,20 +26,16 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * The stateless MCP door's checks while intent is on (intent-authZ MVP, piece 14): a gateway token's own tenant, the
- * sender of a bound token, and the person's status. Each refusal is the door's blocked-at-the-door answer in plain
+ * The stateless MCP door's checks while intent is on (intent-authZ MVP, piece 14): the sender of a bound token, and the
+ * person's status. (The tenant comes from the sign-in on every door since M0b step 4: TenantResolverTest.) Each refusal is the door's blocked-at-the-door answer in plain
  * words, with the same record as on {@code /mcp}.
  */
 class StatelessDoorChecksTest {
 
-    private static final String BASE = "https://gateway.local";
-    private static final String GATEWAY_ISSUER = BASE + "/sts/amitdev.local";
-
-    private final StsJwtDecoder sts = new StsJwtDecoder(mock(StsKeyService.class), BASE);
     private final AgentAssertionVerifier verifier = mock(AgentAssertionVerifier.class);
     private final AgentRegistryService registry = mock(AgentRegistryService.class);
     private final GatewayAuditService audit = mock(GatewayAuditService.class);
-    private final StatelessDoorChecks checks = new StatelessDoorChecks(sts, verifier, registry, audit);
+    private final StatelessDoorChecks checks = new StatelessDoorChecks(verifier, registry, audit);
 
     private static Map<String, Object> claims(Object... kv) {
         Map<String, Object> m = new HashMap<>();
@@ -53,45 +47,6 @@ class StatelessDoorChecksTest {
 
     private static Map<String, Object> bound(String agent) {
         return claims("ws_tenant", "amitdev.local", "cnf", Map.of("workload_id", agent));
-    }
-
-    // ── Tenant ─────────────────────────────────────────────────────────────────────────────────────────────────
-
-    @Test
-    @DisplayName("tenant: a gateway token gives its signed tenant")
-    void gatewayToken_givesItsClaim() {
-        assertThat(checks.sealedTenant(GATEWAY_ISSUER, claims("ws_tenant", "amitdev.local"))).isEqualTo("amitdev.local");
-    }
-
-    @Test
-    @DisplayName("tenant: a claim naming another tenant than the token's issuer is ignored")
-    void claimDisagreeingWithIssuer_isNull() {
-        assertThat(checks.sealedTenant(GATEWAY_ISSUER, claims("ws_tenant", "other.tenant"))).isNull();
-    }
-
-    @Test
-    @DisplayName("tenant: an identity provider's token never chooses its tenant by claim")
-    void identityProviderToken_isNull() {
-        assertThat(checks.sealedTenant("http://localhost:8180/realms/ws-gateway",
-                claims("ws_tenant", "amitdev.local"))).isNull();
-        assertThat(checks.sealedTenant("https://gateway.local.evil/sts/amitdev.local",
-                claims("ws_tenant", "amitdev.local"))).isNull();
-    }
-
-    @Test
-    @DisplayName("tenant: a missing, blank or non-text claim gives nothing")
-    void missingBlankOrNonString_isNull() {
-        assertThat(checks.sealedTenant(GATEWAY_ISSUER, claims())).isNull();
-        assertThat(checks.sealedTenant(GATEWAY_ISSUER, claims("ws_tenant", " "))).isNull();
-        assertThat(checks.sealedTenant(GATEWAY_ISSUER, claims("ws_tenant", 42))).isNull();
-        assertThat(checks.sealedTenant(BASE + "/sts/", claims("ws_tenant", ""))).isNull();
-    }
-
-    @Test
-    @DisplayName("tenant: no issuer or no claims gives nothing")
-    void nullIssuerOrClaims_isNull() {
-        assertThat(checks.sealedTenant(null, claims("ws_tenant", "amitdev.local"))).isNull();
-        assertThat(checks.sealedTenant(GATEWAY_ISSUER, null)).isNull();
     }
 
     // ── Sender ─────────────────────────────────────────────────────────────────────────────────────────────────

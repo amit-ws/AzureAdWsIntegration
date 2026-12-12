@@ -246,7 +246,7 @@ class TaskSealRoundTripTest {
                 "_httpHeaders", Map.of("X-Agent-Assertion", "Bearer news-own-credential")));
     }
 
-    /** The tenant the stateless door resolved for a presented token, with or without piece 14's checks. */
+    /** The tenant the stateless door decided for a presented token, with or without piece 14's checks. */
     private String statelessTenant(Jwt presented, boolean withChecks) {
         com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService registry =
                 mock(com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService.class);
@@ -255,7 +255,8 @@ class TaskSealRoundTripTest {
                         .id(UUID.randomUUID()).build());
         com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.StatelessIdentityService door =
                 new com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.StatelessIdentityService(registry, audit,
-                        mock(com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository.class),
+                        new com.ws.wsAgenticSecurityGateway.security.TenantResolver(signInOn(),
+                                mock(com.ws.wsAgenticSecurityGateway.security.IssuerTenants.class), decoder),
                         mock(StsRevocationService.class));
         if (withChecks) {
             com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier verifier =
@@ -263,13 +264,21 @@ class TaskSealRoundTripTest {
             when(verifier.verifyHeaderValue("Bearer news-own-credential")).thenReturn(
                     new com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier.VerifiedAgent(
                             "news", List.of(), List.of()));
-            door.setDoorChecks(new StatelessDoorChecks(decoder, verifier, registry, audit));
+            door.setDoorChecks(new StatelessDoorChecks(verifier, registry, audit));
         }
         door.bootstrap(statelessStep(presented), "stateless-1");
         door.cleanup("stateless-1");
         org.mockito.ArgumentCaptor<String> tenant = org.mockito.ArgumentCaptor.forClass(String.class);
         verify(registry).discoverAgent(eq("news"), eq("stateless"), any(), any(), eq("news"), any(), tenant.capture());
         return tenant.getValue();
+    }
+
+    /** Sign-in is on (mode oauth2), as on every door that sees a pass. */
+    private static com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService signInOn() {
+        com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService auth =
+                mock(com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService.class);
+        when(auth.getEffectiveMode()).thenReturn("oauth2");
+        return auth;
     }
 
     private static Hop statelessToolHop(Map<String, Object> attrs) {
@@ -300,18 +309,20 @@ class TaskSealRoundTripTest {
     }
 
     @Test
-    @DisplayName("piece 14: without the door's checks (the door as it was before piece 14) the same pass resolves to the "
-            + "fallback tenant, so the seal reads WRONG_TENANT")
-    void statelessDoor_withoutChecks_readsWrongTenant() {
+    @DisplayName("M0b step 4: without the door's checks the same pass still gives its own signing tenant (the tenant "
+            + "comes from the sign-in in every state, no longer the fallback), so the task is carried")
+    void statelessDoor_withoutChecks_stillGivesItsOwnTenant() {
+        TaskRef ref = ref();
         Hop toNews = hop("news.sentiment", "news", null);
-        toNews.setTaskRef(ref());
+        toNews.setTaskRef(ref);
         Jwt presented = decoder.decode(minter.mintForHop(toNews, "s1", chain, "r1", "c1", 1).token());
 
         String tenant = statelessTenant(presented, false);
-        assertThat(tenant).isEqualTo("default");
+        assertThat(tenant).isEqualTo(TENANT);
 
         Hop step = statelessToolHop(attrsFrom(presented));
         binder.bind(step, chain, tenant);
-        assertThat(step.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.WRONG_TENANT);
+        assertThat(step.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.CARRIED);
+        assertThat(step.taskRef()).isEqualTo(ref);
     }
 }

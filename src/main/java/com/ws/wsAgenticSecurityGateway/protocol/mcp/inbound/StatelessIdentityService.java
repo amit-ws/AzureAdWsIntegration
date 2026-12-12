@@ -6,7 +6,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
-import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
+import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import io.modelcontextprotocol.common.McpTransportContext;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
@@ -38,7 +38,7 @@ public class StatelessIdentityService {
 
     private final AgentRegistryService agentRegistry;
     private final GatewayAuditService auditService;
-    private final GatewayAuthConfigRepository authConfigRepository;
+    private final TenantResolver tenantResolver;
     private final StsRevocationService revocationService;
 
     /**
@@ -59,17 +59,17 @@ public class StatelessIdentityService {
 
     public StatelessIdentityService(AgentRegistryService agentRegistry,
                                     GatewayAuditService auditService,
-                                    GatewayAuthConfigRepository authConfigRepository,
+                                    TenantResolver tenantResolver,
                                     StsRevocationService revocationService) {
         this.agentRegistry = agentRegistry;
         this.auditService = auditService;
-        this.authConfigRepository = authConfigRepository;
+        this.tenantResolver = tenantResolver;
         this.revocationService = revocationService;
     }
 
     /**
-     * The door's checks while intent is on (intent-authZ MVP, piece 14): the tenant of a gateway-issued token, its
-     * sender, and the person's status. {@code null} with intent off (the bean doesn't exist), or in a test that builds
+     * The door's checks while intent is on (intent-authZ MVP, piece 14): a gateway-issued token's sender, and the
+     * person's status. {@code null} with intent off (the bean doesn't exist), or in a test that builds
      * this class itself: the door then works exactly as before.
      */
     private volatile StatelessDoorChecks doorChecks;
@@ -94,7 +94,23 @@ public class StatelessIdentityService {
         String clientId = str(ctx.get("agentClientId"));
         String tokenType = str(ctx.get("tokenType"));
         String idpIssuer = str(ctx.get("idpIssuer"));
-        String tenant = resolveTenant(ctx, idpIssuer, checks);
+        Map<String, Object> rawClaims = objMap(ctx.get("rawJwtClaims"));
+
+        // One tenant rule (M0b, step 4), as on the other doors: the tenant comes from the verified sign-in, and a
+        // tenant header may only agree. A request whose tenant can't be decided is refused before anything is linked.
+        TenantResolver.Decision decision = tenantResolver.decide(idpIssuer, rawClaims, tenantHeader(ctx));
+        if (decision.refused()) {
+            log.warn("Stateless request rejected — tenant: {} (session={}, sign-in tenant={})", decision.why(),
+                    sessionId, decision.tenant());
+            try {
+                auditService.auditTenantRefused(sessionId, null, clientId, "stateless/mcp", "HTTP-STATELESS",
+                        decision.code(), decision.why(), decision.tenant());
+            } catch (RuntimeException e) {
+                log.warn("Stateless: couldn't record the refusal ({})", e.getClass().getSimpleName());
+            }
+            throw new AgentRegistryService.AgentBlockedException(decision.message());
+        }
+        String tenant = decision.tenant();
 
         // Carry the tenant in MDC so async audit rows can resolve it even after cleanup() evicts the
         // per-request identity: the audit executor's TaskDecorator snapshots MDC at submission time, and
@@ -105,7 +121,6 @@ public class StatelessIdentityService {
         // Honor-time revocation gate (governance at the door): refuse a revoked session, or a revoked inbound
         // OBO token jti (the jti check bites on a later hop in a multi-hop / A2A flow). Reuses the blocked-at-
         // the-door path so tool calls return an error result and prompts/resources surface a JSON-RPC error.
-        Map<String, Object> rawClaims = objMap(ctx.get("rawJwtClaims"));
         String inboundJti = rawClaims != null ? str(rawClaims.get("jti")) : null;
         if (revocationService.isSessionRevoked(sessionId) || revocationService.isRevoked(inboundJti)) {
             log.warn("Stateless request rejected — revoked delegation (session={}, jti={})", sessionId, inboundJti);
@@ -183,26 +198,16 @@ public class StatelessIdentityService {
         }
     }
 
+    /** The tenant header the request carried, or {@code null}. */
     @SuppressWarnings("unchecked")
-    private String resolveTenant(McpTransportContext ctx, String idpIssuer, StatelessDoorChecks checks) {
+    private static String tenantHeader(McpTransportContext ctx) {
         Object headers = ctx.get("_httpHeaders");
         if (headers instanceof Map<?, ?> h) {
             Map<String, Object> hm = (Map<String, Object>) h;
             String tenant = str(hm.get("X-WS-Tenant"));
-            if (tenant == null) tenant = str(hm.get("x-ws-tenant"));
-            if (tenant != null) return tenant;
+            return tenant != null ? tenant : str(hm.get("x-ws-tenant"));
         }
-        // Intent on (piece 14): a token the gateway issued carries its tenant, signed (as the session door reads it).
-        if (checks != null) {
-            String sealed = checks.sealedTenant(idpIssuer, objMap(ctx.get("rawJwtClaims")));
-            if (sealed != null) return sealed;
-        }
-        if (idpIssuer != null) {
-            return authConfigRepository.findFirstByIssuerUri(idpIssuer)
-                    .map(cfg -> cfg.getWsTenantName())
-                    .orElse("default");
-        }
-        return "default";
+        return null;
     }
 
     private static String str(Object o) {

@@ -6,7 +6,6 @@ import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
-import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
@@ -29,9 +28,11 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
-import org.springframework.context.annotation.Conditional;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -63,7 +64,6 @@ import java.util.function.BooleanSupplier;
  */
 @Slf4j
 @Service
-@Conditional(IntentEnabledCondition.class)
 public class ApprovalService {
 
     static final int MAX_LIST = 50;
@@ -85,6 +85,9 @@ public class ApprovalService {
     static final int MAX_RECENT = 20;
     static final java.time.Duration RECENT_WINDOW = java.time.Duration.ofHours(24);
     static final String STOPPED_NOW = "Stopped. Nothing more will run for this request.";
+    /** Stop's reply outside On: the waiting actions are withdrawn, but steps aren't checked, so they still run. */
+    static final String STOPPED_CHECKS_OFF = "Stopped. Its waiting actions were withdrawn. Task checks are off right "
+            + "now, so other steps the assistant takes for this request still run.";
     static final String RUN_FAILED_BEFORE_SENDING = "Approved, but not sent: the run failed before sending.";
     static final String RUN_NO_CLEAR_ANSWER = "No clear answer from the service: it may or may not have run.";
 
@@ -129,6 +132,31 @@ public class ApprovalService {
         this.properties = properties;
     }
 
+    private volatile IntentModeSource modes;
+
+    @Autowired(required = false)
+    public void setIntentModeSource(IntentModeSource modes) {
+        this.modes = modes;
+    }
+
+    /**
+     * Whether a tenant's steps are checked right now (On): read when asked, never cached, so a switch shows at once.
+     * On when no state can be read: the safe reading, and the reply that was always given before states existed.
+     */
+    boolean checksOn(String tenant) {
+        IntentModeSource source = modes;
+        if (source == null) {
+            return true;
+        }
+        try {
+            IntentMode mode = source.modeFor(tenant).mode();
+            return mode == null || mode.enforces();
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: the intent state couldn't be read ({})", e.getClass().getSimpleName());
+            return true;
+        }
+    }
+
     // ── Reading ──────────────────────────────────────────────────────────────────────────────────────────
 
     /** The person's waiting actions, oldest first (at most 50), and how long their sign-in still allows answers. */
@@ -147,6 +175,9 @@ public class ApprovalService {
         signIn.put("maxAgeSeconds", maxLoginAgeSeconds());
         signIn.put("signedInSecondsAgo", ApprovalGuard.signedInSecondsAgo(p, now));
         Map<String, Object> body = new LinkedHashMap<>();
+        // Whether the person's tenant is On, read on every list, so the console follows a switch without a new
+        // sign-in. Waiting cards are listed in every state: a card can outlive a switch to Off.
+        body.put("intent", checksOn(p.tenant()) ? "on" : "off");
         body.put("signIn", signIn);
         body.put("approvals", cards);
         body.put("recent", recent(p, now));
@@ -358,7 +389,8 @@ public class ApprovalService {
         logAnswer(null, answer, "STOPPED", o);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", "stopped");
-        body.put("message", STOPPED_NOW);
+        // Only On checks the request's later steps; outside On, saying "nothing more will run" would be false.
+        body.put("message", checksOn(o.env().tenant()) ? STOPPED_NOW : STOPPED_CHECKS_OFF);
         body.put("ref", ref(o.hold().id()));
         return ok(body);
     }

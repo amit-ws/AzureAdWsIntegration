@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributes;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
+import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.workload.WorkloadIdentity;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -60,6 +61,8 @@ final class A2aRequestContextFactory {
         put(attrs, RequestAttributeKeys.CLIENT_ROLES, request.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ROLES));
         put(attrs, RequestAttributeKeys.GROUPS, request.getAttribute(GatewayOAuth2Filter.ATTR_GROUPS));
         put(attrs, RequestAttributeKeys.CLIENT_IP, request.getRemoteAddr());
+        // The tenant the door decided from the sign-in (A2aInboundController, M0b step 4).
+        put(attrs, RequestAttributeKeys.TENANT, request.getAttribute(TenantResolver.ATTR_TENANT));
         if (message != null) {
             put(attrs, RequestAttributeKeys.REQUEST_ID, message.messageId());
         }

@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
+import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.server.McpTransportContextExtractor;
@@ -81,6 +82,9 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
         if (!httpHeaders.isEmpty()) {
             ctx.put(RequestAttributeKeys.HTTP_HEADERS, Collections.unmodifiableMap(httpHeaders));
         }
+
+        // The tenant the door decided from the sign-in (HttpMcpAuditFilter, M0b step 4).
+        putIfPresent(ctx, RequestAttributeKeys.TENANT, request.getAttribute(TenantResolver.ATTR_TENANT));
 
         if (!ctx.isEmpty()) {
             log.debug("Extracted MCP transport context: keys={}, headerCount={}",

@@ -629,6 +629,86 @@ class ApprovalServiceTest {
         assertThat(approve(call).status()).isEqualTo(409);
     }
 
+    /** A state source that puts every tenant in one state. */
+    private static com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource fixed(
+            com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode mode) {
+        return new com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource() {
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.StepMode modeFor(String tenant) {
+                return new com.ws.wsAgenticSecurityGateway.intent.mode.StepMode(tenant, mode, 3L,
+                        com.ws.wsAgenticSecurityGateway.intent.mode.StepMode.Source.STORED);
+            }
+
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode strictest() {
+                return mode;
+            }
+
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode startingValue() {
+                return mode;
+            }
+        };
+    }
+
+    @Test
+    @DisplayName("Stop answers in every state, and says what it means in the card tenant's state: under Off the "
+            + "waiting actions are withdrawn but other steps still run (M0b step 5)")
+    void stop_inEachState() {
+        UUID q = question();
+        when(tasks.stop(eq(taskId), any(), any())).thenReturn(true);
+        service.setIntentModeSource(fixed(com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.OFF));
+        ApprovalService.Reply off = service.stop(person, q.toString(), Instant.now());
+        assertThat(off.status()).isEqualTo(200);
+        assertThat(off.body()).containsEntry("outcome", "stopped")
+                .containsEntry("message", ApprovalService.STOPPED_CHECKS_OFF);
+        assertThat(status(q)).as("withdrawn under Off too").isEqualTo(HoldStatus.CANCELLED);
+        assertThat(ApprovalService.STOPPED_CHECKS_OFF).isEqualTo("Stopped. Its waiting actions were withdrawn. Task "
+                + "checks are off right now, so other steps the assistant takes for this request still run.");
+
+        service.setIntentModeSource(fixed(com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON));
+        assertThat(service.stop(person, q.toString(), Instant.now()).body())
+                .containsEntry("message", ApprovalService.STOPPED_NOW);
+
+        service.setIntentModeSource(new com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource() {
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.StepMode modeFor(String tenant) {
+                throw new IllegalStateException("no state");
+            }
+
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode strictest() {
+                throw new IllegalStateException("no state");
+            }
+
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode startingValue() {
+                return com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON;
+            }
+        });
+        assertThat(service.stop(person, q.toString(), Instant.now()).body()).as("a state that can't be read: On's "
+                + "words, the safe reading").containsEntry("message", ApprovalService.STOPPED_NOW);
+    }
+
+    @Test
+    @DisplayName("the list says whether the person's tenant is On, read on every list, and lists waiting cards in "
+            + "every state (a card can outlive a switch to Off)")
+    void list_inEachState() {
+        UUID call = quoteHold();
+        assertThat(service.list(person, Instant.now()).body()).as("no state source: On")
+                .containsEntry("intent", "on");
+
+        service.setIntentModeSource(fixed(com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.OFF));
+        ApprovalService.Reply off = service.list(person, Instant.now());
+        assertThat(off.body()).containsEntry("intent", "off");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> cards = (List<Map<String, Object>>) off.body().get("approvals");
+        assertThat(cards).extracting(c -> c.get("id")).containsExactly(call.toString());
+
+        service.setIntentModeSource(fixed(com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON));
+        assertThat(service.list(person, Instant.now()).body()).containsEntry("intent", "on");
+    }
+
     // ── Reading ────────────────────────────────────────────────────────────────────────────────────────────
 
     @Test
@@ -929,7 +1009,7 @@ class ApprovalServiceTest {
     void taskViewNotFound() {
         ApprovalService.Reply unknown = view().forTurn(person, "turn-x", Instant.now());
         assertThat(unknown.status()).isEqualTo(404);
-        assertThat(unknown.body()).isEqualTo(Map.of("error", "This request wasn't found."));
+        assertThat(unknown.body()).isEqualTo(Map.of("error", "This request wasn't found.", "intent", "off"));
         long now = Instant.now().getEpochSecond();
         ownTurn(new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")), "ACTIVE", now, now + 900);

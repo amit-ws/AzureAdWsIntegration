@@ -18,6 +18,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedCall;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedRun;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine;
@@ -167,6 +168,35 @@ class StepStampTest {
         orchestrator.handle(h);
         assertThat(h.stepMode().tenant()).isEqualTo("door.tenant");
         assertThat(MDC.get("wsTenant")).as("the door's entry is the door's to remove").isEqualTo("door.tenant");
+        noModeKeysLeft();
+    }
+
+    @Test
+    @DisplayName("M0b step 4: the tenant the door decided from the sign-in comes first, over the log context and the "
+            + "session's; the log context is put back after the step")
+    void decidedTenantFirst() {
+        orchestrator.setIntentModeSource(Steps.modes(IntentMode.ON));
+        MDC.put("wsTenant", "door.tenant");
+        Hop h = new Hop(CapabilityType.TOOL, TOOL, Map.of("symbol", "TSLA"), null, new RequestContext(null, null,
+                Map.<String, Object>of(RequestAttributeKeys.TENANT, "signed.tenant")::get));
+        orchestrator.handle(h);
+        assertThat(h.stepMode().tenant()).isEqualTo("signed.tenant");
+        assertThat(duringStep).containsEntry("wsTenant", "signed.tenant");
+        assertThat(MDC.get("wsTenant")).as("the door's entry is back").isEqualTo("door.tenant");
+        noModeKeysLeft();
+    }
+
+    @Test
+    @DisplayName("M0b step 4: with no tenant in the log context, the decided tenant is put there for the step and "
+            + "taken out after")
+    void decidedTenantWithoutLogContext() {
+        orchestrator.setIntentModeSource(Steps.modes(IntentMode.OFF));
+        Hop h = new Hop(CapabilityType.TOOL, TOOL, Map.of("symbol", "TSLA"), null, new RequestContext(null, null,
+                Map.<String, Object>of(RequestAttributeKeys.TENANT, "signed.tenant")::get));
+        orchestrator.handle(h);
+        assertThat(h.stepMode().tenant()).isEqualTo("signed.tenant");
+        assertThat(duringStep).containsEntry("wsTenant", "signed.tenant");
+        assertThat(MDC.get("wsTenant")).isNull();
         noModeKeysLeft();
     }
 

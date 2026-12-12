@@ -7,10 +7,8 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayHumanUser
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditQueryService;
-import com.ws.wsAgenticSecurityGateway.intent.IntentEnabledCondition;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -41,7 +39,6 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 @Service
-@Conditional(IntentEnabledCondition.class)
 public class PersonTrailService {
 
     static final String NOT_FOUND = "This trail wasn't found.";

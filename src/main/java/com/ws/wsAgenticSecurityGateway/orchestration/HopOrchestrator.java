@@ -414,15 +414,19 @@ public class HopOrchestrator {
         // The hop's tenant, for audit rows persisted off this thread. The downstream call's own record
         // (CLIENT_TOOL_INVOCATION) is written asynchronously under the gateway's outbound session, which has no
         // cached identity, so without this it falls back to "system" and the tenant's audit list never shows the
-        // call. The audit executor copies MDC to its thread; an MDC tenant already set by the caller is kept.
+        // call. The audit executor copies MDC to its thread. The tenant the door decided from the sign-in comes
+        // first (M0b, step 4), then a tenant the caller already put in the log context, then the session's.
         String outerTenant = MDC.get("wsTenant");
-        String stepTenant = outerTenant;
-        if (outerTenant == null) {
-            String tenant = auditService.resolveTenant(resolveSessionId(hop.requestContext()));
-            if (tenant != null && !tenant.isBlank()) {
-                MDC.put("wsTenant", tenant);
-            }
-            stepTenant = tenant;
+        String stepTenant = decidedTenant(hop);
+        if (stepTenant == null) {
+            stepTenant = outerTenant;
+        }
+        if (stepTenant == null) {
+            stepTenant = auditService.resolveTenant(resolveSessionId(hop.requestContext()));
+        }
+        boolean tenantPut = stepTenant != null && !stepTenant.isBlank() && !stepTenant.equals(outerTenant);
+        if (tenantPut) {
+            MDC.put("wsTenant", stepTenant);
         }
         // The step's tenant and intent state, worked out once: every decision about the step reads this stamp.
         hop.stampMode(modeFor(stepTenant));
@@ -440,10 +444,22 @@ public class HopOrchestrator {
             MDC.remove("correlationId");
             MDC.remove("protocol");
             removeModeMdc();
-            if (outerTenant == null) {
-                MDC.remove("wsTenant");
+            if (tenantPut) {
+                if (outerTenant != null) {
+                    MDC.put("wsTenant", outerTenant);
+                } else {
+                    MDC.remove("wsTenant");
+                }
             }
         }
+    }
+
+    /** The tenant the door decided from the request's sign-in, or {@code null} when it didn't decide one. */
+    private static String decidedTenant(Hop hop) {
+        RequestContext rc = hop.requestContext();
+        Object tenant = rc != null && rc.attributes() != null
+                ? rc.attributes().get(RequestAttributeKeys.TENANT) : null;
+        return tenant instanceof String s && !s.isBlank() ? s : null;
     }
 
     /**
@@ -452,6 +468,12 @@ public class HopOrchestrator {
      * hiccup never affects the live call. Errors carry no response body, so they are not classified. The
      * classification row links back to its audit event by {@code correlationId} (the reliable 1:1 key).
      */
+    /** The step's own tenant, else the session's (a step always has one once handle() stamped it). */
+    private String egressTenant(Hop hop, String sessionId) {
+        String tenant = hop.stepMode() != null ? hop.stepMode().tenant() : null;
+        return tenant != null && !tenant.isBlank() ? tenant : auditService.resolveTenant(sessionId);
+    }
+
     private void fireEgress(Hop hop, String correlationId, String sessionId, String publicName,
                             String serverName, String consumer, String capabilityType,
                             UUID consumerAgentId, UUID descriptorServerId, Principal rootPrincipal,
@@ -468,7 +490,7 @@ public class HopOrchestrator {
             // A2A — A2A audit rows carry no human/nhi, so this is the only source that attributes A2A hops correctly.
             egressClassificationService.classifyAsync(
                     new EgressContext(
-                            auditService.resolveTenant(sessionId),
+                            egressTenant(hop, sessionId),
                             correlationId,
                             hop.traceId(),
                             null, // sourceEventId — correlationId is the reliable 1:1 link to the audit event

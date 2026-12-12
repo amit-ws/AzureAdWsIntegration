@@ -42,9 +42,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The dashboard's side doors while intent is on (intent-authZ MVP, piece 14): a direct tool run or resource read is
- * refused with a plain 403 before anything reaches the server, and the attempt is recorded without its inputs. Listing,
- * status, session info, disconnect and health answer as before. The real controller, behind the real tenant check.
+ * The dashboard's side doors while task checks are on (intent-authZ MVP, piece 14): a direct tool run or resource read
+ * is refused with a plain 403 before anything reaches the server, and the attempt is recorded without its inputs.
+ * Listing, status, session info, disconnect and health answer as before. The real controller, behind the real tenant
+ * check. The guard follows the strictest state any tenant is in, read on each call (M0b step 5); with no state source,
+ * as here, it acts as On.
  */
 class PlaygroundSideDoorGuardTest {
 
@@ -56,6 +58,62 @@ class PlaygroundSideDoorGuardTest {
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new McpClientController(service))
             .addMappedInterceptors(new String[]{"/api/mcp/**"}, new TenantInterceptor(), guard)
             .build();
+
+    /** A state source that puts every tenant in one state; {@code null} means the state can't be read. */
+    private static com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource strictest(
+            java.util.function.Supplier<com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode> mode) {
+        return new com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource() {
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.StepMode modeFor(String tenant) {
+                return new com.ws.wsAgenticSecurityGateway.intent.mode.StepMode(tenant, strictest(), 1L,
+                        com.ws.wsAgenticSecurityGateway.intent.mode.StepMode.Source.STORED);
+            }
+
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode strictest() {
+                com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode m = mode.get();
+                if (m == null) {
+                    throw new IllegalStateException("no state");
+                }
+                return m;
+            }
+
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode startingValue() {
+                return com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON;
+            }
+        };
+    }
+
+    @Test
+    @DisplayName("the guard follows the strictest state, read on each call: Off lets the dashboard's calls through as "
+            + "before, On refuses them, and a state that can't be read refuses them (M0b step 5)")
+    void followsTheStrictestState_readOnEachCall() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode> now =
+                new java.util.concurrent.atomic.AtomicReference<>(
+                        com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.OFF);
+        guard.setIntentModeSource(strictest(now::get));
+
+        int off = mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"symbol\":\"TSLA\"}"))
+                .andReturn().getResponse().getStatus();
+        assertThat(off).as("Off: the controller answers, as before").isNotEqualTo(403);
+        verify(audit, org.mockito.Mockito.never()).auditIntentSideDoorRefused(any(), any(), any(), any(), any(),
+                any(), any());
+
+        now.set(com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON);
+        mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"symbol\":\"TSLA\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value(PlaygroundSideDoorGuard.TOOL_RUN_OFF));
+
+        now.set(null);
+        mvc.perform(get("/api/mcp/servers/broker/resources/read").param("uri", "demo://x")
+                        .header("X-WS-Tenant", TENANT))
+                .andExpect(status().isForbidden());
+        verify(audit, org.mockito.Mockito.times(2)).auditIntentSideDoorRefused(any(), any(), any(), any(), any(),
+                any(), any());
+    }
 
     @Test
     @DisplayName("a direct tool run: 403 in plain words, as JSON, and nothing is sent to the server")

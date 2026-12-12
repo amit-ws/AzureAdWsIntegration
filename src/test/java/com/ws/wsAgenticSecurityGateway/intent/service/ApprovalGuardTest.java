@@ -11,8 +11,6 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
-import com.ws.wsAgenticSecurityGateway.authConfig.entity.GatewayAuthConfigEntity;
-import com.ws.wsAgenticSecurityGateway.authConfig.repository.GatewayAuthConfigRepository;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.DelegatingJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
@@ -21,6 +19,7 @@ import com.ws.wsAgenticSecurityGateway.security.TokenClassificationProperties;
 import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsKeyService;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
+import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -35,10 +34,10 @@ import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -60,7 +59,7 @@ class ApprovalGuardTest {
     private AuthConfigService authConfig;
     private AgentRegistryService registry;
     private StsRevocationService revocation;
-    private GatewayAuthConfigRepository authConfigs;
+    private IssuerTenants issuerTenants;
     private IntentProperties props;
     private ApprovalGuard guard;
     private Instant now;
@@ -77,14 +76,13 @@ class ApprovalGuardTest {
         registry = mock(AgentRegistryService.class);
         when(registry.getHumanStatus(SUB)).thenReturn("ACTIVE");
         revocation = mock(StsRevocationService.class);
-        authConfigs = mock(GatewayAuthConfigRepository.class);
-        GatewayAuthConfigEntity row = mock(GatewayAuthConfigEntity.class);
-        when(row.getWsTenantName()).thenReturn(TENANT);
-        when(authConfigs.findFirstByIssuerUri(ISS)).thenReturn(Optional.of(row));
+        issuerTenants = mock(IssuerTenants.class);
+        when(issuerTenants.lookup(any())).thenReturn(new IssuerTenants.Lookup(null, IssuerTenants.Outcome.NONE));
+        when(issuerTenants.lookup(ISS)).thenReturn(new IssuerTenants.Lookup(TENANT, IssuerTenants.Outcome.ONE));
         props = new IntentProperties();
         guard = new ApprovalGuard(idp, new StsJwtDecoder(mock(StsKeyService.class), STS_BASE), authConfig, props,
                 new TokenClassificationService(new TokenClassificationProperties()), registry, revocation,
-                authConfigs);
+                issuerTenants);
         now = Instant.now();
 
         logs = new ListAppender<>();
@@ -176,14 +174,30 @@ class ApprovalGuardTest {
     }
 
     @Test
-    @DisplayName("no tenant settings for the issuer: the default tenant; a tenant header is never read, it's refused")
+    @DisplayName("the tenant is the one the issuer is linked to (M0b step 4): none or more than one is refused, never "
+            + "\"default\"; a tenant header is never read, it's refused")
     void tenant() throws Exception {
-        when(authConfigs.findFirstByIssuerUri(ISS)).thenReturn(Optional.empty());
-        assertThat(check(consoleClaims(), false).person().tenant()).isEqualTo("default");
+        assertThat(check(consoleClaims(), false).person().tenant()).isEqualTo(TENANT);
+
+        when(issuerTenants.lookup(ISS)).thenReturn(new IssuerTenants.Lookup(null, IssuerTenants.Outcome.NONE));
+        refused(guard.check(request(sign(consoleClaims(), idpKey)), false, now), 403, "TENANT_UNKNOWN");
+        when(issuerTenants.lookup(ISS)).thenReturn(new IssuerTenants.Lookup(null, IssuerTenants.Outcome.AMBIGUOUS));
+        ApprovalGuard.Result ambiguous = guard.check(request(sign(consoleClaims(), idpKey)), false, now);
+        refused(ambiguous, 403, "TENANT_UNKNOWN");
+        assertThat(ambiguous.refusal().message()).isEqualTo(ApprovalGuard.NO_TENANT);
 
         MockHttpServletRequest withHeader = request(sign(consoleClaims(), idpKey));
         withHeader.addHeader("X-WS-Tenant", TENANT);
         refused(guard.check(withHeader, false, now), 400, "TENANT_HEADER");
+    }
+
+    @Test
+    @DisplayName("the sign-in settings never read: approvals answer 503, in plain words")
+    void signInSettingsUnavailable() throws Exception {
+        when(issuerTenants.lookup(ISS)).thenReturn(new IssuerTenants.Lookup(null, IssuerTenants.Outcome.UNAVAILABLE));
+        ApprovalGuard.Result r = guard.check(request(sign(consoleClaims(), idpKey)), false, now);
+        refused(r, 503, "SIGN_IN_SETTINGS_UNAVAILABLE");
+        assertThat(r.refusal().message()).isEqualTo("Approvals aren't available right now.");
     }
 
     @Test
@@ -373,7 +387,7 @@ class ApprovalGuardTest {
         when(idp.decode(anyString())).thenThrow(new org.springframework.security.oauth2.jwt.BadJwtException("x"));
         ApprovalGuard g = new ApprovalGuard(idp, new StsJwtDecoder(mock(StsKeyService.class), STS_BASE), authConfig,
                 props, new TokenClassificationService(new TokenClassificationProperties()), registry, revocation,
-                authConfigs);
+                issuerTenants);
         refused(g.check(request(sign(consoleClaims(), idpKey)), false, now), 401, "BAD_TOKEN");
     }
 }
