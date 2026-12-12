@@ -130,5 +130,12 @@ public enum AuditEventType {
 
     // Intent engine M0b: a dashboard tool run or resource read that went ahead in Watch only, and that On would have
     // refused (a side door, watched)
-    INTENT_SIDE_DOOR_WATCHED
+    INTENT_SIDE_DOOR_WATCHED,
+
+    // Intent engine M0b: refused calls to the admin routes, counted per reason, caller address and minute
+    ADMIN_CALL_REFUSED,
+
+    // Intent engine M0b: a tenant's stored intent state disagrees with its own history (changed outside the gateway);
+    // the history keeps deciding
+    INTENT_MODE_OUTSIDE_CHANGE
 }

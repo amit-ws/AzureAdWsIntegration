@@ -145,6 +145,12 @@ ws:
       health-check-enabled: true
       auto-reconnect: true
       max-reconnect-attempts: 3
+    admin:                             # The admin sign-in for the dashboard's admin pages (intent setting, sign-in settings and people changes)
+      client-id: ws-gateway-dashboard  # The dashboard's sign-in client: admin tokens must be issued to it
+      audience: ws-gateway-admin       # The audience every admin token carries
+      role: gateway-admin              # The realm role a gateway admin holds
+      max-sign-in-age: 15m             # A change needs a sign-in at most this old; older asks the admin to sign in again
+      allowed-origins: ${WS_ADMIN_ALLOWED_ORIGINS:http://localhost:8899}  # Browser pages allowed to call the admin routes (the dashboard's address)
     intent:
       enabled: ${WS_INTENT_ENABLED:true}  # Fallback starting state when starting-mode is blank: true starts in On, false in Off. Off = the gateway decides exactly as before; On = the person's request is read and the intent rules decide too. Read once at startup
       starting-mode: ${WS_INTENT_STARTING_MODE:}  # The state the gateway starts in: off, watch (Watch only: On's decisions are recorded, Off's count) or on. Blank = enabled decides. A value that isn't a state stops startup

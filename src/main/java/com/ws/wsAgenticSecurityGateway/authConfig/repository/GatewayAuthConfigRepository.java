@@ -27,4 +27,10 @@ public interface GatewayAuthConfigRepository extends JpaRepository<GatewayAuthCo
 
     /** The enabled sign-in rows in one sign-in mode: what links each issuer to its tenant (see IssuerTenants). */
     List<GatewayAuthConfigEntity> findByEnabledTrueAndAuthMode(String authMode);
+
+    /**
+     * Whether any tenant has an enabled sign-in in this mode: read fresh by the admin chain's first-sign-in setup
+     * exception, which only holds while no tenant has a working sign-in.
+     */
+    boolean existsByEnabledTrueAndAuthMode(String authMode);
 }

@@ -52,6 +52,12 @@ class SideDoorMvcChainTest {
     @EnableWebMvc
     @Import({CorsConfig.class, TenantInterceptor.class, PlaygroundSideDoorGuard.class, McpClientController.class})
     static class Chain {
+        /** CorsConfig reads the dashboard's address for the admin routes (M0b, step 8). */
+        @Bean
+        com.ws.wsAgenticSecurityGateway.security.admin.AdminProperties adminProperties() {
+            return new com.ws.wsAgenticSecurityGateway.security.admin.AdminProperties();
+        }
+
         @Bean
         McpClientService mcpClientService() {
             return mock(McpClientService.class);

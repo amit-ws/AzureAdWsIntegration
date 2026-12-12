@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.security;
 
 import com.nimbusds.jwt.SignedJWT;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.DelegatingJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.security.admin.AdminProperties;
 import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtClaimNames;
@@ -18,16 +19,21 @@ import org.springframework.stereotype.Component;
  * full cryptographic + claim validation, so a forged issuer buys nothing. This is what lets the gateway accept
  * its own short-TTL delegation credential back on hop 2 and extend the {@code act_chain}, without ever
  * broadening trust of the external IdP.
+ *
+ * <p>A gateway admin's sign-in (issued to the dashboard, for the admin routes) is refused here: it is for the
+ * dashboard only and never calls agents or tools (M0b, step 8; RFC 8725 §3.11).
  */
 @Component
 public class MultiIssuerJwtDecoder implements JwtDecoder {
 
     private final DelegatingJwtDecoder idpDecoder;
     private final StsJwtDecoder stsDecoder;
+    private final AdminProperties admin;
 
-    public MultiIssuerJwtDecoder(DelegatingJwtDecoder idpDecoder, StsJwtDecoder stsDecoder) {
+    public MultiIssuerJwtDecoder(DelegatingJwtDecoder idpDecoder, StsJwtDecoder stsDecoder, AdminProperties admin) {
         this.idpDecoder = idpDecoder;
         this.stsDecoder = stsDecoder;
+        this.admin = admin;
     }
 
     @Override
@@ -42,6 +48,9 @@ public class MultiIssuerJwtDecoder implements JwtDecoder {
         // this point (the task seal of intent-authZ piece 6, the front door, the delegation chain) trusts the issuer.
         if (stsDecoder.handles(jwt.getClaimAsString(JwtClaimNames.ISS))) {
             throw new BadJwtException("An identity-provider token can't carry the gateway's own issuer");
+        }
+        if (admin != null && PersonTokenRules.isAdminToken(jwt, admin.getClientId(), admin.getAudience())) {
+            throw new BadJwtException("A gateway admin's sign-in is for the dashboard only");
         }
         return jwt;
     }

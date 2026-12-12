@@ -2210,6 +2210,61 @@ public class GatewayAuditService {
                                 .build(), RunStamp.inState("WATCH"));
         }
 
+        /**
+         * Intent engine M0b: calls to the admin routes refused for one reason from one address during one minute,
+         * counted in a single record. Never the token or the request's contents. Filed under the tenant of the
+         * sign-in the gateway verified, or the gateway's own log when there was none.
+         */
+        @Async("auditExecutor")
+        public void auditAdminCallRefused(String reasonCode, String reasonText, String sourceIp,
+                        java.time.Instant minute, int count, String tenant) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("reason", reasonCode != null ? reasonCode : "");
+                payload.put("count", count);
+                payload.put("minute", minute != null ? minute.toString() : "");
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.ADMIN_CALL_REFUSED)
+                                .module(AuditModule.AUTH_CONFIG)
+                                .status(AuditStatus.FAILURE)
+                                .severity(count >= 20 ? AuditSeverity.WARN : AuditSeverity.INFO)
+                                .correlationId(generateCorrelationId())
+                                .protocol("HTTP")
+                                .protocolMethod("admin")
+                                .sourceIp(cut(sourceIp, 64))
+                                // the tenant of a verified sign-in; none means the gateway's own log
+                                .wsTenantName(tenant != null && !tenant.isBlank() ? tenant : null)
+                                .requestPayload(toJson(payload))
+                                .comment(cut((count == 1 ? "An admin call was refused: "
+                                                : count + " admin calls were refused: ")
+                                                + (reasonText != null ? reasonText : "no reason given"), 1000))
+                                .build(), RunStamp.NONE);
+        }
+
+        /**
+         * Intent engine M0b: a tenant's stored intent state disagrees with its history (someone changed it outside the
+         * gateway). The history keeps deciding; this records that the two differ, once per time it's found.
+         */
+        @Async("auditExecutor")
+        public void auditIntentModeOutsideChange(String tenant, String historyState, long historyVersion,
+                        String storedState, Long storedVersion) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("historyState", historyState != null ? historyState : "");
+                payload.put("historyVersion", historyVersion);
+                payload.put("storedState", storedState != null ? storedState : "");
+                payload.put("storedVersion", storedVersion != null ? storedVersion : -1L);
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_MODE_OUTSIDE_CHANGE)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.FAILURE)
+                                .severity(AuditSeverity.WARN)
+                                .wsTenantName(cut(tenant, 255))
+                                .correlationId(generateCorrelationId())
+                                .requestPayload(toJson(payload))
+                                .comment("The stored intent state was changed outside the gateway; the gateway "
+                                                + "keeps using the state its history records")
+                                .build(), RunStamp.NONE);
+        }
+
         /** The value cut to at most {@code max} characters (null stays null). */
         private static String cut(String s, int max) {
                 return s == null || s.length() <= max ? s : s.substring(0, max);

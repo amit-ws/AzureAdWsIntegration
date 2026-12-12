@@ -40,6 +40,13 @@ public interface GatewayHumanUserRepository extends JpaRepository<GatewayHumanUs
 
     Optional<GatewayHumanUserEntity> findByIdpSubjectAndWsTenantName(String idpSubject, String wsTenantName);
 
+    /**
+     * The status of every record this sign-in subject has, in any tenant (a person may be recorded under more than one).
+     * The admin sign-in check reads this fresh on every admin call, so a person blocked anywhere is refused at once.
+     */
+    @Query("SELECT h.status FROM GatewayHumanUserEntity h WHERE h.idpSubject = :idpSubject")
+    List<String> findStatusesByIdpSubject(@Param("idpSubject") String idpSubject);
+
     Optional<GatewayHumanUserEntity> findByPreferredUsernameAndWsTenantName(String preferredUsername, String wsTenantName);
 
     List<GatewayHumanUserEntity> findByStatusAndWsTenantName(String status, String wsTenantName);

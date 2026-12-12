@@ -8,6 +8,7 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.DelegatingJwtDecoder;
+import com.ws.wsAgenticSecurityGateway.security.admin.AdminProperties;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsKeyService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -16,6 +17,7 @@ import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 import java.time.Instant;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -42,7 +44,7 @@ class MultiIssuerJwtDecoderTest {
     void setUp() throws Exception {
         idp = mock(DelegatingJwtDecoder.class);
         sts = new StsJwtDecoder(mock(StsKeyService.class), BASE);
-        decoder = new MultiIssuerJwtDecoder(idp, sts);
+        decoder = new MultiIssuerJwtDecoder(idp, sts, new AdminProperties());
         key = new RSAKeyGenerator(2048).keyID("k").generate();
     }
 
@@ -88,5 +90,31 @@ class MultiIssuerJwtDecoderTest {
         // No keys for the tenant in this test: the gateway's verifier refuses it, and the IdP is never asked.
         assertThatThrownBy(() -> decoder.decode(t)).isInstanceOf(BadJwtException.class);
         verify(idp, org.mockito.Mockito.never()).decode(anyString());
+    }
+
+    @Test
+    @DisplayName("a gateway admin's sign-in is refused on the agent and tool routes, by its client or its audience")
+    void adminTokenRefused() throws Exception {
+        String iss = "http://localhost:8180/realms/ws-gateway";
+        Jwt byClient = Jwt.withTokenValue("t").header("alg", "RS256").issuer(iss).subject("s")
+                .claim("azp", "ws-gateway-dashboard").issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(60)).build();
+        when(idp.decode(anyString())).thenReturn(byClient);
+        assertThatThrownBy(() -> decoder.decode(token(iss))).isInstanceOf(BadJwtException.class)
+                .hasMessageContaining("dashboard only");
+
+        Jwt byAudience = Jwt.withTokenValue("t").header("alg", "RS256").issuer(iss).subject("s")
+                .claim("azp", "ws-agentic-console").audience(List.of("account", "ws-gateway-admin"))
+                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(60)).build();
+        when(idp.decode(anyString())).thenReturn(byAudience);
+        assertThatThrownBy(() -> decoder.decode(token(iss))).isInstanceOf(BadJwtException.class);
+
+        Jwt console = Jwt.withTokenValue("t").header("alg", "RS256").issuer(iss).subject("s")
+                .claim("azp", "ws-agentic-console").audience(List.of("account"))
+                .claim("realm_access", java.util.Map.of("roles", List.of("gateway-admin")))
+                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(60)).build();
+        when(idp.decode(anyString())).thenReturn(console);
+        assertThat(decoder.decode(token(iss))).as("the role alone doesn't make a console sign-in an admin one")
+                .isSameAs(console);
     }
 }

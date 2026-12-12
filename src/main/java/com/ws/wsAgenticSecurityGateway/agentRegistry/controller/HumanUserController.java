@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.agentRegistry.controller;
 
+import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentSessionEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.HumanUserService;
@@ -143,12 +144,10 @@ public class HumanUserController {
         }
     }
 
+    /** The admin making the change, from the verified admin sign-in (never a header). */
     private String resolveAdminActor(HttpServletRequest request) {
-        String headerUser = request.getHeader("X-Admin-User");
-        if (headerUser != null && !headerUser.isBlank()) {
-            return headerUser;
-        }
-        return "anonymous";
+        AdminActor actor = AdminActor.of(request);
+        return actor != null ? actor.recordedName() : "unknown";
     }
 
     private String resolveAdminIp(HttpServletRequest request) {

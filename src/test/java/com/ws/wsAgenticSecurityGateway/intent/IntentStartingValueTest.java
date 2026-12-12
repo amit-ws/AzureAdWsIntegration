@@ -5,7 +5,11 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
-import com.ws.wsAgenticSecurityGateway.intent.mode.StartingValueModeSource;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeChangeRepository;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeRepository;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeService;
+import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -23,6 +27,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 /**
  * The state the gateway starts in (M0b, replacing the default-on test): {@code starting-mode} decides when it is set;
@@ -50,6 +55,12 @@ class IntentStartingValueTest {
         return Binder.get(shippedSettings(overrides))
                 .bind("ws.gateway.intent", Bindable.ofInstance(new IntentProperties()))
                 .orElseThrow(() -> new AssertionError("the shipped settings have no ws.gateway.intent block"));
+    }
+
+    /** The gateway's intent states with nothing stored: every tenant runs in the starting value. */
+    private static IntentModeService modes(IntentProperties p) {
+        return new IntentModeService(p, mock(IntentModeRepository.class), mock(IntentModeChangeRepository.class),
+                mock(IssuerTenants.class), mock(GatewayAuditService.class));
     }
 
     @Test
@@ -96,7 +107,7 @@ class IntentStartingValueTest {
             IntentProperties p = bound(Map.of("WS_INTENT_STARTING_MODE", bad));
             assertThatThrownBy(p::startingModeValue).as(bad).isInstanceOf(IllegalStateException.class)
                     .hasMessage("ws.gateway.intent.starting-mode must be off, watch or on");
-            assertThatThrownBy(() -> new StartingValueModeSource(p)).as(bad)
+            assertThatThrownBy(() -> modes(p)).as(bad)
                     .isInstanceOf(IllegalStateException.class);
         }
     }
@@ -105,21 +116,22 @@ class IntentStartingValueTest {
     @DisplayName("every step in every tenant starts in the starting value, at version 0; the startup log names it and "
             + "the setting it came from")
     void sourceUsesTheStartingValue() throws Exception {
-        Logger logger = (Logger) LoggerFactory.getLogger(StartingValueModeSource.class);
+        Logger logger = (Logger) LoggerFactory.getLogger(IntentModeService.class);
         ListAppender<ILoggingEvent> logs = new ListAppender<>();
         logs.start();
         logger.addAppender(logs);
         Level before = logger.getLevel();
         logger.setLevel(Level.INFO);
         try {
-            StartingValueModeSource off = new StartingValueModeSource(bound(Map.of("WS_INTENT_STARTING_MODE", "off")));
+            IntentModeService off = modes(bound(Map.of("WS_INTENT_STARTING_MODE", "off")));
             assertThat(off.modeFor("acme")).isEqualTo(new StepMode("acme", IntentMode.OFF, 0L,
                     StepMode.Source.STARTING_VALUE));
-            assertThat(off.modeFor(null).tenant()).isNull();
+            assertThat(off.modeFor(null)).as("no tenant: the strictest state, which is the starting value while "
+                    + "no tenant has a sign-in").isEqualTo(new StepMode(null, IntentMode.OFF, 0L, StepMode.Source.STRICTEST));
             assertThat(off.strictest()).isEqualTo(IntentMode.OFF);
             assertThat(off.startingValue()).isEqualTo(IntentMode.OFF);
 
-            StartingValueModeSource on = new StartingValueModeSource(bound(Map.of()));
+            IntentModeService on = modes(bound(Map.of()));
             assertThat(on.modeFor("acme").mode()).isEqualTo(IntentMode.ON);
 
             assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage).containsExactly(

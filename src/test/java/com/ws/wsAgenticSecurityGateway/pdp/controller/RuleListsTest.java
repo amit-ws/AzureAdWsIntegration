@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
@@ -131,5 +132,26 @@ class RuleListsTest {
         assertThat(PolicyController.INTENT_RULES_NOTE)
                 .isEqualTo("Intent rules aren't part of a test run: they need a person's request.")
                 .doesNotContainPattern("(?i)\\b(on|off|active|enabled|watch)\\b");
+    }
+    @Test
+    @DisplayName("the admin rule list gives every intent rule a plain title, what it does, and its state in each setting")
+    void adminRuleList() {
+        IntentRuleSet rules = new IntentRuleSet(engine);
+        for (IntentMode mode : IntentMode.values()) {
+            List<IntentRuleSet.ListedRule> listed = rules.listedRows(TENANT, mode);
+            assertThat(listed).as(mode.name()).hasSize(IntentRules.ALL.size());
+            assertThat(listed).extracting(IntentRuleSet.ListedRule::id).doesNotHaveDuplicates();
+            assertThat(listed).extracting(IntentRuleSet.ListedRule::title).doesNotHaveDuplicates()
+                    .allSatisfy(t -> assertThat(t).isNotBlank().doesNotStartWith("intent-"));
+            assertThat(listed).allSatisfy(r -> {
+                assertThat(r.does()).isNotBlank().doesNotContain(IntentRules.APPLIES_NOTE);
+                assertThat(r.kind()).isIn("Blocks", "Asks the person");
+            });
+            assertThat(listed).extracting(IntentRuleSet.ListedRule::state).containsOnly(switch (mode) {
+                case OFF -> "Not in use (intent is off)";
+                case WATCH -> "Watched, not enforced";
+                case ON -> "Enforced";
+            });
+        }
     }
 }

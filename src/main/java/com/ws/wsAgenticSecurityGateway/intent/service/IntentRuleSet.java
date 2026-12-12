@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
@@ -93,6 +94,36 @@ public class IntentRuleSet {
         List<GatewayPolicyEntity> out = new ArrayList<>(rules.size());
         for (IntentRules.Rule r : rules) {
             out.add(row(r, tenant));
+        }
+        return out;
+    }
+
+    /**
+     * One intent rule as the admin page lists it: a plain title, what it does, whether it blocks or asks, and its state
+     * in the tenant's current intent setting.
+     */
+    public record ListedRule(String id, String title, String does, String kind, String state) {
+    }
+
+    static final String STATE_OFF = "Not in use (intent is off)";
+    static final String STATE_WATCH = "Watched, not enforced";
+    static final String STATE_ON = "Enforced";
+
+    /**
+     * Every intent rule with its title and its state in this setting: only the admin rule list reads this. The open
+     * policy lists never show intent rules, in any state.
+     */
+    public List<ListedRule> listedRows(String tenant, IntentMode mode) {
+        String state = mode == null ? STATE_ON : switch (mode) {
+            case OFF -> STATE_OFF;
+            case WATCH -> STATE_WATCH;
+            case ON -> STATE_ON;
+        };
+        List<ListedRule> out = new ArrayList<>(rules.size());
+        for (IntentRules.Rule r : rules) {
+            String does = r.description() == null ? "" : r.description().replace(IntentRules.APPLIES_NOTE, "").trim();
+            out.add(new ListedRule(r.id(), r.title() == null || r.title().isBlank() ? r.id() : r.title(), does,
+                    r.kind() == IntentRules.Kind.ASK ? "Asks the person" : "Blocks", state));
         }
         return out;
     }

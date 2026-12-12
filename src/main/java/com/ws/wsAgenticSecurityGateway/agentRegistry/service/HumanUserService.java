@@ -71,7 +71,7 @@ public class HumanUserService {
 
     @Transactional
     public BlockResult blockHumanUser(UUID id, String reason, String adminActor, String adminIp) {
-        GatewayHumanUserEntity human = humanUserRepository.findById(id)
+        GatewayHumanUserEntity human = findById(id) // the caller's tenant only (M0b, step 8)
                 .orElseThrow(() -> new NoSuchElementException("Human user not found: " + id));
         String previousStatus = human.getStatus();
         human.setStatus("BLOCKED");
@@ -123,7 +123,7 @@ public class HumanUserService {
 
     @Transactional
     public GatewayHumanUserEntity unblockHumanUser(UUID id, String adminActor, String adminIp) {
-        GatewayHumanUserEntity human = humanUserRepository.findById(id)
+        GatewayHumanUserEntity human = findById(id) // the caller's tenant only (M0b, step 8)
                 .orElseThrow(() -> new NoSuchElementException("Human user not found: " + id));
         human.setStatus("ACTIVE");
         human.setBlockedReason(null);
@@ -141,7 +141,7 @@ public class HumanUserService {
 
     @Transactional
     public GatewayHumanUserEntity approveHumanUser(UUID id, String adminActor, String adminIp) {
-        GatewayHumanUserEntity human = humanUserRepository.findById(id)
+        GatewayHumanUserEntity human = findById(id) // the caller's tenant only (M0b, step 8)
                 .orElseThrow(() -> new NoSuchElementException("Human user not found: " + id));
         String previousStatus = human.getStatus();
         human.setStatus("ACTIVE");

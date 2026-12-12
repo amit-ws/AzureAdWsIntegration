@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
@@ -141,12 +140,10 @@ class CaptureModelClientTest {
 
     @Test
     @DisplayName("nothing listening → model-down")
-    void nothingListening() throws IOException {
-        int port;
-        try (ServerSocket s = new ServerSocket(0)) {
-            port = s.getLocalPort();
-        }
-        assertThat(ask(client("http://127.0.0.1:" + port, Duration.ofSeconds(2))).cause()).isEqualTo("model-down");
+    void nothingListening() {
+        // Port 1 is a privileged port nothing listens on, so the call is refused at once. A port picked as free and
+        // then released can be taken by another test's server before the call, which made this test flaky.
+        assertThat(ask(client("http://127.0.0.1:1", Duration.ofSeconds(2))).cause()).isEqualTo("model-down");
     }
 
     @Test

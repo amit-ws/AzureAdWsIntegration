@@ -52,8 +52,15 @@ public final class IntentRules {
      * @param description what it does, in plain words, for the policy lists
      * @param agentReason what an agent is told when this rule blocks its step (DENY and GATE only): generic, so no
      *                    rule id, value or detail of the person's request reaches the agent
+     * @param title       a short plain title, for the admin page's rule list
      */
-    public record Rule(String id, int priority, Kind kind, String fact, String description, String agentReason) {
+    public record Rule(String id, int priority, Kind kind, String fact, String description, String agentReason,
+                       String title) {
+
+        /** A rule without a title of its own: the admin page shows its id. */
+        public Rule(String id, int priority, Kind kind, String fact, String description, String agentReason) {
+            this(id, priority, kind, fact, description, agentReason, null);
+        }
 
         /** The policy text, in the engine's syntax. */
         public String text() {
@@ -67,7 +74,10 @@ public final class IntentRules {
         }
     }
 
-    private static final String APPLIES = " Built into the gateway; applies only while its intent checks are on.";
+    /** The note every rule's description ends with, for the open policy lists. */
+    public static final String APPLIES_NOTE = "Built into the gateway; applies only while its intent checks are on.";
+
+    private static final String APPLIES = " " + APPLIES_NOTE;
 
     /**
      * The ten rules, in their order. The blocking rules come first, in the same order the facts name a reason (words
@@ -79,35 +89,44 @@ public final class IntentRules {
             new Rule(WORDS_WRONG_PLACE, 20, Kind.DENY, IntentFacts.WORDS_WRONG_PLACE,
                     "Blocks a step that passes on the person's words from anywhere other than the app they typed "
                             + "them in." + APPLIES,
-                    "Only the app the person typed in can pass on their words, so this step was not run."),
+                    "Only the app the person typed in can pass on their words, so this step was not run.",
+                    "Words passed on from the wrong place"),
             new Rule(NO_VALID_TASK, 21, Kind.GATE, IntentFacts.TASK_VALID,
                     "Blocks any step that isn't part of a current request from the person: there is none, or it "
                             + "ended, expired, was stopped or was changed." + APPLIES,
                     "This step isn't part of a current request from the person (there is none, or it ended or was "
-                            + "stopped), so it was not run."),
+                            + "stopped), so it was not run.",
+                    "No current request"),
             new Rule(SEND_NOT_ASKED, 22, Kind.DENY, IntentFacts.SEND_NOT_ASKED,
                     "Blocks sending anything when the person didn't ask for something to be sent." + APPLIES,
-                    "The person didn't ask for anything to be sent, so this step was not run."),
+                    "The person didn't ask for anything to be sent, so this step was not run.",
+                    "Sending that wasn't asked for"),
             new Rule(OFF_TASK, 23, Kind.DENY, IntentFacts.OFF_TASK,
                     "Blocks a step outside what the person asked for, such as a company they didn't name, a "
                             + "different order or another recipient." + APPLIES,
-                    "This step is outside what the person asked for, so it was not run."),
+                    "This step is outside what the person asked for, so it was not run.",
+                    "Outside the request"),
             new Rule(LOOP, 24, Kind.DENY, IntentFacts.LOOP,
                     "Blocks a call repeated too many times in one request, and stops that request." + APPLIES,
                     "The same call was repeated too many times, so it was not run and the person's request was "
-                            + "stopped."),
+                            + "stopped.",
+                    "The same call repeated"),
             new Rule(UNLABELLED, 40, Kind.ASK, IntentFacts.UNLABELLED,
-                    "Asks the person before a tool the gateway has no label for is used." + APPLIES, null),
+                    "Asks the person before a tool the gateway has no label for is used." + APPLIES, null,
+                    "A tool with no label"),
             new Rule(CHANGE_IN_RESEARCH, 41, Kind.ASK, IntentFacts.CHANGE_IN_RESEARCH,
                     "Asks the person before any change, such as an order, in a request that only asked for "
-                            + "information." + APPLIES, null),
+                            + "information." + APPLIES, null,
+                    "A change in a request for information"),
             new Rule(CHANGE_NOT_CONFIRMED, 42, Kind.ASK, IntentFacts.CHANGE_NOT_CONFIRMED,
-                    "Asks the person to confirm every change they asked for, such as an order." + APPLIES, null),
+                    "Asks the person to confirm every change they asked for, such as an order." + APPLIES, null,
+                    "A change to confirm"),
             new Rule(ANY_SEND, 43, Kind.ASK, IntentFacts.ANY_SEND,
-                    "Asks the person before anything is sent." + APPLIES, null),
+                    "Asks the person before anything is sent." + APPLIES, null,
+                    "Anything sent"),
             new Rule(CALL_BUDGET, 44, Kind.ASK, IntentFacts.BUDGET_REACHED,
                     "Asks the person whether to go on when a request has used up its allowance of steps." + APPLIES,
-                    null));
+                    null, "The request's step allowance"));
 
     private static final Map<String, Rule> BY_ID;
 

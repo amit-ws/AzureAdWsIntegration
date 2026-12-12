@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.authConfig.controller;
 
+import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import com.ws.wsAgenticSecurityGateway.authConfig.dto.*;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.IssuerInUseException;
@@ -121,12 +122,14 @@ public class AuthConfigController {
         return ResponseEntity.ok(Map.of("status", "refreshed", "message", "JWKS keys refreshed successfully"));
     }
 
+    /**
+     * The admin making the change, from the verified admin sign-in (never a header). A change sent while no tenant has
+     * a working sign-in yet (the first-sign-in setup) has no admin, so it is named by its address.
+     */
     private String resolveAdminIdentity(HttpServletRequest request) {
-        Object subject = request.getAttribute("jwt.subject");
-        Object username = request.getAttribute("jwt.preferred_username");
-        if (username != null) return username.toString();
-        if (subject != null) return subject.toString();
-        return "admin@" + resolveClientIp(request);
+        AdminActor actor = AdminActor.of(request);
+        if (actor != null) return actor.recordedName();
+        return "setup@" + request.getRemoteAddr();
     }
 
     private String resolveClientIp(HttpServletRequest request) {
