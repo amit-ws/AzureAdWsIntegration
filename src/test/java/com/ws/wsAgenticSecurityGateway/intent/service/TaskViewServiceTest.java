@@ -175,11 +175,13 @@ class TaskViewServiceTest {
     }
 
     @Test
-    @DisplayName("at most 3 companies are listed; the rest are counted")
+    @DisplayName("at most 10 companies are listed, as in the recorded summary; the rest are counted")
     void companiesCapped() {
-        given(research("TSLA", "F", "GM", "NVDA", "AAPL").build());
+        given(research("TSLA", "F", "GM", "NVDA", "AAPL", "MSFT", "AMZN", "META", "NFLX", "INTC", "AMD", "IBM")
+                .build());
         Map<String, Object> t = task(DURING);
-        assertThat(t.get("companies")).isEqualTo(List.of("TSLA", "F", "GM"));
+        assertThat(t.get("companies")).isEqualTo(List.of("TSLA", "F", "GM", "NVDA", "AAPL", "MSFT", "AMZN", "META",
+                "NFLX", "INTC"));
         assertThat(t.get("moreCompanies")).isEqualTo(2);
     }
 

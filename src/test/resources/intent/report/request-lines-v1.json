@@ -1,0 +1,377 @@
+{
+  "about": "Example request summaries, as the gateway keeps them, and the one line every screen words each as: the dashboard's Runs page and Audit Log task card, and the console's request box (engine plan, build order step 8). 'built' cases are exactly what the gateway's TaskSummary makes for that request (checked by the gateway's RequestLinesFixtureTest); the others are older or unexpected shapes a screen must still word safely. Copies: gateway src/test/resources/intent/report/request-lines-v1.json (the original), console test/fixtures/request-lines-v1.json, dashboard test/request-lines-v1.json; the gateway's sibling-repos check keeps them byte-identical.",
+  "version": 1,
+  "cases": [
+    {
+      "name": "research-one",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Research on AAPL"
+    },
+    {
+      "name": "research-two",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [
+          "AAPL",
+          "MSFT"
+        ],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Research on AAPL and MSFT"
+    },
+    {
+      "name": "research-three",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [
+          "AAPL",
+          "MSFT",
+          "NVDA"
+        ],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Research on AAPL, MSFT and NVDA"
+    },
+    {
+      "name": "research-many",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [
+          "AAPL",
+          "MSFT",
+          "NVDA",
+          "TSLA",
+          "AMZN",
+          "GOOGL",
+          "META",
+          "NFLX",
+          "INTC",
+          "AMD"
+        ],
+        "moreCompanies": 2,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Research on AAPL, MSFT, NVDA, TSLA, AMZN, GOOGL, META, NFLX, INTC, AMD and 2 more"
+    },
+    {
+      "name": "research-not-a-code",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 1,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Research on AAPL and 1 more"
+    },
+    {
+      "name": "research-only-uncoded",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [],
+        "moreCompanies": 1,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Research on 1 company"
+    },
+    {
+      "name": "research-none",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Research"
+    },
+    {
+      "name": "open-named",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 0,
+        "open": true,
+        "openLimit": 3,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Open research on AAPL, plus up to 3 other companies"
+    },
+    {
+      "name": "open-none",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [],
+        "moreCompanies": 0,
+        "open": true,
+        "openLimit": 3,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Open research on up to 3 companies"
+    },
+    {
+      "name": "fallback",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [],
+        "moreCompanies": 0,
+        "open": true,
+        "openLimit": 3,
+        "fallback": true,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Research on up to 3 companies (the request couldn't be read exactly)"
+    },
+    {
+      "name": "order-buy",
+      "built": true,
+      "summary": {
+        "kind": "order",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": "BUY",
+        "quantity": "10",
+        "send": null
+      },
+      "line": "An order: buy 10 AAPL"
+    },
+    {
+      "name": "order-sell-no-quantity",
+      "built": true,
+      "summary": {
+        "kind": "order",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": "SELL",
+        "quantity": null,
+        "send": null
+      },
+      "line": "An order: sell AAPL"
+    },
+    {
+      "name": "order-no-side",
+      "built": true,
+      "summary": {
+        "kind": "order",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "An order on AAPL"
+    },
+    {
+      "name": "send-you",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": {
+          "to": "you"
+        }
+      },
+      "line": "Research on AAPL, then send the result to the person who asked"
+    },
+    {
+      "name": "send-named",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": {
+          "to": "named"
+        }
+      },
+      "line": "Research on AAPL, then send the result to a named recipient"
+    },
+    {
+      "name": "send-unnamed",
+      "built": true,
+      "summary": {
+        "kind": "research",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": {
+          "to": "unnamed"
+        }
+      },
+      "line": "Research on AAPL, then send the result (no recipient named)"
+    },
+    {
+      "name": "order-and-send",
+      "built": true,
+      "summary": {
+        "kind": "order",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 0,
+        "open": false,
+        "openLimit": null,
+        "fallback": false,
+        "side": "BUY",
+        "quantity": "5",
+        "send": {
+          "to": "you"
+        }
+      },
+      "line": "An order: buy 5 AAPL, then send the result to the person who asked"
+    },
+    {
+      "name": "older-open-without-limit",
+      "built": false,
+      "summary": {
+        "kind": "research",
+        "companies": [
+          "AAPL"
+        ],
+        "moreCompanies": 0,
+        "open": true,
+        "fallback": false
+      },
+      "line": "Open research on AAPL, plus a few other companies"
+    },
+    {
+      "name": "limit-one",
+      "built": false,
+      "summary": {
+        "kind": "research",
+        "companies": [],
+        "moreCompanies": 0,
+        "open": true,
+        "openLimit": 1,
+        "fallback": false,
+        "side": null,
+        "quantity": null,
+        "send": null
+      },
+      "line": "Open research on up to 1 company"
+    },
+    {
+      "name": "unexpected-values",
+      "built": false,
+      "summary": {
+        "kind": "order",
+        "companies": [
+          "AAPL",
+          "not a code",
+          7
+        ],
+        "moreCompanies": -3,
+        "side": "HOLD",
+        "quantity": "ten",
+        "send": "yes"
+      },
+      "line": "An order on AAPL"
+    },
+    {
+      "name": "not-a-summary",
+      "built": false,
+      "summary": null,
+      "line": ""
+    }
+  ]
+}

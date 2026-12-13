@@ -155,6 +155,15 @@ public class AgentCapabilityFilterService {
         return profileRepository.findAll();
     }
 
+    /**
+     * What one profile grants on its own, by capability type ("TOOL", "PROMPT", "RESOURCE", "SKILL"), as public
+     * names: its rules read exactly as an agent's access is built from them. Read-only; nothing is cached or changed.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Set<String>> grantsOfProfile(UUID profileId) {
+        return computeAllowedCapabilities(List.of(profileId));
+    }
+
     private Map<String, Set<String>> computeAllowedCapabilities(List<UUID> profileIds) {
         Set<String> allowedTools = new HashSet<>();
         Set<String> allowedPrompts = new HashSet<>();

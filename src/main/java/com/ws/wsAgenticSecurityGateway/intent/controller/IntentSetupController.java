@@ -1,0 +1,128 @@
+package com.ws.wsAgenticSecurityGateway.intent.controller;
+
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeService;
+import com.ws.wsAgenticSecurityGateway.intent.service.LabelReviewView;
+import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * What the intent checks run with, for a gateway admin (engine plan, build order steps 7 and 9). Read-only, behind
+ * the admin sign-in like every route under {@code /api/admin/intent}, and always for the tenant the admin's sign-in
+ * belongs to.
+ * <ul>
+ *   <li>GET /api/admin/intent/labels: the tool labels in use and which of the tenant's tools and skills nobody
+ *       reviewed ({@link LabelReviewView});</li>
+ *   <li>GET /api/admin/intent/limits: every limit and setting the checks run with, as deployed, and what the
+ *       dashboard's direct runs meet right now.</li>
+ * </ul>
+ */
+@RestController
+@RequestMapping("/api/admin/intent")
+public class IntentSetupController {
+
+    private static final String NOT_SIGNED_IN = "Sign in as a gateway admin to use this page.";
+    static final String UNAVAILABLE = "This can't be read right now. Try again shortly.";
+
+    /** Where the limits come from today: the gateway's deployment settings (per config pack from M8). */
+    static final String DEPLOYMENT = "deployment";
+
+    private final IntentModeService modes;
+    private final IntentProperties properties;
+    private final LabelReviewView labels;
+
+    public IntentSetupController(IntentModeService modes, IntentProperties properties, LabelReviewView labels) {
+        this.modes = modes;
+        this.properties = properties;
+        this.labels = labels;
+    }
+
+    @GetMapping("/labels")
+    public ResponseEntity<?> labels(HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        try {
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(labels.forTenant(admin.tenant()));
+        } catch (RuntimeException e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).cacheControl(CacheControl.noStore())
+                    .body(Map.of("error", UNAVAILABLE));
+        }
+    }
+
+    @GetMapping("/limits")
+    public ResponseEntity<?> limits(HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        IntentMode state = modes.modeFor(admin.tenant()).mode();
+        IntentMode strictest = modes.strictest();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(limitsBody(properties, state, strictest));
+    }
+
+    /**
+     * The limits as the checks read them, with this tenant's state and what a direct run from the dashboard meets
+     * now. Direct runs follow the strictest state of any tenant on this gateway (the dashboard's direct calls carry
+     * no sign-in), so they can be refused while this tenant is in Watch only or Off.
+     */
+    static Map<String, Object> limitsBody(IntentProperties p, IntentMode state, IntentMode strictest) {
+        Map<String, Object> limits = new LinkedHashMap<>();
+        limits.put("sameCallTries", p.getLoopCap());
+        limits.put("refusedSteps", p.getRefusalCap());
+        limits.put("openTargets", p.getOpenTargetLimit());
+        limits.put("stepsPerTarget", p.getPerTargetCalls());
+        limits.put("stepsMost", p.getMaxCalls());
+        limits.put("approvalWaitSeconds", seconds(p.getApprovalTtl()));
+        limits.put("waitingAtOnce", p.getMaxPendingHoldsPerTask());
+        limits.put("heldInAll", p.getMaxHoldsPerTask());
+        limits.put("heldInputBytes", p.getMaxHeldArgsBytes());
+        limits.put("approvalSignInSeconds", seconds(p.getApprovalLoginMaxAge()));
+        limits.put("readRequestSeconds", seconds(p.getReadTaskTtl()));
+        limits.put("changeRequestSeconds", seconds(p.getWriteTaskTtl()));
+        limits.put("frontDoorClient", p.getFrontDoorAzp());
+        IntentProperties.Capture c = p.getCapture();
+        limits.put("readerWaitMillis", c == null ? null : millis(c.getTimeout()));
+        limits.put("newRequestsPerPersonPerMinute", c == null ? null : c.getMaxNewTasksPerPersonPerMinute());
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("state", state == null ? null : state.wire());
+        body.put("source", DEPLOYMENT);
+        body.put("limits", limits);
+        body.put("directRuns", directRuns(strictest));
+        return body;
+    }
+
+    /** What a direct tool run or resource read from the dashboard meets in this state. */
+    static String directRuns(IntentMode strictest) {
+        IntentMode s = strictest == null ? IntentMode.ON : strictest; // as the side-door guard reads it
+        if (s.enforces()) {
+            return "refused";
+        }
+        return s.readsRequest() ? "recorded" : "allowed";
+    }
+
+    private static Long seconds(Duration d) {
+        return d == null ? null : d.toSeconds();
+    }
+
+    private static Long millis(Duration d) {
+        return d == null ? null : d.toMillis();
+    }
+
+    private static ResponseEntity<Map<String, String>> notSignedIn() {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", NOT_SIGNED_IN));
+    }
+}

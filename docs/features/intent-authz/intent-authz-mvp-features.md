@@ -645,6 +645,32 @@ side door checks every pass the way the front desk does.
   - **Live, with the gateway stopped:** the advisor call read 'not run: couldn't reach the gateway'. With the gateway stopped two seconds into the advisor call, it read 'didn't complete: no answer from the gateway' (now worded 'no clear answer').
   - **Seen on the way, and added to step 40:** a turn sent four seconds after a gateway restart was refused as 'not permitted for this agent', half a second before the gateway had loaded the advisor's card. Step 40 now makes the gateway say it is still starting instead.
 
+### Build order, step 7. Admins see the labels in use and the tools nobody reviewed (engine plan, section 19 step 7)
+*In plain words: the gateway decides what a tool or skill counts as (reads, changes something or sends something, and which of its inputs hold the company, the quantity or the recipient) from its label. Until now admins couldn't see those labels, and a tool nobody had labelled showed up only in a log line, when a step was already refused. Now the dashboard shows both, for the admin's own tenant, before anything is refused.*
+
+- **Labels in use, on the Intent page.** Each label from the file shipped with the gateway: what it does, the inputs the checks read, and whether its tool is connected here and still fits it.
+- **Not reviewed, with what that means.** The granted tools and skills nobody reviewed, by agent and by capability profile, and what the gateway does with them: while On, such a tool is refused unless the person asked for something to be sent (then each step waits for the person's approval, and one that would pass on an address or an amount is refused), and such a skill is refused; Watch only records it. Unreviewed tools that no agent holds are counted.
+- **Marks where tools are granted.** MCP Servers tool cards show what each tool's review says it does, or 'Not reviewed', with a count for the server. Capability Profiles and Agents mark the cards and detail pages that grant a tool nobody reviewed, and say how to clear it.
+- **Only for a signed-in admin.** Signed out, the reads answer 401 and the pages show no marks.
+- **Proven** (2026-12-14):
+  - **Tests:** 6 gateway tests for what the labels read reports (labels in use, a review that no longer fits, the tools by server, the gaps by agent and by profile, all reviewed, other tenants left out) and 2 for its route (sign-in required, the admin's own tenant only, no internal error text shown).
+  - **Live:** 16 labels, all connected and fitting; 125 of Alpha Vantage's 133 tools unreviewed and granted to nobody. A temporary profile granting Alpha Vantage's ADX tool to the market-data agent appeared under Not reviewed for the agent and the profile, marked on both cards, both detail pages and the ADX tool card; with it removed, nothing unreviewed is granted. No Alpha Vantage call was made.
+
+### Build order, step 8. A request reads the same on every screen (engine plan, section 19 step 8)
+*In plain words: the gateway keeps a short summary of what each request asked for. The dashboard's Runs page, its Audit Log card and the console's request box each put that summary into words, and they didn't agree: the Audit card made up a limit of 10 companies for an open request when the real limit is 3, and the person's own view listed fewer companies than the audit trail. Now all three use the same words and only the gateway's numbers.*
+
+- **One wording, checked against the same examples.** 21 example summaries with the line each must read, kept with the gateway and copied into the dashboard's and the console's tests. A gateway test checks that the examples are what the gateway's own summaries give, and that the copies match.
+- **No limit of a screen's own.** An open request shows the gateway's limit ('plus up to 3 other companies'), or 'a few' when none came. The console's note for a request it couldn't read uses the same number.
+- **One listing cap.** Up to 10 companies by name everywhere, the rest counted ('and 2 more'), where the person's view stopped at 3 and the audit trail at 10.
+- **Proven** (2026-12-14): 22 dashboard and 23 console tests over the shared examples (the dashboard's CI now runs them too). The engine's count of business words went down (4 in code names, 2 in comments). Live, 'ask the advisor: research AAPL and its main competitors' read 'Open research on AAPL, plus up to 3 other companies' on Runs, on the Audit card and in the console box.
+
+### Build order, step 9. Admins see the limits in force, and the Playground says what intent does to a direct run (engine plan, section 19 step 9)
+*In plain words: the request limits and approval settings lived only in the deployment files. Now the Intent page lists every one in force, as the gateway read it, with what it does. And the dashboard's Playground, which runs a tool directly, says up front what the intent checks will do to that run.*
+
+- **Limits in force.** All 15: repeated calls, refused steps, open lookups, steps per company and in all, the approval wait, held steps at once and in all, a held step's size, the approval sign-in, how long a request stays open, the trusted console, the reading time and new requests per person per minute. Marked as set by the deployment today; each business's config pack sets them later.
+- **The Playground's banner.** Refused while the checks are On, recorded in Watch only, as before when Off; it follows the strictest state of any tenant on the gateway. Signed out, it gives the general rule.
+- **Proven** (2026-12-14): 3 gateway tests for the limits read (the deployment's values, changed values, which state decides a direct run), with its sign-in tested alongside step 7's. Live, the card matched application.yml and the code defaults, and switching to Watch only and then Off changed the banner each time. The full gateway suite (1,998 tests) is green.
+
 ## Honest limits (and when they're addressed)
 | Limit | What it means today | When |
 |---|---|---|

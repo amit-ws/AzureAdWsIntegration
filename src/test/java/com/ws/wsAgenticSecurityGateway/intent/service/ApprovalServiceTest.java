@@ -1007,7 +1007,7 @@ class ApprovalServiceTest {
         assertThat(r.status()).isEqualTo(200);
         Map<String, Object> task = (Map<String, Object>) r.body().get("task");
         assertThat(task).containsEntry("kind", "research").containsEntry("status", "active")
-                .containsEntry("companies", List.of("TSLA", "F", "GM")).containsEntry("moreCompanies", 2)
+                .containsEntry("companies", List.of("TSLA", "F", "GM", "NVDA")).containsEntry("moreCompanies", 1)
                 .containsEntry("open", false).containsEntry("fallback", false).containsEntry("side", null)
                 .containsEntry("send", Map.of("to", "you"));
         assertThat(task.get("steps")).isEqualTo(Map.of("used", 2, "allowance", 100L, "detail", "full"));

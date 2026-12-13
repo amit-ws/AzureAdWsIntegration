@@ -166,8 +166,11 @@ public class LabelCoverageReport {
         return out;
     }
 
-    /** Why a tool or skill counts as unreviewed, or null when it is reviewed. */
-    private String why(CapabilityType type, String publicName) {
+    /**
+     * Why a tool or skill counts as unreviewed ({@link #NO_REVIEW} or {@link #MISMATCH}), or null when it is reviewed.
+     * The admin's view of the labels ({@code LabelReviewView}) uses the same judgement.
+     */
+    String why(CapabilityType type, String publicName) {
         Optional<ToolLabel> label = labels.find(type, publicName);
         if (label.isEmpty()) {
             return NO_REVIEW;
@@ -179,7 +182,8 @@ public class LabelCoverageReport {
         return null;
     }
 
-    private static CapabilityType typeOf(CapabilityDescriptor d) {
+    /** TOOL or SKILL for a registered tool or skill; null for prompts and resources, which are never unreviewed. */
+    static CapabilityType typeOf(CapabilityDescriptor d) {
         if (d == null || d.getType() == null) {
             return null;
         }

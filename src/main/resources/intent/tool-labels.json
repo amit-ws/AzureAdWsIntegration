@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "Tool labels for task-aware authorization (MVP). One label per tool or skill, keyed by its exact public name: <server>_<tool> for MCP tools, <agent>.<skill> for A2A skills. A label names which argument holds each role; it never holds a value. Loaded only when ws.gateway.intent.enabled is true; any mistake stops the gateway from starting. The server and agent names must match how they are registered (alphavantage, broker; advisor, market-data, fundamentals, news), or the labels won't match and those calls will ask a person.",
+  "about": "Tool labels for task-aware authorization. One label per tool or skill, keyed by its exact public name: <server>_<tool> for MCP tools, <agent>.<skill> for A2A skills. A label names which argument holds each role; it never holds a value. Loaded at startup in every intent state; any mistake stops the gateway from starting. The server and agent names must match how they are registered (alphavantage, broker; advisor, market-data, fundamentals, news), or the labels won't match. A granted tool or skill with no label, or with one that no longer fits it, counts as not reviewed: while the checks are On such a skill is refused, and such a tool is refused unless the person asked for something to be sent (then each step waits for the person's approval, and one that would pass on an address or an amount is refused). Admins see the labels and what nobody reviewed on the dashboard's Intent page.",
   "labels": [
     {
       "type": "TOOL",

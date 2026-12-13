@@ -25,6 +25,12 @@ import java.util.regex.Pattern;
  */
 final class TaskSummary {
 
+    /**
+     * At most this many targets are listed by name in a summary, the rest only counted. One number for every
+     * summary (the person's own view and the recorded one), so each screen words the same request the same way.
+     */
+    static final int LISTED_MOST = 10;
+
     private static final Pattern WHOLE_NUMBER = Pattern.compile("[1-9][0-9]{0,8}");
     private static final Set<String> SELF = Set.of("me", "myself");
 

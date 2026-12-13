@@ -34,8 +34,6 @@ import java.util.Optional;
 public class TaskViewService {
 
     static final String NOT_FOUND = "This request wasn't found.";
-    /** At most this many company codes are listed on the person's chip; the rest are counted. */
-    static final int MAX_COMPANIES_SHOWN = 3;
 
     private final TaskStore tasks;
     private final TaskStateRegistry states;
@@ -75,7 +73,7 @@ public class TaskViewService {
         Optional<TaskState> state = states.find(t.id()); // never created here
 
         Map<String, Object> task = TaskSummary.of(env.task(), env.owner().email(), env.iat(), env.exp(),
-                facts::isTickerShaped, MAX_COMPANIES_SHOWN, properties.getOpenTargetLimit());
+                facts::isTickerShaped, TaskSummary.LISTED_MOST, properties.getOpenTargetLimit());
         task.put("status", !TaskStore.ACTIVE.equals(t.status()) ? "stopped"
                 : now.getEpochSecond() >= env.exp() ? "ended" : "active");
         Map<String, Object> counts = new LinkedHashMap<>();

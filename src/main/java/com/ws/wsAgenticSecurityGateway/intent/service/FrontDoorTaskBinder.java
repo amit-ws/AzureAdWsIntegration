@@ -71,8 +71,6 @@ public class FrontDoorTaskBinder {
     private final AuthConfigService authConfigService;
     private final CaptureRateLimiter captureLimiter = new CaptureRateLimiter();
 
-    /** At most this many company codes are listed in the captured-task record; the rest are counted (piece 13). */
-    static final int MAX_COMPANIES_RECORDED = 10;
 
     private volatile GatewayAuditService audit;
     private volatile IntentFactsService facts;
@@ -311,7 +309,7 @@ public class FrontDoorTaskBinder {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("taskId", t.id().toString());
             payload.putAll(TaskSummary.of(t.envelope().task(), t.envelope().owner().email(), t.envelope().iat(),
-                    t.envelope().exp(), f::isTickerShaped, MAX_COMPANIES_RECORDED, properties.getOpenTargetLimit()));
+                    t.envelope().exp(), f::isTickerShaped, TaskSummary.LISTED_MOST, properties.getOpenTargetLimit()));
             payload.put("allowance", f.allowanceFor(t.envelope().task(), null));
             a.auditIntentTaskCreated(tenant, hop.traceId(), MDC.get("correlationId"), null,
                     hop.capabilityType() == CapabilityType.SKILL ? "A2A" : "MCP", payload, LocalDateTime.now());
