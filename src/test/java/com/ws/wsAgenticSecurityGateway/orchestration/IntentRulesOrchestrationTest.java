@@ -307,6 +307,115 @@ class IntentRulesOrchestrationTest {
         verify(mcpClientService, times(2)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
     }
 
+    // ── A Stop between a step's decision and its sending (M1 D20) ───────────────────────────────────────
+
+    /** The person's Stop lands while the step is being prepared: after its decision, before it is sent. */
+    private void stopWhileMinting() throws Exception {
+        when(hopTokenMinter.mintForHop(any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenAnswer(inv -> {
+                    registry.find(TASK_ID).orElseThrow()
+                            .markStopped(com.ws.wsAgenticSecurityGateway.intent.service.TaskStore.STOP_PERSON);
+                    return null;
+                });
+    }
+
+    @Test
+    @DisplayName("M1 D20: under On, a step decided before the person's Stop isn't sent; the agent gets the stopped "
+            + "request's reason, the step list says the request was stopped, the refusal is recorded, and later steps "
+            + "are refused")
+    void stepDecidedBeforeStopIsNotSent() throws Exception {
+        start(true);
+        stopWhileMinting();
+        McpSchema.CallToolResult r = quote("TSLA");
+        assertThat(r.isError()).isTrue();
+        assertThat(text(r)).startsWith("[-33003]")
+                .contains("This step isn't part of a current request from the person (there is none, or it ended or "
+                        + "was stopped), so it was not run.")
+                .doesNotContain("intent-");
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
+        verify(auditService).auditOrchestrationError(any(), any(), eq(SERVER), eq(QUOTE),
+                eq(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.PDP_DENIED),
+                eq("The request was stopped before this step was sent."), any(), any(), any(),
+                org.mockito.ArgumentMatchers.anyInt());
+        assertThat(steps()).extracting(s -> s.status().name() + ":" + s.reason())
+                .containsExactly("NOT_RUN:your request was stopped");
+
+        assertThat(text(quote("GM"))).as("a later step").contains("isn't part of a current request");
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("M1 D20: outside On the check doesn't apply: Watch only and Off send the step as before")
+    void stopAfterTheDecisionOutsideOn() throws Exception {
+        start(true);
+        hopOrchestrator.setIntentModeSource(Steps.modes(IntentMode.WATCH));
+        stopWhileMinting();
+        assertThat(quote("TSLA").isError()).isFalse();
+        start(false);
+        stopWhileMinting();
+        assertThat(quote("TSLA").isError()).isFalse();
+        verify(mcpClientService, times(2)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
+    }
+
+    private static final String STOPPED_TEXT =
+            "Policy violation: This step isn't part of a current request from the person";
+
+    @Test
+    @DisplayName("M1 D20: the same check at the skill send point: decided before the Stop, not sent, the agent told "
+            + "why, the step list says the request was stopped")
+    void stopAfterTheDecisionSkill() throws Exception {
+        start(true);
+        newsSkill();
+        stopWhileMinting();
+        CapabilityResult skill = askNews();
+        assertThat(skill.error()).isTrue();
+        assertThat(skill.summary()).contains("isn't part of a current request from the person");
+        verify(agents, never()).invokeSkill(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+        assertThat(steps()).extracting(s -> s.status().name() + ":" + s.reason())
+                .containsExactly("NOT_RUN:your request was stopped");
+        assertThat(stopped.get()).as("the check refuses the step; it doesn't stop the stored request").isFalse();
+    }
+
+    @Test
+    @DisplayName("M1 D20: the same check at the prompt send point")
+    void stopAfterTheDecisionPrompt() throws Exception {
+        start(true);
+        when(registryService.lookupByPublicName(BRIEF)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(BRIEF).originalName("brief").serverConfigName(SERVER).protocol("MCP")
+                .type(CapabilityDescriptor.CapabilityType.PROMPT).build()));
+        when(labels.find(CapabilityType.PROMPT, BRIEF)).thenReturn(Optional.of(new ToolLabel(CapabilityType.PROMPT,
+                BRIEF, ToolEffect.READ, null, false, null, null, null, true, "t")));
+        stopWhileMinting();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(new Hop(CapabilityType.PROMPT,
+                        BRIEF, Map.of(), null, RequestContext.empty())))
+                .hasMessageContaining(STOPPED_TEXT);
+        verify(mcpClientService, never()).getPrompt(any(), any(), any());
+        assertThat(steps()).extracting(s -> s.status().name() + ":" + s.reason())
+                .containsExactly("NOT_RUN:your request was stopped");
+    }
+
+    @Test
+    @DisplayName("M1 D20: the same check at the resource send point")
+    void stopAfterTheDecisionResource() throws Exception {
+        start(true);
+        String doc = "broker_doc";
+        when(registryService.lookupByPublicName(doc)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(doc).originalName("doc").serverConfigName(SERVER).protocol("MCP")
+                .type(CapabilityDescriptor.CapabilityType.RESOURCE).build()));
+        when(labels.find(CapabilityType.RESOURCE, doc)).thenReturn(Optional.of(new ToolLabel(CapabilityType.RESOURCE,
+                doc, ToolEffect.READ, null, false, null, null, null, true, "t")));
+        when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("resourceRead")
+                        .resourceName(inv.getArgument(1)).resourceType("RESOURCE").build());
+        stopWhileMinting();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(new Hop(
+                        CapabilityType.RESOURCE, doc, Map.of(), "broker://doc", RequestContext.empty())))
+                .hasMessageContaining(STOPPED_TEXT);
+        verify(mcpClientService, never()).readResource(any(), any(), any(), any(), any());
+        assertThat(steps()).extracting(s -> s.status().name() + ":" + s.reason())
+                .containsExactly("NOT_RUN:your request was stopped");
+    }
+
     // ── The person's step list (piece 13), with the real rules ──────────────────────────────────────────
 
     private List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> steps() {

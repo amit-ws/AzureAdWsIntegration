@@ -13,6 +13,8 @@ import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.PersonTrailService;
+import com.ws.wsAgenticSecurityGateway.intent.service.RequestStopService;
+import com.ws.wsAgenticSecurityGateway.intent.service.PendingTurnStops;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import com.ws.wsAgenticSecurityGateway.orchestration.HopOrchestrator;
@@ -80,7 +82,8 @@ class ApprovalWiringTest {
     @DisplayName("piece 13: the person's task view loads in every state")
     void taskViewWiring() {
         ApplicationContextRunner tasks = runner.withUserConfiguration(TaskController.class,
-                        com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class, PersonTrailService.class)
+                        com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class, PersonTrailService.class,
+                        RequestStopService.class, PendingTurnStops.class)
                 .withBean(com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService.class,
                         () -> mock(com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService.class))
                 .withBean(AuditQueryService.class, () -> mock(AuditQueryService.class))
@@ -91,7 +94,9 @@ class ApprovalWiringTest {
             r.run(ctx -> assertThat(ctx).as(String.valueOf(value)).hasNotFailed()
                     .hasSingleBean(TaskController.class)
                     .hasSingleBean(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class)
-                    .hasSingleBean(PersonTrailService.class));
+                    .hasSingleBean(PersonTrailService.class)
+                    .hasSingleBean(RequestStopService.class)
+                    .hasSingleBean(PendingTurnStops.class));
         }
     }
 
@@ -101,7 +106,7 @@ class ApprovalWiringTest {
         com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService view =
                 mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class);
         MockMvc tasks = MockMvcBuilders.standaloneSetup(new TaskController(guard, view,
-                mock(PersonTrailService.class))).build();
+                mock(PersonTrailService.class), mock(RequestStopService.class))).build();
         when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(null,
                 new ApprovalGuard.Refusal(401, "BAD_TOKEN", "Please sign in again.", "Bearer error=\"invalid_token\"",
                         null)));
@@ -123,7 +128,8 @@ class ApprovalWiringTest {
         com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService view =
                 mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class);
         PersonTrailService trail = mock(PersonTrailService.class);
-        MockMvc tasks = MockMvcBuilders.standaloneSetup(new TaskController(guard, view, trail)).build();
+        MockMvc tasks = MockMvcBuilders.standaloneSetup(new TaskController(guard, view, trail,
+                mock(RequestStopService.class))).build();
         String trace = "0123456789abcdef0123456789abcdef";
 
         when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(null,

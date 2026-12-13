@@ -280,6 +280,102 @@ class FrontDoorTaskBinderTest {
         verify(audit, never()).auditIntentTaskCreated(any(), any(), any(), any(), any(), any(), any());
     }
 
+    // ── A Stop pressed before the turn's request existed (M1 D19) ────────────────────────────────────
+
+    private TaskStateRegistry pendingStopStates;
+    private com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService pendingStopAudit;
+
+    /** The Stop service the front door applies kept Stops through, and a Stop pressed while no request exists. */
+    private RequestStopService stopPressedBeforeTheRequest() {
+        pendingStopStates = new TaskStateRegistry(props);
+        pendingStopAudit = mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
+        RequestStopService stops = new RequestStopService(store, pendingStopStates, mock(HoldService.class),
+                new PendingTurnStops(), pendingStopAudit, props);
+        binder.setRequestStopService(stops);
+        when(store.findOwnTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        ApprovalGuard.Person person = new ApprovalGuard.Person(SUB, IDP, "amitdev.local", "person", null);
+        assertThat(stops.stopOwnTurn(person, TURN, java.time.Instant.now()).status()).isEqualTo(200);
+        verify(store, never()).stop(any(), any(), any());
+        return stops;
+    }
+
+    /** The turn's request as the store reads it back for its owner. */
+    private void storedForItsOwner(UUID id) {
+        long now = java.time.Instant.now().getEpochSecond();
+        com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope env =
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(1, id.toString(), "amitdev.local",
+                        new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.Owner(SUB, IDP, "agent-console",
+                                null), TURN, "w", modelSpec(), now, now + 900);
+        when(store.findOwnTurn("amitdev.local", SUB, IDP, "agent-console", TURN)).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.model.StoredTask(id, env, "ACTIVE", "trace-1")));
+        when(store.stop(eq(id), any(), any())).thenReturn(true);
+    }
+
+    @Test
+    @DisplayName("M1 D19: a Stop pressed before the turn's request existed stops it as soon as the front door makes "
+            + "it, before the step goes on; a later call in the turn finds nothing more to apply")
+    void pendingStopAppliedWhenTheRequestIsMade() {
+        stopPressedBeforeTheRequest();
+        UUID id = UUID.randomUUID();
+        TaskRef ref = new TaskRef(id, "s256");
+        when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS)).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, true));
+        storedForItsOwner(id);
+
+        Hop h = hop(consoleAttrs());
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        assertThat(h.taskRef()).isEqualTo(ref);
+        assertThat(pendingStopStates.find(id)).hasValueSatisfying(s -> {
+            assertThat(s.isStopped()).isTrue();
+            assertThat(s.stopCode()).isEqualTo(TaskStore.STOP_PERSON);
+        });
+        verify(store).stop(eq(id), eq(TaskStore.STOP_PERSON), any());
+        verify(pendingStopAudit).auditIntentTaskStopped(eq("amitdev.local"), eq(id), eq(TaskStore.STOP_PERSON), any(),
+                any());
+
+        when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS)).thenReturn(Optional.of(ref));
+        binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
+        verify(store, times(1)).stop(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("M1 D19: the kept Stop is applied on reuse too (the request was made elsewhere), and on the "
+            + "parallel-store path")
+    void pendingStopAppliedOnReuse() {
+        stopPressedBeforeTheRequest();
+        UUID id = UUID.randomUUID();
+        when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS))
+                .thenReturn(Optional.of(new TaskRef(id, "s256")));
+        storedForItsOwner(id);
+        binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
+        verify(store).stop(eq(id), eq(TaskStore.STOP_PERSON), any());
+        verify(capture, never()).capture(anyString());
+
+        org.mockito.Mockito.reset(store);
+        stopPressedBeforeTheRequest();
+        UUID other = UUID.randomUUID();
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(other, "s"), false));
+        storedForItsOwner(other);
+        binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
+        verify(store).stop(eq(other), eq(TaskStore.STOP_PERSON), any());
+    }
+
+    @Test
+    @DisplayName("M1 D19: a kept Stop is the person's own: another person's turn with the same id isn't stopped")
+    void pendingStopIsThePersonsOwn() {
+        stopPressedBeforeTheRequest();
+        Map<String, Object> other = consoleAttrs();
+        other.put(RequestAttributeKeys.JWT_SUBJECT, "someone-else");
+        raw(other).put("sub", "someone-else");
+        UUID id = UUID.randomUUID();
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(id, "s"), true));
+        binder.bind(hop(other), humanRoot("someone-else", true), "amitdev.local");
+        verify(store, never()).stop(any(), any(), any());
+    }
+
     @Test
     @DisplayName("a caller-set trace id too long for the store is left out of the task, so the task is still stored")
     void longTraceIdLeftOut() {

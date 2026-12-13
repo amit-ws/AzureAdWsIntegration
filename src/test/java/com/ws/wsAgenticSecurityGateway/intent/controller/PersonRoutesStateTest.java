@@ -17,6 +17,8 @@ import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
 import com.ws.wsAgenticSecurityGateway.intent.service.PersonTrailService;
+import com.ws.wsAgenticSecurityGateway.intent.service.PendingTurnStops;
+import com.ws.wsAgenticSecurityGateway.intent.service.RequestStopService;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService;
@@ -46,6 +48,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -100,8 +103,11 @@ class PersonRoutesStateTest {
         TaskViewService view = new TaskViewService(tasks, mock(TaskStateRegistry.class), holds,
                 mock(IntentFactsService.class), props);
         PersonTrailService trail = new PersonTrailService(audit, mock(GatewayHumanUserRepository.class));
+        RequestStopService stops = new RequestStopService(tasks, mock(TaskStateRegistry.class), mock(HoldService.class),
+                new PendingTurnStops(), mock(GatewayAuditService.class), props);
+        stops.setIntentModeSource(source);
         mvc = MockMvcBuilders.standaloneSetup(new ApprovalController(guard, approvals),
-                new TaskController(guard, view, trail)).build();
+                new TaskController(guard, view, trail, stops)).build();
         when(audit.getTraceChain(TRACE)).thenReturn(rows);
     }
 
@@ -150,6 +156,31 @@ class PersonRoutesStateTest {
                     .andExpect(jsonPath("$.error").value("This request wasn't found."))
                     .andExpect(jsonPath("$.intent").value("off"));
         }
+    }
+
+    @Test
+    @DisplayName("M1: the request Stop answers in every state, in the words for the person's own tenant's state at "
+            + "that moment, the same whether or not the turn has a request; a turn id the console can't make gets 404")
+    void requestStop_answersInEveryState() throws Exception {
+        signedInAs(AMIT);
+        String on = "Stopped. Nothing more will run for this request.";
+        String notOn = "Stopped. The assistant won't start anything new for this message, but task checks are off "
+                + "right now, so work it already handed to other agents may still finish.";
+        Map<IntentMode, String> expected = Map.of(IntentMode.ON, on, IntentMode.WATCH, notOn, IntentMode.OFF, notOn);
+        int i = 0;
+        for (IntentMode mode : IntentMode.values()) {
+            states.put("amitdev.local", mode);
+            mvc.perform(post("/api/tasks/turn/turn-s" + (i++) + "/stop")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.outcome").value("stopped"))
+                    .andExpect(jsonPath("$.message").value(expected.get(mode)));
+        }
+        states.put("amitdev.local", IntentMode.OFF);
+        states.put("tenant.b", IntentMode.ON);
+        mvc.perform(post("/api/tasks/turn/turn-x/stop")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value(notOn));
+        mvc.perform(post("/api/tasks/turn/{turnId}/stop", "has space")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("This request wasn't found."));
+        mvc.perform(post("/api/tasks/turn/" + "t".repeat(65) + "/stop")).andExpect(status().isNotFound());
     }
 
     @Test

@@ -77,6 +77,7 @@ public class FrontDoorTaskBinder {
     private volatile GatewayAuditService audit;
     private volatile IntentFactsService facts;
     private volatile RunService runs;
+    private volatile RequestStopService stops;
 
     /** M0b: the step's run, for the Off mark and the task's link. Optional, so tests can leave it out. */
     @Autowired(required = false)
@@ -94,6 +95,15 @@ public class FrontDoorTaskBinder {
     @Autowired(required = false)
     public void setIntentFactsService(IntentFactsService facts) {
         this.facts = facts;
+    }
+
+    /**
+     * M1: a Stop the person pressed before the turn's request existed is applied as soon as the request is made or
+     * found, so the step that follows sees a stopped request. Optional, so tests can leave it out.
+     */
+    @Autowired(required = false)
+    public void setRequestStopService(RequestStopService stops) {
+        this.stops = stops;
     }
 
     public FrontDoorTaskBinder(IntentProperties properties, TaskStore taskStore, IntentCaptureService captureService,
@@ -129,6 +139,14 @@ public class FrontDoorTaskBinder {
         } catch (RuntimeException e) {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STORE_ERROR, e.getClass().getSimpleName()));
             log.warn("Front door: could not bind the person's task ({})", e.getClass().getSimpleName());
+        }
+    }
+
+    /** Stops the turn's request if the person pressed Stop before it existed (M1). Never throws. */
+    private void applyPendingStop(String tenant, String sub, String idp, String azp, String turnId) {
+        RequestStopService s = stops;
+        if (s != null) {
+            s.applyPending(new PendingTurnStops.Key(tenant, sub, idp, azp, turnId), Instant.now());
         }
     }
 
@@ -180,6 +198,7 @@ public class FrontDoorTaskBinder {
         try {
             Optional<TaskRef> existing = taskStore.findForTurn(tenant, sub, azp, words.turnId(), words.words());
             if (existing.isPresent()) {
+                applyPendingStop(tenant, sub, idp, azp, words.turnId());
                 if (!linked(hop, existing.get(), words.turnId())) {
                     return;
                 }
@@ -209,6 +228,7 @@ public class FrontDoorTaskBinder {
                     captured.spec(), traceHint, capturedIn == IntentMode.WATCH,
                     (int) Math.min(Integer.MAX_VALUE, captureMs), capturedIn.name()), Instant.now());
             TaskRef ref = made.ref();
+            applyPendingStop(tenant, sub, idp, azp, words.turnId());
             if (!linked(hop, ref, words.turnId())) {
                 if (made.stored()) {
                     recordCaptured(hop, tenant, sub, idp, azp, words.turnId());

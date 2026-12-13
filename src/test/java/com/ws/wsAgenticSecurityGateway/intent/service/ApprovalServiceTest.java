@@ -632,6 +632,55 @@ class ApprovalServiceTest {
         assertThat(approve(call).status()).isEqualTo(409);
     }
 
+    @Test
+    @DisplayName("M1 D33: a store failure keeps the in-memory stop (set first), still withdraws every waiting action, "
+            + "records the stop once, and answers the not-saved 503; pressing Stop again saves it without a second "
+            + "record")
+    void stopStoreFailureKeepsTheStop() {
+        UUID call = quoteHold();
+        UUID q = question();
+        java.util.List<Boolean> stoppedInMemoryWhenStored = new java.util.ArrayList<>();
+        when(tasks.stop(eq(taskId), any(), any())).thenAnswer(inv -> {
+            stoppedInMemoryWhenStored.add(state.isStopped());
+            throw new IllegalStateException("database down");
+        });
+
+        ApprovalService.Reply r = service.stop(person, q.toString(), Instant.now());
+
+        assertThat(r.status()).isEqualTo(503);
+        assertThat(r.body()).containsEntry("error", "Stopped for now, but it couldn't be saved. Press Stop again.")
+                .containsEntry("tryAgain", true);
+        assertThat(stoppedInMemoryWhenStored).as("the in-memory stop comes first").containsExactly(true);
+        assertThat(state.isStopped()).isTrue();
+        assertThat(state.stopCode()).isEqualTo(TaskStore.STOP_PERSON);
+        assertThat(status(q)).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(status(call)).isEqualTo(HoldStatus.CANCELLED);
+        verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON), any(), any());
+
+        // Pressed again: the store works now and is written, the reply is the normal one, and nothing is recorded twice.
+        org.mockito.Mockito.reset(tasks);
+        taskIs(TaskCheck.Result.VALID);
+        when(tasks.stop(eq(taskId), any(), any())).thenReturn(true);
+        ApprovalService.Reply again = service.stop(person, q.toString(), Instant.now());
+        assertThat(again.status()).isEqualTo(200);
+        assertThat(again.body()).containsEntry("message", ApprovalService.STOPPED_NOW);
+        verify(tasks).stop(eq(taskId), eq(TaskStore.STOP_PERSON), any());
+        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("M1: a request the store already shows stopped answers the normal 200 even when the store can't be "
+            + "written, and records nothing more")
+    void stopOfAStoppedRequestWithStoreFailure() {
+        UUID q = question();
+        taskIs(TaskCheck.Result.STOPPED);
+        when(tasks.stop(eq(taskId), any(), any())).thenThrow(new IllegalStateException("database down"));
+        ApprovalService.Reply r = service.stop(person, q.toString(), Instant.now());
+        assertThat(r.status()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("outcome", "stopped");
+        verify(audit, never()).auditIntentTaskStopped(any(), any(), any(), any(), any());
+    }
+
     /** A state source that puts every tenant in one state. */
     private static com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource fixed(
             com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode mode) {

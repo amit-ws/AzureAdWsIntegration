@@ -44,10 +44,13 @@ import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldRequest;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.WouldHave;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
@@ -565,6 +568,57 @@ public class HopOrchestrator {
                 || (facts != null && IntentFacts.Values.OFF_STEP_REASON.equals(facts.get(IntentFacts.REASON)));
     }
 
+    /** What the records say about a step whose request was stopped after the step was decided (M1). */
+    static final String STOPPED_BEFORE_SENDING = "The request was stopped before this step was sent.";
+
+    /**
+     * D20 (M1, On only): a step whose request was stopped after the step was decided isn't sent. Checked once the
+     * step's token is minted and before anything is handed over, so a Stop that lands while the step is being prepared
+     * still keeps it from leaving. The hop notes the stop, so the person's step list reads "your request was stopped",
+     * and the refusal is recorded. Returns the agent's plain reason, or null when the step may be sent.
+     */
+    private String stoppedBeforeSending(Hop hop, String correlationId, String sessionId, String serverName,
+                                        String publicName, String requestId, String clientName, int seq) {
+        String text = stoppedText(hop);
+        if (text == null) {
+            return null;
+        }
+        hop.noteHoldOutcome(new HoldOutcome(HoldOutcome.Result.CANCELLED, null, false, text));
+        log.warn("[{}] Intent: the request was stopped after '{}' was decided; not sent", correlationId, publicName);
+        inFlightRegistry.fail(correlationId, STOPPED_BEFORE_SENDING);
+        try {
+            auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
+                    GatewayErrorCode.PDP_DENIED, STOPPED_BEFORE_SENDING, requestId, clientName, LocalDateTime.now(),
+                    seq);
+        } catch (RuntimeException e) {
+            log.warn("[{}] Intent: couldn't record the step that wasn't sent ({})", correlationId,
+                    e.getClass().getSimpleName());
+        }
+        return text;
+    }
+
+    /**
+     * The agent's reason for an On step whose request is stopped in this gateway, or null when it isn't. A request
+     * that ran a step while task checks were off says how to go on; any other stop (the person's, either limit) gets
+     * the "no current request" rule's sentence, as a decision on the stopped request would.
+     */
+    static String stoppedText(Hop hop) {
+        if (hop == null || hop.stepMode() == null || hop.stepMode().mode() == null
+                || !hop.stepMode().mode().enforces()) {
+            return null;
+        }
+        IntentReservation r = hop.intentReservation();
+        TaskState state = r != null ? r.state() : null;
+        if (state == null || !state.isStopped()) {
+            return null;
+        }
+        if (TaskStore.STOP_INTENT_OFF.equals(state.stopCode())) {
+            return OFF_STEP_TEXT;
+        }
+        return IntentRules.find(IntentRules.NO_VALID_TASK).map(IntentRules.Rule::agentReason)
+                .orElse(FAIL_CLOSED_REASON);
+    }
+
     /**
      * The call failed before anything left the gateway (no live session for the server, or an agent the gateway doesn't
      * know): noted only for the person's step list (piece 13), so it reads "not run" instead of "sent". The reply and
@@ -1034,6 +1088,13 @@ public class HopOrchestrator {
                     requestId, clientName, LocalDateTime.now(), ++seq);
             return buildErrorResult(GatewayErrorCode.PDP_DENIED, publicName, serverName,
                     "Delegation token unavailable");
+        }
+
+        String stoppedReason = stoppedBeforeSending(hop, correlationId, sessionId, serverName, publicName, requestId,
+                clientName, seq + 1);
+        if (stoppedReason != null) {
+            return buildErrorResult(GatewayErrorCode.PDP_DENIED, publicName, serverName,
+                    "Policy violation: " + stoppedReason);
         }
 
         boolean usingAgentToken = adapter.applyCredentials(hop, correlationId);
@@ -1716,6 +1777,13 @@ public class HopOrchestrator {
                     "Delegation token unavailable");
         }
 
+        String stoppedReason = stoppedBeforeSending(hop, correlationId, sessionId, serverName, publicName, requestId,
+                clientName, seq + 1);
+        if (stoppedReason != null) {
+            return buildSkillError(GatewayErrorCode.PDP_DENIED, publicName, serverName,
+                    "Policy violation: " + stoppedReason);
+        }
+
         // A2A puts the OBO token on the wire (agent→agent) — the adapter reads it from the holder at dispatch,
         // attaching it as the outbound bearer so the downstream agent gets a scoped delegation credential.
         OboTokenHolder.set(minted != null ? minted.token() : null);
@@ -2014,6 +2082,14 @@ public class HopOrchestrator {
                     GatewayErrorCode.PDP_DENIED.getCode(), GatewayErrorCode.PDP_DENIED.getMessage(), publicName));
         }
 
+        // Before the send's try, so its failure handling never replaces the reason (M1).
+        String stoppedReason = stoppedBeforeSending(hop, correlationId, sessionId, serverName, publicName, requestId,
+                clientName, seq + 1);
+        if (stoppedReason != null) {
+            throw new StepRefusedException(String.format("[%d] Policy violation: %s",
+                    GatewayErrorCode.PDP_DENIED.getCode(), stoppedReason));
+        }
+
         boolean usingAgentToken = adapter.applyCredentials(hop, correlationId);
         inFlightRegistry.updateTokenMode(correlationId,
                 minted != null ? "STS-OBO" : (usingAgentToken ? "AGENT-PROVIDED" : "CONFIG"));
@@ -2297,6 +2373,14 @@ public class HopOrchestrator {
                     requestId, clientName, LocalDateTime.now(), ++seq);
             throw new RuntimeException(String.format("[%d] %s: resource '%s' — delegation token unavailable",
                     GatewayErrorCode.PDP_DENIED.getCode(), GatewayErrorCode.PDP_DENIED.getMessage(), publicName));
+        }
+
+        // Before the send's try, so its failure handling never replaces the reason (M1).
+        String stoppedReason = stoppedBeforeSending(hop, correlationId, sessionId, serverName, publicName, requestId,
+                clientName, seq + 1);
+        if (stoppedReason != null) {
+            throw new StepRefusedException(String.format("[%d] Policy violation: %s",
+                    GatewayErrorCode.PDP_DENIED.getCode(), stoppedReason));
         }
 
         boolean usingAgentToken = adapter.applyCredentials(hop, correlationId);

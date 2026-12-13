@@ -45,6 +45,8 @@ import com.ws.wsAgenticSecurityGateway.intent.service.HoldStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.InMemoryHoldRepository;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
+import com.ws.wsAgenticSecurityGateway.intent.service.PendingTurnStops;
+import com.ws.wsAgenticSecurityGateway.intent.service.RequestStopService;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog;
@@ -177,7 +179,7 @@ class FinanceGoldenNetTest {
         WRONG_PLACE
     }
 
-    sealed interface Step permits Call, Answer, Registers {
+    sealed interface Step permits Call, Answer, Registers, StopRequest {
     }
 
     /**
@@ -258,6 +260,13 @@ class FinanceGoldenNetTest {
     }
 
     /**
+     * The person presses "Stop this request" on the request box (engine plan M1): the gateway's request Stop for the
+     * scenario's turn, in every state.
+     */
+    record StopRequest() implements Step {
+    }
+
+    /**
      * A finance scenario. {@code spec} is the request as the capture model types it (null: no request was made);
      * {@code email} is the person's email on file; {@code schemas} replaces a tool's registered inputs (drift).
      */
@@ -283,6 +292,10 @@ class FinanceGoldenNetTest {
 
     private static Registers registers(String tool, String schema) {
         return new Registers(tool, schema);
+    }
+
+    private static StopRequest stopRequest() {
+        return new StopRequest();
     }
 
     private static Call call(String actor, String name, Map<String, Object> args, Step... children) {
@@ -493,6 +506,11 @@ class FinanceGoldenNetTest {
                 console(OPEN_WORDS, skill("advisor", "news.sentiment", "News for TSLA and its rivals",
                         call("news", NEWS, args("tickers", "TSLA,GM,F,TM,HMC")),
                         call("news", NEWS, args("tickers", "TSLA,GM,F,TM"))))));
+        s.add(scenario("6-stop-request", "the person stops the request from the request box while the asked-for order "
+                        + "waits for approval; the advisor then asks for a quote", MSFT_WORDS, buyMsft(),
+                console(MSFT_WORDS, order("advisor", "MSFT", "BUY", 10)),
+                stopRequest(),
+                skill("advisor", "market-data.quote", "Latest price for MSFT", quote("MSFT"))));
         return s;
     }
 
@@ -628,6 +646,10 @@ class FinanceGoldenNetTest {
         final HopOrchestrator orchestrator;
         final ApprovalService approvals;
         final Map<String, Answered> answers = new LinkedHashMap<>();
+        /** The request Stop (engine plan M1), the person's own for the scenario's turn. */
+        final RequestStopService stops;
+        /** By path: the gateway's reply to each request Stop. */
+        final Map<String, ApprovalService.Reply> requestStops = new LinkedHashMap<>();
         /**
          * By the call they were for ({@link #key}): the facts the gateway asked the rules with, the decisions it
          * recorded, and the arguments of each time the call reached the tool server or its agent.
@@ -779,6 +801,8 @@ class FinanceGoldenNetTest {
             orchestrator.setHoldService(holdService);
             this.holds = store;
             approvals = new ApprovalService(store, holdService, taskStore, registry, orchestrator, audit, props);
+            stops = new RequestStopService(taskStore, registry, holdService, new PendingTurnStops(), audit, props);
+            stops.setIntentModeSource(Steps.modes(mode));
 
             FrontDoorTaskBinder binder = mock(FrontDoorTaskBinder.class);
             doAnswer(inv -> {
@@ -882,6 +906,11 @@ class FinanceGoldenNetTest {
             }
             if (step instanceof Registers g) {
                 registered.put(g.tool(), toolDescriptor(g.tool(), g.schema()));
+                return;
+            }
+            if (step instanceof StopRequest) {
+                requestStops.put(path, stops.stopOwnTurn(new ApprovalGuard.Person(SUB, IDP, TENANT, USERNAME,
+                        Instant.now()), TURN, Instant.now()));
                 return;
             }
             Call c = (Call) step;
@@ -1061,7 +1090,7 @@ class FinanceGoldenNetTest {
      * call's path and repeat).
      */
     record Report(String text, List<Outcome> outcomes, Map<String, Integer> dispatches,
-                  Map<String, Answered> answers) {
+                  Map<String, Answered> answers, Map<String, ApprovalService.Reply> requestStops) {
     }
 
     static Report report() {
@@ -1069,6 +1098,7 @@ class FinanceGoldenNetTest {
         List<Outcome> all = new ArrayList<>();
         Map<String, Integer> dispatches = new LinkedHashMap<>();
         Map<String, Answered> answers = new LinkedHashMap<>();
+        Map<String, ApprovalService.Reply> requestStops = new LinkedHashMap<>();
         out.append("# Finance golden net (engine plan M0): what the gateway decides today for each finance scenario.\n");
         out.append("# Written by FinanceGoldenNetTest from the real orchestrator, rules, facts, holds and task store over\n");
         out.append("# in-memory tables. Don't edit it by hand: when a change is meant, the test writes the new version to\n");
@@ -1091,6 +1121,8 @@ class FinanceGoldenNetTest {
                 w.outcomes.values().forEach(all::addAll);
                 w.sent.forEach((call, sends) -> dispatches.put(s.id() + (on ? " on " : " off ") + call, sends.size()));
                 w.answers.forEach((path, answered) -> answers.put(s.id() + (on ? " on " : " off ") + path, answered));
+                w.requestStops.forEach((path, reply) -> requestStops.put(s.id() + (on ? " on " : " off ") + path,
+                        reply));
                 out.append("-- intent ").append(on ? "on" : "off").append('\n');
                 Ids ids = new Ids(w.task);
                 for (int i = 0; i < s.steps().size(); i++) {
@@ -1104,7 +1136,7 @@ class FinanceGoldenNetTest {
                 }
             }
         }
-        return new Report(out.toString(), all, dispatches, answers);
+        return new Report(out.toString(), all, dispatches, answers, requestStops);
     }
 
     private static String describe(TaskSpec spec) {
@@ -1133,6 +1165,16 @@ class FinanceGoldenNetTest {
         if (step instanceof Registers g) {
             out.append(String.format("%-10s", path)).append("the tool server now registers ").append(g.tool())
                     .append(" with inputs ").append(g.schema()).append('\n');
+            return;
+        }
+        if (step instanceof StopRequest) {
+            ApprovalService.Reply r = w.requestStops.get(path);
+            Map<String, Object> body = r.body();
+            out.append(String.format("%-10s", path)).append("the person clicks \"Stop this request\" on the request "
+                    + "box\n");
+            out.append(INDENT).append("reply: ").append(r.status()).append(' ')
+                    .append(body.containsKey("outcome") ? body.get("outcome") + ": " + body.get("message")
+                            : "refused: " + body.get("error")).append('\n');
             return;
         }
         Call c = (Call) step;
@@ -1549,6 +1591,22 @@ class FinanceGoldenNetTest {
         held("3-news-error-then-order", "1.2", 1, IntentRules.CHANGE_IN_RESEARCH, HoldCard.CHANGE_IN_RESEARCH);
         assertThat(on("3-news-error-then-order", "1.2", 1).facts())
                 .containsEntry(IntentFacts.OUTSIDE_CONTENT_READ, true);
+        // The request Stop (engine plan M1): pressed while the asked-for order waits, it withdraws the card, says in
+        // On that nothing more will run, and nothing does; outside On its reply says work already handed on may still
+        // finish.
+        held("6-stop-request", "1.1", 1, IntentRules.CHANGE_NOT_CONFIRMED, HoldCard.CHANGE_NOT_CONFIRMED);
+        assertThat(report.requestStops().get("6-stop-request on 2").status()).isEqualTo(200);
+        assertThat(report.requestStops().get("6-stop-request on 2").body())
+                .containsEntry("message", "Stopped. Nothing more will run for this request.");
+        assertThat(report.requestStops().get("6-stop-request off 2").body()).containsEntry("message", "Stopped. The "
+                + "assistant won't start anything new for this message, but task checks are off right now, so work "
+                + "it already handed to other agents may still finish.");
+        denied("6-stop-request", "3", 1, IntentRules.NO_VALID_TASK);
+        assertThat(report.dispatches().keySet()).as("nothing runs after the Stop")
+                .noneMatch(k -> k.startsWith("6-stop-request on 3"));
+        assertThat(endOf("6-stop-request")).startsWith("end: request STOPPED (" + TaskStore.STOP_PERSON + ")");
+        assertThat(report.text()).contains("<hold-1> CALL CHANGE_NOT_CONFIRMED broker_place_order CANCELLED");
+
         // No finance request comes near the refusal limit: a request ends that way only when it is far off course.
         assertThat(report.text()).doesNotContain("(" + TaskStore.STOP_REFUSALS + ")");
     }

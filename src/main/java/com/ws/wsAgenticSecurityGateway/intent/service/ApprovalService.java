@@ -409,22 +409,33 @@ public class ApprovalService {
         TaskState state = t.task() != null && t.task().envelope() != null
                 ? states.get(taskId, Instant.ofEpochSecond(t.task().envelope().exp()))
                 : states.find(taskId).orElse(null);
-        boolean stoppedNow;
+        // The same order as every stop (M1): in memory first, so every later decision refuses the request at once,
+        // then the store, then the cards, then the record. A store failure keeps the in-memory stop and still
+        // withdraws the cards; the person is told the stop wasn't saved.
+        boolean first = state != null && state.markStopped(TaskStore.STOP_PERSON);
+        boolean stored = false;
+        boolean saved;
         try {
-            stoppedNow = tasks.stop(taskId, TaskStore.STOP_PERSON, now);
+            stored = tasks.stop(taskId, TaskStore.STOP_PERSON, now);
+            saved = true;
         } catch (RuntimeException e) {
-            log.warn("Intent approval: couldn't stop task {} ({})", taskId, e.getClass().getSimpleName());
-            return error(503, BUSY, false, true);
+            saved = false;
+            log.warn("Intent approval: request {} is stopped in this gateway, but the stop couldn't be saved ({})",
+                    taskId, e.getClass().getSimpleName());
         }
-        holds.taskStopped(taskId, state, TaskStore.STOP_PERSON, "the person stopped this request", now);
+        holds.taskStopped(taskId, state, TaskStore.STOP_PERSON, RequestStopService.CARD_REASON, now);
+        boolean stoppedNow = RequestStopService.recordsTheStop(result == TaskCheck.Result.VALID, first, saved, stored,
+                state);
+        if (!saved && result == TaskCheck.Result.VALID) {
+            if (stoppedNow) {
+                recordTaskStopped(o, taskId);
+            }
+            logAnswer(null, answer, "STOPPED_NOT_SAVED", o);
+            return error(503, RequestStopService.NOT_SAVED, false, true);
+        }
         answered(p, o, answer, null, null, Map.of("requestStopped", stoppedNow));
         if (stoppedNow) {
-            try {
-                audit.auditIntentTaskStopped(o.env().tenant(), taskId, TaskStore.STOP_PERSON,
-                        new RunStamp(runOf(o), null), LocalDateTime.now());
-            } catch (RuntimeException e) {
-                log.warn("Intent approval: couldn't record the stopped request ({})", e.getClass().getSimpleName());
-            }
+            recordTaskStopped(o, taskId);
         }
         logAnswer(null, answer, "STOPPED", o);
         Map<String, Object> body = new LinkedHashMap<>();
@@ -433,6 +444,16 @@ public class ApprovalService {
         body.put("message", checksOn(o.env().tenant()) ? STOPPED_NOW : STOPPED_CHECKS_OFF);
         body.put("ref", ref(o.hold().id()));
         return ok(body);
+    }
+
+    /** The record of a request the person's Stop stopped, under its run. Never throws. */
+    private void recordTaskStopped(Owned o, UUID taskId) {
+        try {
+            audit.auditIntentTaskStopped(o.env().tenant(), taskId, TaskStore.STOP_PERSON, new RunStamp(runOf(o), null),
+                    LocalDateTime.now());
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: couldn't record the stopped request ({})", e.getClass().getSimpleName());
+        }
     }
 
     /** Records an answer the person check refused, when the token itself verified (so the refusal is someone's). */

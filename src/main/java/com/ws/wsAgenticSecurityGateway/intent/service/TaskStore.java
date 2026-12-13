@@ -330,10 +330,11 @@ public class TaskStore {
     }
 
     /**
-     * The person's own task for one console turn, for their own screens only (piece 13); never used for a decision,
-     * because no token fingerprint is compared here. The row is found by a key that includes the person, then its
-     * bytes are re-hashed and read strictly, and the tenant, owner, front door and turn are compared from the verified
-     * bytes. Empty for anything else: no such turn, someone else's, changed bytes, or a malformed turn id.
+     * The person's own task for one console turn, for their own screens (piece 13) and their own Stop (M1). It never
+     * allows anything, because no token fingerprint is compared here; a Stop only takes authority away. The row is
+     * found by a key that includes the person, then its bytes are re-hashed and read strictly, and the tenant, owner,
+     * front door and turn are compared from the verified bytes. Empty for anything else: no such turn, someone else's,
+     * changed bytes, or a malformed turn id.
      */
     public Optional<StoredTask> findOwnTurn(String tenant, String ownerSub, String ownerIdp, String frontDoorAzp,
                                             String turnId) {

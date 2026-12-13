@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.controller;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import com.ws.wsAgenticSecurityGateway.intent.service.PersonTrailService;
+import com.ws.wsAgenticSecurityGateway.intent.service.RequestStopService;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -13,6 +14,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -30,6 +32,10 @@ import java.util.Map;
  * <p>{@code GET /api/tasks/trace/{traceId}} returns the person's own records under a chat turn's trace for the
  * console's governance trail ({@link PersonTrailService}), with the same sign-in checks.
  *
+ * <p>{@code POST /api/tasks/turn/{turnId}/stop} stops the person's own request for a turn (M1,
+ * {@link RequestStopService}), in every state, with the same sign-in checks as reading it: a Stop only takes authority
+ * away, so no recent sign-in is needed. The reply is the same whether or not the turn exists.
+ *
  * <p>Errors are {@code {"error": "plain words"}}, with {@code signInAgain} for an expired or invalid sign-in. Anything
  * that isn't the person's own gets the same 404.
  */
@@ -41,11 +47,14 @@ public class TaskController {
     private final ApprovalGuard guard;
     private final TaskViewService view;
     private final PersonTrailService trail;
+    private final RequestStopService stops;
 
-    public TaskController(ApprovalGuard guard, TaskViewService view, PersonTrailService trail) {
+    public TaskController(ApprovalGuard guard, TaskViewService view, PersonTrailService trail,
+                          RequestStopService stops) {
         this.guard = guard;
         this.view = view;
         this.trail = trail;
+        this.stops = stops;
     }
 
     @GetMapping("/turn/{turnId}")
@@ -58,6 +67,23 @@ public class TaskController {
         }
         ApprovalService.Reply r = view.forTurn(who.person(), turnId, now);
         return ResponseEntity.status(r.status()).body(r.body());
+    }
+
+    @PostMapping("/turn/{turnId}/stop")
+    public ResponseEntity<Map<String, Object>> stopTurn(@PathVariable("turnId") String turnId,
+                                                        HttpServletRequest request) {
+        Instant now = Instant.now();
+        ApprovalGuard.Result who = guard.check(request, false, now);
+        if (!who.ok()) {
+            stops.recordRefusedSignIn(who.refusal(), turnId);
+            return refusal(who.refusal());
+        }
+        ApprovalService.Reply r = stops.stopOwnTurn(who.person(), turnId, now);
+        ResponseEntity.BodyBuilder b = ResponseEntity.status(r.status());
+        if (r.retryAfter() != null) {
+            b.header(HttpHeaders.RETRY_AFTER, String.valueOf(r.retryAfter()));
+        }
+        return b.body(r.body());
     }
 
     @GetMapping("/trace/{traceId}")

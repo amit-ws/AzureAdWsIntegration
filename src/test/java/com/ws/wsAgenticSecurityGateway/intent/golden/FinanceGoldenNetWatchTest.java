@@ -75,7 +75,8 @@ class FinanceGoldenNetWatchTest {
     }
 
     @Test
-    @DisplayName("Watch only captures the request, marked so the person sees Off's screens, and never stops it")
+    @DisplayName("Watch only captures the request, marked so the person sees Off's screens, and never stops it on its "
+            + "own; only the person's own Stop stops it (engine plan M1)")
     void capturesButNeverStops() {
         for (Scenario s : FinanceGoldenNetTest.scenarios()) {
             World watch = run(s.id(), IntentMode.WATCH);
@@ -83,10 +84,17 @@ class FinanceGoldenNetWatchTest {
                 assertThat(watch.taskRows).as(s.id()).isEmpty();
                 continue;
             }
+            boolean personStops = s.steps().stream().anyMatch(st -> st instanceof FinanceGoldenNetTest.StopRequest);
             assertThat(watch.taskRows.values()).as(s.id()).singleElement().satisfies(t -> {
                 assertThat(t.isWatchOnly()).as("%s: marked Watch only", s.id()).isTrue();
                 assertThat(t.getCaptureMode()).isEqualTo("WATCH");
-                assertThat(t.getStatus()).as("%s: never stopped, not even by a loop", s.id()).isEqualTo("ACTIVE");
+                if (personStops) {
+                    assertThat(t.getStatus()).as("%s: stopped by the person", s.id()).isEqualTo("STOPPED");
+                    assertThat(t.getStatusReason()).isEqualTo(
+                            com.ws.wsAgenticSecurityGateway.intent.service.TaskStore.STOP_PERSON);
+                } else {
+                    assertThat(t.getStatus()).as("%s: never stopped, not even by a loop", s.id()).isEqualTo("ACTIVE");
+                }
             });
         }
         assertThat(run("6-loop", IntentMode.ON).taskRows.values()).extracting(IntentTaskEntity::getStatus)
@@ -201,6 +209,13 @@ class FinanceGoldenNetWatchTest {
         assertThat(fourth.decision()).isEqualTo("DENY");
         assertThat(fourth.decidedBy()).isEqualTo(IntentRules.OFF_TASK);
         assertThat(open.sent.get("1.1.5#1")).as("still sent, as in Off").hasSize(1);
+        // Engine plan M1: after the person's own Stop, the next step would have been refused as outside any current
+        // request; it still runs.
+        World stopped = run("6-stop-request", IntentMode.WATCH);
+        WouldHave afterStop = would(stopped, "3#1");
+        assertThat(afterStop.decision()).isEqualTo("DENY");
+        assertThat(afterStop.decidedBy()).isEqualTo(IntentRules.NO_VALID_TASK);
+        assertThat(stopped.sent.get("3#1")).as("still sent, as in Off").hasSize(1);
         World unread = run("7-fallback-order", IntentMode.WATCH);
         WouldHave change = would(unread, "1.1#1");
         assertThat(change.decision()).isEqualTo("DENY");
