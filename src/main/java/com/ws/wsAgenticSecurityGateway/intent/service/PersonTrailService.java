@@ -7,15 +7,20 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayHumanUser
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditQueryService;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -33,9 +38,14 @@ import java.util.regex.Pattern;
  * it names a chain: it is kept only as the fact that one happened (no agent, tool or reason, the way the console
  * already shows it), and dropped when the gateway filed it for someone else.
  *
+ * <p>A step that needed the person's approval says what became of that (plan section 19, Step 1): whether a card waits
+ * for them, or else why the step wasn't run, in the step list's own words ({@link StepWords}). Only a step in On is
+ * ever held (HoldService), so an ask in Off or Watch only always says it wasn't held, and an ask in On whose hold isn't
+ * written yet is counted as pending, like a decision ahead of its check.
+ *
  * <p>Privacy: a decision carries only its outcome and, for the gateway's own task rules, the rule id the console turns
  * into fixed words. An administrator's policy id becomes {@value #ACCESS_RULE}; policy reasons, diagnostics, argument
- * values and error text never leave the gateway.
+ * values, error text and holds' references never leave the gateway.
  */
 @Slf4j
 @Service
@@ -51,6 +61,9 @@ public class PersonTrailService {
     private static final Set<String> BASIS_MARKERS = Set.of("DEFAULT_DENY", "NO_POLICIES", "EVAL_ERROR");
     private static final Pattern MARKER = Pattern.compile("[A-Z_]{1,40}");
     private static final Pattern TASK_RULE = Pattern.compile("[a-z0-9-]{1,64}");
+    /** What the gateway's hold step records for a step it looked at (HoldService): held, the same hold, or refused. */
+    private static final Set<AuditEventType> HOLD_EVENTS = Set.of(AuditEventType.INTENT_HOLD_CREATED,
+            AuditEventType.INTENT_HOLD_REUSED, AuditEventType.INTENT_HOLD_REFUSED);
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final AuditQueryService audit;
@@ -90,8 +103,19 @@ public class PersonTrailService {
             }
         }
 
+        // What a hold made of each of the person's steps that went to one, filed by the gateway under the step's own
+        // correlation id (a step goes to at most one hold; the first record stands).
+        Map<String, GatewayAuditLog> holdByCorr = new HashMap<>();
+        for (GatewayAuditLog r : rows) {
+            String corr = r.getCorrelationId();
+            if (HOLD_EVENTS.contains(r.getEventType()) && corr != null && mine.contains(corr)) {
+                holdByCorr.putIfAbsent(corr, r);
+            }
+        }
+
         String me = null;
         boolean looked = false;
+        int holdsNotWritten = 0;
         List<Map<String, Object>> out = new ArrayList<>();
         for (GatewayAuditLog r : rows) {
             AuditEventType type = r.getEventType();
@@ -99,7 +123,16 @@ public class PersonTrailService {
             if (type == AuditEventType.PDP_EVALUATION_REQUESTED && corr != null && mine.contains(corr)) {
                 out.add(checkRow(r, p));
             } else if (type == AuditEventType.PDP_DECISION_RENDERED && corr != null && mine.contains(corr)) {
-                out.add(decisionRow(r));
+                Map<String, Object> row = decisionRow(r);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> outcome = (Map<String, Object>) row.get("responsePayload");
+                Map<String, Object> approval = approval(r, outcome, holdByCorr.get(corr));
+                if (approval != null) {
+                    outcome.put("approval", approval);
+                } else if (awaitsHold(r, outcome)) {
+                    holdsNotWritten++;
+                }
+                out.add(row);
             } else if (type == AuditEventType.STS_TOKEN_MINTED
                     && startsAt(root(r.getResponsePayload(), "act_chain"), p)) {
                 out.add(mintRow(r));
@@ -118,7 +151,7 @@ public class PersonTrailService {
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("rows", out);
-        body.put("pending", decided.size());
+        body.put("pending", decided.size() + holdsNotWritten);
         return new ApprovalService.Reply(200, body, null);
     }
 
@@ -190,6 +223,83 @@ public class PersonTrailService {
         row.put("pdpDecision", decision);
         row.put("responsePayload", outcome);
         return row;
+    }
+
+    /**
+     * What became of a step that needed the person's approval: {@code waiting} when a card waits for them, else
+     * {@code waiting: false} and the step list's words for why it wasn't run. Null when no hold was looked at, or not
+     * yet known (an ask in On whose hold isn't written yet; a decision whose state wasn't recorded).
+     *
+     * @param decision the decision's record
+     * @param outcome  the decision's outcome as the trail returns it
+     * @param hold     the hold step's record for the same step, or null
+     */
+    static Map<String, Object> approval(GatewayAuditLog decision, Map<String, Object> outcome, GatewayAuditLog hold) {
+        if (Boolean.TRUE.equals(outcome.get("answeredByApproval"))) {
+            return null; // the re-check of an action the person approved: its card already showed
+        }
+        if (hold != null) {
+            JsonNode payload = object(hold.getRequestPayload());
+            StepWords.Outcome o = StepWords.held(new HoldOutcome(resultOf(payload != null
+                    ? text(payload, "outcome") : null), null, false, null), typeOf(hold.getCapabilityType()));
+            return approvalWords(o.status() == TaskStep.Status.WAITING, o.reason());
+        }
+        if (isAsk(outcome) && notEnforced(decision.getIntentMode())) {
+            return approvalWords(false, StepWords.NOT_HELD); // only a step in On is ever held
+        }
+        return null;
+    }
+
+    /** An ask in On with no hold record yet: the hold step writes one for every ask it sees, right after the decision. */
+    private static boolean awaitsHold(GatewayAuditLog decision, Map<String, Object> outcome) {
+        return isAsk(outcome) && !Boolean.TRUE.equals(outcome.get("answeredByApproval"))
+                && "ON".equalsIgnoreCase(trimmed(decision.getIntentMode()));
+    }
+
+    private static Map<String, Object> approvalWords(boolean waiting, String reason) {
+        Map<String, Object> a = new LinkedHashMap<>();
+        a.put("waiting", waiting);
+        if (!waiting) {
+            a.put("reason", reason != null ? reason : StepWords.NOT_HELD);
+        }
+        return a;
+    }
+
+    private static boolean isAsk(Map<String, Object> outcome) {
+        return "REQUIRE_APPROVAL".equalsIgnoreCase(String.valueOf(outcome.get("decision")));
+    }
+
+    /** Off or Watch only, as written on the step's own records: the hold step is never asked. */
+    private static boolean notEnforced(String mode) {
+        String m = trimmed(mode);
+        return "OFF".equalsIgnoreCase(m) || "WATCH".equalsIgnoreCase(m);
+    }
+
+    /** A hold's recorded outcome; one this gateway doesn't know reads as "couldn't be held". */
+    private static HoldOutcome.Result resultOf(String name) {
+        if (name == null) {
+            return HoldOutcome.Result.NOT_HELD;
+        }
+        try {
+            return HoldOutcome.Result.valueOf(name.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return HoldOutcome.Result.NOT_HELD;
+        }
+    }
+
+    private static CapabilityType typeOf(String name) {
+        if (name == null) {
+            return null;
+        }
+        try {
+            return CapabilityType.valueOf(name.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static String trimmed(String s) {
+        return s != null ? s.trim() : null;
     }
 
     /** A token issued for one of the person's steps: its receipt, which is what the trail shows. */

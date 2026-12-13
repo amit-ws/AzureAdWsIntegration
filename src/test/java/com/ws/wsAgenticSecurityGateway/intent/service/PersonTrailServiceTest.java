@@ -85,6 +85,32 @@ class PersonTrailServiceTest {
                 .timestamp(LocalDateTime.of(2026, 12, 10, 10, 0, 4)).build());
     }
 
+    /** A decision as the gateway writes it inside a step, with the intent setting the step ran in. */
+    private void decisionIn(String corr, String mode, String payload) {
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.PDP_DECISION_RENDERED).correlationId(corr)
+                .agentName("advisor").capabilityName("broker_place_order").protocol("MCP").intentMode(mode)
+                .pdpDecision(json(payload).path("decision").asText())
+                .responsePayload(json(payload)).timestamp(LocalDateTime.of(2026, 12, 10, 10, 0, 2)).build());
+    }
+
+    /** What the gateway's hold step recorded for a step (HoldService.safeRecord): its outcome, never the call. */
+    private void hold(String corr, AuditEventType type, String outcome, String capabilityType) {
+        rows.add(GatewayAuditLog.builder().eventType(type).correlationId(corr).intentMode("ON")
+                .capabilityName("broker_place_order").capabilityType(capabilityType).protocolMethod("intent/hold")
+                .requestPayload(json("{'holdId':'5e1d7a00-0000-4000-8000-00000000beef','outcome':'" + outcome
+                        + "','kind':null,'taskId':'9a8b7c6d-0000-4000-8000-000000000001'}"))
+                .comment("This action needs a person's approval.")
+                .timestamp(LocalDateTime.of(2026, 12, 10, 10, 0, 3)).build());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> approvalOf(Map<String, Object> body, String corr) {
+        Map<String, Object> row = rowsOf(body).stream()
+                .filter(r -> "PDP_DECISION_RENDERED".equals(r.get("eventType")) && corr.equals(r.get("correlationId")))
+                .findFirst().orElseThrow();
+        return (Map<String, Object>) ((Map<String, Object>) row.get("responsePayload")).get("approval");
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> read() {
         when(audit.getTraceChain(TRACE)).thenReturn(rows);
@@ -217,6 +243,114 @@ class PersonTrailServiceTest {
 
         assertThat(corrs(body)).containsExactly("PDP_EVALUATION_REQUESTED@c1");
         assertThat(body.get("pending")).isEqualTo(1);
+    }
+
+    // ── Steps that needed the person's approval ────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("an ask the gateway held says a card waits; one it couldn't hold says why, in the step list's words")
+    void whatAHoldMadeOfAnAsk() {
+        for (String c : List.of("held", "skill", "cap", "odd", "budget-tool", "budget-skill", "same", "declined")) {
+            check(c, root("sub-amit", true, ISS));
+        }
+        decisionIn("held", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-any-send']}");
+        hold("held", AuditEventType.INTENT_HOLD_CREATED, "HELD", "TOOL");
+        decisionIn("skill", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['p-ask-7']}");
+        hold("skill", AuditEventType.INTENT_HOLD_REFUSED, "NOT_HOLDABLE", "SKILL");
+        decisionIn("cap", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-any-send']}");
+        hold("cap", AuditEventType.INTENT_HOLD_REFUSED, "CAP_REACHED", "TOOL");
+        decisionIn("odd", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-any-send']}");
+        hold("odd", AuditEventType.INTENT_HOLD_REFUSED, "SOMETHING_NEW", "TOOL");
+        decisionIn("budget-tool", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-call-budget']}");
+        hold("budget-tool", AuditEventType.INTENT_HOLD_CREATED, "BUDGET_ASKED", "TOOL");
+        decisionIn("budget-skill", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-call-budget']}");
+        hold("budget-skill", AuditEventType.INTENT_HOLD_CREATED, "BUDGET_ASKED", "SKILL");
+        // An allowed call that already had a hold in its request runs only through that hold (piece 8).
+        decisionIn("same", "ON", "{'decision':'ALLOW','matchedPolicies':['p-allow-orders']}");
+        hold("same", AuditEventType.INTENT_HOLD_REUSED, "SAME", "TOOL");
+        decisionIn("declined", "ON", "{'decision':'ALLOW','matchedPolicies':['p-allow-orders']}");
+        hold("declined", AuditEventType.INTENT_HOLD_REFUSED, "DECLINED", "TOOL");
+
+        Map<String, Object> body = read();
+
+        assertThat(approvalOf(body, "held")).isEqualTo(Map.of("waiting", true));
+        assertThat(approvalOf(body, "skill")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HOLDABLE));
+        assertThat(approvalOf(body, "cap")).isEqualTo(Map.of("waiting", false, "reason", StepWords.CAP_REACHED));
+        assertThat(approvalOf(body, "odd")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HELD));
+        assertThat(approvalOf(body, "budget-tool")).isEqualTo(Map.of("waiting", true));
+        assertThat(approvalOf(body, "budget-skill")).isEqualTo(Map.of("waiting", false,
+                "reason", StepWords.MORE_LOOKUPS_ASKED));
+        assertThat(approvalOf(body, "same")).isEqualTo(Map.of("waiting", true));
+        assertThat(approvalOf(body, "declined")).isEqualTo(Map.of("waiting", false,
+                "reason", StepWords.DECLINED_EARLIER));
+        // The hold records themselves never come back, nor their references or words.
+        assertThat(corrs(body)).noneMatch(c -> c.startsWith("INTENT_HOLD"));
+        assertThat(body.toString()).doesNotContain("5e1d7a00", "9a8b7c6d", "needs a person's approval", "p-ask-7");
+        assertThat(body.get("pending")).isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("an ask in Off or Watch only was never held (no card): it says so, and nothing is pending")
+    void anAskOutsideOnIsNeverHeld() {
+        check("off", root("sub-amit", true, ISS));
+        decisionIn("off", "OFF", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['p-ask-7']}");
+        check("watch", root("sub-amit", true, ISS));
+        decisionIn("watch", "WATCH", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['p-ask-7']}");
+
+        Map<String, Object> body = read();
+
+        assertThat(approvalOf(body, "off")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HELD));
+        assertThat(approvalOf(body, "watch")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HELD));
+        assertThat(body.get("pending")).isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("an ask in On whose hold isn't written yet is pending and says nothing about a card")
+    void anAskAheadOfItsHold() {
+        check("c1", root("sub-amit", true, ISS));
+        decisionIn("c1", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-any-send']}");
+
+        Map<String, Object> body = read();
+
+        assertThat(approvalOf(body, "c1")).isNull();
+        assertThat(body.get("pending")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("no approval words without a hold where none was looked at: answered, allowed, refused, unknown state")
+    void noApprovalWordsWithoutAHold() {
+        for (String c : List.of("answered", "allowed", "denied", "unknown")) {
+            check(c, root("sub-amit", true, ISS));
+        }
+        decisionIn("answered", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-any-send'],"
+                + "'answeredByApproval':'7f1c2d3e-0000-4000-8000-000000000001'}");
+        decisionIn("allowed", "ON", "{'decision':'ALLOW','matchedPolicies':['p-allow-orders']}");
+        decisionIn("denied", "OFF", "{'decision':'DENY','matchedPolicies':['p-deny-7']}");
+        decisionIn("unknown", null, "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['p-ask-7']}");
+
+        Map<String, Object> body = read();
+
+        for (String c : List.of("answered", "allowed", "denied", "unknown")) {
+            assertThat(approvalOf(body, c)).as(c).isNull();
+        }
+        assertThat(body.get("pending")).isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("a hold under someone else's step never reaches the person's trail")
+    void someoneElsesHold() {
+        check("mine", root("sub-amit", true, ISS));
+        decisionIn("mine", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-any-send']}");
+        hold("mine", AuditEventType.INTENT_HOLD_CREATED, "HELD", "TOOL");
+        check("theirs", root("sub-priya", true, ISS));
+        decisionIn("theirs", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-any-send']}");
+        hold("theirs", AuditEventType.INTENT_HOLD_REFUSED, "CAP_REACHED", "TOOL");
+
+        Map<String, Object> body = read();
+
+        assertThat(corrs(body)).containsExactly("PDP_EVALUATION_REQUESTED@mine", "PDP_DECISION_RENDERED@mine");
+        assertThat(approvalOf(body, "mine")).isEqualTo(Map.of("waiting", true));
+        assertThat(body.toString()).doesNotContain(StepWords.CAP_REACHED);
     }
 
     // ── Tokens and setup refusals ──────────────────────────────────────────────────────────────────────────

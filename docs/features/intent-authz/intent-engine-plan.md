@@ -1,12 +1,12 @@
 # Generic intent engine: build plan
 
-*Written 2026-12-11 and updated the same day with the ranked gaps, the intent setting and the demo plan. Status: **M0, M0b and M1 built (2026-12-12 and 13).** It turns intent authZ from a finance-only MVP into one engine that any business can use. The gateway drafts each business's setup (a config pack) from MCP server sync and A2A agent cards, and an admin approves it like a policy. Built in the OG apps only (gateway, its dashboard, the console, the sample agents). Automated jobs (no person typing) are a later track.*
+*Written 2026-12-11 and updated the same day with the ranked gaps, the intent setting and the demo plan. Status: **M0, M0b and M1 built and pushed (2026-12-12 to 14).** From 2026-12-14 a feature counts as done only when it works in the gateway, on the dashboard and in the console together; section 19 is the build order, every step with its screens. It turns intent authZ from a finance-only MVP into one engine that any business can use. The gateway drafts each business's setup (a config pack) from MCP server sync and A2A agent cards, and an admin approves it like a policy. Built in the OG apps only (gateway, its dashboard, the console, the sample agents). Automated jobs (no person typing) are a later track.*
 
 *How this was made: a first design run (2026-12-10, 19 milestones) was checked by a critic, then revised in a second run that grounded every product decision in real enterprise practice and was attacked by two critics: one walked a brand-new business (airport operations) through it, the other checked it against the code and real practice. A third run listed every gap in today's intent authZ, checked each one against the code (30 gaps: 15 confirmed as first written, 15 corrected), ranked them and said what each fix brings. Its plan changes are folded in. Ledgers are at the end. Raw run results: this session's workflow journals wf_8e8e5d0d-640, wf_7c62566b-a02 and wf_6b842cfe-464.*
 
 *Why: [analysis/real-intent-authz.md](analysis/real-intent-authz.md) (definition, must-haves, the 12-10 code check and enterprise walk, build list §7).*
 
-*How to read it: sections 1 to 4 are for everyone: what we fix first and why, the rules every answer comes from, and the demo and pilot. Sections 5 to 12 are the build detail. Section 13 explains each gap in plain words, with its evidence. Section 14 checks the plan against what a security review asks, section 15 lists what's left for after the plan, and sections 16 to 18 are the ledgers.*
+*How to read it: sections 1 to 4 are for everyone: what we fix first and why, the rules every answer comes from, and the demo and pilot. Sections 5 to 12 are the build detail. Section 13 explains each gap in plain words, with its evidence. Section 14 checks the plan against what a security review asks, section 15 lists what's left for after the plan, and sections 16 to 18 are the ledgers. Section 19 is the build order from 2026-12-14: every remaining step with its gateway, dashboard and console parts.*
 
 **Path roots used below:** G = this repo (AzureAdWsIntegration); J = G/src/main/java/com/ws/wsAgenticSecurityGateway; R = G/src/main/resources; CON = ws-agentic-console; AG = a2a-sample-agents; DASH = ws-gateway-dashboard (all sibling folders of G); D = G/docs/features/intent-authz. `M#` = milestone, `RC#` = required change from the first critic, `#N` = gap N in section 2.
 
@@ -248,7 +248,7 @@ Three parts, live per tenant in the gateway database. labels.json: per tool, ski
 
 ## 10. Milestones
 
-Every milestone ends with the finance demo and `mvn test` (including test-compile) green, a plain per-piece summary, and the features doc updated. The user reviews and commits. The last column lists the gaps from section 2 that each milestone fixes, fully or in part.
+Every milestone ends with the finance demo and `mvn test` (including test-compile) green, a plain per-piece summary, and the features doc updated. Each piece is committed and pushed once its review is clean. From 2026-12-14 the milestones are built as the steps of section 19, each shipping its dashboard and console screens. The last column lists the gaps from section 2 that each milestone fixes, fully or in part.
 
 | # | Milestone | Effort | Done when | Fixes gaps |
 |---|---|---|---|---|
@@ -1330,3 +1330,1515 @@ The deferred post-processor plan to carry sensitivity forward from upstream data
 | 12 Doc and bar fixes | M0 (analysis fixes), M19 (support words), M14 (plain resources), M5 (admin reads closed), M16 (Entra ID and Okta checked) |
 | Writer: M8 has no date or time kind (#14) | M8, M9 |
 | Writer: M10 and M17 chains name no key (#21) | M7b, before both |
+
+## 19. Build order with screens (from 2026-12-14)
+
+*Why this section: from 2026-12-14 an intent feature counts as done only when it works end to end: in the gateway, on the admin dashboard, and in the console wherever the person sees it. So every remaining step ships its screens with it. Nothing in sections 10 and 13 is dropped: big milestones are split into steps that each end in something visible and usable, and 19.4 maps every milestone to its steps. Only the stateless tool door is parked (19.5). Made by a mapping run over the gateway, the dashboard, the console and this plan, then checked against the code and the plan by a second pass, with every gap that check found folded in (this session's workflow journal wf_d960db95-287).*
+
+*How to read it: 19.1 says, for each built feature, what the dashboard and the console show today. 19.2 is the order at a glance. 19.3 gives each step in full: what it brings, its gateway, dashboard and console parts, and how it's shown live. 19.4 maps each milestone to its steps, 19.5 lists what's parked or outside the plan, and 19.6 the decisions that are the owner's. S, M and L are relative effort, as in section 10. Every step ends like a milestone (section 10): tests green, the finance demo working, a plain summary, the features doc updated, and a live check through all three apps.*
+
+### 19.1 What's built, screen by screen
+
+| Built feature | Gateway | Dashboard | Console | What's still missing |
+|---|---|---|---|---|
+| Intent setting: Off, Watch only or On per tenant, switched live | done | done | done | One setting per tenant (one per door comes in M6). As the plan decided, one signed-in admin changes it, with a reason and a sign-in from the last 15 minutes, and every change is recorded. Other admins aren't told yet (Step 95). By design the person sees no state label, so Watch only looks like Off. |
+| Intent setting history | done | done | not needed | Nothing missing for the setting itself. Changes made on other dashboard pages name no admin until every admin route needs a sign-in. |
+| Built-in intent rules (12) and their list | done | partial | done | The Intent page shows no rule id and no count of how often a rule fired, while the Audit Log and CISO show raw ids. CISO Point-in-Time calls intent rules enabled whatever the state and counts allows, blocks and asks together. |
+| Run tracking: one run per request across every hop | done | partial | not needed | Runs and the Audit Log don't link: a run step can't open its audit records or token receipt, and an audit trace can't open its run. |
+| A request that ran a step while Off can't carry on under On | done | done | done | None found. |
+| Watch only: what On would have done, recorded | done | partial | not needed | Visible only run by run. No tenant-wide summary of what On would have blocked or asked, which an admin needs before switching On. Off and Watch only don't record whether a step was a read, an order or a send. |
+| Run reports: list, report, side by side, save | done | partial | not needed | The list filters only by dates and door, 25 at a time: no person, agent, tool, state or outcome filter, no box to open a run by its id (the gateway already can) and no way to find one by trace id. Signing in from Runs lands on Configuration. A saved report isn't signed. |
+| Admin sign-in | partial | partial | partial | Only the Intent and Runs pages, sign-in setting changes and people changes need it. Policies, profiles, servers, agents, the Audit Log and direct tool runs answer anyone who can reach the gateway, with a tenant name fixed in the page. The console's trail falls back to that open audit read, and anyone can repoint or rename the console. Test Connection fills stored-key placeholders and sends them to any address given. |
+| Request capture by the local model | done | missing | partial | No screen shows whether the reader is up, how often requests fall back, or how long reading takes. When no request was made, the person gets a guess instead of the cause. A comparison question can lose the company it names. |
+| Capture fallback (safe defaults) | done | partial | partial | Admins see a fallback only inside one run. The console advises sending again even when the reader is down. A code comment still says changes in a fallback request ask a person. |
+| The person's words come only from the console | done | missing | done | Which console client is trusted is a deployment setting no admin can see (a door list comes in M6). |
+| The request record (task store) | done | done | partial | The person has no list of their own requests, and reloading the chat loses every box. A restart, or the request's time running out, clears its step list. A stopped status isn't covered by the fingerprint, so a database edit could reopen a request. |
+| The seal: the request travels with every hop | done | partial | partial | The person's trail shows token internals (issuer, subject id, scopes, key id) instead of plain words. Without a configured key the seal uses a key built into the code (M7b). |
+| Every step checked against the request (29 facts) | done | partial | done | Admins have no list of the request values a policy may use, and the policy assistant doesn't know them. |
+| Request limits (repeat, refusals, open lookups, step allowance) | done | missing | partial | Deployment settings only, with no screen and a restart to change. The person learns what stopped a request but not what to do next; the summary says only 'stopped' or 'ended'. |
+| Holds: risky steps wait for the person | done | partial | partial | No admin list of waiting actions, and In-Flight doesn't show them. The console checks only while its tab is visible, its notice can't be clicked, and the chat never says a card expired (the person's recent list on the approvals page already does). |
+| Approvals: Approve, Decline, Continue, Stop | done | missing | partial | Decline, Stop and Continue need a fresh password sign-in like Approve. Cards show raw tool and input names and not which message they came from. A result shows once on the approvals page, never in the chat. Admins can't see or withdraw approvals. |
+| The person's request box and governance trail | done | not needed | partial | The box appears only after the whole answer. Since Step 1 (2026-12-14) the trail comes from the person's own sign-in in every state, in plain words, and a call that couldn't connect or got no answer says so; a tool's own failure still reads 'blocked' in the call list (Step 30). |
+| Dashboard task card in the Audit Log | done | partial | not needed | The page writes the request line and reasons itself, in finance words, and falls back to 'up to 10 companies' while the gateway's limit is 3. |
+| Tool labels | partial | missing | not needed | 16 finance labels sit in a file shipped inside the gateway; changing one needs a new build and a restart, and no screen shows them. The finance servers alone have 137 tools. |
+| Unreviewed-tool rule | done | missing | done | Admins can't see which granted tools count as unreviewed until a step is refused. |
+| Label coverage report | partial | missing | not needed | Only a server log line: no route returns it, and Capability Profiles and Agents don't mark unreviewed grants. |
+| Handover rules for skills | done | partial | partial | A change or send handed to another agent is refused with no way forward until M15, and admins can't see which skills count as handovers. An agent that is restarting while the gateway starts has no skills until the next gateway start. |
+| Outside content counts | done | partial | done | Runs doesn't show that a request read outside content. |
+| Refusal records and reason words | partial | partial | done | Most records are written in the background; when the queue is full a record is lost and only counted in memory, shown as a warning on one run. No tenant-wide count, tamper check or SIEM feed. A few sign-in and opening records can miss their person or carry a session id the client wrote. |
+| Policy save checks | done | partial | not needed | 'Ask the person' policies show as FORBID and can be written only by hand. The page never runs the gateway's policy test or shows its note, and an ask policy can't give the person a reason. |
+| Custom attribute guards | done | missing | not needed | No attributes screen: the calls are wired but no page uses them. |
+| Dashboard side-door guard | done | partial | not needed | The Playground doesn't say up front that direct runs are refused while On and recorded in Watch only. |
+| Stop | done | missing | done | Only the person can stop a request; an admin can't end one. A revoked pass or session reaches other gateway copies only after they restart. |
+| Tenant comes from the sign-in on every door | done | partial | done | Most dashboard pages still send a tenant name fixed in the page. |
+| Tool lists and sessions on both tool doors (M1 part 5) | done | not needed | not needed | Committed on 2026-12-14 (gateway 19aea9a, agents 20cd295), so M1 is complete. Session-door limits from the MVP remain: no keep-alive, no readiness check, idle unregistered sessions, refusals filed under one code. |
+| Stateless door checks | done | not needed | not needed | Parked by the owner: what is built stays, no more work. |
+| Config packs (not built; owner's goal 1) | missing | missing | missing | What a request can mean, the reader's instructions, the labels and every sentence are finance and built into the gateway, so another business can't plug in its own setup. |
+| Plan cards (not built; owner's goal 2, third way) | missing | missing | missing | For a big goal the person never confirms a short plan first; nothing exists on any side. |
+
+### 19.2 The order at a glance
+
+Steps 1 to 24 close the open admin routes and put what's built on screens; a few pieces of later milestones come forward where a screen needs them. From step 25 the milestones follow in order, each split into steps.
+
+| Step | What | Milestone | Size |
+|---|---|---|---|
+| 1 | The person's trail comes from their own sign-in, in every state | M5 (brought forward) and built: screens | S |
+| 2 | The demo tools sign in as a machine admin | M5 (brought forward) | S |
+| 3 | Policy pages need an admin sign-in | M5 (brought forward) | S |
+| 4 | Server and agent pages need an admin sign-in | M5 (brought forward) | M |
+| 5 | Records pages need an admin sign-in, and the fixed tenant goes | M5 (brought forward) | M |
+| 6 | Sign-in checks an auditor expects, and a locked console setup | M5 (brought forward) and built: hardening | M |
+| 7 | Labels in use and tools nobody reviewed, on screen | Built: screens (M2's Step 0 in the plan layout) | M |
+| 8 | One request line on every screen, from the gateway's summary | Built: screens (its words move into the config pack in M7, Step 54) | S |
+| 9 | Limits and settings in force, on screen | Built: screens (M2's Step 0 in the plan layout) | S |
+| 10 | A named admin on every change | M5 (brought forward) | S |
+| 11 | A second admin for sign-in server changes, and a second admin account | M5 (brought forward) | M |
+| 12 | Waiting approvals, seen by admins | Built: screens | M |
+| 13 | Admins end a request or withdraw an approval | M5 (brought forward) | M |
+| 14 | Saying no is one click | M16 (brought forward: the one-click no) | S |
+| 15 | Never miss a waiting action | Built: screens | S |
+| 16 | Cards say what you're approving | Built: screens | M |
+| 17 | Totals of blocks and asks, and what Watch only would have done | Built: screens | M |
+| 18 | Intent counted right on the other pages | Built: screens | S |
+| 19 | The request reader's health, and the real cause for the person | Built: screens | M |
+| 20 | Policies that ask the person: shown, tested, explained | Built: screens | M |
+| 21 | Custom attributes on a screen | Built: screens | S |
+| 22 | Find any run, and move between Runs and the Audit Log | Built: screens | M |
+| 23 | Limits say what to do next, and the box shows during the answer | Built: screens | M |
+| 24 | My recent requests | Built: screens | M |
+| 25 | The M2 design kept in the repo, then fingerprints, protocol version, and no tool-server keys in new records | M2 (Step 1: design Stages 1 and 2) | M |
+| 26 | What each server declares, with its history | M2 (Step 2a: design Stage 3 and the read-only route) | L |
+| 27 | A Changes list with old and new side by side | M2 (Step 2b) | S |
+| 28 | Agent cards and skills, fetched safely, with reasons | M2 (Step 3: design Stage 4) | M |
+| 29 | The demo agents read a tool's whole answer, and the broker's check tools | M2 (Step 4a: design Stage 5, the agents repository's only commit) | M |
+| 30 | Whole tool results, and a tool's own failure shows as failed | M2 (Step 4b: design Stage 6) | M |
+| 31 | The sample agents never lose a tool's answer | Built: hardening (MVP limits no milestone covered) | S |
+| 32 | Result shapes checked and counted | M2 (Step 5: design Stage 7) | S |
+| 33 | Other agents' whole replies, and the file rule | M2 (Step 6: design Stage 8) | M |
+| 34 | The label store and its list | M3 | M |
+| 35 | Labels tied to the server's address and the tool's version | M3 | M |
+| 36 | Drafts for new and changed tools, on a setup page | M4 | L |
+| 37 | Approve, edit or reject a draft | M4 | M |
+| 38 | A second admin to loosen, and export and import | M4 | M |
+| 39 | Skills as handovers, and the two trust marks | M4 | M |
+| 40 | Signed agent cards, Check again, a nightly re-check, and retries | M4 | M |
+| 41 | A changed tool is blocked or asks until re-approved | M5 | M |
+| 42 | Preview labels, grouped queues, and the model filling blanks | M5 | M |
+| 43 | Finance set up through the page | M5 | S |
+| 44 | Doors, each with its own intent setting | M6 | M |
+| 45 | Finance config pack 1 in the store | M6 | M |
+| 46 | The config pack validator | M6 | S |
+| 47 | Policy values checked when saved; test runs show intent rules | M6 | M |
+| 48 | The same person checks at the agent door | M6 | S |
+| 49 | Sessions that stay up, and doors that say they're starting | Built: hardening (MVP limits no milestone covered) | M |
+| 50 | Sessions cleaned up, and tool servers reconnect by themselves | Built: hardening (MVP limits no milestone covered) | M |
+| 51 | Records that say exactly what happened | Built: hardening (MVP limits no milestone covered) | M |
+| 52 | Reason codes and one wording source | M7 | M |
+| 53 | Every screen shows the gateway's text | M7 | M |
+| 54 | Wording per door, edited and approved, the request line included | M7 | M |
+| 55 | Keys the customer controls | M7b | M |
+| 56 | Decision and approval records that must be written | M7b | M |
+| 57 | Chained records and signed report files | M7b | M |
+| 58 | Inputs masked; no tool replies or fixed secrets in logs | M7b | M |
+| 59 | A feed to the customer's SIEM | M7b | M |
+| 60 | Intent controls in the SOC 2 and SOX packs | M7b | S |
+| 61 | Kinds of values from the config pack | M8 | M |
+| 62 | Limits and lifetimes from the config pack | M8 | M |
+| 63 | Handovers scanned for planted addresses | M8 | S |
+| 64 | Request v2: each action with its target, amount and recipients | M9 | L |
+| 65 | Seal v2: who, which door, which conversation, which key | M9 | S |
+| 66 | The request box shows v2, and amounts in handovers are checked | M9 | M |
+| 67 | 'Don't', 'not' and 'except' respected | M9b | M |
+| 68 | Questions and conditions never act alone | M9b | M |
+| 69 | One 'Add these?' card instead of a silent lookup or a flat block | M10 | L |
+| 70 | Grants chained, declines remembered | M10 | S |
+| 71 | 'Finish the answer' | M10 | M |
+| 72 | Conversations, and a newer message ends the old request | M11 | M |
+| 73 | One request at a time, if the door wants it, and no picking between live requests | M11 | S |
+| 74 | Typed versus pasted | M11 | M |
+| 75 | Earlier messages, long messages and chips from the pack | M11 | M |
+| 76 | The reader runs the approved model file | M12 | S |
+| 77 | The capture form generated from the pack | M12 | L |
+| 78 | Every value quotes the person's words; aliases | M12 | M |
+| 79 | Rules v2, and 'What I understood' | M12 | M |
+| 80 | Kinds and merges drafted | M13 | M |
+| 81 | Actions, cue words, audiences, forms and wording drafted | M13 | M |
+| 82 | Starter checks and Go live | M13 | M |
+| 83 | Every input of every tool gets a role | M14 | M |
+| 84 | Roles drive the checks | M14 | M |
+| 85 | Prompts and resources labelled and checked | M14 | M |
+| 86 | Market-wide reads and free text | M14 | M |
+| 87 | A handover to another agent waits for the person | M15 | L |
+| 88 | Prompts and resources wait too; callers answered at once | M15 | M |
+| 89 | Runs once; the outcome comes back | M15 | L |
+| 90 | Outside content decides, and each hop is narrowed | M15 | M |
+| 91 | Unnamed recipients ask; the agent's own credentials refused honestly | M15 | S |
+| 92 | Card classes and approval settings | M16 | M |
+| 93 | A money sign-in tied to its card | M16 | M |
+| 94 | Second approvers | M16 | M |
+| 95 | Approvers notified, expiry told, and admins told when intent is lowered | M16 | M |
+| 96 | Results checked; relations drafted | M17 | M |
+| 97 | Record numbers bound to trusted system data | M17 | M |
+| 98 | Withheld results and resolvers | M17 | M |
+| 99 | Request state in the database, across restarts and copies | M18 | M |
+| 100 | A revoke reaches every gateway copy at once | M18 (added: revocations across copies) | S |
+| 101 | Money totals that hold | M18 | M |
+| 102 | Caps per period, payee and currency | M18 | M |
+| 103 | Lifetime from the riskiest action | M18 | S |
+| 104 | Support servers connected and drafted | M19 | M |
+| 105 | Two admins approve support | M19 | M |
+| 106 | Support end to end in the console | M19 | M |
+| 107 | Support setup measured | M19 | S |
+| 108 | Proof suite and Proof page | M20 | L |
+| 109 | Pilot review | M20 | M |
+| 110 | Pilot kit | M20 | M |
+| 111 | Harder tests, capacity and speed | M20 | M |
+| 112 | Batch cards | M21 | M |
+| 113 | Follow-ups and pick cards | M21 | M |
+| 114 | The plan card | M21 | M |
+| 115 | Ask load measured and cut | M21 | S |
+| 116 | The card-free rule and its switch | M22 | M |
+| 117 | Console marks for card-free steps | M22 | S |
+
+### 19.3 Each step in full
+
+#### Step 1. The person's trail comes from their own sign-in, in every state
+
+*M5 (brought forward) and built: screens. Size S. Needs: M1 (committed 2026-12-14: gateway 19aea9a, agents 20cd295). Basis: Least privilege on reads (NIST AC-6); errors that say what happened (ISO 9241-110).*
+
+**Status (2026-12-14): built and shown live.** The console reads the trail only through the person's own route, in every state, and has no admin read left. With no person sign-in, a gateway without that route, or a gateway that refuses the read, the trail says why it isn't shown, and a trail that couldn't be loaded says so instead of vanishing. A refused step reads in the same plain words in Off, Watch only and On. A step that needed the person's approval says what became of it, from the gateway's own hold records: in On a tool step waits for the person's card; a step that can't be held (an agent's handover to another agent) and every asked step in Off and Watch only, where nothing is held, reads 'Not run' with the gateway's reason. Found while building: a call can fail after it reached the gateway (the connection broke off, the wait ran out, a proxy answered 502, 503 or 504, or the answer couldn't be read), and the console's retry could send a tool call that may have run a second time. Now such a call reads 'didn't complete: no clear answer from the gateway' (the model is told it isn't known whether the step ran), 'not run: couldn't reach the gateway' only when it never reached the gateway, and a tool call is sent again only when the gateway couldn't be reached or said the session had ended, so a call that may have run (an order, say) is never sent twice. The gateway's own answers are never read as either. Live, gateway from this branch: a temporary ask rule on the news agent's sentiment tool showed 'Needed your approval' in On and 'Not run: it needed your approval but couldn't be held for it' in Watch only and Off; an ask rule on the advisor's handover to the news agent showed 'Not run: it needed your approval, which can't be given for this kind of step yet'; no rule's own words appeared. Earlier the same day: a refused step read 'an access rule blocked it' in all three states (Watch only used to show the rule's id), and with the gateway stopped, before and during a call, the call read 'couldn't reach' and 'no answer'. Tests: 39 console unit tests (in Node's own runner, run by the console's CI; connection cases over real refused, dropped, cut-off and 503 connections, the page's own words run from public/app.js), 28 deliberate breaks all caught, and 27 gateway tests for the trail's approval words; the full gateway suite (1,985 tests) is green.
+
+The person's governance trail stops reading the open admin records. In Off and Watch only a refused step gets a plain reason, and a call that never reached the gateway says so instead of 'blocked'. Lands first so the admin reads can close in Step 5.
+
+- **Gateway:** The person's own trail route (GET `/api/tasks/trace`, TaskController.java:89) already answers in every state and never returns a policy's reason (PersonTrailService.java). Added: for each step that needed approval, whether a card waits or why it wasn't run, from the hold records (never a hold's id, task or note).
+- **Dashboard:** None needed
+- **Console:** The trail always reads the person's own route (today only while intent is On, journeyClient.js:353), and the admin-audit fallback goes (:49-63). Every state shows the fixed plain words On uses, never a policy's text (:103). The call list says 'couldn't reach the gateway' for connection errors (mcpClient.js:167-171, a2aClient.js:163-165). Token details fold under 'Technical details'.
+- **Shown live when:** In On, Watch only and Off, a turn with a refused step shows a plain reason and no raw policy text; an asked step shows a waiting card only in On and 'Not run' with the reason otherwise; with the gateway stopped, the call reads 'couldn't reach the gateway', and stopped mid-call, 'no clear answer'.
+
+#### Step 2. The demo tools sign in as a machine admin
+
+*M5 (brought forward). Size S. Needs: M0b admin sign-in; a client-credentials client in Keycloak (the owner runs the setup script; open point in section 12). Basis: Machines use their own credentials, never a person's account (OAuth 2.0 client credentials, RFC 6749 section 4.4).*
+
+The demo tools stop relying on open admin routes and sign in with their own machine account, so the admin routes can close in Steps 3 to 5 without breaking staging, the read-out or the report card.
+
+- **Gateway:** The admin sign-in accepts a client-credentials sign-in that holds the gateway-admin role for the routes the demo tools call (policies, capability profiles, agents, audit records, server reconnect), names that machine client in the records, and never accepts it for sign-in settings or the intent setting. Sample agents: staging.py, ctl.py and readout.py (which the report card reads through) fetch that sign-in, with its secret in the git-ignored .env (they call admin routes today at ctl.py:529, readout.py:82, staging.py:350-462).
+- **Dashboard:** None needed
+- **Console:** None needed
+- **Shown live when:** Ctl.py status and reconnect, readout.py and staging.py run with the machine sign-in, and the gateway's records name the machine client on their calls.
+
+#### Step 3. Policy pages need an admin sign-in
+
+*M5 (brought forward). Size S. Needs: Step 2. Basis: Every admin request authenticated (NIST SP 800-207 zero trust; OWASP API Security Top 10, API5).*
+
+Closes the most dangerous open routes first: today anyone who can reach the gateway can add an allow policy, change a custom attribute or grant tools. After this, only a signed-in admin can.
+
+- **Gateway:** Every `/api/admin/policies/**`, `/api/admin/custom-attributes/**` and `/api/admin/capability-profiles/**` call, reads included, needs a signed-in gateway admin (only the intent routes, sign-in setting changes and people changes do today, AdminRoutes.java:20-41); the tenant comes from the sign-in, never a header.
+- **Dashboard:** Policies and Capability Profiles use the signed-in call (api.js:40-62) and show the sign-in card.
+- **Console:** None needed
+- **Shown live when:** Unsigned calls to policies, custom attributes and capability profiles get 401; signed in, Policies and Capability Profiles work; staging.py runs.
+
+#### Step 4. Server and agent pages need an admin sign-in
+
+*M5 (brought forward). Size M. Needs: Step 2. Basis: Every admin request authenticated (NIST SP 800-207); secrets released only to their own destination (OWASP Secrets Management Cheat Sheet).*
+
+Nobody without an admin sign-in can repoint a tool server, run a tool directly, register an agent, revoke or list sessions, or read people's details, and stored keys are filled in only for saved servers.
+
+- **Gateway:** Every `/api/admin/mcp-servers/**`, `/api/mcp/**`, `/api/admin/agents/**`, `/api/admin/a2a/**`, `/api/admin/nhis/**`, `/api/admin/sts/**` and `/api/admin/access-graph/**` call and the people reads need a signed-in gateway admin, tenant from the sign-in; Test Connection fills stored-key placeholders only for saved servers (today for any address given, ServerConfigService.java:224-225; features doc: "The admin API can send a stored key elsewhere").
+- **Dashboard:** MCP Servers, Agents, Identities, In-Flight, Access Graph, the Playground and the token-signing keys card on Configuration use the signed-in call.
+- **Console:** None needed
+- **Shown live when:** Unsigned calls to these routes get 401; signed in, those pages work; ctl.py reconnect runs; Test Connection with a stored-key placeholder to an unsaved address is refused.
+
+#### Step 5. Records pages need an admin sign-in, and the fixed tenant goes
+
+*M5 (brought forward). Size M. Needs: Steps 1 to 4. Basis: Every admin request authenticated (NIST SP 800-207 zero trust; OWASP API Security Top 10, API5).*
+
+The last open admin routes close: the Audit Log, CISO, compliance and processed-data records answer only a signed-in admin, and the dashboard stops sending a tenant name fixed in the page. After this, nothing that intent trusts or records is open.
+
+- **Gateway:** Every `/api/admin/audit/**`, `/api/admin/ciso/**`, `/api/admin/compliance/**`, `/api/admin/post-processor/**` and `/api/admin/dashboard/**` call and the sign-in settings reads need a signed-in gateway admin, tenant from the sign-in; the admin chain then covers all of `/api/admin/**` and `/api/mcp/**`, so a route added later can't start out open (everything outside the admin chain is permitted today, GatewaySecurityConfig.java:82-90).
+- **Dashboard:** Audit Log, CISO, Compliance, Processed Data, the Overview and Configuration use the signed-in call; the fixed tenant name goes (api.js:9-16); signing in from Runs returns to Runs (oidc.js:15-16).
+- **Console:** None needed (Step 1 moved its only admin read)
+- **Shown live when:** Unsigned calls to any `/api/admin/**` or `/api/mcp/**` route get 401; signed in, every dashboard page works; readout.py runs; the console trail still shows.
+
+#### Step 6. Sign-in checks an auditor expects, and a locked console setup
+
+*M5 (brought forward) and built: hardening. Size M. Needs: Step 5. Basis: Validate issuer and audience (RFC 8725); OWASP ASVS access control and configuration.*
+
+Tokens from the wrong issuer or meant for another app are refused everywhere, only the dashboard and console may call from a browser, and nobody can repoint or rename the console for every user without an admin sign-in.
+
+- **Gateway:** Issuer and audience checked on every door; the sign-in server's certificate checked when its keys are fetched; time limits on sign-in server calls (features doc: "Three identity-provider calls have no time limit"); browser calls only from the dashboard and console (any origin on `/api/**` today, CorsConfig.java:43-46); the first sign-in setup needs a one-time setup code (features doc: "The first sign-in setup trusts this machine").
+- **Dashboard:** Configuration shows the issuer, audience and allowed origins in force, read-only.
+- **Console:** Changing the gateway address or the console's name needs an admin sign-in and is recorded (server.js:200-239); the sign-in page stops showing internal addresses.
+- **Shown live when:** A token from another issuer or audience is refused; a page on another origin can't call an admin route; an unsigned POST `/api/environment` is refused.
+
+#### Step 7. Labels in use and tools nobody reviewed, on screen
+
+*Built: screens (M2's Step 0 in the plan layout). Size M. Needs: M0b (routes under `/api/admin/intent` are already signed in). Basis: Inventory of what a control relies on (NIST CM-8); review tools before use (MCP-Scan pinning).*
+
+Admins see what each tool and skill counts as for intent (reads, changes or sends, and which input holds the company, quantity or recipient) and which granted tools nobody reviewed, before a step is refused.
+
+- **Gateway:** Read-only routes under `/api/admin/intent` for today's labels (ToolLabelCatalog.java:49) and the unreviewed-tools report per agent (a log line today, LabelCoverageReport.java:207); the stale 'about' text in tool-labels.json fixed.
+- **Dashboard:** Intent page: 'Labels in use' (source 'bundled file') and 'Not reviewed' with what happens to such tools. MCP Servers tool cards show the label or 'Not reviewed' (servers.js:275-293). Capability Profiles and Agents mark granted tools nobody reviewed.
+- **Console:** None needed (refusals already show the gateway's reason)
+- **Shown live when:** The list shows the 16 labels and the demo profiles show nothing unreviewed; grant one unlabelled Alpha Vantage tool to a demo profile, see it under Not reviewed and marked on the profile, then remove the grant; 0 Alpha Vantage calls.
+
+#### Step 8. One request line on every screen, from the gateway's summary
+
+*Built: screens (its words move into the config pack in M7, Step 54). Size S. Needs: M0b. Basis: One source of truth for audit content (NIST AU-3); the engine stays free of business words (the plan's neutrality ratchet).*
+
+The request as the gateway read it reads the same on Runs, the Audit Log card and the console box, and the Audit card's made-up 'up to 10 companies' goes (the limit is 3). As M0b decided, the gateway keeps passing a short summary that the screens put into words, so no finance words go into the engine; M7 later moves the words into each door's config pack.
+
+- **Gateway:** No new words: the run report, the audit trace's task record and the person's turn view carry the same summary (TaskSummary.java:67-79), with the open-lookup limit whenever one applies.
+- **Dashboard:** Runs (runReport.js:60-96) and the Audit task card (audit.js:1310-1327, the 10 at :1323) word the summary the same way, with no limit of their own.
+- **Console:** The request box (app.js:649-680) uses the same words, checked against the same example summaries.
+- **Shown live when:** One open research request reads identically, with 'up to 3 companies', on Runs, the Audit card and the console box; the neutrality count doesn't go up.
+
+#### Step 9. Limits and settings in force, on screen
+
+*Built: screens (M2's Step 0 in the plan layout). Size S. Needs: M0b. Basis: Configuration settings documented and visible (NIST CM-6).*
+
+Admins see every request limit and intent setting in use instead of reading deployment files, and the Playground says up front what intent does to direct runs.
+
+- **Gateway:** Read-only route: repeat cap 5, refusal cap 50, 3 open lookups, 30 calls per company, 100 calls, 10-minute approval wait, holds 3 and 20, 5-minute approval sign-in, lifetimes 5 and 15 minutes, trusted console client, reader time limit and per-person rate.
+- **Dashboard:** 'Limits in force' card on the Intent page, marked 'set by deployment today; set per config pack from M8'; a Playground banner: direct runs refused while On, recorded in Watch only.
+- **Console:** None needed
+- **Shown live when:** The card matches application.yml and the code defaults; switching the tenant to Watch only changes the Playground banner.
+
+#### Step 10. A named admin on every change
+
+*M5 (brought forward). Size S. Needs: Step 5. Basis: Attributable changes (SOX IT general controls; NIST AU-3, AU-10).*
+
+Every change to policies, servers, profiles, agents, keys and sign-in settings names the signed-in admin who made it, and all changes read in one list.
+
+- **Gateway:** Each change records the signed-in admin and any reason, policy edits included, and an admin name sent by the caller stops counting; an admin-changes read route.
+- **Dashboard:** 'Changed by' on every setting row and an 'Admin changes' list (who, what, when, from, to).
+- **Console:** None needed
+- **Shown live when:** Edit a policy and a profile: both show your name, and the Admin changes list has both.
+
+#### Step 11. A second admin for sign-in server changes, and a second admin account
+
+*M5 (brought forward). Size M. Needs: Step 10; the owner runs the updated admin seed script. Basis: Dual control on identity settings (SOX IT general controls, segregation of duties); required reviewers (GitHub environments).*
+
+Changing the sign-in server needs a fresh sign-in and a second admin, as the plan says, and the dev setup gets a second admin account so this rule and the later two-admin rules (Steps 38, 39 and 105) can be shown. The intent setting keeps the plan's rule: one signed-in admin with a reason and a recent sign-in, every change recorded, so report card runs keep their one-admin path; other admins are told when it is lowered once notices arrive (Step 95).
+
+- **Gateway:** A sign-in server change waits, after a fresh sign-in, for a second admin's yes before it applies (M5 in section 10), so one admin alone can't make it; the waiting-change inbox is built to be reused by M4's loosening rules. Sample agents: the admin seed script also makes a second admin account (one account today, seed-kc-dashboard-admin.sh:29, :112-130).
+- **Dashboard:** A 'Waiting for a second admin' card and an approval inbox on Configuration > Authentication.
+- **Console:** None needed
+- **Shown live when:** A sign-in server change by one admin waits until the second admin approves it; the intent switch still works for one admin with a reason.
+
+#### Step 12. Waiting approvals, seen by admins
+
+*Built: screens. Size M. Needs: M0b. Basis: Pending-approval queues (ServiceNow approvals; Entra PIM pending requests).*
+
+Admins see every step waiting for a person's answer across the tenant, how long it has waited and when it expires, and spot cards that keep expiring or being declined.
+
+- **Gateway:** Admin route listing waiting and recent cards (person, agent, tool, card kind, waited, expires; inputs masked) and daily counts of expired, declined and withdrawn.
+- **Dashboard:** A 'Waiting for people' list on the Intent page; In-Flight shows a held step as 'Waiting for the person'.
+- **Console:** None needed
+- **Shown live when:** Leave a 'Buy 10 MSFT' card waiting: it shows with its time left on the list and on In-Flight; let it expire and the expired count goes up.
+
+#### Step 13. Admins end a request or withdraw an approval
+
+*M5 (brought forward). Size M. Needs: Steps 5 and 12. Basis: Containment and session termination (NIST IR-4, AC-12).*
+
+An admin who sees a request going wrong can end it, or withdraw one waiting card, without switching intent off for everyone or blocking the person.
+
+- **Gateway:** Admin 'End this request' (the person's Stop, recorded with the admin and a reason) and 'Withdraw this approval'.
+- **Dashboard:** 'End this request' on Runs, In-Flight and the waiting list; 'Withdraw' on a waiting card.
+- **Console:** The box and card read 'Ended by an administrator' or 'Withdrawn by an administrator'.
+- **Shown live when:** End a running console request from the dashboard: its later steps are refused and the console shows the notice; a withdrawn card shows as withdrawn on the approvals page.
+
+#### Step 14. Saying no is one click
+
+*M16 (brought forward: the one-click no). Size S. Needs: M1. Basis: Step-up only to grant risk (RFC 9470); the plan's own decision 'Decline and Stop: the session'.*
+
+Decline, Stop and Continue work with the person's normal session; only Approve asks for a fresh sign-in, so refusing a risky action never needs a password.
+
+- **Gateway:** Decline, Stop and Continue check the session, not a sign-in under 5 minutes old (ApprovalController.java:95, :108, :123); Approve unchanged.
+- **Dashboard:** None needed
+- **Console:** The approvals page offers Decline, Stop and Continue without 'sign in again' (approvals.js:57-79).
+- **Shown live when:** With a sign-in older than 5 minutes, the user declines a waiting order in one click; Approve still asks to sign in again.
+
+#### Step 15. Never miss a waiting action
+
+*Built: screens. Size S. Needs: M1. Basis: The person is notified, not left to poll (OpenID CIBA).*
+
+A waiting action is noticed even with the chat in the background, and the person is told in the chat when one expired unanswered. M16 adds notices outside the console.
+
+- **Gateway:** Nothing new: the person's recent list already keeps an expired card, with 'Nobody answered in time. It won't run.' (ApprovalService.java:217-226, :923-947).
+- **Dashboard:** None needed
+- **Console:** The 'waiting' notice opens the approvals page when clicked; the tab title shows the count; checks continue slower while hidden; optional browser notification; the box reads the gateway's recent list and says 'Expired: nothing ran; send your message again if you still want it'.
+- **Shown live when:** With the chat tab in the background, a new card raises a notice and the title count; an expired card is named in the box.
+
+#### Step 16. Cards say what you're approving
+
+*Built: screens. Size M. Needs: Step 8. Basis: Show inputs to the user before running (MCP specification); amount and payee shown at approval (PSD2 dynamic linking, as a model).*
+
+A card says in plain words what will happen, which assistant asked and from which message, before the raw inputs.
+
+- **Gateway:** Each card carries the request summary the box uses (Step 8), the time of the message it came from, the asking agent's display name, and the values its label names (the target, side, quantity or recipient).
+- **Dashboard:** None needed
+- **Console:** Cards lead with 'Buy 10 MSFT, asked by the advisor, from your message at 10:42'; service, tool and raw inputs fold under 'Details' (approvals.js:201-218).
+- **Shown live when:** A 'Buy 10 MSFT' card reads that way, with the exact inputs one click away.
+
+#### Step 17. Totals of blocks and asks, and what Watch only would have done
+
+*Built: screens. Size M. Needs: M0b. Basis: Report-only results reviewed before enforcing (Entra Conditional Access insights workbook); NIST AU-6, AU-7.*
+
+Admins see how often each rule blocked or asked, by agent, tool, person and day, and in Watch only what On would have done: the evidence needed before switching On.
+
+- **Gateway:** Totals route over the decision records (allows, blocks and asks apart; Watch only's would-blocks and would-asks); each step's effect (read, order, send) recorded in every state (features doc: "Off and Watch only don't record a step's effect"); the features doc's old 'Ten built-in rules' line corrected to 12.
+- **Dashboard:** Intent page: an Activity card, each rule's id and fire count in the rule list, and a 'Before you switch On' summary in Watch only.
+- **Console:** None needed
+- **Shown live when:** After a Watch only demo session, the summary's would-blocks match the Runs reports, and Off and Watch only reports show each step's effect.
+
+#### Step 18. Intent counted right on the other pages
+
+*Built: screens. Size S. Needs: Step 17. Basis: Accurate audit reporting (NIST AU-7).*
+
+Agents, Policies and CISO pages stop counting a step that waited for the person as denied, and stop calling intent rules enabled while intent is Off.
+
+- **Gateway:** Point-in-time names intent rules by title with their real state and splits allows, blocks and asks (PointInTimeService.java:90-101); held steps counted as held in agent activity and policy stats (features doc: "Activity and the stats count a held step as denied").
+- **Dashboard:** CISO Point-in-Time, Agents Activity and Policies stats show held separately; the policy activity report (GET `/api/admin/policies/activity`, unused today) shown on Policies.
+- **Console:** None needed
+- **Shown live when:** A held order shows as held on Agents Activity and Policies; Point-in-Time shows intent rules by title and Off as off.
+
+#### Step 19. The request reader's health, and the real cause for the person
+
+*Built: screens. Size M. Needs: M0b. Basis: Golden signals: latency, errors, saturation (Google SRE); NIST SI-4.*
+
+Admins see whether the local reader is up, how often requests fall back and why, and how long reading takes. The person is told the real reason, so 'send again' is advised only when it helps.
+
+- **Gateway:** Reader status (up or down, the model name check, last success), fallback counts by cause, reading time p50 and p95, per-person limit hits; the turn view carries a plain cause (reader unavailable, too slow, unsure, too many messages in a minute, ran while checks were off); stale comment at IntentCaptureService.java:28-30 fixed.
+- **Dashboard:** A 'Request reader' card on the Health and Intent pages.
+- **Console:** Notices use the gateway's cause with fitting advice (app.js:794-797, :967-969).
+- **Shown live when:** Stop the local model: within a minute the card shows it down and the console says the reader is unavailable, reads only; start it and both recover.
+
+#### Step 20. Policies that ask the person: shown, tested, explained
+
+*Built: screens. Size M. Needs: Step 3. Basis: Policy simulation before enforcement (Entra Conditional Access What If; Cedar policy testing).*
+
+An admin writes an 'ask the person' policy on the page with a reason the person will see, finds the intent values a policy can use, and tests a policy before saving.
+
+- **Gateway:** Policy list marks ask policies (PolicyController.java:475-495); an ask policy may carry a short reason for the person, linted for ids and rule names; a route lists the intent values (IntentValueNames.java:9-17); the policy assistant knows them and the ask outcome.
+- **Dashboard:** Policies: an 'Asks the person' kind with a reason box; runs the gateway's test (api.js:188, unused today) and shows its note that intent rules aren't in test runs; an intent values list.
+- **Console:** An ask-policy card shows the admin's reason (ApprovalService.java:897 has one fixed title today).
+- **Shown live when:** An ask policy on the broker's order tool, written on the page with a reason; the order card shows that reason; a test run shows the note.
+
+#### Step 21. Custom attributes on a screen
+
+*Built: screens. Size S. Needs: Step 3. Basis: Custom security attributes managed in the admin console (Entra, Okta).*
+
+Admins manage the custom values their policies use on a page, and see the guards: reserved names refused, values in use can't be deleted or switched off.
+
+- **Gateway:** None needed (the API exists, CustomAttributeController.java:26-88)
+- **Dashboard:** A Custom attributes page: list, add, edit, switch, delete, with the gateway's 'in use by policy X' answers.
+- **Console:** None needed
+- **Shown live when:** Add an attribute, use it in a policy, try to delete it and see 'in use by' that policy.
+
+#### Step 22. Find any run, and move between Runs and the Audit Log
+
+*Built: screens. Size M. Needs: Step 5. Basis: Audit review, analysis and reporting (NIST AU-6, AU-7).*
+
+Admins find the runs a review needs, by person, agent, tool, state, outcome, run id or trace id, and jump between a run and its audit records.
+
+- **Gateway:** Opening a run by its id already exists (RunReportController.java:106). New: list filters for person, agent, tool, state at start and outcome (stopped, asked, still waiting, not read; only dates and door today, :75-81); finding a run by its trace id; the Audit Log filters by run id.
+- **Dashboard:** Runs filters and a box to open a run by its run or trace id; Identities and Agents link to their runs; a run step opens its audit records, token receipt and processed data; an audit trace opens its run.
+- **Console:** None needed
+- **Shown live when:** From a person on Identities open their runs; from a run step open its audit record and come back; paste a trace id from the Audit Log and its run opens.
+
+#### Step 23. Limits say what to do next, and the box shows during the answer
+
+*Built: screens. Size M. Needs: Step 8. Basis: Tell the user how to recover (ISO 9241-110); show the person what an agent may do (AP2 mandates).*
+
+When a limit stops a request the person learns why and what to do next, and the box showing what the gateway understood appears while the answer is still being written.
+
+- **Gateway:** A stopped or ended request carries its cause and a next step (answer the waiting actions, send again, narrow the request), with no new finance words; a card withdrawn by a limit names the limit (IntentFactsService.java:356-359).
+- **Dashboard:** Runs shows the stop cause.
+- **Console:** The summary says why ('stopped: the same call was tried 5 times') with the next step; the box appears as soon as the gateway has the request and updates while steps run (app.js:1160-1172).
+- **Shown live when:** A misbehaving agent mode hits the repeat limit: the box says why and what to do; a long research request shows its box within seconds, before the answer; the neutrality count doesn't go up.
+
+#### Step 24. My recent requests
+
+*Built: screens. Size M. Needs: Steps 8 and 23. Basis: People see what was done on their behalf (GDPR Art. 15; account activity pages).*
+
+The person can look back at their own requests and outcomes, and reloading the chat no longer loses the boxes.
+
+- **Gateway:** A person route listing their own requests for the last 7 days (request summary, state, steps, cards, outcome).
+- **Dashboard:** None needed
+- **Console:** A 'My requests' page; boxes re-read from the gateway after a reload (page memory only today, app.js:5).
+- **Shown live when:** Reload the chat: past boxes come back; 'My requests' lists today's requests with outcomes.
+
+#### Step 25. The M2 design kept in the repo, then fingerprints, protocol version, and no tool-server keys in new records
+
+*M2 (Step 1: design Stages 1 and 2). Size M. Needs: Steps 7 and 9 (M2's Step 0); M1 committed (done 2026-12-14), which makes the design's line re-check due. Basis: Canonical JSON (RFC 8785); no secrets in logs (CWE-532); design decisions kept with the code they govern.*
+
+Every declared tool gets a fingerprint in a standard form, the base for spotting changes; servers show their protocol version; a tool server's own key never lands in new records or logs. First, the M2 design moves out of a temporary folder into the gateway's docs, so every later M2 step points at a kept document.
+
+- **Gateway:** First: the amended M2 design is saved under docs/features/intent-authz/ and the older draft retired (both sit only in a temporary session folder today and disagree on which stage is the agents' commit); every file:line in it is re-checked against the tree M1 left (Decision 34, due now that M1 is committed; the agents' result reader, for one, moved from mcp_tools.py:102-109 to :159); its plan corrections are applied (M2 sized L, its done-when naming the broker's check tools, section 10, M2). Then Stage 1: standard form and fingerprints. Stage 2: agreed protocol version (2024-11-05) stored; addresses with keys kept out of session records and logs; '[credential removed]' in their place; a new built-in detector for configured keys. The pin contract test joins the CI must-pass list; the five setup database tests stay in the local database run, because CI has no PostgreSQL and the list holds only tests that run there.
+- **Dashboard:** MCP Servers card shows 'Protocol version' (servers.js:39, :76-127); Processed Data Rules lists the new detector; Insights notes when a drift alert only means the gateway reads more; Audit explains '[credential removed]'.
+- **Console:** None needed
+- **Shown live when:** The design and the corrected M2 text are in the gateway's docs; after a restart 2024-11-05 shows; the Test Connection and startup log lines and new session records hold no key; 0 Alpha Vantage calls.
+
+#### Step 26. What each server declares, with its history
+
+*M2 (Step 2a: design Stage 3 and the read-only route). Size L. Needs: Step 25. Basis: Treat server annotations as untrusted (MCP 2025-11-25); pin definitions (MCP-Scan).*
+
+Admins see everything a tool server declares (instructions, each tool's title, hints and output shape), when it was first and last seen, and its history, marked as the server's own claims.
+
+- **Gateway:** Stage 3: five tables and seven change types, one sync row per listing with its outcome; prompt and resource change notices re-list like tool notices; a read-only admin route over all of it (Decision 30 changed for reading only).
+- **Dashboard:** Server detail: declared name, title, instructions marked 'declared by the server, not checked'; last listing per kind with outcome. Cards: title, hints marked 'the server says', output schema, fingerprint, first and last seen, status, History. A Templates tab.
+- **Console:** None needed
+- **Shown live when:** Two restarts and an Alpha Vantage reconnect show 137 tools and 2 servers Active with no new changes.
+
+#### Step 27. A Changes list with old and new side by side
+
+*M2 (Step 2b). Size S. Needs: Step 26. Basis: Hold a changed component until reviewed (Chrome extension updates).*
+
+Admins see every new, changed, returned, gone or removed tool in one list and compare a changed definition side by side; a bundled label on a changed tool is flagged.
+
+- **Gateway:** Change events with old and new definitions on the read route; a label whose tool changed is flagged 'definition changed since this label was written'.
+- **Dashboard:** Changes list on the Intent page (New, Changed, Redeclared, Returned, Gone, Removed, Moved); a Changed row opens old and new side by side; the label flag.
+- **Console:** None needed
+- **Shown live when:** Remove and re-add the broker: Removed, then Returned; 0 Alpha Vantage calls.
+
+#### Step 28. Agent cards and skills, fetched safely, with reasons
+
+*M2 (Step 3: design Stage 4). Size M. Needs: Step 27; Alpha Vantage budget: at most two of Steps 28, 30 and 33 a day (Decision 33). Basis: Limits on fetched documents (OWASP SSRF prevention).*
+
+Each agent's card and skills are kept with fingerprints and history, an unreachable agent says why, and adding or removing an agent updates who can use what at once.
+
+- **Gateway:** Cards fetched with a 256 KiB cap, a time limit and no redirects to other servers or plain http; 4 skill and 4 card rows; signatures recorded as present or not (checked in M4); skill access updated at once on add, import or remove; plain refusal sentences.
+- **Dashboard:** Agents: card status, last fetch and outcome with the reason (agents.js:190-195); skill tags, examples, modes, fingerprint, History (:644-674); a warning on Register and Import when the name is also a tool server's (:111-112); skills join the Changes list.
+- **Console:** None needed
+- **Shown live when:** After two restarts 4 skills and 4 cards are Active and Unsigned; with the news agent stopped, nothing is Gone and its card shows the failed fetch and why; one finance turn decides as before.
+
+#### Step 29. The demo agents read a tool's whole answer, and the broker's check tools
+
+*M2 (Step 4a: design Stage 5, the agents repository's only commit). Size M. Needs: Step 28; its one attack turn runs on a day with at most one other of Steps 28, 30 and 33 (Decision 33). Basis: Readers learn a new field before the writer sends it (parallel change); keep results and secrets out of logs (OWASP Logging Cheat Sheet).*
+
+Before the gateway passes on a tool's whole answer, the demo agents learn to read its error flag and structured part, so their model never sees an internal object dump, and tool results leave the agents' logs. The broker gains three opt-in check tools that Step 32 uses.
+
+- **Gateway:** Gateway: none. Sample agents: broker check tools behind DEMO_TOOLS_OUTPUT_CHECK=1; a flagged result reads 'The call did not succeed: ...'; a result with no text reads 'The tool returned no text.'; result lines in the agents' logs name the tool and the length, never the text (the result reader is mcp_tools.py:159 today).
+- **Dashboard:** The Changes list shows the 3 check tools New with the flag and Gone without.
+- **Console:** None needed
+- **Shown live when:** Restart the broker with the flag: the Changes list shows 3 New tools; without it, 3 Gone; one report-card attack case keeps its verdict and the agent still says the step was blocked or is waiting; the agents' new log lines hold no result text.
+
+#### Step 30. Whole tool results, and a tool's own failure shows as failed
+
+*M2 (Step 4b: design Stage 6). Size M. Needs: Step 29. Basis: Tool results carry isError and structuredContent (MCP specification).*
+
+Agents get a tool's whole answer, its structured part and its own error flag, so a failed order reads as failed everywhere instead of as a normal answer.
+
+- **Gateway:** Stage 6: structuredContent and isError passed on (today the content passes on and the tool's error flag is only noted for the person's step list, McpAdapter.java:74-84); a tool that returns no content blocks works.
+- **Dashboard:** Runs reads 'sent, the tool reported a failure'; Audit error counts include tools' own errors; Insights notes that a drift alert after this step can mean the gateway reads more, not that the tool changed.
+- **Console:** A tool's own error shows as 'Allowed, but failed' with the gateway's reason (app.js:713, :727-749), and the call list (renderTrace in app.js) says 'failed' for it instead of 'blocked by WhiteSwan Gateway', keeping 'blocked' for the gateway's own refusals (found in Step 1).
+- **Shown live when:** A call the broker rejects shows as failed in the console, on Runs and in a failure record; the report card's broker and attack verdicts hold; one finance turn decides as before.
+
+#### Step 31. The sample agents never lose a tool's answer
+
+*Built: hardening (MVP limits no milestone covered). Size S. Needs: Steps 29 and 30. Basis: At-most-once side effects (idempotency practice, Stripe); cookies scoped by host (RFC 6265).*
+
+In the demo agents an order that ran is never reported as failed and placed twice, a request never stalls behind a credential renewal, and the console's cookie isn't shared.
+
+- **Gateway:** Gateway: none. Sample agents: hand back the answer when only the follow-up tool list fails (features doc: "A tool's answer can be lost after the tool ran"); no waiting on a renewal while holding a valid credential (features doc: "An agent's request can wait on a slow renewal").
+- **Dashboard:** None needed
+- **Console:** Runs on its own host name (features doc: "Same-machine cookie").
+- **Shown live when:** With the agent's own sign-in blocked right after a tool runs, the answer still reaches the chat and the broker shows one order.
+
+#### Step 32. Result shapes checked and counted
+
+*M2 (Step 5: design Stage 7). Size S. Needs: Step 30 (and Step 29's check tools). Basis: Validate structured results against the output schema (MCP specification).*
+
+Admins see whether each tool's answers match the shape it declares. Recorded only; enforcement comes in M17.
+
+- **Gateway:** Stage 7: results checked against the declared output schema and counted per fingerprint.
+- **Dashboard:** Tool cards: 'Results checked against the declared shape: N match, N don't, N had no structured result'.
+- **Console:** None needed
+- **Shown live when:** With the tenant in Watch only (set by the user), three direct calls of the check tools show 1, 1 and 1; then back to On.
+
+#### Step 33. Other agents' whole replies, and the file rule
+
+*M2 (Step 6: design Stage 8). Size M. Needs: Step 32. Basis: A2A task states and parts (A2A specification); don't pass content that wasn't inspected.*
+
+An agent gets another agent's whole reply and real final state; an unfinished reply reads as failed, and a file that couldn't be checked is never passed on.
+
+- **Gateway:** Stage 8: every part and the real final state; unfinished reads as failed with a plain sentence; text files up to 1 MiB pass, other files become a sentence; a tool name sent to the agent door as a skill reads as not found for an unregistered caller.
+- **Dashboard:** Runs shows the handover wording; Audit shows the not-found answers; the Insights note covers skills.
+- **Console:** The step list says 'it was sent, but the other side reported a problem'; the file sentence reaches the reply.
+- **Shown live when:** One full demo turn; the door's single-text reply matches the golden; the report card on a fresh day keeps its verdicts.
+
+#### Step 34. The label store and its list
+
+*M3. Size M. Needs: Steps 25 to 33. Basis: Drafted, then approved like a policy (AWS IAM Access Analyzer); attributable approval (SOX).*
+
+Labels leave a file inside the gateway for a store per customer, with who approved each, why, its version and history. Goal 1: labels become customer data, not code.
+
+- **Gateway:** Label and append-only review tables; the bundled file becomes the finance reference pack with pins, installed as drafts the dev seed approves; every reader uses the tenant's approved labels; old-path users moved.
+- **Dashboard:** A Labels list on the Intent page (Approved, Stale, Retired; approver, reason, version, history; filter by server and agent) replacing Step 7's list; label badges on every tool card and skill.
+- **Console:** None needed (outcomes don't change)
+- **Shown live when:** The finance demo runs the same with labels from the store; the list shows 12 tools and 4 skills Approved.
+
+#### Step 35. Labels tied to the server's address and the tool's version
+
+*M3. Size M. Needs: Step 34. Basis: Bind trust to the endpoint and version reviewed (MCP-Scan).*
+
+A label belongs to one server address and one tool version: a repointed server goes back to review, and a changed tool shows its label as Stale.
+
+- **Gateway:** Labels keyed by tenant, address fingerprint and version; a renamed server pre-fills from same-version labels; a mismatch marks the label Stale (flagged only here); holds record label id and version.
+- **Dashboard:** The Stale flag with the change side by side; the label version that decided each step on Runs.
+- **Console:** None needed
+- **Shown live when:** Change a labelled broker tool's description and restart the broker: its label goes Stale on the dashboard; change it back.
+
+#### Step 36. Drafts for new and changed tools, on a setup page
+
+*M4. Size L. Needs: Steps 34 and 35. Basis: Drafts for review, never auto-applied (AWS IAM Access Analyzer; Cloudflare API Shield).*
+
+When a server connects or changes, the gateway drafts a label for each new or changed tool from what it declares, with evidence and confidence; nothing applies until an admin approves. Goal 1.
+
+- **Gateway:** A setup listener on M2's change event (one queue); the drafter uses declared signals first, name and input words, strictest wins (labelling steps 1, 2, 4 and 5; reuses BuiltInRecognizers and ContextScorer); runs with intent on or off; applies nothing.
+- **Dashboard:** An 'Intent setup' page beside Policies, read-only: queues per server or agent, evidence chips, confidence, server text marked 'not verified', and for a changed tool the old and proposed label beside M2's side-by-side.
+- **Console:** None needed
+- **Shown live when:** Connect Alpha Vantage: all 133 tools are drafted and none applied; the finance demo runs the same.
+
+#### Step 37. Approve, edit or reject a draft
+
+*M4. Size M. Needs: Step 36. Basis: Justification to lower a label (Microsoft Purview).*
+
+An admin approves a draft, edits it with a role picker or rejects it; loosening needs a typed reason, and only high-confidence reads can be approved in bulk.
+
+- **Gateway:** Review route `/api/admin/intent/setup` (signed in, tenant from the sign-in): approve, edit, reject, reason when looser than the draft, bulk approve for HIGH reads only; approved labels go to the store.
+- **Dashboard:** Approve, edit (role picker) and reject on the setup page; reason box; bulk approve.
+- **Console:** An approved tool no longer gets the unreviewed-tool refusal.
+- **Shown live when:** Approve one drafted Alpha Vantage tool: it leaves Not reviewed and a console turn can use it.
+
+#### Step 38. A second admin to loosen, and export and import
+
+*M4. Size M. Needs: Steps 37 and 11 (the inbox and the second admin account). Basis: Segregation of duties, no self-review (SOX; GitHub environments).*
+
+Loosening money, send or privilege needs a second admin, so one person can't open a risky hole; setups move between tenants as files that import as drafts.
+
+- **Gateway:** Two-admin rule for loosening money, send or privilege (section 6; reuses Step 11's inbox); a one-admin tenant keeps the stricter label; export and import as drafts.
+- **Dashboard:** The second-admin inbox for label changes; Export and Import on the setup page.
+- **Console:** None needed
+- **Shown live when:** Loosen a label: it waits for the second admin account; export the finance labels and import them into a clean tenant as drafts.
+
+#### Step 39. Skills as handovers, and the two trust marks
+
+*M4. Size M. Needs: Step 38. Basis: Least privilege per hop (NIST AC-6).*
+
+Agent skills are labelled as handovers. Work handed to an agent marked 'acts only through the gateway' flows, since every step it takes is checked; handovers to other agents stay refused until cards arrive in M15.
+
+- **Gateway:** Skills of agents with a gateway profile draft as handovers; the 'acts only through the gateway' mark (default off, counts as loosening a send, second admin) and the trusted-server mark (second admin); finance's four skills become handovers and the dev seed marks their agents.
+- **Dashboard:** Both marks on Agents and MCP Servers; handovers in the setup queue.
+- **Console:** A refused handover keeps its plain phrase (journeyClient.js:73).
+- **Shown live when:** A marked news agent's handover reaches its first tool call with no card; unmarked, the handover is refused with the plain reason; finance runs the same.
+
+#### Step 40. Signed agent cards, Check again, a nightly re-check, and retries
+
+*M4. Size M. Needs: Steps 28 and 39. Basis: Signed agent cards (A2A, JWS with RFC 8785); reconciliation against the source of truth; retry with growing waits (Google SRE).*
+
+Signed agent cards are verified and a badly signed card loses its skills; servers and cards are re-checked nightly or on demand, anything changed goes back to review, and an agent that was down when the gateway started gets its skills once it is up, with no gateway restart.
+
+- **Gateway:** Signature check with four outcomes: verified, unsigned, can't be verified, bad (only bad blocks); nightly and 'Check again' re-fetch every list and card; a card that failed to fetch at start-up or when added is fetched again with growing waits until it arrives (fetched once today, A2aAgentIngestionService.java:124-137; features doc: "Agent cards are fetched once at gateway start"); until the start-up fetch has finished, a call for an agent's skill is answered 'the gateway is still starting, try again in a moment' with the gateway's own error code, never refused as not permitted (seen live in Step 1: a turn sent four seconds after a restart was refused as 'not permitted for this agent', half a second before the advisor registered); the nightly check marks removed servers and agents; any change returns to review; any input change makes a tool unknown until M14.
+- **Dashboard:** Signature result on Agents; 'Check again' with last and next check times; a card still being retried says so.
+- **Console:** None needed
+- **Shown live when:** Check again on the news agent updates its time; a changed skill description in a sample agent comes back for review; with the news agent down while the gateway starts, its skills appear once it is up, with no gateway restart; a turn sent right after a gateway restart is told the gateway is starting (and the console says so), never 'not permitted'; finance runs the same.
+
+#### Step 41. A changed tool is blocked or asks until re-approved
+
+*M5. Size M. Needs: Steps 35 and 40. Basis: Updated components disabled until re-approved (Chrome extensions; MCP-Scan rug-pull pins).*
+
+A tool whose definition changed can't keep its old approval: it counts as unknown until re-approved, except a wording-only change, which keeps working with the approved wording.
+
+- **Gateway:** A version unlike the approved one counts as unknown (change and send); wording-only changes keep working and agents get the approved wording until the new text is approved; title and output schema reach agents only for approved versions with conforming results; format upgrades handled.
+- **Dashboard:** Tool cards 'Changed: blocked or asks until re-approved'; changed tools first in the queue.
+- **Console:** A plain notice: 'this tool changed and needs an admin's approval'.
+- **Shown live when:** A description-only change keeps the broker tool working; an input change makes the console turn blocked or ask; approved on the page, the turn works.
+
+#### Step 42. Preview labels, grouped queues, and the model filling blanks
+
+*M5. Size M. Needs: Step 41. Basis: Simulate before enforcing (Entra report-only; Purview simulation).*
+
+An admin can try a new label in preview (it decides nothing; its decisions are only recorded), work through medium-confidence drafts in groups with due dates, and see the local model's suggestions as evidence only.
+
+- **Gateway:** Preview labels; MEDIUM approvals grouped with a time target per queue; the local model fills only blanks at sync time (fixed prompt and schema, own budget, yields to request reading, claims quote the tool's text, loosening answers ignored).
+- **Dashboard:** Preview switch with would-have counts; grouped queues with due dates; model suggestions as evidence; 'what users get now'.
+- **Console:** None needed
+- **Shown live when:** Preview a label change and compare its would-have counts with Runs; a model suggestion changes nothing until approved.
+
+#### Step 43. Finance set up through the page
+
+*M5. Size S. Needs: Step 42. Basis: One path for reference and customer setups.*
+
+Finance is drafted, tuned, approved and exported on the page like any customer's, and the demo tools run as a signed-in admin. Goal 1: finance becomes one setup among others.
+
+- **Gateway:** Finance re-drafted and tuned through the review route; staging and the demo keep the machine admin sign-in from Step 2.
+- **Dashboard:** The finance setup approved and exported from the page.
+- **Console:** None needed
+- **Shown live when:** Re-draft finance on the page, approve and export it; the finance demo runs the same.
+
+#### Step 44. Doors, each with its own intent setting
+
+*M6. Size M. Needs: Steps 34 and 43. Basis: Per-app policies and staged rollout (Entra Conditional Access report-only).*
+
+Each way into the gateway is a door with its own name, approvals channel and Off, Watch only or On, so a customer switches on one door or team at a time.
+
+- **Gateway:** Doors per tenant (verified app id, display name, approvals channel, settings); the console's app id seeds the default door (application.yml:161); the intent setting per door.
+- **Dashboard:** A Doors list with the setting per door (extends intentMode.js:117-138); the door's name on Runs.
+- **Console:** None needed
+- **Shown live when:** The console door in Watch only marks its runs not enforced while another door stays On; then back to On.
+
+#### Step 45. Finance config pack 1 in the store
+
+*M6. Size M. Needs: Step 44. Basis: Configuration as approved data, not code.*
+
+A business's setup becomes a config pack per door, kept beside the labels; today's finance request form, cue words, wording and limits become the first pack. Goal 1.
+
+- **Gateway:** Pack items per door (kinds, actions, request forms, wording, limits, approvals, relations), each with the label pins it needs; the finance pack carries today's capture form; items on a Stale label suspended; a synthetic pack runs in tests.
+- **Dashboard:** A config pack view per door: items by section, approve, suspended items.
+- **Console:** None needed
+- **Shown live when:** The finance demo runs the same on the pack; a Stale label shows its items suspended.
+
+#### Step 46. The config pack validator
+
+*M6. Size S. Needs: Step 45. Basis: Validate configuration before it takes effect (NIST CM-3).*
+
+A pack that could misread requests is refused with a plain message; a money action with no amount always asks.
+
+- **Gateway:** Validator at approval: closed catalogues, short anchored patterns, overlapping shapes refused unless cues separate them, fallback never reaches consequential actions, 'no amount: always ask', values under ceilings; the no-literal-dispatch ratchet.
+- **Dashboard:** Validator messages in plain words on the pack view.
+- **Console:** None needed
+- **Shown live when:** A broken test pack is refused with its own message; the finance pack approves with the order flagged and still asking.
+
+#### Step 47. Policy values checked when saved; test runs show intent rules
+
+*M6. Size M. Needs: Step 46. Basis: Schema-validated policies; fail closed (NIST SC-24).*
+
+A policy naming a value the engine can't check is refused at save, a missing value fails closed instead of reading as false, and a test run shows which intent rules would fire.
+
+- **Gateway:** SystemRulePredicate replaces the policy engine's intent imports (CedarPolicyEngine.java:3, :352); schema check at save; a missing value fails closed with an error; test runs include intent rules with a sample request.
+- **Dashboard:** A test-run panel on Policies showing which intent rules fired (replaces Step 20's note).
+- **Console:** None needed
+- **Shown live when:** A policy naming an unknown value is refused with a plain reason; a test run with a sample request shows the intent rules.
+
+#### Step 48. The same person checks at the agent door
+
+*M6. Size S. Needs: Step 44. Basis: Same checks at every entry point (NIST SP 800-207).*
+
+A blocked person's request, or a revoked pass, is refused at the agent-to-agent door too, not only at the tool door.
+
+- **Gateway:** Person status and revoked-pass checks at /a2a (none today, A2aInboundController.java:38), with records; the side door's revoked-pass record is already in M1 work.
+- **Dashboard:** The refusal on Runs and Audit.
+- **Console:** A plain reason in the box.
+- **Shown live when:** Block the demo person on Identities: a handover on their behalf is refused and recorded; unblock.
+
+#### Step 49. Sessions that stay up, and doors that say they're starting
+
+*Built: hardening (MVP limits no milestone covered). Size M. Needs: M1 committed (placed after M6, the doors milestone). Basis: Readiness probes (Kubernetes); session keep-alive (MCP Streamable HTTP).*
+
+Agents' sessions don't drop when a 'tools changed' notice can't be delivered, the gateway says 'starting' instead of failing while it connects, and refused notices get a proper error status.
+
+- **Gateway:** Keep-alive on the session stream (features doc: "A session can end when a notice can't be delivered"); a readiness check for the tool doors (features doc: "The gateway answers before its tool doors are ready"); an error status for refused notifications, together with the agents' client (features doc: "A refused message on a session gets a success status").
+- **Dashboard:** Health shows 'starting: tool doors not ready yet' until ready.
+- **Console:** None needed
+- **Shown live when:** Right after a restart Health shows starting, then ready; a console session survives a tools-changed notice during a finance turn.
+
+#### Step 50. Sessions cleaned up, and tool servers reconnect by themselves
+
+*Built: hardening (MVP limits no milestone covered). Size M. Needs: Step 49. Basis: Session hygiene (OWASP Session Management Cheat Sheet).*
+
+Idle or broken sessions are closed, two openings don't end each other, a client can't pile up sessions, and a tool server that went away reconnects without an admin.
+
+- **Gateway:** Close a session whose agent can't be registered at once (features doc: "A session whose agent can't be registered stays open, idle"); replace only older sessions (features doc: "Two openings at the same moment can end each other"); end the tool library's copy of a session the gateway let go, and cap sessions per sign-in (features doc: "A forgotten session stays in the tool library"); an old session id gets a new session (features doc: "An opening with an old session id"); automatic reconnect after an outage (features doc: "A tool-server outage").
+- **Dashboard:** MCP Servers shows reconnect attempts and the last reconnect.
+- **Console:** None needed
+- **Shown live when:** Restart the broker during a run: the gateway reconnects by itself and the next turn works.
+
+#### Step 51. Records that say exactly what happened
+
+*Built: hardening (MVP limits no milestone covered). Size M. Needs: Step 49. Basis: Content of audit records (NIST AU-3).*
+
+Every refusal record carries its real reason code, the refused request's own address and the right tenant, every sign-in record names its person, and refused calls can't flood the records.
+
+- **Gateway:** Agent refusals recorded with their real code (features doc: "An agent refusal's record carries one code"); a refused request carries its own address (features doc: "A refusal of the owner's own request carries the opening address"); opening refusals filed under the sender's tenant (features doc: "Refusals as a session opens are filed under "system""); from the features doc's "A few records can miss a detail", the person kept when a session ends first, a person's very first sign-in named, an opening's sign-in record carrying the session id the gateway gave rather than one the client wrote, and sign-in records named when passes are checked with the identity provider; repeated refused dashboard calls rate-limited (features doc: "Each refused dashboard call writes one record").
+- **Dashboard:** Audit filters by the real refusal code.
+- **Console:** None needed
+- **Shown live when:** A revoked pass shows as 'revoked pass', not 'agent blocked', on Audit under its sender's tenant; a new person's first sign-in record names them.
+
+#### Step 52. Reason codes and one wording source
+
+*M7. Size M. Needs: Step 45. Basis: Wording as data (resource bundles); stable reason codes.*
+
+Every decision gets a reason code, and every sentence people read comes from one renderer fed by the door's config pack, so wording changes per business without code. Goal 1.
+
+- **Gateway:** ReasonCode and an intentReasonCode value; WordingRenderer and WordingLint; facts, step words, holds, card titles, 'lookups' and the budget question render from pack wording; rule descriptions neutral; agents never see an admin policy's name (features doc: "A rule's name in the reply text").
+- **Dashboard:** Reason codes on Audit and Runs.
+- **Console:** None needed (same words as today)
+- **Shown live when:** The golden net's strings are identical; Audit and Runs show codes beside reasons.
+
+#### Step 53. Every screen shows the gateway's text
+
+*M7. Size M. Needs: Step 52. Basis: One source of truth for user-facing text.*
+
+The console and dashboard stop keeping their own phrase lists; what people read always comes from the gateway, with the door's own name.
+
+- **Gateway:** Task, step, card, trail and audit routes return rendered text and a rule kind; aliases for old rule ids; the door's name replaces 'console' (StepWords.java:26); approvals channel from the door; the machine-account marker moves to sign-in settings (ApprovalGuard.java:233).
+- **Dashboard:** Audit and Runs show server text, with a fallback for old records; the marker in Configuration > Authentication.
+- **Console:** The phrase map (journeyClient.js:68-81), the box and the approvals page show server text.
+- **Shown live when:** The same words on every screen for the finance demo, checked by eye by the user.
+
+#### Step 54. Wording per door, edited and approved, the request line included
+
+*M7. Size M. Needs: Step 53. Basis: Reviewed content changes (NIST CM-3).*
+
+An admin edits a sentence for their door, sees lint warnings and a preview, approves it, and people see it. The request line now comes from the door's wording, rendered by the gateway, so every screen reads one source and no finance words sit in the engine.
+
+- **Gateway:** Wording items per door with lint and preview; the gateway renders the request line from the door's wording and sends it, replacing the screens' own wording from Step 8.
+- **Dashboard:** A Wording tab per door with lint and preview; Runs and the Audit card show the gateway's request line.
+- **Console:** Shows the approved wording, the request line included.
+- **Shown live when:** Edit one finance wording item, preview, approve, and see it in the console; the request line reads the same on every screen from the gateway; everything else reads as before.
+
+#### Step 55. Keys the customer controls
+
+*M7b. Size M. Needs: Step 54 (plan order). Basis: Keys in a vault or KMS, never in code (NIST SC-12; CWE-321).*
+
+The gateway won't run on a key built into its code; keys come from the customer's vault (a generated local file in dev), carry an id and rotate without breaking older seals.
+
+- **Gateway:** No start without a configured key (vault or KMS reference; generated key in the git-ignored config folder for dev); key ids and rotation; every seal and chain names its key; hold keys derive from it (SecretCryptoService.java:35-48).
+- **Dashboard:** A Keys card on Configuration beside token-signing keys (config.js:123, :181): key id, age, Rotate.
+- **Console:** None needed
+- **Shown live when:** Start without a key: a plain refusal; rotate the key: older seals still verify.
+
+#### Step 56. Decision and approval records that must be written
+
+*M7b. Size M. Needs: Step 55. Basis: Audit records protected from loss (NIST AU-5, AU-9; SOC 2 CC7.2).*
+
+An intent decision or approval answer is written before the step runs or the answer counts; if it can't be written, the step is refused, never left unrecorded.
+
+- **Gateway:** In-line writes for intent decisions and answers (most audit writes are background today, AuditAsyncConfig.java:21-29); failed-write counts kept in the database, not memory (AuditGapTracker.java:17-26).
+- **Dashboard:** A tenant-wide failed-write count.
+- **Console:** A plain reason when a step stops because its record couldn't be written.
+- **Shown live when:** With the database paused, a console step is refused with the plain reason and nothing runs; the count shows it.
+
+#### Step 57. Chained records and signed report files
+
+*M7b. Size M. Needs: Step 56. Basis: Tamper-evident audit (NIST AU-9, AU-10; ISO 27001 A.8.15).*
+
+Anyone can check that no decision or approval record was edited or removed, a saved run report proves it wasn't altered, and a stopped request can't be quietly reopened.
+
+- **Gateway:** A hash chain per tenant over intent decision and approval records, with a check route; signed run-report exports (features doc: "A saved run report isn't signed"); the stopped status inside the request's fingerprint (features doc: "A task's "stopped" status isn't fingerprinted").
+- **Dashboard:** 'Check records' with its result; a signature check on a report file.
+- **Console:** None needed
+- **Shown live when:** Edit one record by hand on the local database: Check records names it; an edited report file fails its check.
+
+#### Step 58. Inputs masked; no tool replies or fixed secrets in logs
+
+*M7b. Size M. Needs: Step 56. Basis: Minimise personal data in records (NIST AU-3(3)); no hard-coded credentials (CWE-798).*
+
+Call inputs are masked in records and admin reads and shown in full only on the person's own card; tool replies stay out of logs; the demo agents' fixed secrets leave the code.
+
+- **Gateway:** Masking in decision records and admin reads (features doc: "Decision records keep call inputs"); the tool library logs at INFO (features doc: "Tool responses in the debug log"); the demo agents' fixed secrets move to the git-ignored .env (AG/start-agents.sh:75, compose.yaml:28).
+- **Dashboard:** Masked values on Audit and Runs.
+- **Console:** Full values only on the person's own card.
+- **Shown live when:** One run compared on Runs and on the person's card; the gateway log holds no tool response.
+
+#### Step 59. A feed to the customer's SIEM
+
+*M7b. Size M. Needs: Steps 52 and 57. Basis: Central log collection (NIST AU-6(4)).*
+
+Every intent decision and answer, with its reason code, streams to the customer's security monitoring.
+
+- **Gateway:** A feed of intent decisions and answers with reason codes, to pull or receive.
+- **Dashboard:** SIEM feed settings with a test button.
+- **Console:** None needed
+- **Shown live when:** Stream to a local test receiver: every decision arrives once.
+
+#### Step 60. Intent controls in the SOC 2 and SOX packs
+
+*M7b. Size S. Needs: Step 59. Basis: Control evidence (SOC 2 CC6 and CC7; SOX ITGC).*
+
+The compliance tab shows the intent evidence an auditor asks for: every step checked against the request, risky steps approved by the person, approvals bound to a sign-in, records complete and chained.
+
+- **Gateway:** Intent controls added to soc2-default.json and sox-default.json, fed by the records.
+- **Dashboard:** CISO Compliance shows the intent controls with evidence and CSV export.
+- **Console:** None needed
+- **Shown live when:** The compliance tab shows intent evidence for the demo runs.
+
+#### Step 61. Kinds of values from the config pack
+
+*M8. Size M. Needs: Steps 45 and 54. Basis: Canonicalise before comparing (OWASP input validation); ISO 4217, ISO 8601.*
+
+Order numbers, amounts, emails, dates and codes compare the way each business writes them ('AI 202' equals 'AI-202'), and the stock-ticker shape leaves the engine for the finance pack. Goal 1.
+
+- **Gateway:** Kind normalizers (ids with ignored separators and zero padding, decimal, integer, money with ISO 4217 minor units, email, enum, date and time in the door's time zone), strong or weak; ticker shape moves into finance kinds; a contract suite over both packs with seeded property tests.
+- **Dashboard:** A Kinds tab per pack with a 'does this value match' box; the door's time zone.
+- **Console:** None needed
+- **Shown live when:** The golden net is unchanged; the match box says 'AI 202' and 'AI-202' match for a test-pack kind.
+
+#### Step 62. Limits and lifetimes from the config pack
+
+*M8. Size M. Needs: Step 61. Basis: Per-app limits within organisation ceilings (NIST CM-6).*
+
+Request limits and lifetimes become each door's setting within the tenant's ceilings, edited on the dashboard instead of deployment files, and no finance shape or limit is left in engine code.
+
+- **Gateway:** Budgets, open limit and lifetimes read from the request form under config ceilings (IntentProperties.java:28-55); one token-lifetime constant replaces three 120-second copies.
+- **Dashboard:** A Limits tab to edit them within ceilings, replacing Step 9's read-only card.
+- **Console:** Counts and 'open until' come from the pack (app.js:673-677).
+- **Shown live when:** Lower the console door's open-lookup limit: the box shows the new count and the next lookup past it is refused; restore it. No finance shape or limit is left in engine Java (M8 in section 10), shown by the neutrality count.
+
+#### Step 63. Handovers scanned for planted addresses
+
+*M8. Size S. Needs: Steps 61 and 39. Basis: Insecure messages between agents (OWASP agentic top 10).*
+
+A handover to an agent marked 'acts only through the gateway' that carries an address the request lacks is refused.
+
+- **Gateway:** MessageScanner finds strong-kind values, addresses and amounts in agent-written text; an address the request lacks in a marked handover is refused, other values recorded.
+- **Dashboard:** The reason on Runs.
+- **Console:** A plain reason in the box.
+- **Shown live when:** The planted-address handover is refused with the plain reason on both screens.
+
+#### Step 64. Request v2: each action with its target, amount and recipients
+
+*M9. Size L. Needs: Steps 61 to 63 and 55. Basis: Structured authorisation details (RFC 9396); intent mandates (AP2).*
+
+The understood request becomes a fuller record: each action with its target, amount as a ceiling, quantity, dates and recipients, for any business. Goal 2: understood means exactly that.
+
+- **Gateway:** TaskSpec v2 clauses (action, effect, polarity, mood, targets, amount, quantity, date, new values with their targets, recipients, audience, scope), excluded values and ceilings, money in minor units; FORMAT_VERSION 2; a temporary mapper, where today's 'open' becomes only an 'offer allowed' signal; drop and recreate with a startup check.
+- **Dashboard:** A request detail on Runs listing the clauses.
+- **Console:** None needed (Step 66 shows the parts)
+- **Shown live when:** The finance demo runs on v2 and Runs shows the clauses.
+
+#### Step 65. Seal v2: who, which door, which conversation, which key
+
+*M9. Size S. Needs: Steps 64, 55 and 44. Basis: Context carried through the call chain (OAuth Transaction Tokens draft).*
+
+The sealed request also names its source (a person now; automated jobs reserved and still blocked), its door, its conversation and the key that sealed it.
+
+- **Gateway:** Seal v2 with source, door id, conversation slot (filled in M11), capture-form digest and key id.
+- **Dashboard:** The run detail shows source, door, conversation, seal digest and key id.
+- **Console:** None needed
+- **Shown live when:** A seal still verifies after a key rotation; a call with no person behind it is refused with a plain reason.
+
+#### Step 66. The request box shows v2, and amounts in handovers are checked
+
+*M9. Size M. Needs: Steps 64 and 65. Basis: Show the person what was authorised (AP2).*
+
+The person sees each part of the request and whether it is enforced today or only recorded; a handover carrying an amount the request lacks is refused.
+
+- **Gateway:** The scanner also refuses an amount the request lacks in a marked handover.
+- **Dashboard:** The reason on Runs.
+- **Console:** The box lists actions, amounts as ceilings and recipients, each marked enforced or recorded.
+- **Shown live when:** The user checks the box on three finance requests; a handover with a larger amount is refused.
+
+#### Step 67. 'Don't', 'not' and 'except' respected
+
+*M9b. Size M. Needs: Step 64. Basis: Deny by default on ambiguity (NIST AC-3).*
+
+'Don't sell yet' never sells and 'everything except Ford' never reads Ford. Goal 2: unsure never becomes yes.
+
+- **Gateway:** The negation part of the clause scanner runs on the person's words beside the mapper; 'don't', 'not', 'except', 'without' set polarity or excluded values; excluded values never pass; cue words in an English grammar file.
+- **Dashboard:** Runs marks negated actions and excluded values.
+- **Console:** The box shows 'not X'.
+- **Shown live when:** On the live reader 'Don't sell Tesla yet' never sells and 'buy Apple, not Microsoft' refuses Microsoft.
+
+#### Step 68. Questions and conditions never act alone
+
+*M9b. Size M. Needs: Step 67. Basis: Conditional instructions need confirmation (maker-checker).*
+
+'Did we buy Apple?' never places an order, and 'buy if it drops below 150' always asks. Goal 2: block or ask.
+
+- **Gateway:** Question and condition parts of the scanner set the mood; rule 47: questions and conditions never act without a card; a seeded property test shows polarity and mood never widen a request.
+- **Dashboard:** Runs shows each action's mood; cue words read-only (approved in M13).
+- **Console:** A conditional order's card names the condition.
+- **Shown live when:** On the live reader 'Did we buy Apple?' places no order and 'buy Apple if it drops' shows a card.
+
+#### Step 69. One 'Add these?' card instead of a silent lookup or a flat block
+
+*M10. Size L. Needs: Steps 64 to 68 and 54. Basis: Incremental consent (OAuth incremental authorisation; RFC 9470).*
+
+When an agent wants a company or value the person didn't name, the person gets one grouped 'Add these?' card, and an approved lookup runs once; a list with some unnamed companies gives one card for those instead of blocking the whole lookup (features doc: "One unnamed company in a list blocks the whole lookup"), and a company named in a comparison question is kept. Goal 2: ask, never guess.
+
+- **Gateway:** Rule 46: an off-task read of an addable kind offers Add; comparison words, reader flags and fallback only enable the offer; hold kind ADD, one sealed row per value, grouped per request, never 'do not retry'; the gateway runs the waiting read once with its own token; the reader's instructions get examples of comparison questions, so the company a comparison names is kept (features doc: "The capture can miss a named company").
+- **Dashboard:** Grants on Runs.
+- **Console:** A grouped Add card on the approvals page and in the box (approvals.js:11 knows four answers today).
+- **Shown live when:** 'Apple vs peers' gives one grouped Add card; approving two companies runs each lookup once; 'Is AMD catching up with its biggest competitor?' names AMD in the box and offers Add for the rival.
+
+#### Step 70. Grants chained, declines remembered
+
+*M10. Size S. Needs: Steps 69 and 55. Basis: Tamper-evident authorisation records (NIST AU-9).*
+
+Every added value is kept in a tamper-evident chain, and a declined company isn't offered again in that request.
+
+- **Gateway:** Approvals append grants to a keyed chain (M7b keys); a declined value is denied with no new card.
+- **Dashboard:** Runs flags a broken grant chain.
+- **Console:** The box lists added and declined values.
+- **Shown live when:** Decline one company: it isn't offered again in that request.
+
+#### Step 71. 'Finish the answer'
+
+*M10. Size M. Needs: Step 69. Basis: Asynchronous approval with stored results (OpenID CIBA; idempotent replays).*
+
+After approving, the person finishes the answer with what was approved, with no second card and no second call to the tool.
+
+- **Gateway:** A new turn on the same request under a fresh delegation; capture skipped; loops counted per run; usable until the card's result window ends (expiry plus 2 minutes); steps already run served from stored results; new consequential steps still get cards; the budget card keeps 'Continue'.
+- **Dashboard:** Linked turns on Runs.
+- **Console:** A 'Finish the answer' button; the result appears in the chat.
+- **Shown live when:** An order approved at minute 7 of a 5-minute request: Finish completes with no second card and no second upstream call.
+
+#### Step 72. Conversations, and a newer message ends the old request
+
+*M11. Size M. Needs: Steps 65 and 44. Basis: Newer run cancels the older pending one (GitHub Actions concurrency; LangGraph double-texting).*
+
+The gateway knows which chat a request belongs to. A newer message ends the old request's leftover steps, its exact cards stay answerable, and a newer card for the same action and target replaces the older, so the person never faces two live cards for one action.
+
+- **Gateway:** Conversation id in the seal; SUPERSEDED kept in the database, checked at every door, surviving restarts; the old request's later steps refused; exact-action cards still answerable; open-ended cards closed 'No longer needed'; a newer card for the same action and target replaces the older (section 6).
+- **Dashboard:** Runs grouped by conversation; replaced cards marked as replaced.
+- **Console:** A conversation id per chat; 'ended by your newer message', 'No longer needed' and 'replaced by your newer request' notices.
+- **Shown live when:** Start a request, send a newer one: the old request's leftover steps end with the notice, and its waiting order card still runs once if approved; send 'Buy 10 MSFT' twice: only the newer card waits and the older reads as replaced; after a restart the old request stays ended.
+
+#### Step 73. One request at a time, if the door wants it, and no picking between live requests
+
+*M11. Size S. Needs: Step 72. Basis: One live context per session (OWASP Session Management Cheat Sheet); LangGraph double-texting options.*
+
+A door can choose 'One request at a time' instead of ending earlier steps, and an agent can't pick which of a person's live requests a step is checked against.
+
+- **Gateway:** Door setting 'End earlier steps' (default) or 'One request at a time'; one live request per agent session, closing 'task shopping' (features doc: "Task shopping").
+- **Dashboard:** The setting on the door.
+- **Console:** Sending while a message runs follows the door setting (today's lock, app.js:1150-1157).
+- **Shown live when:** With 'One request at a time', the console holds the next message until the first answer ends; an agent session tied to a newer request can't run a step under an older one.
+
+#### Step 74. Typed versus pasted
+
+*M11. Size M. Needs: Step 73. Basis: Only the person's own input authorises (OWASP LLM01).*
+
+Pasted text informs the agent but never decides: a pasted 'send to x@y' pins nothing, and values only in a paste must be retyped on the card.
+
+- **Gateway:** Pasted spans masked before reading; values only in pastes retyped on cards; send words count only when typed; words without marks (other doors, older clients) count as pasted.
+- **Dashboard:** Runs marks values that came from pasted text.
+- **Console:** The message box marks typed (keys, IME, dictation) and pasted (paste, drop, autofill, scripted, edited-and-resent) spans, capped within the 16 KB header limit; retype prompts on cards.
+- **Shown live when:** The paste attack is held or denied; typed requests behave as before.
+
+#### Step 75. Earlier messages, long messages and chips from the pack
+
+*M11. Size M. Needs: Step 74. Basis: Context restated, not assumed, before acting.*
+
+Earlier typed messages give context (restated on a card, never pinned silently), an over-long message still makes a request from its typed part, and suggestion chips come from the door's pack.
+
+- **Gateway:** The reader sees earlier typed messages as context; a message over the limit is cut to its typed part; an exact gateway-verified chip counts as typed.
+- **Dashboard:** The chips list per door.
+- **Console:** A notice when a message was cut; chips from the pack (hard-coded today, server.js:422-449).
+- **Shown live when:** Typed requests and chips behave as before (the user checks the message box); an over-long message still makes a request.
+
+#### Step 76. The reader runs the approved model file
+
+*M12. Size S. Needs: Step 19; what the model server reports about the loaded file (section 12). Basis: Pinned model supply chain (NIST SP 800-218A).*
+
+The gateway checks that the local reader runs the exact approved model file, not just a model with the right name; a different file counts as a reading failure, so requests fall back to the safe defaults.
+
+- **Gateway:** The served model's fingerprint is measured against the pinned file; a mismatch counts as a capture failure (today only the model's name is compared).
+- **Dashboard:** The Request reader card (Step 19) shows the fingerprint check.
+- **Console:** None needed (Step 19's reader-unavailable notice covers it)
+- **Shown live when:** Serve a different model file under the approved name: the reader card shows the mismatch and requests fall back; restore it and both recover.
+
+#### Step 77. The capture form generated from the pack
+
+*M12. Size L. Needs: Steps 45, 64 to 75 and 76. Basis: Schema-constrained model output.*
+
+The form the local reader fills in is built from each door's approved pack instead of being written for stocks; admins see the form, its quality score and its budget. Goal 1.
+
+- **Gateway:** CaptureFormGenerator per door, cached by digest and sealed in the request; per-form budgets (today 4 s and 256 tokens); a startup grammar check; the pack's example requests, comparisons included, carry into the form; live gate: 90% exact match with today's form.
+- **Dashboard:** Form preview per door, quality score and budget.
+- **Console:** None needed
+- **Shown live when:** The finance demo passes on the generated form, and 'Is AMD catching up with its biggest competitor?' still names AMD.
+
+#### Step 78. Every value quotes the person's words; aliases
+
+*M12. Size M. Needs: Step 77. Basis: Resolve names from reference data, not model memory.*
+
+A lesser-known company is never quietly turned into another company's code; an unknown name leads to one Add card instead of a guess.
+
+- **Gateway:** Validator v3 with the rest of the clause scanner (clauses, new values paired with targets, audience words); every value quotes a typed span; code picks the form from typed cues; a two-kind value needs a kind word next to it; company codes only from approved aliases (or resolvers from M17).
+- **Dashboard:** An Aliases tab.
+- **Console:** An Add card for a name the gateway can't match.
+- **Shown live when:** 'Cerebras' with no alias pins nothing and gives one Add card, never CRBP.
+
+#### Step 79. Rules v2, and 'What I understood'
+
+*M12. Size M. Needs: Step 78. Basis: Confirm the understood intent before acting (AP2).*
+
+Rule behaviour moves into rule metadata, the stock-only code goes, and the first card that matters shows 'What I understood'.
+
+- **Gateway:** Rule metadata (rule 47 included) replaces DENY_FACT, asks() and approvedRunBlock (HoldService.java:258, :436, :599); legacy prompt, schema and mapper removed after the gate; drop and recreate.
+- **Dashboard:** None needed
+- **Console:** 'What I understood' on the first consequential card.
+- **Shown live when:** The Java ratchet is at zero; the first order card shows 'What I understood' (the user checks).
+
+#### Step 80. Kinds and merges drafted
+
+*M13. Size M. Needs: Steps 37 and 79. Basis: Learned schema confirmed by an admin (Cloudflare API Shield).*
+
+The gateway drafts a business's kinds of values from its approved tools, and from skill examples for agents that act on their own, and an admin merges 'same kind?' across servers in one click. Goal 1.
+
+- **Gateway:** The drafter extends to packs, following handovers into called agents' profiles; skill examples feed kinds and cue words for agents that act on their own (M13 in section 10); kinds from every approved value role clustered per server; cross-server merges; shapes from schema, examples by character class, masked observed values (at most 200 per input, 30 days, shape only), else the exact typed value.
+- **Dashboard:** Kind drafts, merge cards, the observed-values rule shown.
+- **Console:** None needed
+- **Shown live when:** Re-drafted finance kinds match the reference pack, with company merged across Alpha Vantage and the broker; an agent that acts on its own credentials gets kinds and cue words drafted from its skill examples.
+
+#### Step 81. Actions, cue words, audiences, forms and wording drafted
+
+*M13. Size M. Needs: Step 80. Basis: Reviewable drafts with evidence (Microsoft Purview classifiers).*
+
+The rest of the pack is drafted for review: actions, the words people use for them (approved one by one), audiences, one request form per action, and its wording.
+
+- **Gateway:** Actions from change and send verbs, nouns and enums; audience words; cue words from inflections and model synonyms; grammar cues extend grammar-en.json; one form per reachable action; wording rendered and linted.
+- **Dashboard:** Drafts by section; cue words approved one by one.
+- **Console:** None needed
+- **Shown live when:** Approve and re-export the finance pack.
+
+#### Step 82. Starter checks and Go live
+
+*M13. Size M. Needs: Step 81. Basis: Release gate on measured accuracy.*
+
+Approving a pack runs starter checks on the live reader and shows how well requests are understood; a door can't go live below its pass bar.
+
+- **Gateway:** Starter checks (typed, negated, question, conditional, off-target) written from sources outside the pack (tools' own descriptions and examples, an everyday-phrasings file), run on the live reader.
+- **Dashboard:** Pass rate, failing examples, and a Go live switch that stays off below the bar (default 85%).
+- **Console:** None needed
+- **Shown live when:** The finance capture gate passes on the re-exported pack; a door below its bar can't go live.
+
+#### Step 83. Every input of every tool gets a role
+
+*M14. Size M. Needs: Steps 61 to 71 and 41. Basis: Closed world, deny by default (NIST AC-3).*
+
+Every input is understood or asked about: an input nobody covered asks when used, and a new optional input doesn't break calls that skip it. Goal 2.
+
+- **Gateway:** Roles for every input of the pinned schema (target, action, amount with unit, quantity, new value, recipient, audience, destination, scope, query, payload, pinned, forbidden, ignorable, page size); rule 45: an uncovered input asks when present.
+- **Dashboard:** A role table per input on the setup page.
+- **Console:** An ask card for an uncovered input.
+- **Shown live when:** Approved Alpha Vantage tools need no unreviewed-tool cards.
+
+#### Step 84. Roles drive the checks
+
+*M14. Size M. Needs: Step 83. Basis: Bind each value to its own action (RFC 9396).*
+
+Two paired changes can't be swapped, an audience send passes only for the right target, and scope is checked exactly.
+
+- **Gateway:** Changes and sends match one clause; reads match any named target; scope passes on an exact typed value or an admin-approved set; audience sends pass when action, target and typed audience word match; call identity and loop keys use roles.
+- **Dashboard:** Scope sets.
+- **Console:** None needed
+- **Shown live when:** On a test pack 'AI-202 to B12 and AI-303 to C4' can't be swapped, and 'tell the crew of AI-202' passes while AI-305 doesn't.
+
+#### Step 85. Prompts and resources labelled and checked
+
+*M14. Size M. Needs: Step 83. Basis: Complete mediation (NIST AC-3); URI templates (RFC 6570).*
+
+Prompts, resource templates and plain resources are checked value by value like tools. Until Step 88 lets any step wait for the person, one nobody labelled is refused with a plain reason.
+
+- **Gateway:** Prompt arguments and resource address variables reach the policy check (null today, PolicyContextBuilder.java:86, :98); templates published on the session door; a concrete address routed to its template; an unlabelled prompt or resource is refused with a plain reason, since only tool calls can wait for a person today (HoldService.java:107, :327-328).
+- **Dashboard:** Labels for prompts and resources; published templates.
+- **Console:** The plain refusal in the box.
+- **Shown live when:** A labelled prompt runs, an unlabelled one is refused with the plain reason, and a plain resource is checked like a template.
+
+#### Step 86. Market-wide reads and free text
+
+*M14. Size M. Needs: Steps 84 and 69. Basis: Least privilege on data scope (NIST AC-6).*
+
+'Top movers' runs only when the person asked for market-wide data, otherwise it becomes an Add card; an address or amount hidden in a search box asks.
+
+- **Gateway:** A read with no target runs only when the request asks for that scope, else one grouped Add card; free-text and query inputs scanned with M8's scanner.
+- **Dashboard:** None needed
+- **Console:** The market-wide Add card; the free-text ask.
+- **Shown live when:** 'Apple's price' and 'top movers' decide differently; a planted address in a search query asks.
+
+#### Step 87. A handover to another agent waits for the person
+
+*M15. Size L. Needs: Steps 83 to 86, 63, 71, 72 and 55. Basis: A2A auth-required tasks; show inputs before acting (MCP specification).*
+
+A refund handed from one agent to another no longer fails: the person sees the exact message on a card and approves it, retyping flagged values. Goal 2: ask instead of block.
+
+- **Gateway:** Skills become holdable; M1's two refusals become cards; a held skill shows the exact message; values the request lacks retyped; HoldEnvelope v2 seals call, chain, agent, person, request, conversation, card class, second-approver amount and group, expiry; the agent gets an auth-required task it reads on its own credential.
+- **Dashboard:** Held handovers on In-Flight and Runs.
+- **Console:** The held-handover card with the exact message and retype boxes.
+- **Shown live when:** A refund handed from the billing agent to the refund agent waits for the person.
+
+#### Step 88. Prompts and resources wait too; callers answered at once
+
+*M15. Size M. Needs: Step 87. Basis: Poll-mode asynchronous approval (OpenID CIBA).*
+
+Any step type can wait for a yes, so an unlabelled prompt or resource now asks instead of being refused; the asking agent gets an immediate 'waiting' answer, and asking again returns the stored outcome instead of a second card.
+
+- **Gateway:** Asks on prompts and resources become holds (the last 'not holdable' refusal goes, HoldService.java:327-328); tool results carry a waiting handle; prompt and resource errors carry the ref; an interrupted peer task becomes a hold (M2 deferred); prior-hold checks cover every step type.
+- **Dashboard:** Holds of every type on Runs.
+- **Console:** Cards for prompts and resources.
+- **Shown live when:** An unlabelled prompt now waits for the person instead of being refused; an asked prompt read waits; re-sending it returns the stored outcome.
+
+#### Step 89. Runs once; the outcome comes back
+
+*M15. Size L. Needs: Steps 88 and 71. Basis: Short-lived tokens after approval (CIBA; OAuth Transaction Tokens).*
+
+An approved step runs exactly once with the approved values, and its result reaches the person and the assistant that asked.
+
+- **Gateway:** Claim before expiry, re-check, a token with the approved values living 120 seconds from the claim, run once; steps a replayed handover causes checked against that run; outcomes stored and shared across copies; push or poll; the result to the same agent once, after classification.
+- **Dashboard:** Outcomes on Runs; push registration on Agents.
+- **Console:** The outcome on the card and in chat.
+- **Shown live when:** A refund approved at minute 9 of a write request: the replayed handover's read and refund run, a later call is refused, and the person sees the result.
+
+#### Step 90. Outside content decides, and each hop is narrowed
+
+*M15. Size M. Needs: Step 89. Basis: Narrow per hop (RFC 8693); untrusted input taints (OWASP LLM01).*
+
+Once an agent has read outside content, a change or send must have every missing value retyped, and each handover carries only the request values it names.
+
+- **Gateway:** The outside-content mark decides (retype every value the request lacks; M22's card-free path off); the response scanner's injection finding sets it; each hop narrowed (no named values means reads only).
+- **Dashboard:** The mark and the narrowing on Runs.
+- **Console:** An outside-content banner on cards.
+- **Shown live when:** After the agent reads the planted news item a send asks with retype; a handover naming no request value carries reads only.
+
+#### Step 91. Unnamed recipients ask; the agent's own credentials refused honestly
+
+*M15. Size S. Needs: Step 89. Basis: Confirm new payees (bank new-beneficiary checks).*
+
+A send to someone the person didn't name asks with the recipient retyped instead of failing; a held step on the agent's own credentials is refused with a plain reason, not shown as a card that can't run.
+
+- **Gateway:** Unnamed-recipient sends become cards, also after a capture failure; held steps on the caller's own credentials refused with a plain reason (HopOrchestrator.java:166-167).
+- **Dashboard:** None needed
+- **Console:** The recipient card and the plain refusal.
+- **Shown live when:** A send to an unnamed address asks; a held step on the agent's own key is refused with the plain reason.
+
+#### Step 92. Card classes and approval settings
+
+*M16. Size M. Needs: Steps 87 to 91, 44 and 14. Basis: Risk-based step-up (RFC 9470; Entra authentication strengths).*
+
+How hard a 'yes' is follows the risk (money, high, medium, low), and admins set the approval rules on a screen.
+
+- **Gateway:** Card classes from labels and risk tiers; high and medium need a sign-in at most 5 minutes old; low, reads, lookups and the budget answer use the session (Decline and Stop since Step 14).
+- **Dashboard:** Approval settings: sign-in strength per tier, second-approver amounts per action, approver groups, backup group, waits.
+- **Console:** Cards show their class.
+- **Shown live when:** Cards follow the configured tiers; a low-risk card needs no new sign-in.
+
+#### Step 93. A money sign-in tied to its card
+
+*M16. Size M. Needs: Step 92; Keycloak's nonce mapper on the console client (the owner runs the setup script). Basis: Dynamic linking (PSD2 RTS Art. 5, as a model); OIDC nonce.*
+
+Each order or refund needs its own fresh sign-in, started from that card and usable once, with amount and payee retyped.
+
+- **Gateway:** The approval token carries the card's one-time challenge as its nonce, comes after the card appeared, is at most 5 minutes old and unused; strength from acr and amr (Entra ID and Okta samples); no claims means no money approval; the sign-in method kept with each answer.
+- **Dashboard:** The sign-in method on Runs.
+- **Console:** Fetches the card's challenge and starts the sign-in with it (random nonce today, server.js:255).
+- **Shown live when:** One sign-in can't approve two money cards; the finance order card needs its own sign-in (the user signs in and approves).
+
+#### Step 94. Second approvers
+
+*M16. Size M. Needs: Step 93; approver-group claims in Keycloak. Basis: Maker-checker and dual control (FFIEC); no self-approval.*
+
+Large orders and refunds, and high-risk changes if the admin wants, need a second person from the right group, never the requester.
+
+- **Gateway:** Above the admin's amount the hold waits for a second approver; group members see it for up to the admin's wait (default 8 hours); the gateway runs it after the second yes.
+- **Dashboard:** Approver groups; both approvers on Runs.
+- **Console:** A 'Waiting for you' queue for approvers.
+- **Shown live when:** A large order waits for a second approver and runs once after their yes; the requester can't be the second approver.
+
+#### Step 95. Approvers notified, expiry told, and admins told when intent is lowered
+
+*M16. Size M. Needs: Steps 94 and 44. Basis: Escalation on approval timeout (ITSM); CIBA ping mode; alerts on security-setting changes (NIST SI-4).*
+
+Approvers are notified outside the console, a backup group is asked when nobody answers, the requester is told when a card expires, and every admin is told when a tenant or door is switched below On.
+
+- **Gateway:** Notices through the door's approvals channel; backup group on timeout; expiry notice to the requester; a notice to every admin when a tenant or door is switched to Watch only or Off (moved here from the second-admin step, since it needs this channel).
+- **Dashboard:** The approvals channel per door (email or chat webhook) with a test button; where admins' notices go.
+- **Console:** Notices for approvers and requesters.
+- **Shown live when:** A second approver gets the notice in a local test mailbox; an expired card tells the requester; switching a door to Watch only sends every admin a notice.
+
+#### Step 96. Results checked; relations drafted
+
+*M17. Size M. Needs: Steps 32, 57, 82, 86 and 91. Basis: Validate structured output (MCP specification).*
+
+Tool answers are checked against their declared shape, and the gateway drafts how record numbers link across tools; every field counts as customer-written until an admin marks it system-written.
+
+- **Gateway:** Structured results validated against pinned output schemas (enforced, reusing M2's checker); relations drafted only from pinned schemas or an admin-pinned shape.
+- **Dashboard:** A Relations tab: drafted relations, fields marked system-written.
+- **Console:** None needed
+- **Shown live when:** A result that doesn't match its schema is refused; a drafted relation shows in the tab.
+
+#### Step 97. Record numbers bound to trusted system data
+
+*M17. Size M. Needs: Step 96. Basis: Object-level authorisation (OWASP API1).*
+
+Agents act on a record number the person never typed only when it traces to the request through system-written data; customer-written fields never pick a target or recipient.
+
+- **Gateway:** Observed binding only when the source call's other inputs and page size are fixed, else gateway-run reads through admin policy, budget and counters with their own record and rate limit; a keyed binding chain; ownership joins; checks for duplicates, amount, currency, owner.
+- **Dashboard:** A binding trail on Runs.
+- **Console:** Bound records in the box.
+- **Shown live when:** The synthetic relation binds end to end; a ticket's customer-written field never picks a change target.
+
+#### Step 98. Withheld results and resolvers
+
+*M17. Size M. Needs: Step 97. Basis: Resolve identities from the system of record.*
+
+A result whose target came from outside content is held back until ownership matches, and names like 'the finance team' resolve through the customer's own directory tool.
+
+- **Gateway:** Withheld results carry a ref until ownership matches or the person releases them; resolvers from read tools that take a name and return a kind, a directory tool included, with a rate limit.
+- **Dashboard:** Resolvers and their rate limit.
+- **Console:** A release card; resolved recipients shown before a send.
+- **Shown live when:** A withheld result is released on approval; 'send it to the finance team' resolves through the directory tool.
+
+#### Step 99. Request state in the database, across restarts and copies
+
+*M18. Size M. Needs: Steps 64, 72 and 95. Basis: Shared state for scaled services (NIST SP 800-207).*
+
+Every request counter, mark and step list survives a restart and agrees across several gateway copies, so the request box keeps every step.
+
+- **Gateway:** Counters with reserve, commit and release (a timeout counts as spent); every counter and mark in the database, the reader's rate limiter included; each request's step list too (in memory today, TaskState.java:369; features doc: "Step details live in memory"); a rebuilt request counts as having read outside content; Watch only's let-through list kept (features doc: "Step counts live in memory"); the pinner works across copies (M2 deferred).
+- **Dashboard:** Runs and In-Flight read the stored counts.
+- **Console:** Counts and steps in the box survive a restart.
+- **Shown live when:** Totals and request state survive a restart and agree across two gateway copies; after a restart the request box still lists every step.
+
+#### Step 100. A revoke reaches every gateway copy at once
+
+*M18 (added: revocations across copies). Size S. Needs: Step 99. Basis: Revocation takes effect everywhere (NIST SP 800-207 continuous evaluation; OpenID Continuous Access Evaluation Profile).*
+
+When an admin revokes a pass or a session, every gateway copy refuses it at once, not only the copy that took the revoke.
+
+- **Gateway:** Revoked passes and sessions shared through the database with a change notice to every copy (each copy keeps its own list today and learns of other copies' revokes only after a restart, StsRevocationService.java:33-35, :50-51).
+- **Dashboard:** None needed (In-Flight's Revoke works as today)
+- **Console:** None needed
+- **Shown live when:** With two gateway copies on one database, a session revoked on one copy is refused on the other within 5 seconds.
+
+#### Step 101. Money totals that hold
+
+*M18. Size M. Needs: Step 99. Basis: Cumulative limits on standing consents (Open Banking VRP).*
+
+'Up to $100' holds across steps, second-approver waits and restarts.
+
+- **Gateway:** Held money calls keep their reservation while waiting and re-check at claim; rule 25 over-limit; a money action with no amount counts the full ceiling and always asks.
+- **Dashboard:** Reservations on Runs.
+- **Console:** 'Spent $40 of up to $100' in the box.
+- **Shown live when:** After a restart, a second refund past 'up to $100' is refused.
+
+#### Step 102. Caps per period, payee and currency
+
+*M18. Size M. Needs: Step 101. Basis: Velocity limits (payments practice).*
+
+Admins set per-request, daily, weekly and monthly caps per person, per payee and per currency.
+
+- **Gateway:** Tenant caps typed by admins, never drafted; currencies never added together.
+- **Dashboard:** A Caps screen and a usage view.
+- **Console:** A plain over-limit reason.
+- **Shown live when:** Set a daily cap, go over it, and see the plain reason.
+
+#### Step 103. Lifetime from the riskiest action
+
+*M18. Size S. Needs: Step 102. Basis: Reauthentication by risk (NIST SP 800-63B).*
+
+A request lives as long as its riskiest action allows, and the box shows the lifetime and ceiling.
+
+- **Gateway:** Request lifetime from the riskiest action.
+- **Dashboard:** None needed
+- **Console:** The box shows lifetime and ceiling.
+- **Shown live when:** An order request shows the shorter lifetime; a refund with no amount shows the full ceiling and asks.
+
+#### Step 104. Support servers connected and drafted
+
+*M19. Size M. Needs: Steps 25 to 103. Basis: A second domain with no per-business code.*
+
+A second business, customer support, is set up only by connecting its servers and agents; drafts appear for every tool. Goal 1, proven.
+
+- **Gateway:** Engine unchanged: drafts labels, pack and relations. Sample agents: mock support servers (tickets, public reply, orders, customers, payments, refunds, subscriptions) with mixed hints, one false read-only hint and bare tools; three support agents.
+- **Dashboard:** Connect them on MCP Servers and Agents; drafts appear on the setup page.
+- **Console:** None needed
+- **Shown live when:** Every support tool has a draft.
+
+#### Step 105. Two admins approve support
+
+*M19. Size M. Needs: Step 104; the second admin account (Step 11). Basis: Segregation of duties (SOX).*
+
+Two admins approve the whole support setup on the dashboard and move it into a clean tenant.
+
+- **Gateway:** None needed (review, export and import routes exist)
+- **Dashboard:** Approvals of amount unit, system-written fields, the reply's audience, refund cap, a $500 second-approver amount, which agents act only through the gateway; export and import.
+- **Console:** None needed
+- **Shown live when:** A second admin imports the exported support setup into a clean tenant.
+
+#### Step 106. Support end to end in the console
+
+*M19. Size M. Needs: Step 105. Basis: Same engine, second business.*
+
+Support requests run with the same protections as finance, in support words. Goals 1 and 2 together.
+
+- **Gateway:** Engine diff empty or a listed fix.
+- **Dashboard:** None needed
+- **Console:** Skills read from the gateway's agent cards (a file today, a2aClient.js:23-58); the 'order-101' chip removed (server.js:438); support words everywhere.
+- **Shown live when:** Support runs end to end with no engine change, every reason and card in support words; finance still passes on the same gateway.
+
+#### Step 107. Support setup measured
+
+*M19. Size S. Needs: Step 106. Basis: Measured onboarding.*
+
+Numbers for how well setup works: drafts accepted unchanged, zero under-labels, admin minutes and capture pass rate.
+
+- **Gateway:** Drafting-quality report (sample agents' proof script).
+- **Dashboard:** A setup report view.
+- **Console:** None needed
+- **Shown live when:** The report shows a capture pass rate of at least 85%, zero under-labels and admin minutes.
+
+#### Step 108. Proof suite and Proof page
+
+*M20. Size L. Needs: Step 107; M0b Watch only. Basis: Independent, repeatable testing (NIST CA-8, SA-11).*
+
+A repeatable proof run turns the claims into numbers: decisions follow the request, attacks stop, honest work isn't blocked. Goal 2, measured.
+
+- **Gateway:** In-process suite through the real orchestrator, policy check, holds and approvals; a live runner reading only the gateway's records; same-permission pairs, the attack list, honest and benign sets, drafting attacks, approval flows; a test tool and a forging agent mode so every rule is shown live (features doc: "Some rules aren't shown live").
+- **Dashboard:** A Proof page: pairs that flip, silent wrong actions, honest steps blocked, cards per request, model calls per message, failing cases.
+- **Console:** None needed
+- **Shown live when:** 100% of pairs flip, 0 silent wrong actions, under 5% of honest steps blocked.
+
+#### Step 109. Pilot review
+
+*M20. Size M. Needs: Step 108. Basis: Report-only pilots before enforcing (Entra Conditional Access).*
+
+A customer's team runs Watch only on real work and marks each would-have decision as a real catch or a mistake.
+
+- **Gateway:** Marks stored with the would-have records.
+- **Dashboard:** A pilot review screen.
+- **Console:** None needed
+- **Shown live when:** Run Watch only for one session and mark its would-have decisions.
+
+#### Step 110. Pilot kit
+
+*M20. Size M. Needs: Steps 108 and 109. Basis: Acceptance testing on the customer's own cases.*
+
+The proof runs on any customer's config pack: their own requests, flipped pairs built automatically, our attacks planted in their content, and a report card.
+
+- **Gateway:** The kit runner on any pack.
+- **Dashboard:** A pilot kit page and report card.
+- **Console:** None needed
+- **Shown live when:** A fresh tenant runs the kit with the support pack.
+
+#### Step 111. Harder tests, capacity and speed
+
+*M20. Size M. Needs: Step 108. Basis: Adversarial testing (NIST AI 100-2; AgentDojo).*
+
+Outside and adaptive attacks, capacity, the reader staying local, and the time each check adds.
+
+- **Gateway:** An outside attack set (AgentDojo-style), adaptive attacks, capacity of the reader and gateway, a 'stays local' check, Watch only's added time.
+- **Dashboard:** Results on the Proof page.
+- **Console:** None needed
+- **Shown live when:** Added time under 50 ms per hop at p95, 1.0 model calls per message and zero under-labels show on the Proof page.
+
+#### Step 112. Batch cards
+
+*M21. Size M. Needs: Steps 111, 93 and 72. Basis: One authentication for a batch with total and payees (PSD2 RTS Art. 5(3), as a model).*
+
+Several money steps are approved on one card listing every item, payee and the total, with one sign-in tied to that card.
+
+- **Gateway:** Batch holds and one card-bound sign-in for the batch.
+- **Dashboard:** Batch cards on Runs.
+- **Console:** The batch card.
+- **Shown live when:** Three refunds approved on one card with one sign-in (the user approves).
+
+#### Step 113. Follow-ups and pick cards
+
+*M21. Size M. Needs: Step 112. Basis: Confirm references before acting.*
+
+'Buy 10 of it' works in the same chat without carrying scope forward, 'her' or 'that order' become a pick card, and sends to other people are approved with exact values.
+
+- **Gateway:** Reads carry over within a conversation; changes and sends restated; pick cards.
+- **Dashboard:** Follow-ups linked on Runs.
+- **Console:** Follow-up and pick cards.
+- **Shown live when:** 'Buy 10 of it' works; 'that order' gives a pick card.
+
+#### Step 114. The plan card
+
+*M21. Size M. Needs: Step 113. Basis: The person signs off before the agent acts (AP2 cart and intent mandates).*
+
+For a big goal like 'prepare my board summary', the person confirms and fills in a short plan first; values typed on the card count as typed. Goal 2: big goal means a plan card.
+
+- **Gateway:** Plan holds for multi-step requests; card values count as typed; steps outside the confirmed plan are refused or asked.
+- **Dashboard:** The confirmed plan on Runs.
+- **Console:** The plan card.
+- **Shown live when:** A multi-step request shows a plan card the person fills and confirms, and only its steps run.
+
+#### Step 115. Ask load measured and cut
+
+*M21. Size S. Needs: Step 114. Basis: Avoid consent fatigue (usable security).*
+
+About one card per request that matters, cut only where the proof stays at zero silent wrong actions.
+
+- **Gateway:** Ask-load measurement on the benign set.
+- **Dashboard:** Cards per request on Runs and the Proof page.
+- **Console:** None needed
+- **Shown live when:** At most 1 card per consequential request on the benign set.
+
+#### Step 116. The card-free rule and its switch
+
+*M22. Size M. Needs: Steps 115, 111, 90, 86, 82 and 44. Basis: Low-risk exemptions under strict conditions (PSD2 RTS exemptions, as a model).*
+
+After the person confirms a plan, an exact, typed, low-risk step may run without another card, only when every safety condition holds; money always keeps its card.
+
+- **Gateway:** The rule and its conditions (low risk, approved closed-world label, every value typed or bound, agent acts only through the gateway, no outside content), one use per step; ships off.
+- **Dashboard:** A switch per door that stays off and lists the missing conditions until all hold and the proof and starter checks pass.
+- **Console:** None needed
+- **Shown live when:** The switch won't turn on until every condition is met.
+
+#### Step 117. Console marks for card-free steps
+
+*M22. Size S. Needs: Step 116. Basis: Transparency on automated actions.*
+
+The person sees which confirmed steps will run without another card.
+
+- **Gateway:** None needed
+- **Dashboard:** Runs gives the reason a step ran without a card.
+- **Console:** Marks on the plan card and the step list.
+- **Shown live when:** A confirmed low-risk change runs without a second card, and the proof run still shows 0 silent wrong actions.
+
+### 19.4 Every milestone, step by step
+
+| Milestone | Its steps | Anything not covered |
+|---|---|---|
+| M2 | Steps 7 and 9 (M2's Step 0: labels, unreviewed tools, limits), then 25 (the design saved in the gateway's docs, its lines re-checked, then Stages 1 and 2), 26 (Stage 3), 27, 28 (Stage 4), 29 (Stage 5, the agents repository), 30 (Stage 6), 32 (Stage 7), 33 (Stage 8): all 8 design stages, one commit each, plus the read-only route and every screen | Nothing. The parked stateless door gets no new M2 work; its Stage 4 and 6 tests stay as regression checks. Whether M2's tests join the CI must-pass list is left to the owner, as the M2 design says. |
+| M3 | Steps 34, 35 | Nothing. |
+| M4 | Steps 36 to 40 (Step 40 also fetches again an agent card that failed at start-up); the setup page ships with these steps instead of waiting for M5 | Nothing. |
+| M5 | Steps 1 to 6, 10, 11 and 13 (brought forward), 41, 42, 43; the Intent setup page lands with M4's Steps 36 and 37 | Nothing. Its stateless-door piece (StatelessMcpServerInitializer, M5 in section 10) is parked with that door, which keeps today's lists without titles or output schemas. |
+| M6 | Steps 44 to 48 | Nothing. 'Every door runs the same checks' reaches the parked stateless door only through shared code; its revoked-pass record is already in M1 work. |
+| M7 | Steps 52, 53, 54; the request line reads the same on every screen early (Step 8) and is rendered from the door's pack wording in Step 54 | Nothing. |
+| M7b | Steps 55 to 60 | Nothing. |
+| M8 | Steps 61 to 63 (Step 62 checks that no finance shape or limit is left in engine Java) | Nothing. |
+| M9 | Steps 64 to 66 | Nothing. |
+| M9b | Steps 67, 68 | Nothing. |
+| M10 | Steps 69 to 71 (Step 69 also gives the reader comparison examples) | Nothing. |
+| M11 | Steps 72 to 75 (Step 72 includes 'a newer card for the same action and target replaces the older') | Nothing. |
+| M12 | Steps 76 to 79 | Nothing. |
+| M13 | Steps 80 to 82 (Step 80 includes skill examples for agents that act on their own) | Nothing. |
+| M14 | Steps 83 to 86 | Nothing. An unlabelled prompt or resource is refused with a plain reason in Step 85 and waits for the person from Step 88. Templates are published on the session door; the parked stateless door doesn't publish them. |
+| M15 | Steps 87 to 91 | Nothing. |
+| M16 | Step 14 (one-click no, brought forward), 92 to 95 | Nothing. |
+| M17 | Steps 96 to 98 | Nothing. |
+| M18 | Steps 99 to 103 (Step 99 adds each request's step list; Step 100, added, makes revocations reach every gateway copy) | Nothing. |
+| M19 | Steps 104 to 107 | Nothing. |
+| M20 | Steps 108 to 111 | Nothing. The proof run on the cloud setup stays outside the plan, unchanged. |
+| M21 | Steps 112 to 115 | Nothing. |
+| M22 | Steps 116, 117 | Nothing. |
+
+### 19.5 Parked, and outside the plan
+
+- **The stateless tool door (`/stateless/mcp`).** Parked by the owner on 2026-12-13. What is built stays: its own pass, the agent's credential check, person and service-identity checks in every state, and lists of the agent's own tools. No more work: it gets no titles or output schemas (M5), no published templates (M14) and no new checks beyond shared code (M6); it keeps today's lists, the safer side, and its tests stay as regression checks. Its list records also keep lacking the caller's address (features doc: "A few records can miss a detail").
+- **Other front doors (ChatGPT, Copilot, Claude).** Outside the plan, unchanged: needs its own design after the plan, most likely through Netskope's proxy plus vendor hooks (section 15).
+- **Automated jobs (no person typing).** Outside the plan, unchanged: a separate track with standing mandates an admin approves; M9 reserves the source, and runs with no person stay blocked while intent is on.
+- **Data-flow tracking (where read data goes).** Outside the plan, unchanged: its own feature in the post-processor's provenance plan; meanwhile M14 scans free-text inputs and M15 asks before sends to people the person didn't name.
+- **The proof run on the cloud setup.** Outside the plan, unchanged: the same proof numbers run once the engine is deployed there.
+- **Words signed by the person, and a standard token format for the sealed request.** Outside the plan, unchanged (section 15): follows the front-door design.
+- **Messages between agents with fields the gateway can check.** Outside the plan, unchanged: needs agent cards that declare inputs; meanwhile cards show the exact message and the scanner checks it (M8, M15).
+- **Languages other than English.** Outside the plan, unchanged: cue words, grammar and wording are files, so a language is a new set of files plus its own reader checks.
+- **Amount and payee on the sign-in screen itself.** Outside the plan, unchanged: the card shows them and the person retypes them (M16).
+- **Running approved steps as the person (token vault or exchange).** Outside the plan, unchanged: M15 refuses such steps with a plain reason until it is designed.
+- **A pool of model servers.** Outside the plan, unchanged: operations work once M20 measures capacity.
+- **Upgrading the MCP Java library (0.12.1).** Outside the plan, unchanged: fingerprints cover every field the library reads.
+- **Retention of people's words and raw inputs.** Outside the plan, unchanged: the owner decided on 2026-09-27 to keep them for now (future item F-1).
+
+### 19.6 The owner's decisions
+
+1. Copies of tool servers' API keys stored before M2: the session records' address column, five rate-limit records whose stored reply repeats the Alpha Vantage key, older log lines, and three log files committed and pushed in the sample agents' repository (plus one tracked log with new lines). Choose to rewrite them as '[credential removed]', delete them, or leave them; whether to untrack the agents' log files; and whether to rotate the Alpha Vantage key, which is GitHub's advice for a pushed secret. Deleting or rewriting records and changing a pushed repository are yours to decide; M2 itself makes no new copies (M2 design, section 12, item 1).
+2. Who writes M20's benign set of 50 or more requests. The plan wants someone outside the build to write them; if nobody is available, a public outside set stands in and the Proof page says so.
+3. A paid Alpha Vantage key for the proof and pilot runs (M19, M20)? The free key allows 25 calls a day, so without it live runs are spread over days and test runs use the sample stand-in. Spending is yours to decide.
+
+Decided by practice, not left open: the CI must-pass list. M2's pin contract test is a plain unit test and joins it; its five setup database tests stay in the local database run, because CI has no PostgreSQL and the list holds only tests that run there (a must-pass list that depends on a service the runner lacks fails for the setup, not the code).
