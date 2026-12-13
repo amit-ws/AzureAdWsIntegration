@@ -79,7 +79,8 @@ public class ToolLabelCatalog {
             throw new IllegalStateException("The tool labels file " + RESOURCE_PATH + " could not be read: "
                     + e.getMessage(), e);
         }
-        log.info("Tool labels loaded: {} tools, from {}", labels.size(), RESOURCE_PATH);
+        long skills = labels.keySet().stream().filter(k -> k.type() == CapabilityType.SKILL).count();
+        log.info("Tool labels loaded: {} tools, {} skills, from {}", labels.size() - skills, skills, RESOURCE_PATH);
     }
 
     /**
@@ -93,6 +94,23 @@ public class ToolLabelCatalog {
             return Optional.empty();
         }
         return Optional.ofNullable(labels.get(new Key(type, publicName)));
+    }
+
+    /**
+     * Whether a label still fits the tool as registered (M1): every input it names is one the tool's input schema
+     * declares. A label that names no input always fits; a schema that can't be read fits no label that names one.
+     * A label that doesn't fit counts as no review at all.
+     */
+    public static boolean matchesSchema(ToolLabel label, String inputSchema) {
+        if (label == null) {
+            return false;
+        }
+        List<String> needed = label.labelledArguments();
+        if (needed.isEmpty()) {
+            return true;
+        }
+        Set<String> inputs = IntentFactsService.schemaInputNames(inputSchema);
+        return inputs != null && inputs.containsAll(needed);
     }
 
     /** How many labels are loaded. */

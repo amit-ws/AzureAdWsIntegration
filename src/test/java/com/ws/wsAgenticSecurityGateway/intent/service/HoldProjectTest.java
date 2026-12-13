@@ -225,8 +225,8 @@ class HoldProjectTest {
                 t -> t.store.withdraw(t.onCard(1), StoredHold.WITHDRAWN_INTENT_OFF, Instant.now()),
                 orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH), HoldOutcome.Result.CANCELLED,
                 HoldCard.CHANGE_IN_RESEARCH);
-        agrees("a stopped request", t -> t.state.markStopped(), orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH),
-                HoldOutcome.Result.CANCELLED, null);
+        agrees("a stopped request", t -> t.state.markStopped(TaskStore.STOP_PERSON),
+                orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH), HoldOutcome.Result.CANCELLED, null);
         agrees("a call a Watch only step already sent",
                 t -> t.service.noteWatchSent(t.hop(IntentMode.WATCH, CapabilityType.TOOL, ORDER, order(1)), null),
                 orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH), HoldOutcome.Result.ALREADY_HANDLED, null);
@@ -305,7 +305,7 @@ class HoldProjectTest {
 
         assertThat(service.projectPrior(allowed(hop(IntentMode.WATCH, CapabilityType.SKILL, "news.sentiment",
                 args())))).as("only tool calls have earlier answers").isEmpty();
-        state.markStopped();
+        state.markStopped(TaskStore.STOP_PERSON);
         assertThat(service.projectPrior(allowed(allowedOrder))).get().extracting(WouldHave.Projection::result)
                 .isEqualTo(HoldOutcome.Result.CANCELLED);
         assertThat(service.projectPrior(null)).isEmpty();

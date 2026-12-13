@@ -158,7 +158,8 @@ ws:
       mode-seed-writes: ${WS_INTENT_MODE_SEED_WRITES:true}  # Store the starting state for a tenant with a sign-in and none stored
       background-jobs: ${WS_INTENT_BACKGROUND_JOBS:true}  # The hold and task clean-up sweeps, and marking at startup the approved runs a stop interrupted
       front-door-azp: ${WS_INTENT_FRONT_DOOR_AZP:agent-console}  # The console client whose sign-in may carry the person's words
-      loop-cap: ${WS_INTENT_LOOP_CAP:5}  # The same agent may send the exact same call this many times per task; the next one is a loop
+      loop-cap: ${WS_INTENT_LOOP_CAP:5}  # The same agent may try the exact same call this many times per request (refused tries count; tries waiting for the person don't); the next try ends the request
+      refusal-cap: ${WS_INTENT_REFUSAL_CAP:50}  # A request is stopped when this many of its steps were refused, whatever they were (waits and faults don't count); must be greater than loop-cap
       open-target-limit: ${WS_INTENT_OPEN_TARGET_LIMIT:10}  # Open task (no company named): at most this many different companies
       per-target-calls: ${WS_INTENT_PER_TARGET_CALLS:30}  # Step allowance per company named (at least one)
       max-calls: ${WS_INTENT_MAX_CALLS:100}  # Step allowance ceiling; open and fallback tasks get this. Continue adds another allowance

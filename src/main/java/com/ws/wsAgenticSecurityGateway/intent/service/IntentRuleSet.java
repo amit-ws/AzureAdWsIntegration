@@ -12,8 +12,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -47,23 +45,7 @@ public class IntentRuleSet {
     static final String CHECK_PERMIT = "self-check-allow";
 
     /** Every fact name the facts service can set (the {@link IntentFacts} constants), so a misspelt one is caught. */
-    private static final Set<String> FACT_NAMES = factNames();
-
-    private static Set<String> factNames() {
-        Set<String> names = new HashSet<>();
-        for (Field f : IntentFacts.class.getDeclaredFields()) {
-            int m = f.getModifiers();
-            if (Modifier.isPublic(m) && Modifier.isStatic(m) && Modifier.isFinal(m) && f.getType() == String.class) {
-                try {
-                    names.add((String) f.get(null));
-                } catch (IllegalAccessException e) {
-                    throw new IllegalStateException(e);
-                }
-            }
-        }
-        names.remove(IntentFacts.PREFIX);
-        return Set.copyOf(names);
-    }
+    private static final Set<String> FACT_NAMES = IntentFacts.names();
 
     private final CedarPolicyEngine engine;
     private final List<IntentRules.Rule> rules;

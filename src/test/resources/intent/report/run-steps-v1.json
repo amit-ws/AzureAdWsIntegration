@@ -53,9 +53,11 @@
     "rules": {
       "intent-words-wrong-place": "Words passed on from the wrong place",
       "intent-no-valid-task": "No current request",
-      "intent-send-not-asked": "Sending that wasn't asked for",
+      "intent-send-not-asked": "A send, or an unreviewed tool, the person didn't ask for",
       "intent-off-task": "Outside the request",
       "intent-loop": "The same call repeated",
+      "intent-handover": "A change or a send handed to another agent",
+      "intent-unlabelled-value": "An unreviewed tool passing on an address or an amount",
       "intent-unlabelled": "A tool with no label",
       "intent-change-in-research": "A change in a request for information",
       "intent-change-not-confirmed": "A change to confirm",

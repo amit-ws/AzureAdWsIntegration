@@ -209,6 +209,28 @@ class FailClosedRowsTest {
     }
 
     @Test
+    @DisplayName("M1: the engine reports its own failure (a refusal decided by the failure, whose reason holds the "
+            + "failure's text): on every path, in Off and in On, the caller is told the plain sentence only")
+    void engineReportsItsFailure() {
+        // As CedarPolicyEngine builds it when its evaluator throws (fail-closed).
+        PolicyEvaluationResult failed = PolicyEvaluationResult.builder().decision("DENY").matchedPolicies(Set.of())
+                .reason("Policy evaluation error (fail-closed, denied): " + SECRET).decisionBasis("EVAL_ERROR")
+                .evaluationDurationMs(1L).hasErrors(true).diagnostics(SECRET).build();
+        when(engine.evaluate(any(), any(), any(), any())).thenReturn(failed);
+        for (com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode mode : List.of(
+                com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.OFF,
+                com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON)) {
+            orchestrator.setIntentModeSource(com.ws.wsAgenticSecurityGateway.support.Steps.modes(mode));
+            for (CapabilityType t : CapabilityType.values()) {
+                Hop h = hop(t);
+                assertThat(refusal(h)).as("%s in %s", t, mode).contains(REASON).doesNotContain("hunter2")
+                        .doesNotContain("10.0.0.5").doesNotContain("Policy evaluation error");
+                assertThat(h.decidedBy()).isEqualTo("EVAL_ERROR");
+            }
+        }
+    }
+
+    @Test
     @DisplayName("a failure after the check decided keeps that decision: nothing is added, and the caller is still "
             + "told plainly")
     void decidedThenFails() {

@@ -476,7 +476,8 @@ class NeutralityRatchetTest {
             files.addAll(javaFiles(d));
         }
         for (String fixed : List.of("sts/service/StsService.java", "sts/service/HopTokenMinter.java",
-                "audit/service/GatewayAuditService.java", "postprocessor/classifier/BuiltInRecognizers.java")) {
+                "audit/service/GatewayAuditService.java", "postprocessor/classifier/BuiltInRecognizers.java",
+                "postprocessor/classifier/ValueShapes.java")) {
             Path f = root.resolve(fixed);
             if (!Files.isRegularFile(f)) {
                 throw new IllegalStateException("Engine file missing: " + f);
@@ -859,7 +860,7 @@ class NeutralityRatchetTest {
         assertThat(rel).contains("orchestration/HopOrchestrator.java", "pdp/service/CedarPolicyEngine.java",
                 "sts/service/HopTokenMinter.java", "sts/service/StsService.java",
                 "audit/service/GatewayAuditService.java", "postprocessor/classifier/BuiltInRecognizers.java",
-                "protocol/a2a/inbound/A2aMessageMapper.java");
+                "postprocessor/classifier/ValueShapes.java", "protocol/a2a/inbound/A2aMessageMapper.java");
         assertThat(rel).doesNotContain("admin/DashboardController.java");
     }
 

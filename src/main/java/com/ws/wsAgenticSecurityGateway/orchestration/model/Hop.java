@@ -53,6 +53,7 @@ public final class Hop {
     private volatile HoldOutcome holdOutcome;         // intent: what an approval hold made of this step (piece 13)
     private volatile boolean approvedRun;             // this is the one run of a call the person approved (piece 9)
     private volatile boolean notSentAfterAll;         // handed on, but it failed before anything left the gateway
+    private volatile boolean stoppedTheRequest;       // intent: settling this step stopped its request (M1)
     private volatile StepMode stepMode;               // intent: the state this step runs in, stamped once at its start
     private volatile UUID runId;                      // intent: the run (the person's request) this step belongs to
     private volatile RunOrigin runOrigin;             // ...and how the step found it
@@ -198,6 +199,12 @@ public final class Hop {
 
     /** Set by the spine when the call failed before it was sent (no live session, an unknown agent). */
     public void markNotSentAfterAll() { this.notSentAfterAll = true; }
+
+    /** Whether settling this step stopped its request (a limit was reached), for the person's step list (M1). */
+    public boolean stoppedTheRequest() { return stoppedTheRequest; }
+
+    /** Set only when the step is settled (M1). */
+    public void markStoppedTheRequest(boolean stopped) { this.stoppedTheRequest = stopped; }
 
     /**
      * Intent: the state this step runs in, and its tenant. Every decision about the step reads this, never the setting.

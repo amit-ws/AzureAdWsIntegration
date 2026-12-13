@@ -1,5 +1,10 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.HashSet;
+import java.util.Set;
+
 /**
  * The names of the facts the gateway works out for every step in On (intent-authZ MVP, piece 7). They
  * reach the policy engine as {@code context.<name>} and are stored with each decision. The rules (piece 12) are
@@ -58,9 +63,9 @@ public final class IntentFacts {
     public static final String CHANGE_NOT_CONFIRMED = "intentChangeNotConfirmed";
     /** Any send. */
     public static final String ANY_SEND = "intentAnySend";
-    /** The same agent already sent this exact call the maximum number of times. */
+    /** The same agent already tried this exact call the maximum number of times (sent or refused). */
     public static final String LOOP = "intentLoop";
-    /** How many times this exact call has been sent by this agent, including this one. */
+    /** How many times this exact call has been tried (sent or refused) by this agent, including this one. */
     public static final String LOOP_COUNT = "intentLoopCount";
     /** This step's number in the task (every step that is sent counts). */
     public static final String STEPS_USED = "intentStepsUsed";
@@ -74,6 +79,18 @@ public final class IntentFacts {
     public static final String OUTSIDE_CONTENT_READ = "intentOutsideContentRead";
     /** How many companies the person didn't name this open task has looked up so far. */
     public static final String OPEN_TARGETS_USED = "intentOpenTargetsUsed";
+    /**
+     * A step for another agent that is unreviewed, or would change or send something (M1): handing such a step over
+     * can't be approved yet.
+     */
+    public static final String HANDOVER = "intentHandover";
+    /**
+     * A step through a tool nobody has reviewed whose inputs carry an email address, a phone number, a web link, an
+     * account number, an amount of money or a recipient or destination, or couldn't be checked (M1).
+     */
+    public static final String UNLABELLED_VALUE = "intentUnlabelledValue";
+
+    private static final Set<String> NAMES = readNames();
 
     private IntentFacts() {
     }
@@ -104,6 +121,27 @@ public final class IntentFacts {
 
         private Values() {
         }
+    }
+
+    /** Every fact name (the public text constants above, without the prefix itself). */
+    public static Set<String> names() {
+        return NAMES;
+    }
+
+    private static Set<String> readNames() {
+        Set<String> names = new HashSet<>();
+        for (Field f : IntentFacts.class.getDeclaredFields()) {
+            int m = f.getModifiers();
+            if (Modifier.isPublic(m) && Modifier.isStatic(m) && Modifier.isFinal(m) && f.getType() == String.class) {
+                try {
+                    names.add((String) f.get(null));
+                } catch (IllegalAccessException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        }
+        names.remove(PREFIX);
+        return Set.copyOf(names);
     }
 
     /** Whether a name is reserved for the gateway's facts (starts with "intent", in any case). */

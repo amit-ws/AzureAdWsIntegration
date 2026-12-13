@@ -35,7 +35,8 @@ public final class StepWords {
     static final String REPORTED_PROBLEM = "it was sent, but the other side reported a problem";
     static final String NO_CLEAR_ANSWER = "it was sent, but no clear answer came back";
     static final String NOT_SENT = "it was allowed, but couldn't be sent (the service may not be connected)";
-    static final String LOOP_STOPPED = "; your request was stopped";
+    /** Added to the reason of the step that stopped its request, whatever rule decided it (M1). */
+    static final String STOPPED_THE_REQUEST = "; your request was stopped";
     static final String MORE_LOOKUPS_ASKED = "this request needed your OK for more lookups";
     static final String MORE_LOOKUPS_WAITING = "more lookups needed your OK";
     static final String ALREADY_HANDLED = "this exact action was already handled for this request";
@@ -74,6 +75,9 @@ public final class StepWords {
         Outcome o = hop.notSentAfterAll() ? new Outcome(TaskStep.Status.NOT_RUN, NOT_SENT, null)
                 : of(hop.dispatched(), hop.resultOk(), hop.downstreamFailed(), hop.policyDecision(),
                 hop.decidedBy(), hop.holdOutcome(), hop.capabilityType(), facts);
+        if (hop.stoppedTheRequest() && o.reason() != null && !o.reason().endsWith(STOPPED_THE_REQUEST)) {
+            o = new Outcome(o.status(), o.reason() + STOPPED_THE_REQUEST, o.holdId());
+        }
         WordsOutcome w = hop.wordsOutcome();
         boolean fromYou = w != null && (w.outcome() == WordsOutcome.Outcome.CREATED
                 || w.outcome() == WordsOutcome.Outcome.REUSED);
@@ -101,11 +105,12 @@ public final class StepWords {
     public static Outcome of(boolean dispatched, boolean resultOk, boolean downstreamFailed, String decision,
                              String decidedBy, HoldOutcome hold, CapabilityType type, Map<String, Object> facts) {
         if (dispatched) {
-            if (!resultOk) {
-                return new Outcome(TaskStep.Status.FAILED, NO_CLEAR_ANSWER, null);
+            // The other side's own failure first: an error answer from another agent is a failure it reported (M1).
+            if (downstreamFailed) {
+                return new Outcome(TaskStep.Status.FAILED, REPORTED_PROBLEM, null);
             }
-            return downstreamFailed ? new Outcome(TaskStep.Status.FAILED, REPORTED_PROBLEM, null)
-                    : new Outcome(TaskStep.Status.DONE, null, null);
+            return resultOk ? new Outcome(TaskStep.Status.DONE, null, null)
+                    : new Outcome(TaskStep.Status.FAILED, NO_CLEAR_ANSWER, null);
         }
         if (hold != null && hold.result() != null && hold.result() != HoldOutcome.Result.OFF) {
             return held(hold, type);
@@ -148,9 +153,8 @@ public final class StepWords {
             }
             return "STOPPED".equals(status) || "REVOKED".equals(status) ? STOPPED : NO_REQUEST;
         }
-        String reason = facts.get(IntentFacts.REASON) instanceof String s && !s.isBlank() && !ON_TASK.equals(s)
-                ? s : OUTSIDE;
-        return Boolean.TRUE.equals(facts.get(IntentFacts.LOOP)) ? reason + LOOP_STOPPED : reason;
+        // The step that stopped its request says so in step(), whichever limit or rule it was (M1).
+        return facts.get(IntentFacts.REASON) instanceof String s && !s.isBlank() && !ON_TASK.equals(s) ? s : OUTSIDE;
     }
 
     /** What a hold made of the step. */

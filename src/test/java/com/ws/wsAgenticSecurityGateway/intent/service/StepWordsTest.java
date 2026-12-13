@@ -52,6 +52,40 @@ class StepWordsTest {
     }
 
     @Test
+    @DisplayName("M1: another agent's error answer reads 'reported a problem', not 'no clear answer'")
+    void peerErrorReadsReportedProblem() {
+        assertThat(StepWords.of(true, false, true, "ALLOW", "p", null, CapabilityType.SKILL, valid("on task")))
+                .isEqualTo(new StepWords.Outcome(TaskStep.Status.FAILED, StepWords.REPORTED_PROBLEM, null));
+    }
+
+    @Test
+    @DisplayName("M1: the step that stopped its request says so, whatever rule refused it; other steps don't")
+    void suffixFollowsTheStopNotTheRule() {
+        Hop offTask = refusedStep(IntentRules.OFF_TASK, "the assistant tried to look up F; your request named TSLA");
+        offTask.markStoppedTheRequest(true);
+        assertThat(StepWords.step(offTask, offTask.intentFacts()).reason())
+                .isEqualTo("the assistant tried to look up F; your request named TSLA; your request was stopped");
+
+        Hop admin = refusedStep("fin-block-sells", "on task");
+        admin.markStoppedTheRequest(true);
+        assertThat(StepWords.step(admin, admin.intentFacts()).reason())
+                .isEqualTo(StepWords.OTHER_RULE + "; your request was stopped");
+
+        Hop loopNotStopping = refusedStep(IntentRules.LOOP, "the same call was already tried 5 times");
+        assertThat(StepWords.step(loopNotStopping, loopNotStopping.intentFacts()).reason())
+                .as("a loop whose request another step already stopped").isEqualTo(
+                        "the same call was already tried 5 times");
+    }
+
+    private static Hop refusedStep(String by, String reason) {
+        Hop h = new Hop(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE", Map.of(), null, null);
+        h.resolve("alphavantage", "GLOBAL_QUOTE");
+        h.notePolicyDecision("DENY", by);
+        h.setIntentFacts(valid(reason), Instant.parse("2026-12-13T10:00:00Z"));
+        return h;
+    }
+
+    @Test
     @DisplayName("sent: done; sent but the other side reported a failure; sent with no clear answer")
     void sent() {
         assertThat(StepWords.of(true, true, false, "ALLOW", "p", null, CapabilityType.TOOL, valid("on task")))
@@ -63,15 +97,15 @@ class StepWordsTest {
     }
 
     @Test
-    @DisplayName("blocked by an intent rule on a valid task: the facts' own plain reason; a loop says it stopped the request")
+    @DisplayName("blocked by an intent rule on a valid task: the facts' own plain reason (whether the step stopped "
+            + "the request is the step's, not the rule's: see suffixFollowsTheStopNotTheRule)")
     void blockedByIntentRule() {
         assertThat(deny(IntentRules.OFF_TASK, valid("the assistant tried to look up F; your request named TSLA")))
                 .isEqualTo(new StepWords.Outcome(TaskStep.Status.BLOCKED,
                         "the assistant tried to look up F; your request named TSLA", null));
-        Map<String, Object> loop = valid("the same call was already made 5 times");
+        Map<String, Object> loop = valid("the same call was already tried 5 times");
         loop.put(IntentFacts.LOOP, true);
-        assertThat(deny(IntentRules.LOOP, loop).reason())
-                .isEqualTo("the same call was already made 5 times; your request was stopped");
+        assertThat(deny(IntentRules.LOOP, loop).reason()).isEqualTo("the same call was already tried 5 times");
         assertThat(deny(IntentRules.OFF_TASK, valid("on task")).reason()).isEqualTo(StepWords.OUTSIDE);
         assertThat(deny(IntentRules.OFF_TASK, valid(null)).reason()).isEqualTo(StepWords.OUTSIDE);
         Map<String, Object> wrongPlace = valid("x");

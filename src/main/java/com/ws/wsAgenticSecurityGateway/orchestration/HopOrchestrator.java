@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.NotSentException;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.SessionMissingException;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.OboTokenHolder;
+import com.ws.wsAgenticSecurityGateway.orchestration.adapter.PeerErrorReplyException;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.ProtocolAdapter;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedCall;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedRun;
@@ -488,8 +489,9 @@ public class HopOrchestrator {
 
     /**
      * What the agent is told on a DENY (piece 12). When one of the gateway's own intent rules decided, a plain
-     * sentence for that rule: no rule id, and nothing from the person's request. Any other deny keeps its reason, so
-     * for a step in Off every reply is exactly as before.
+     * sentence for that rule: no rule id, and nothing from the person's request. When the rules engine itself failed,
+     * the plain fail-closed sentence, never the engine's error (M1, in every state). Any other deny keeps its reason,
+     * so for a step in Off every other reply is exactly as before.
      */
     static String agentDenyReason(PolicyEvaluationResult result) {
         return agentDenyReason(result, null);
@@ -497,9 +499,19 @@ public class HopOrchestrator {
 
     /**
      * As {@link #agentDenyReason(PolicyEvaluationResult)}, for a step: when the request already ran a step while task
-     * checks were off (M0b), the "no current request" rule's sentence says so, and how to go on.
+     * checks were off (M0b), the "no current request" rule's sentence says so, and how to go on. When an On step
+     * reached the repeat limit (M1), the loop rule's sentence, whatever rule decided: the step ends the request.
      */
     static String agentDenyReason(PolicyEvaluationResult result, Hop hop) {
+        if ("EVAL_ERROR".equals(result.decidedBy())) {
+            return FAIL_CLOSED_REASON;
+        }
+        if (result.isDenied() && loopReached(hop)) {
+            Optional<IntentRules.Rule> loop = IntentRules.find(IntentRules.LOOP);
+            if (loop.isPresent() && loop.get().agentReason() != null) {
+                return loop.get().agentReason();
+            }
+        }
         java.util.Set<String> ids = result.getMatchedPolicies();
         if (result.isDenied() && ids != null && ids.size() == 1) {
             String id = ids.iterator().next();
@@ -512,6 +524,18 @@ public class HopOrchestrator {
             }
         }
         return result.getReason();
+    }
+
+    /**
+     * Whether this On step reached its request's repeat limit (M1). Only On: in Watch only the enforced answer is
+     * Off's, which has no facts, so the agent is told what Off tells it.
+     */
+    private static boolean loopReached(Hop hop) {
+        if (hop == null || !hop.stepMode().mode().enforces()) {
+            return false;
+        }
+        Map<String, Object> facts = hop.intentFacts();
+        return facts != null && Boolean.TRUE.equals(facts.get(IntentFacts.LOOP));
     }
 
     /** Whether the step's request already ran a step while task checks were off (M0b). */
@@ -1369,6 +1393,7 @@ public class HopOrchestrator {
                             correlationId, traceId);
         } catch (NotSentException e) {
             log.warn("[{}] Approved run not sent: server '{}' isn't connected", correlationId, serverName);
+            hop.markNotSentAfterAll(); // nothing left the gateway: no outside content was read (M1)
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.SERVER_UNAVAILABLE, "Server '" + serverName + "' is not connected",
@@ -1378,6 +1403,7 @@ public class HopOrchestrator {
         } catch (Exception e) {
             log.error("[{}] Approved run: no clear answer from '{}' for '{}': {}", correlationId, serverName,
                     publicName, e.getClass().getSimpleName());
+            notSentIf(hop, e); // the session went away before the send: nothing was read (M1)
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.ORCHESTRATION_FAILURE, e.getMessage(), requestId, clientName,
@@ -1728,6 +1754,9 @@ public class HopOrchestrator {
             log.error("[{}] Orchestration failure for skill '{}' on '{}': {}",
                     correlationId, publicName, serverName, e.getMessage(), e);
             notSentIf(hop, e);
+            if (e instanceof PeerErrorReplyException) {
+                hop.markDownstreamFailed(true); // the other agent ran it and answered with an error (M1)
+            }
 
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(

@@ -146,7 +146,7 @@ class TaskStateCountersTest {
         assertThat(s.budgetQuestionPending()).isFalse();
         s.questionClosed(null);
         assertThat(s.isStopped()).isFalse();
-        s.markStopped();
+        s.markStopped("loop");
         assertThat(s.isStopped()).isTrue();
         assertThat(s.grantAllowance()).isEqualTo(1);
         assertThat(s.grantAllowance()).isEqualTo(2);

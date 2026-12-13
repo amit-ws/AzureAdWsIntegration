@@ -51,35 +51,39 @@ class CedarPolicyEngineIntentRulesTest {
     // ── The texts ────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("the ten texts, exactly: a bare head, one '== true' fact each, the gate as 'unless'")
+    @DisplayName("the twelve texts, exactly: a bare head, one '== true' fact each, the gate as 'unless'")
     void exactTexts() {
         Map<String, String> texts = new HashMap<>();
         IntentRules.ALL.forEach(r -> texts.put(r.id(), r.text()));
-        assertThat(texts).hasSize(10).containsExactlyInAnyOrderEntriesOf(Map.of(
-                "intent-words-wrong-place", "@id(\"intent-words-wrong-place\")\nforbid(principal, action, resource) "
-                        + "when { context.intentWordsWrongPlace == true };",
-                "intent-no-valid-task", "@id(\"intent-no-valid-task\")\nforbid(principal, action, resource) "
-                        + "unless { context.intentTaskValid == true };",
-                "intent-send-not-asked", "@id(\"intent-send-not-asked\")\nforbid(principal, action, resource) "
-                        + "when { context.intentSendNotAsked == true };",
-                "intent-off-task", "@id(\"intent-off-task\")\nforbid(principal, action, resource) "
-                        + "when { context.intentOffTask == true };",
-                "intent-loop", "@id(\"intent-loop\")\nforbid(principal, action, resource) "
-                        + "when { context.intentLoop == true };",
-                "intent-unlabelled", "@id(\"intent-unlabelled\")\n@outcome(\"approval\")\nforbid(principal, action, "
-                        + "resource) when { context.intentUnlabelled == true };",
-                "intent-change-in-research", "@id(\"intent-change-in-research\")\n@outcome(\"approval\")\nforbid("
-                        + "principal, action, resource) when { context.intentChangeInResearch == true };",
-                "intent-change-not-confirmed", "@id(\"intent-change-not-confirmed\")\n@outcome(\"approval\")\nforbid("
-                        + "principal, action, resource) when { context.intentChangeNotConfirmed == true };",
-                "intent-any-send", "@id(\"intent-any-send\")\n@outcome(\"approval\")\nforbid(principal, action, "
-                        + "resource) when { context.intentAnySend == true };",
-                "intent-call-budget", "@id(\"intent-call-budget\")\n@outcome(\"approval\")\nforbid(principal, action, "
-                        + "resource) when { context.intentBudgetReached == true };"));
+        assertThat(texts).hasSize(12).containsExactlyInAnyOrderEntriesOf(Map.ofEntries(
+                Map.entry("intent-words-wrong-place", "@id(\"intent-words-wrong-place\")\nforbid(principal, action, "
+                        + "resource) when { context.intentWordsWrongPlace == true };"),
+                Map.entry("intent-no-valid-task", "@id(\"intent-no-valid-task\")\nforbid(principal, action, resource) "
+                        + "unless { context.intentTaskValid == true };"),
+                Map.entry("intent-send-not-asked", "@id(\"intent-send-not-asked\")\nforbid(principal, action, resource) "
+                        + "when { context.intentSendNotAsked == true };"),
+                Map.entry("intent-off-task", "@id(\"intent-off-task\")\nforbid(principal, action, resource) "
+                        + "when { context.intentOffTask == true };"),
+                Map.entry("intent-loop", "@id(\"intent-loop\")\nforbid(principal, action, resource) "
+                        + "when { context.intentLoop == true };"),
+                Map.entry("intent-handover", "@id(\"intent-handover\")\nforbid(principal, action, resource) "
+                        + "when { context.intentHandover == true };"),
+                Map.entry("intent-unlabelled-value", "@id(\"intent-unlabelled-value\")\nforbid(principal, action, "
+                        + "resource) when { context.intentUnlabelledValue == true };"),
+                Map.entry("intent-unlabelled", "@id(\"intent-unlabelled\")\n@outcome(\"approval\")\nforbid(principal, "
+                        + "action, resource) when { context.intentUnlabelled == true };"),
+                Map.entry("intent-change-in-research", "@id(\"intent-change-in-research\")\n@outcome(\"approval\")\n"
+                        + "forbid(principal, action, resource) when { context.intentChangeInResearch == true };"),
+                Map.entry("intent-change-not-confirmed", "@id(\"intent-change-not-confirmed\")\n@outcome(\"approval\")"
+                        + "\nforbid(principal, action, resource) when { context.intentChangeNotConfirmed == true };"),
+                Map.entry("intent-any-send", "@id(\"intent-any-send\")\n@outcome(\"approval\")\nforbid(principal, "
+                        + "action, resource) when { context.intentAnySend == true };"),
+                Map.entry("intent-call-budget", "@id(\"intent-call-budget\")\n@outcome(\"approval\")\nforbid(principal, "
+                        + "action, resource) when { context.intentBudgetReached == true };")));
     }
 
     @Test
-    @DisplayName("every rule: valid, reported by its own id, reserved prefix, no effect word in the id, priorities 20-24/40-44")
+    @DisplayName("every rule: valid, reported by its own id, reserved prefix, no effect word in the id, priorities 20-26/40-44")
     void textsAreSafe() {
         for (IntentRules.Rule r : IntentRules.ALL) {
             assertThat(engine.validatePolicy(r.text())).as(r.id()).isNull();
@@ -92,11 +96,12 @@ class CedarPolicyEngineIntentRulesTest {
             assertThat(IntentFacts.isReserved(r.fact())).as(r.id()).isTrue();
         }
         assertThat(IntentRules.ALL).extracting(IntentRules.Rule::priority)
-                .containsExactly(20, 21, 22, 23, 24, 40, 41, 42, 43, 44);
+                .containsExactly(20, 21, 22, 23, 24, 25, 26, 40, 41, 42, 43, 44);
         assertThat(IntentRules.ALL).extracting(IntentRules.Rule::id).containsExactly(
                 IntentRules.WORDS_WRONG_PLACE, IntentRules.NO_VALID_TASK, IntentRules.SEND_NOT_ASKED,
-                IntentRules.OFF_TASK, IntentRules.LOOP, IntentRules.UNLABELLED, IntentRules.CHANGE_IN_RESEARCH,
-                IntentRules.CHANGE_NOT_CONFIRMED, IntentRules.ANY_SEND, IntentRules.CALL_BUDGET);
+                IntentRules.OFF_TASK, IntentRules.LOOP, IntentRules.HANDOVER, IntentRules.UNLABELLED_VALUE,
+                IntentRules.UNLABELLED, IntentRules.CHANGE_IN_RESEARCH, IntentRules.CHANGE_NOT_CONFIRMED,
+                IntentRules.ANY_SEND, IntentRules.CALL_BUDGET);
     }
 
     @Test
@@ -266,7 +271,7 @@ class CedarPolicyEngineIntentRulesTest {
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
 
-    /** The ten rules (in their priority order) plus the given texts. */
+    /** The twelve rules (in their priority order) plus the given texts. */
     private void load(String... others) {
         List<GatewayPolicyEntity> set = new ArrayList<>();
         for (IntentRules.Rule r : IntentRules.ALL) {

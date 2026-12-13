@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureDefaults;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
@@ -25,6 +26,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
+import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.ValueShapes;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import jakarta.annotation.PostConstruct;
@@ -95,6 +97,8 @@ public class IntentFactsService {
     private final TaskStateRegistry states;
     private final ToolLabelCatalog labels;
     private final Pattern targetShape;
+    /** The value scan for steps through a tool nobody has reviewed (M1). */
+    private final ValueScan valueScan;
     private final ObjectMapper json = new ObjectMapper();
     private final Set<String> warnedBrokenLabels = ConcurrentHashMap.newKeySet();
     private volatile HoldService holdService;
@@ -107,6 +111,7 @@ public class IntentFactsService {
         this.states = states;
         this.labels = labels;
         this.targetShape = compile(properties.getCapture() != null ? properties.getCapture().getTargetPattern() : null);
+        this.valueScan = new ValueScan(properties.getMaxHeldArgsBytes());
     }
 
     /** Piece 8: when a loop stops a task, its waiting holds are cancelled too. Optional, so tests can leave it out. */
@@ -122,14 +127,18 @@ public class IntentFactsService {
     }
 
     /**
-     * Every count setting must be at least 1, or the gateway doesn't start (like a bad labels file). Checked in every
-     * state: a step may run in On whatever state the gateway started in.
+     * Every count setting must be at least 1, and the refusal limit must be greater than the repeat limit, or the
+     * gateway doesn't start (like a bad labels file). Checked in every state: a step may run in On whatever state the
+     * gateway started in.
      */
     @PostConstruct
     void validateSettings() {
         List<String> bad = new ArrayList<>();
         if (properties.getLoopCap() < 1) {
             bad.add("loop-cap");
+        }
+        if (properties.getRefusalCap() < 1) {
+            bad.add("refusal-cap");
         }
         if (properties.getOpenTargetLimit() < 1) {
             bad.add("open-target-limit");
@@ -142,6 +151,9 @@ public class IntentFactsService {
         }
         if (!bad.isEmpty()) {
             throw new IllegalStateException("These ws.gateway.intent settings must be at least 1: " + bad);
+        }
+        if (properties.getRefusalCap() <= properties.getLoopCap()) {
+            throw new IllegalStateException("The ws.gateway.intent setting refusal-cap must be greater than loop-cap.");
         }
     }
 
@@ -218,14 +230,37 @@ public class IntentFactsService {
     }
 
     /**
-     * After the step is over (called once from the orchestrator's single exit): a sent step keeps its counts, and a
-     * successful one that brought in outside content marks the task; a step that wasn't sent gives everything back,
-     * and if it was a loop the task is stopped. Watch only (M0b) keeps the counts the same way, so its would-have
-     * answers match what On would have seen, but never files the step for the person's screens (they show what Off
-     * shows) and never stops the task. Never throws.
+     * After the step is over (called once from the orchestrator's single exit), its counts are settled (M1):
+     * <ul>
+     *   <li>a step that reached the send keeps everything, even if it then wasn't sent after all (no session, unknown
+     *   agent), so retries against an unreachable service still count. One that really left marks the request when
+     *   it reads outside content, whatever came back: an error answer reaches the agent too;</li>
+     *   <li>a step a decision refused keeps its place in the repeat count, adds one to the request's refusals, and
+     *   gives back its step and the room it held;</li>
+     *   <li>a step that waited for the person, or failed before the send, gives everything back.</li>
+     * </ul>
+     * In On, a step that wasn't sent and is a loop stops the request (code loop), and a refused step that brings the
+     * request's refusals to the refusal limit stops it (code refusals). Watch only (M0b) keeps the counts the same way,
+     * so its would-have answers match what On would have seen, but never stops the request and never files the step
+     * for the person's screens (they show what Off shows). The step is filed last, so its row can say that it stopped
+     * the request. Never throws.
      */
     public void finish(Hop hop) {
-        boolean watch = hop != null && hop.stepMode() != null && hop.stepMode().mode() == IntentMode.WATCH;
+        if (hop == null) {
+            return;
+        }
+        boolean watch = hop.stepMode().mode() == IntentMode.WATCH;
+        IntentReservation r = hop.intentReservation();
+        boolean stoppedNow = false;
+        if (r != null) {
+            try {
+                stoppedNow = settle(hop, r, hop.stepMode().mode().enforces());
+            } catch (RuntimeException e) {
+                log.warn("Intent facts: couldn't settle the counts for '{}' ({})", hop.publicName(),
+                        e.getClass().getSimpleName());
+            }
+        }
+        hop.markStoppedTheRequest(stoppedNow);
         if (!watch) {
             try {
                 recordStep(hop);
@@ -234,36 +269,99 @@ public class IntentFactsService {
                         e.getClass().getSimpleName());
             }
         }
-        IntentReservation r = hop != null ? hop.intentReservation() : null;
-        if (r == null) {
-            return;
-        }
-        try {
-            if (hop.dispatched()) {
-                if (r.commit() && hop.resultOk() && r.marksOutsideContent()) {
-                    r.state().markOutsideContentRead(r.source());
-                }
-            } else if (r.release() && r.loop() && !watch) {
-                Instant now = Instant.now();
-                if (taskStore.stop(r.taskId(), TaskStore.STOP_LOOP, now)) {
-                    stopped(r, now);
-                    recordLoopStop(hop, r.taskId());
-                }
-            }
-        } catch (RuntimeException e) {
-            log.warn("Intent facts: couldn't settle the counts for '{}' ({})", hop.publicName(),
-                    e.getClass().getSimpleName());
-        }
     }
 
-    /** Records a request a loop stopped, under the step's run. Never throws. */
-    private void recordLoopStop(Hop hop, UUID taskId) {
+    /** Settles the step's reservation once; returns true when this step stopped its request (On only). */
+    private boolean settle(Hop hop, IntentReservation r, boolean enforces) {
+        if (hop.dispatched()) {
+            if (r.commit() && !hop.notSentAfterAll() && r.marksOutsideContent()) {
+                r.state().markOutsideContentRead(r.source());
+            }
+            return false;
+        }
+        boolean refused = refusedByDecision(hop);
+        if (!(refused ? r.refused() : r.release())) {
+            return false; // already settled
+        }
+        int refusals = refused ? r.state().recordRefusal() : r.state().refusals();
+        if (!enforces) {
+            return false;
+        }
+        if (r.loop()) {
+            return stopRequest(hop, r, TaskStore.STOP_LOOP);
+        }
+        if (refused && refusals >= properties.getRefusalCap()) {
+            return stopRequest(hop, r, TaskStore.STOP_REFUSALS);
+        }
+        return false;
+    }
+
+    /**
+     * Whether a step that wasn't sent was refused by a decision (M1): a rule, an admin policy or no matching permit
+     * refused it, or its card was declined, expired or withdrawn, or couldn't be made. False for a step that waited
+     * for the person, for a fault (the check couldn't finish; an allowed step that couldn't be sent: not connected,
+     * argument conversion, minting) and for an approved run (its card was already counted). Only called for steps that
+     * weren't dispatched.
+     */
+    static boolean refusedByDecision(Hop hop) {
+        if (hop == null || hop.approvedRun()) {
+            return false;
+        }
+        HoldOutcome held = hop.holdOutcome();
+        if (held != null && held.result() != null) {
+            return switch (held.result()) {
+                case ALREADY_HANDLED, DECLINED, EXPIRED, CANCELLED, NOT_HOLDABLE, CAP_REACHED, HOLD_LIMIT, TOO_LARGE,
+                     DENY_FACT -> true;
+                case OFF, HELD, SAME, BUDGET_ASKED, BUDGET_WAITING, NOT_HELD, NO_TASK, NOT_CHECKED -> false;
+            };
+        }
+        return "DENY".equalsIgnoreCase(hop.policyDecision()) && !"EVAL_ERROR".equals(hop.decidedBy());
+    }
+
+    /**
+     * Stops the step's request because it reached a limit (M1), in this order: the in-memory stop with its code, so
+     * every later decision refuses the request at once; the stored stop (a failure is logged and the in-memory stop
+     * kept); the request's cards and "continue?" question are withdrawn (also after a store failure); then the stop is
+     * recorded under the step's run. Returns true when this step stopped the request, false when it was already
+     * stopped.
+     */
+    private boolean stopRequest(Hop hop, IntentReservation r, String code) {
+        Instant now = Instant.now();
+        boolean first = r.state().markStopped(code);
+        boolean stored = false;
+        try {
+            stored = taskStore.stop(r.taskId(), code, now);
+        } catch (RuntimeException e) {
+            log.warn("Intent facts: request {} is stopped in this gateway, but the stop couldn't be saved ({}); its "
+                    + "later steps here are refused", r.taskId(), e.getClass().getSimpleName());
+        }
+        if (!first && !stored) {
+            return false;
+        }
+        HoldService holds = holdService;
+        if (holds != null) {
+            holds.taskStopped(r.taskId(), r.state(), code, cardReason(code), now);
+        } else {
+            r.state().clearQuestion();
+        }
+        recordStop(hop, r.taskId(), code);
+        return true;
+    }
+
+    /** The reason kept on each card a limit withdrew. */
+    private static String cardReason(String code) {
+        return TaskStore.STOP_REFUSALS.equals(code) ? "the request was stopped: too many steps were refused"
+                : "the request was stopped: a step repeated too often";
+    }
+
+    /** Records a request a limit stopped, under the step's run. Never throws. */
+    private void recordStop(Hop hop, UUID taskId, String code) {
         GatewayAuditService a = audit;
         if (a == null) {
             return;
         }
         try {
-            a.auditIntentTaskStopped(hop.stepMode().tenant(), taskId, TaskStore.STOP_LOOP,
+            a.auditIntentTaskStopped(hop.stepMode().tenant(), taskId, code,
                     new RunStamp(hop.runId(), hop.stepMode().mode().name()), LocalDateTime.now());
         } catch (RuntimeException e) {
             log.warn("Intent facts: couldn't record the stopped request ({})", e.getClass().getSimpleName());
@@ -321,21 +419,6 @@ public class IntentFactsService {
         return value != null && targetShape.matcher(value).matches();
     }
 
-    /**
-     * A stopped task asks nothing more: no new hold may be created for it, its "continue?" question is closed and its
-     * waiting holds are cancelled (by the hold service, under the task's lock, so a hold decision already under way
-     * either finishes before the cancel or sees the stop).
-     */
-    private void stopped(IntentReservation r, Instant now) {
-        HoldService holds = holdService;
-        if (holds != null) {
-            holds.taskStopped(r.taskId(), r.state(), "the request was stopped: a step repeated too often", now);
-        } else {
-            r.state().markStopped();
-            r.state().clearQuestion();
-        }
-    }
-
     // ── Working out the facts ────────────────────────────────────────────────────────────────────────────
 
     private Map<String, Object> compute(Hop hop, ActChain chain, String tenant, String inputSchema,
@@ -380,22 +463,38 @@ public class IntentFactsService {
                 : spec.targets().stream().map(TaskTarget::value).toList());
         Set<String> called = label.isPresent() ? upper(label.get().targets(hop.arguments())) : Set.of();
 
-        // A broken label names inputs the tool doesn't have, so its value checks can't be trusted: skip them and let
-        // the "unlabelled" ask decide. Facts that don't depend on input names (send not asked, change, any send) stay.
-        OffTask off = label.isPresent() && effect != null && !broken
+        // A tool nobody reviewed (no label, or one naming inputs the tool doesn't have) may change or send anything: it
+        // counts as both (M1). EFFECT still reports what a label says. A step for another agent that is unreviewed, or
+        // would change or send something, is a handover, which can't be approved yet.
+        boolean unknownTool = unlabelled && type == CapabilityType.TOOL;
+        boolean handover = type == CapabilityType.SKILL
+                && (unlabelled || effect == ToolEffect.WRITE || effect == ToolEffect.SEND);
+        boolean sends = effect == ToolEffect.SEND || unknownTool;
+        boolean changes = effect == ToolEffect.WRITE || unknownTool;
+
+        // A broken label's value checks can't be trusted, and a handover is refused whatever its values: skip both.
+        OffTask off = label.isPresent() && effect != null && !broken && !handover
                 ? offTask(effect, label.get(), hop.arguments(), called, named, spec, envelope, open, fallback)
                 : OffTask.ON;
 
-        boolean sendNotAsked = effect == ToolEffect.SEND && !spec.sendAsked();
-        boolean changeInResearch = effect == ToolEffect.WRITE && spec.mode() == TaskMode.READ;
-        boolean changeNotConfirmed = effect == ToolEffect.WRITE && spec.mode() == TaskMode.WRITE;
-        boolean anySend = effect == ToolEffect.SEND;
+        boolean sendNotAsked = sends && !spec.sendAsked();
+        boolean changeInResearch = changes && spec.mode() == TaskMode.READ;
+        boolean changeNotConfirmed = changes && spec.mode() == TaskMode.WRITE;
+        boolean anySend = sends;
+        // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing.
+        ValueScan.Result scan = unknownTool ? valueScan.scan(hop.arguments()) : ValueScan.Result.NONE;
+        boolean unlabelledValue = unknownTool && scan.flagged();
         String loopKey = loopKey(hop, chain, label.orElse(null), inputSchema, envelope);
 
         // Reserve: room for unnamed companies (open task), the repeat count, one step. Given back if anything fails.
         TaskState state = states.get(ref.id(), Instant.ofEpochSecond(envelope.exp()));
         if (hop.stepMode().mode().enforces() && state.firstEnforcedUse()) {
             taskStore.markEnforced(ref.id()); // a request captured in Watch only is shown from its first On step (M0b)
+        }
+        if (state.isStopped()) {
+            // Stopped in this gateway (a limit, the person's Stop, or a step in Off) while the store may not show it
+            // yet: refused like a stored stop, before anything is reserved (M1).
+            return invalid(hop, TaskCheck.Result.STOPPED.name(), stoppedReason(state.stopCode()), ref.id());
         }
         Set<String> held = Set.of();
         boolean openRefused = false;
@@ -424,7 +523,8 @@ public class IntentFactsService {
             throw e;
         }
         boolean loop = loopCount > properties.getLoopCap();
-        boolean marksOutsideContent = readByKind || label.isEmpty() || label.get().outsideContent();
+        // A broken label no longer vouches for itself (M1): an unreviewed tool's answer counts as outside content.
+        boolean marksOutsideContent = readByKind || unlabelled || label.get().outsideContent();
         IntentReservation reservation = new IntentReservation(ref.id(), state, loopKey, true, held, loop,
                 marksOutsideContent, hop.publicName(), envelope);
 
@@ -457,8 +557,11 @@ public class IntentFactsService {
             facts.put(IntentFacts.BUDGET_QUESTION_PENDING, state.budgetQuestionPending());
             facts.put(IntentFacts.OUTSIDE_CONTENT_READ, state.outsideContentRead());
             facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.targetsInUse());
-            facts.put(IntentFacts.REASON, cap(firstReason(hop, sendNotAsked, offTask, offWhy, loop, unlabelled, broken,
-                    changeInResearch, changeNotConfirmed, anySend, budgetReached)));
+            facts.put(IntentFacts.HANDOVER, handover);
+            facts.put(IntentFacts.UNLABELLED_VALUE, unlabelledValue);
+            facts.put(IntentFacts.REASON, cap(firstReason(hop, new Why(sendNotAsked, offTask, offWhy, loop, unlabelled,
+                    broken, unknownTool, handover, unlabelledValue, scan, changeInResearch, changeNotConfirmed, anySend,
+                    budgetReached))));
             // Last: only now has every fact been worked out.
             facts.put(IntentFacts.TASK_VALID, true);
             hop.setIntentReservation(reservation);
@@ -572,37 +675,71 @@ public class IntentFactsService {
 
     // ── Reasons, in rule order; tickers, sides and numbers only, never the person's words ───────────────────
 
-    private String firstReason(Hop hop, boolean sendNotAsked, boolean offTask, String offWhy, boolean loop,
-                               boolean unlabelled, boolean broken, boolean changeInResearch,
-                               boolean changeNotConfirmed, boolean anySend, boolean budgetReached) {
+    /** What a valid step's facts found, for its reason. */
+    private record Why(boolean sendNotAsked, boolean offTask, String offWhy, boolean loop, boolean unlabelled,
+                       boolean broken, boolean unknownTool, boolean handover, boolean unlabelledValue,
+                       ValueScan.Result scan, boolean changeInResearch, boolean changeNotConfirmed, boolean anySend,
+                       boolean budgetReached) {
+    }
+
+    /** The reason, in rule order: wrong place, send not asked, off task, loop, handover, unlabelled value, the asks. */
+    private String firstReason(Hop hop, Why w) {
         if (wrongPlace(hop)) {
             return WRONG_PLACE_REASON;
         }
-        if (sendNotAsked) {
-            return "your request didn't ask to send anything";
+        String unreviewed = w.broken() ? "this tool's review doesn't match the tool" : "this tool hasn't been reviewed";
+        if (w.sendNotAsked()) {
+            return w.unknownTool() ? unreviewed + ", and your request didn't ask to send anything"
+                    : "your request didn't ask to send anything";
         }
-        if (offTask) {
-            return offWhy != null ? offWhy : "this step isn't part of your request";
+        if (w.offTask()) {
+            return w.offWhy() != null ? w.offWhy() : "this step isn't part of your request";
         }
-        if (loop) {
-            return "the same call was already made " + properties.getLoopCap() + " times";
+        if (w.loop()) {
+            return "the same call was already tried " + properties.getLoopCap() + " times";
         }
-        if (unlabelled) {
-            return broken ? "this tool's review doesn't match the tool" : "this tool hasn't been reviewed";
+        if (w.handover()) {
+            return w.unlabelled() ? "this step for another assistant hasn't been reviewed, so it can't run yet"
+                    : "another assistant can't be asked to change or send something for you yet";
         }
-        if (changeInResearch) {
+        if (w.unlabelledValue()) {
+            return w.scan().overLimit()
+                    ? unreviewed + ", and its inputs are too large or too deeply encoded to check, which can't be "
+                    + "approved yet"
+                    : unreviewed + ", and it would pass on " + kinds(w.scan().kinds())
+                    + ", which can't be approved yet";
+        }
+        if (w.unlabelled()) {
+            return unreviewed;
+        }
+        if (w.changeInResearch()) {
             return "your request was research-only";
         }
-        if (changeNotConfirmed) {
+        if (w.changeNotConfirmed()) {
             return "orders need your confirmation";
         }
-        if (anySend) {
+        if (w.anySend()) {
             return "sends need your confirmation";
         }
-        if (budgetReached) {
+        if (w.budgetReached()) {
             return "this request needs more lookups";
         }
         return ON_TASK;
+    }
+
+    /** What the scan found, in plain words: "a", "a and b", "a, b and c", or the first two "and more". */
+    static String kinds(Set<ValueShapes.Kind> found) {
+        List<String> words = found.stream().sorted().map(ValueShapes.Kind::words).toList();
+        if (words.isEmpty()) {
+            return "a value it can't check";
+        }
+        if (words.size() == 1) {
+            return words.get(0);
+        }
+        if (words.size() > MAX_LISTED) {
+            return words.get(0) + ", " + words.get(1) + " and more";
+        }
+        return String.join(", ", words.subList(0, words.size() - 1)) + " and " + words.get(words.size() - 1);
     }
 
     private static String noTaskReason(Hop hop) {
@@ -633,6 +770,11 @@ public class IntentFactsService {
             return "no task could be made for your message";
         }
         return "this step isn't part of a request from the console";
+    }
+
+    /** Why a request stopped in this gateway is refused: as a stored stop with the same code would be. */
+    private static String stoppedReason(String code) {
+        return TaskStore.STOP_INTENT_OFF.equals(code) ? OFF_STEP_REASON : statusReason(TaskCheck.Result.STOPPED);
     }
 
     private static String statusReason(TaskCheck.Result result) {
@@ -768,21 +910,12 @@ public class IntentFactsService {
 
     /** A label naming an input the tool's schema doesn't have is broken (a renamed input would skip the checks). */
     private boolean labelBroken(ToolLabel label, String inputSchema) {
-        List<String> needed = label.labelledArguments();
-        if (needed.isEmpty()) {
-            return false;
-        }
-        Set<String> inputs = schemaInputs(inputSchema);
-        boolean broken = inputs == null || !inputs.containsAll(needed);
+        boolean broken = !ToolLabelCatalog.matchesSchema(label, inputSchema);
         if (broken && warnedBrokenLabels.add(label.type() + ":" + label.name())) {
             log.warn("Intent label for '{}' names inputs the tool doesn't have ({}); the tool is treated as "
-                    + "unlabelled until the label is fixed", label.name(), needed);
+                    + "unreviewed until the label is fixed", label.name(), label.labelledArguments());
         }
         return broken;
-    }
-
-    private Set<String> schemaInputs(String inputSchema) {
-        return schemaInputNames(inputSchema);
     }
 
     // ── The repeat count's key ──────────────────────────────────────────────────────────────────────────────

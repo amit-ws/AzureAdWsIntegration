@@ -274,8 +274,7 @@ public class HoldService {
         if (!validTask(q, r, ref, f) || q.pdpResult() == null || !q.pdpResult().isApprovalRequired()) {
             return refused(HoldOutcome.Result.NO_TASK, NOT_HELD);
         }
-        if (isTrue(f, IntentFacts.WORDS_WRONG_PLACE) || isTrue(f, IntentFacts.SEND_NOT_ASKED)
-                || isTrue(f, IntentFacts.OFF_TASK) || isTrue(f, IntentFacts.LOOP)) {
+        if (refusingFact(f)) {
             return refused(HoldOutcome.Result.DENY_FACT, NOT_HELD);
         }
 
@@ -626,9 +625,21 @@ public class HoldService {
     }
 
     /**
+     * Whether a fact that no approval can lift is true: words from the wrong place, a send nobody asked for, off task,
+     * a loop, a handover (M1) or an unreviewed tool passing on an address or an amount (M1). Shared by the hold and its
+     * Watch only projection, so a would-have card is never shown for a step On would refuse.
+     */
+    static boolean refusingFact(Map<String, Object> f) {
+        return isTrue(f, IntentFacts.WORDS_WRONG_PLACE) || isTrue(f, IntentFacts.SEND_NOT_ASKED)
+                || isTrue(f, IntentFacts.OFF_TASK) || isTrue(f, IntentFacts.LOOP)
+                || isTrue(f, IntentFacts.HANDOVER) || isTrue(f, IntentFacts.UNLABELLED_VALUE);
+    }
+
+    /**
      * Why an approved call may not run on its fresh facts, or null when it may: the task must be valid and be the one
      * these facts were worked out for, and no fact an approval can't lift may be true (words from the wrong place, a
-     * send nobody asked for, off task, a loop). These gates stay in code until piece 12 writes them as rules.
+     * send nobody asked for, off task, a loop, a handover, an unreviewed tool passing on an address or an amount).
+     * These gates stay in code until piece 12 writes them as rules.
      */
     public static String approvedRunBlock(Map<String, Object> facts, UUID taskId, IntentReservation r) {
         if (facts == null || taskId == null || r == null || !Boolean.TRUE.equals(facts.get(IntentFacts.TASK_VALID))
@@ -646,6 +657,12 @@ public class HoldService {
         }
         if (isTrue(facts, IntentFacts.LOOP)) {
             return "LOOP";
+        }
+        if (isTrue(facts, IntentFacts.HANDOVER)) {
+            return "HANDOVER";
+        }
+        if (isTrue(facts, IntentFacts.UNLABELLED_VALUE)) {
+            return "UNLABELLED_VALUE";
         }
         return null;
     }
@@ -670,15 +687,18 @@ public class HoldService {
     // ── A stopped task ───────────────────────────────────────────────────────────────────────────────────
 
     /**
-     * The task was stopped (a loop, or the person's Stop in piece 9): no new hold may be created for it, its
-     * "continue?" question is closed and its waiting holds are cancelled. The stop is marked first and the cancel runs
-     * under the task's lock, so a hold decision already under way either finishes before the cancel (and is cancelled
-     * with the rest) or sees the stop and refuses. Done in every state: a card may outlive the On step that made it.
-     * Never throws.
+     * The task was stopped (a loop, too many refused steps, or the person's Stop in piece 9): no new hold may be
+     * created for it, its "continue?" question is closed and its waiting holds are cancelled. The stop is marked first
+     * (with its code, M1) and the cancel runs under the task's lock, so a hold decision already under way either
+     * finishes before the cancel (and is cancelled with the rest) or sees the stop and refuses. Done in every state: a
+     * card may outlive the On step that made it. Never throws.
+     *
+     * @param code   why it was stopped (one of {@link TaskStore}'s stop codes), kept on the task's state
+     * @param reason the plain reason kept on each cancelled card
      */
-    public void taskStopped(UUID taskId, TaskState state, String reason, Instant now) {
+    public void taskStopped(UUID taskId, TaskState state, String code, String reason, Instant now) {
         if (state != null) {
-            state.markStopped();
+            state.markStopped(code);
         }
         if (taskId == null) {
             return;
@@ -732,7 +752,7 @@ public class HoldService {
         }
         TaskState state = states.find(taskId).orElse(null);
         if (state != null && stop) {
-            state.markStopped();
+            state.markStopped(code);
         }
         ReentrantLock lock = state != null ? state.holdLock() : null;
         boolean locked = lock != null && tryLock(lock);
@@ -863,8 +883,7 @@ public class HoldService {
         if (!validTask(q, r, ref, f) || q.pdpResult() == null || !q.pdpResult().isApprovalRequired()) {
             return new WouldHave.Projection(HoldOutcome.Result.NO_TASK, null);
         }
-        if (isTrue(f, IntentFacts.WORDS_WRONG_PLACE) || isTrue(f, IntentFacts.SEND_NOT_ASKED)
-                || isTrue(f, IntentFacts.OFF_TASK) || isTrue(f, IntentFacts.LOOP)) {
+        if (refusingFact(f)) {
             return new WouldHave.Projection(HoldOutcome.Result.DENY_FACT, null);
         }
         boolean tool = hop.capabilityType() == CapabilityType.TOOL;

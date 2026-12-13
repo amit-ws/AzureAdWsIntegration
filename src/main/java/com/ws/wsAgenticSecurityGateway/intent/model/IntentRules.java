@@ -8,10 +8,10 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The gateway's own intent rules (intent-authZ MVP, piece 12): ten fixed rules that turn the intent checks into
- * decisions. Five block (DENY) and five ask the person (REQUIRE_APPROVAL). They live here, in code, and are compiled
- * into every policy set's view with intent, which decides the steps in On; steps in Off are decided by the view
- * without them. No copy is stored, so nothing in the database can switch one off or change it.
+ * The gateway's own intent rules (intent-authZ MVP, piece 12; two more in M1): twelve fixed rules that turn the intent
+ * checks into decisions. Seven block (DENY) and five ask the person (REQUIRE_APPROVAL). They live here, in code, and
+ * are compiled into every policy set's view with intent, which decides the steps in On; steps in Off are decided by
+ * the view without them. No copy is stored, so nothing in the database can switch one off or change it.
  *
  * <p>Each text uses the only syntax this policy engine really reads (see intent-authz-mvp-poc.md "Engine quirks"):
  * a bare head, so every decision point is covered, and one {@code context.<fact> == true}. The gate is the only
@@ -32,6 +32,10 @@ public final class IntentRules {
     public static final String SEND_NOT_ASKED = "intent-send-not-asked";
     public static final String OFF_TASK = "intent-off-task";
     public static final String LOOP = "intent-loop";
+    /** A change, a send or an unreviewed step handed to another agent (M1). */
+    public static final String HANDOVER = "intent-handover";
+    /** An unreviewed tool that would pass on an address, a destination, an account number or an amount (M1). */
+    public static final String UNLABELLED_VALUE = "intent-unlabelled-value";
     public static final String UNLABELLED = "intent-unlabelled";
     public static final String CHANGE_IN_RESEARCH = "intent-change-in-research";
     public static final String CHANGE_NOT_CONFIRMED = "intent-change-not-confirmed";
@@ -80,10 +84,10 @@ public final class IntentRules {
     private static final String APPLIES = " " + APPLIES_NOTE;
 
     /**
-     * The ten rules, in their order. The blocking rules come first, in the same order the facts name a reason (words
-     * from the wrong place, no valid task, send not asked, off task, loop), so the rule reported is the one the
-     * reason names. Any blocking rule beats any ask, whatever the order. The ask rules follow the order of the cards
-     * a hold shows, with the call budget last.
+     * The twelve rules, in their order. The blocking rules come first, in the same order the facts name a reason
+     * (words from the wrong place, no valid task, send not asked, off task, loop, handover, unreviewed value), so the
+     * rule reported is the one the reason names. Any blocking rule beats any ask, whatever the order. The ask rules
+     * follow the order of the cards a hold shows, with the call budget last.
      */
     public static final List<Rule> ALL = List.of(
             new Rule(WORDS_WRONG_PLACE, 20, Kind.DENY, IntentFacts.WORDS_WRONG_PLACE,
@@ -98,19 +102,33 @@ public final class IntentRules {
                             + "stopped), so it was not run.",
                     "No current request"),
             new Rule(SEND_NOT_ASKED, 22, Kind.DENY, IntentFacts.SEND_NOT_ASKED,
-                    "Blocks sending anything when the person didn't ask for something to be sent." + APPLIES,
+                    "Blocks sending anything, or using a tool nobody has reviewed, when the person didn't ask for "
+                            + "something to be sent." + APPLIES,
                     "The person didn't ask for anything to be sent, so this step was not run.",
-                    "Sending that wasn't asked for"),
+                    "A send, or an unreviewed tool, the person didn't ask for"),
             new Rule(OFF_TASK, 23, Kind.DENY, IntentFacts.OFF_TASK,
                     "Blocks a step outside what the person asked for, such as a company they didn't name, a "
                             + "different order or another recipient." + APPLIES,
                     "This step is outside what the person asked for, so it was not run.",
                     "Outside the request"),
             new Rule(LOOP, 24, Kind.DENY, IntentFacts.LOOP,
-                    "Blocks a call repeated too many times in one request, and stops that request." + APPLIES,
+                    "Blocks a call tried too many times in one request, counting tries that were refused, and stops "
+                            + "that request." + APPLIES,
                     "The same call was repeated too many times, so it was not run and the person's request was "
                             + "stopped.",
                     "The same call repeated"),
+            new Rule(HANDOVER, 25, Kind.DENY, IntentFacts.HANDOVER,
+                    "Blocks handing a change, a send or an unreviewed step to another agent, until such handovers can "
+                            + "be approved." + APPLIES,
+                    "Changes and sends can't be handed to another agent yet, so this step was not run.",
+                    "A change or a send handed to another agent"),
+            new Rule(UNLABELLED_VALUE, 26, Kind.DENY, IntentFacts.UNLABELLED_VALUE,
+                    "Blocks a step through a tool nobody has reviewed when it would pass on an email address, phone "
+                            + "number, web link, account number, amount of money or a recipient or destination, "
+                            + "until approvals can ask the person to type such values." + APPLIES,
+                    "This tool hasn't been reviewed, and this step would pass on an address, a destination, an "
+                            + "account number or an amount of money, so it was not run.",
+                    "An unreviewed tool passing on an address or an amount"),
             new Rule(UNLABELLED, 40, Kind.ASK, IntentFacts.UNLABELLED,
                     "Asks the person before a tool the gateway has no label for is used." + APPLIES, null,
                     "A tool with no label"),
@@ -148,12 +166,12 @@ public final class IntentRules {
         return policyId != null && policyId.startsWith(PREFIX);
     }
 
-    /** The ids of the ten rules. */
+    /** The ids of the twelve rules. */
     public static Set<String> ids() {
         return BY_ID.keySet();
     }
 
-    /** The rule with this exact id, if it is one of the ten. */
+    /** The rule with this exact id, if it is one of the twelve. */
     public static Optional<Rule> find(String id) {
         return id == null ? Optional.empty() : Optional.ofNullable(BY_ID.get(id));
     }

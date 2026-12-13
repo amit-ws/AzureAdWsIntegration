@@ -162,7 +162,9 @@ public class A2aAdapter implements ProtocolAdapter {
         }
         JsonNode error = body.get("error");
         if (error != null && !error.isNull()) {
-            throw new IllegalStateException("A2A skill invocation failed: " + error.path("message").asText("downstream A2A error"));
+            // The other agent ran the call and answered with an error: sent, and named as such for the step list.
+            throw new PeerErrorReplyException("A2A skill invocation failed: "
+                    + error.path("message").asText("downstream A2A error"));
         }
         JsonNode result = body.get("result");
         String kind = result != null && result.hasNonNull("kind") ? result.get("kind").asText() : "message";

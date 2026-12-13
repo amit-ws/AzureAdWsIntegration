@@ -178,7 +178,8 @@ class HoldServiceTest {
         for (String name : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.SEND_NOT_ASKED, IntentFacts.OFF_TASK,
                 IntentFacts.LOOP, IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_RESEARCH,
                 IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.ANY_SEND, IntentFacts.BUDGET_REACHED,
-                IntentFacts.OUTSIDE_CONTENT_READ, IntentFacts.FALLBACK, IntentFacts.LABEL_BROKEN)) {
+                IntentFacts.OUTSIDE_CONTENT_READ, IntentFacts.FALLBACK, IntentFacts.LABEL_BROKEN,
+                IntentFacts.HANDOVER, IntentFacts.UNLABELLED_VALUE)) {
             f.put(name, false);
         }
         for (String t : trueFacts) {
@@ -271,10 +272,11 @@ class HoldServiceTest {
     }
 
     @Test
-    @DisplayName("a blocking fact (wrong place, send not asked, off task, loop): refused, no approval can lift it")
+    @DisplayName("a blocking fact (wrong place, send not asked, off task, loop, handover, unreviewed value): refused, "
+            + "no approval can lift it")
     void denyFacts() {
         for (String f : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.SEND_NOT_ASKED, IntentFacts.OFF_TASK,
-                IntentFacts.LOOP)) {
+                IntentFacts.LOOP, IntentFacts.HANDOVER, IntentFacts.UNLABELLED_VALUE)) {
             HoldOutcome o = holdTool(ORDER, args("symbol", "F"), f, IntentFacts.CHANGE_IN_RESEARCH);
             assertThat(o.result()).as(f).isEqualTo(HoldOutcome.Result.DENY_FACT);
             assertThat(o.waiting()).isFalse();
@@ -928,7 +930,7 @@ class HoldServiceTest {
     void stoppedTask() {
         UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
         UUID question = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F")).holdId();
-        service.taskStopped(taskId, state, "stopped", Instant.now());
+        service.taskStopped(taskId, state, TaskStore.STOP_PERSON, "stopped", Instant.now());
         assertThat(state.isStopped()).isTrue();
         assertThat(state.budgetQuestionPending()).isFalse();
         assertThat(store.rows.get(held).status()).isEqualTo(HoldStatus.CANCELLED);
@@ -1069,7 +1071,7 @@ class HoldServiceTest {
     @DisplayName("a stopped request, a past expiry or a failed update never claims, and grants nothing")
     void claimRefused() {
         StoredHold h = waiting(HoldKind.CALL, "mac");
-        state.markStopped();
+        state.markStopped(TaskStore.STOP_PERSON);
         assertThat(service.claimForRun(verified(h), state, Instant.now())).isEqualTo(HoldService.Claim.STOPPED);
         assertThat(store.rows.get(h.id()).status()).isEqualTo(HoldStatus.PENDING);
 
@@ -1162,6 +1164,9 @@ class HoldServiceTest {
                 .isEqualTo("SEND_NOT_ASKED");
         assertThat(HoldService.approvedRunBlock(facts(IntentFacts.OFF_TASK), taskId, r)).isEqualTo("OFF_TASK");
         assertThat(HoldService.approvedRunBlock(facts(IntentFacts.LOOP), taskId, r)).isEqualTo("LOOP");
+        assertThat(HoldService.approvedRunBlock(facts(IntentFacts.HANDOVER), taskId, r)).isEqualTo("HANDOVER");
+        assertThat(HoldService.approvedRunBlock(facts(IntentFacts.UNLABELLED_VALUE, IntentFacts.UNLABELLED), taskId, r))
+                .isEqualTo("UNLABELLED_VALUE");
         assertThat(HoldService.approvedRunBlock(facts(IntentFacts.UNLABELLED, IntentFacts.CHANGE_NOT_CONFIRMED,
                 IntentFacts.ANY_SEND, IntentFacts.BUDGET_REACHED), taskId, r))
                 .as("reasons to ask are for the rules, not blocks").isNull();

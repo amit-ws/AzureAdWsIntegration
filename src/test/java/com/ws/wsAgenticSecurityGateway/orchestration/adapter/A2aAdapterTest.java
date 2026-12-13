@@ -163,8 +163,10 @@ class A2aAdapterTest {
 
         assertThatThrownBy(() -> adapter.invokeSkill(skillHop(),
                 mapper.createObjectNode().put("input", "x"), "c", LocalDateTime.now(), 1))
+                .as("the agent answered with an error reply: named, and still an IllegalStateException")
+                .isInstanceOf(PeerErrorReplyException.class)
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Method not found");
+                .hasMessage("A2A skill invocation failed: Method not found");
     }
 
     @Test

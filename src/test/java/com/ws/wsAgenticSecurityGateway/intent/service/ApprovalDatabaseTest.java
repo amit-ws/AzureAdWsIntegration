@@ -161,7 +161,8 @@ class ApprovalDatabaseTest {
         List<Object> results = race(2, List.of(
                 () -> holds.continueQuestion(check, task, Instant.now()),
                 () -> {
-                    holds.taskStopped(taskId, task, "the person stopped this request", Instant.now());
+                    holds.taskStopped(taskId, task, TaskStore.STOP_PERSON, "the person stopped this request",
+                            Instant.now());
                     return null;
                 }));
         String end = status(q);

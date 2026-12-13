@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
@@ -7,6 +10,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
 
 import java.io.ByteArrayInputStream;
@@ -195,6 +199,22 @@ class ToolLabelCatalogTest {
             ToolLabelCatalog catalog = new ToolLabelCatalog(props(false));
             assertThat(catalog.size()).isEqualTo(16);
             assertThat(catalog.find(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE")).isPresent();
+        }
+
+        @Test
+        @DisplayName("M1: the start-up line counts tools and skills apart")
+        void countsByType() {
+            ListAppender<ILoggingEvent> logs = new ListAppender<>();
+            logs.start();
+            Logger logger = (Logger) LoggerFactory.getLogger(ToolLabelCatalog.class);
+            logger.addAppender(logs);
+            try {
+                new ToolLabelCatalog(props(true));
+            } finally {
+                logger.detachAppender(logs);
+            }
+            assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(m -> m.startsWith("Tool labels loaded: 12 tools, 4 skills, from "));
         }
 
         @Test
@@ -422,6 +442,42 @@ class ToolLabelCatalogTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("srv_*")
                     .hasMessageContaining("srv_send");
+        }
+    }
+
+    // ── A review that fits its tool (engine plan M1) ───────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("matchesSchema")
+    class MatchesSchema {
+
+        private final ToolLabel order = new ToolLabel(CapabilityType.TOOL, "srv_order", ToolEffect.WRITE, "symbol",
+                false, "side", "quantity", null, false, "n");
+        private final ToolLabel movers = new ToolLabel(CapabilityType.TOOL, "srv_movers", ToolEffect.READ, null, false,
+                null, null, null, false, "n");
+
+        @Test
+        @DisplayName("fits when the tool has every input the review names; extra inputs don't matter")
+        void fits() {
+            assertThat(ToolLabelCatalog.matchesSchema(order,
+                    "{\"properties\":{\"symbol\":{},\"side\":{},\"quantity\":{},\"note\":{}}}")).isTrue();
+        }
+
+        @Test
+        @DisplayName("doesn't fit when an input it names is gone or renamed, or the tool shows no readable inputs")
+        void doesNotFit() {
+            assertThat(ToolLabelCatalog.matchesSchema(order, "{\"properties\":{\"symbol\":{},\"side\":{},"
+                    + "\"qty\":{}}}")).isFalse();
+            assertThat(ToolLabelCatalog.matchesSchema(order, null)).isFalse();
+            assertThat(ToolLabelCatalog.matchesSchema(order, "not json")).isFalse();
+            assertThat(ToolLabelCatalog.matchesSchema(null, "{\"properties\":{}}")).isFalse();
+        }
+
+        @Test
+        @DisplayName("a review naming no inputs always fits")
+        void namesNoInputs() {
+            assertThat(ToolLabelCatalog.matchesSchema(movers, null)).isTrue();
+            assertThat(ToolLabelCatalog.matchesSchema(movers, "{\"properties\":{\"anything\":{}}}")).isTrue();
         }
     }
 }

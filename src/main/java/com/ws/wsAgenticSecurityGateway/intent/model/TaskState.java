@@ -38,8 +38,13 @@ public final class TaskState {
     private final AtomicInteger allowanceGrants = new AtomicInteger();
     /** The task's waiting "continue?" question, mirrored from the database (which decides). */
     private final AtomicReference<UUID> openQuestion = new AtomicReference<>();
-    /** Set once the task is stopped, so a hold decision already under way refuses instead of holding. */
-    private final AtomicBoolean stopped = new AtomicBoolean();
+    /**
+     * Why the task was stopped (its first stop's code), or null while it runs. Set once: a hold decision already under
+     * way then refuses instead of holding, and every later step of the request is refused (M1).
+     */
+    private final AtomicReference<String> stopCode = new AtomicReference<>();
+    /** How many of the task's steps were refused by a decision (M1); waits and faults aren't counted. */
+    private final AtomicInteger refusals = new AtomicInteger();
     /** Serialises this task's hold decisions in this gateway (the pending cap and the same-call check). */
     private final ReentrantLock holdLock = new ReentrantLock();
 
@@ -240,14 +245,39 @@ public final class TaskState {
         openQuestion.set(null);
     }
 
-    /** The task was stopped: no new hold may be created for it. */
-    public void markStopped() {
-        stopped.set(true);
+    /**
+     * The task was stopped: no new hold may be created for it, and its later steps are refused. Only the first stop's
+     * code is kept. Returns true when this call stopped it, false when it was already stopped.
+     *
+     * @param code why it was stopped (one of {@code TaskStore}'s stop codes)
+     */
+    public boolean markStopped(String code) {
+        return stopCode.compareAndSet(null, code != null ? code : "");
     }
 
     /** Whether the task was stopped while this state was in memory. */
     public boolean isStopped() {
-        return stopped.get();
+        return stopCode.get() != null;
+    }
+
+    /** Why the task was stopped (the first stop's code), or null while it runs or when no code was given. */
+    public String stopCode() {
+        String code = stopCode.get();
+        return code == null || code.isEmpty() ? null : code;
+    }
+
+    /**
+     * Counts one more step of the task refused by a decision (a rule, an admin policy, no matching permit, or a card
+     * that was declined, expired, withdrawn or couldn't be made) and returns the new count, in one atomic step. Waits
+     * for the person and faults are never counted.
+     */
+    public int recordRefusal() {
+        return refusals.incrementAndGet();
+    }
+
+    /** How many of the task's steps were refused by a decision so far. */
+    public int refusals() {
+        return refusals.get();
     }
 
     /** The lock that serialises this task's hold decisions (piece 8). */
@@ -350,8 +380,9 @@ public final class TaskState {
      * When the list is full, one row is dropped: among the rows past the first {@value #KEEP_FIRST_ROWS} that are
      * neither the console's own nor tied to an approval, the oldest row of the biggest group of like rows (same kind,
      * service, action and status). So an agent flooding the list with varied refusals of one tool drops its own rows,
-     * never a lone row such as a blocked send. With no such row, the oldest row that isn't the console's own or tied to
-     * an approval goes, then the oldest row. Memory only, like the counts.
+     * never a lone row such as a blocked send (and since M1 such refusals also end the request at the refusal limit).
+     * With no such row, the oldest row that isn't the console's own or tied to an approval goes, then the oldest row.
+     * Memory only, like the counts.
      */
     public void recordStep(TaskStep step) {
         if (step == null) {

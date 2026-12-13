@@ -349,6 +349,12 @@ class GovernedFlowCharacterizationTest {
     /** Intent on: a real facts service over a stubbed valid task, and a front door that puts the task on each hop. */
     private com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry intentOn(
             java.util.List<java.util.Map<String, Object>> evaluated) {
+        return intentOn(evaluated, false);
+    }
+
+    /** The same, in a request that asked for something to be sent (or not). */
+    private com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry intentOn(
+            java.util.List<java.util.Map<String, Object>> evaluated, boolean sendAsked) {
         com.ws.wsAgenticSecurityGateway.intent.IntentProperties props =
                 new com.ws.wsAgenticSecurityGateway.intent.IntentProperties();
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry =
@@ -357,8 +363,8 @@ class GovernedFlowCharacterizationTest {
                 mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskStore.class);
         long exp = java.time.Instant.now().getEpochSecond() + 900;
         com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec spec = new com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec(
-                com.ws.wsAgenticSecurityGateway.intent.model.TaskMode.READ, true, java.util.List.of(), null, null, false,
-                null, new com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo(
+                com.ws.wsAgenticSecurityGateway.intent.model.TaskMode.READ, true, java.util.List.of(), null, null,
+                sendAsked, null, new com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo(
                         com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod.MODEL, null, "m", "h", "p", "v"));
         com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope env = new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(
                 1, TASK_ID.toString(), "tenant-x",
@@ -628,9 +634,13 @@ class GovernedFlowCharacterizationTest {
     private static final String OFF_TEXT = "[-33020] Waiting for approval: tool 'github_create_issue' on server "
             + "'github' — A person must approve this action before it can run. Do not retry it.";
 
-    /** Intent on with holds: every step is answered "ask a person"; holds are kept in memory. */
+    /**
+     * Intent on with holds: every step is answered "ask a person"; holds are kept in memory. The request asked for
+     * something to be sent: since M1 an unreviewed tool (github_create_issue here) counts as a send, refused outright
+     * in a request that asked none.
+     */
     private com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore holdsOn() {
-        intentOn(new java.util.ArrayList<>());
+        intentOn(new java.util.ArrayList<>(), true);
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-rule"), 1L))
                 .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
         com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store =
@@ -697,6 +707,8 @@ class GovernedFlowCharacterizationTest {
     void hold_notHoldable() {
         com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
         givenSkill();
+        // A reviewed read skill: an unreviewed one is refused as a handover since M1 (IntentRulesOrchestrationTest).
+        labelRead(com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType.SKILL, "news.sentiment");
         com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult skill = hopOrchestrator.handle(skillHop());
         assertThat(skill.error()).isTrue();
         assertThat(skill.summary()).startsWith("[-33003]").contains("isn't available for this kind of step");

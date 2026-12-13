@@ -6,9 +6,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * What a step reserved in its task's counters when it was decided (intent-authZ MVP, piece 7): its place in the
- * repeat count, one step of the allowance, and room for any companies the person didn't name. Counts belong only to
- * steps that are really sent, so once the step is over the reservation is either committed (it was sent) or released
- * (it was held, denied or failed before sending). Settling happens once; a second commit or release does nothing.
+ * repeat count, one step of the allowance, and room for any companies the person didn't name. Once the step is over
+ * the reservation is settled exactly once: committed (it was sent: everything is kept), refused (a decision refused
+ * it: it keeps its place in the repeat count, so retrying a refused call still ends in a loop, and gives back its step
+ * and the room it held), or released (it waited for the person, or failed before the send: everything is given back).
+ * A second settle does nothing.
  */
 public final class IntentReservation {
 
@@ -94,7 +96,24 @@ public final class IntentReservation {
         return true;
     }
 
-    /** The step wasn't sent: give back everything it reserved. False if already settled. */
+    /**
+     * A decision refused the step (M1): it keeps its place in the repeat count, and gives back its step of the
+     * allowance and any room it held for targets. False if already settled.
+     */
+    public boolean refused() {
+        if (!settled.compareAndSet(false, true)) {
+            return false;
+        }
+        if (stepReserved) {
+            state.releaseStep();
+        }
+        if (!heldTargets.isEmpty()) {
+            state.releaseTargets(heldTargets);
+        }
+        return true;
+    }
+
+    /** The step waited for the person or failed before the send: give back everything it reserved. False if settled. */
     public boolean release() {
         if (!settled.compareAndSet(false, true)) {
             return false;

@@ -2154,7 +2154,8 @@ public class GatewayAuditService {
                                 .eventType(AuditEventType.INTENT_TASK_STOPPED)
                                 .module(AuditModule.INTENT)
                                 .status(AuditStatus.SUCCESS)
-                                .severity("loop".equals(code) ? AuditSeverity.WARN : AuditSeverity.INFO)
+                                .severity(TaskStore.STOP_LOOP.equals(code) || TaskStore.STOP_REFUSALS.equals(code)
+                                                ? AuditSeverity.WARN : AuditSeverity.INFO)
                                 .wsTenantName(tenant)
                                 .correlationId(generateCorrelationId())
                                 .protocol("MCP")
@@ -2174,6 +2175,9 @@ public class GatewayAuditService {
                 }
                 if (TaskStore.STOP_PERSON.equals(code)) {
                         return "The request was stopped by the person";
+                }
+                if (TaskStore.STOP_REFUSALS.equals(code)) {
+                        return "The request was stopped: too many of its steps were refused";
                 }
                 return "The request was stopped";
         }

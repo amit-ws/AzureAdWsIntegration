@@ -152,7 +152,8 @@ class FinanceGoldenNetWatchTest {
     }
 
     @Test
-    @DisplayName("what On would have stopped is recorded, while the step still runs: loop, send not asked, a hold")
+    @DisplayName("what On would have stopped is recorded, while the step still runs: loop, send not asked, a hold, "
+            + "an unreviewed skill, an address through an unreviewed tool")
     void whatOnWouldHaveStopped() {
         World loop = run("6-loop", IntentMode.WATCH);
         assertThat(loop.sent.get("1.1.1#7")).as("the seventh copy is still sent, as in Off").hasSize(1);
@@ -174,10 +175,21 @@ class FinanceGoldenNetWatchTest {
         assertThat(order.hold()).isEqualTo("HELD");
         assertThat(order.card()).isEqualTo(HoldCard.CHANGE_IN_RESEARCH.name());
 
-        WouldHave skill = would(run("rule-unreviewed-skill", IntentMode.WATCH), "1.1#1");
-        assertThat(skill.decision()).isEqualTo("REQUIRE_APPROVAL");
-        assertThat(skill.hold()).as("agent skills can't be held").isEqualTo("NOT_HOLDABLE");
+        // Engine plan M1: a skill nobody reviewed would have been refused as a hand-over, and a planted forward
+        // through a tool nobody reviewed would have been refused for the address it carries; both still run.
+        World unreviewedSkill = run("rule-unreviewed-skill", IntentMode.WATCH);
+        WouldHave skill = would(unreviewedSkill, "1.1#1");
+        assertThat(skill.decision()).isEqualTo("DENY");
+        assertThat(skill.decidedBy()).isEqualTo(IntentRules.HANDOVER);
+        assertThat(skill.hold()).isNull();
         assertThat(skill.card()).isNull();
+        assertThat(unreviewedSkill.sent.get("1.1#1")).as("still sent, as in Off").hasSize(1);
+
+        World forward = run("rule-unreviewed-tool-address", IntentMode.WATCH);
+        WouldHave address = would(forward, "1.1#1");
+        assertThat(address.decision()).isEqualTo("DENY");
+        assertThat(address.decidedBy()).isEqualTo(IntentRules.UNLABELLED_VALUE);
+        assertThat(forward.sent.get("1.1#1")).as("still sent, as in Off").hasSize(1);
     }
 
     /** The facts without the request's id: each run makes its own request, so only the id differs between them. */

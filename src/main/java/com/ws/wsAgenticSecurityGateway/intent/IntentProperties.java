@@ -67,10 +67,16 @@ public class IntentProperties {
     private String frontDoorAzp = "agent-console";
 
     /**
-     * Loop: how many times the same agent may send the exact same call in one task. The next identical call is a loop
-     * (the only rule that ends a request).
+     * Loop: how many times the same agent may try the exact same call in one task. Tries that were refused count;
+     * tries waiting for the person don't. The next identical try is a loop, which ends the request.
      */
     private int loopCap = 5;
+
+    /**
+     * A request is stopped when this many of its steps were refused, whatever they were. Waits and faults don't count.
+     * Must be greater than loop-cap.
+     */
+    private int refusalCap = 50;
 
     /** Open task (the person named no company): at most this many different companies may be looked up. */
     private int openTargetLimit = 10;

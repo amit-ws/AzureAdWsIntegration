@@ -416,7 +416,7 @@ public class ApprovalService {
             log.warn("Intent approval: couldn't stop task {} ({})", taskId, e.getClass().getSimpleName());
             return error(503, BUSY, false, true);
         }
-        holds.taskStopped(taskId, state, "the person stopped this request", now);
+        holds.taskStopped(taskId, state, TaskStore.STOP_PERSON, "the person stopped this request", now);
         answered(p, o, answer, null, null, Map.of("requestStopped", stoppedNow));
         if (stoppedNow) {
             try {

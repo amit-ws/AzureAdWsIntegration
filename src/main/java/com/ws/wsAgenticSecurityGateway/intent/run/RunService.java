@@ -312,7 +312,7 @@ public class RunService {
                 return;
             }
             if (c != null && c.taskId != null) {
-                states.find(c.taskId).ifPresent(TaskState::markStopped);
+                states.find(c.taskId).ifPresent(s -> s.markStopped(TaskStore.STOP_INTENT_OFF));
             }
             writeOffMark(id, tenant, at, hop.stepMode().mode().name());
         } catch (RuntimeException e) {
@@ -435,7 +435,7 @@ public class RunService {
 
     /** The run's task was stopped for its Off step: its state stopped, its waiting cards withdrawn, both recorded. */
     private void stoppedForOff(UUID taskId, UUID runId, String tenant, boolean stoppedNow, Instant at, String mode) {
-        states.find(taskId).ifPresent(TaskState::markStopped);
+        states.find(taskId).ifPresent(s -> s.markStopped(TaskStore.STOP_INTENT_OFF));
         HoldService h = holds;
         if (h != null) {
             h.withdrawForRun(taskId, runId, tenant, StoredHold.WITHDRAWN_INTENT_OFF, at, mode);

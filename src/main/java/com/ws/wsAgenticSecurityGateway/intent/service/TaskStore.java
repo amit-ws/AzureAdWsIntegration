@@ -65,6 +65,8 @@ public class TaskStore {
     public static final String STOP_INTENT_OFF = "intent-off";
     /** The person pressed Stop. */
     public static final String STOP_PERSON = "stopped by the person";
+    /** Too many of the request's steps were refused, whatever they were (M1): the refusal limit. */
+    public static final String STOP_REFUSALS = "too many steps were refused";
 
     /**
      * Fixed wrapper put around the words before encrypting. The crypto helper skips text that already looks
@@ -289,7 +291,7 @@ public class TaskStore {
         }
     }
 
-    /** Stops an active task (for example after a loop). Returns false if it wasn't active. */
+    /** Stops an active task (for example after a loop), keeping why. Returns false if it wasn't active. */
     public boolean stop(UUID taskId, String reason, Instant now) {
         String r = reason == null ? null : (reason.length() > 256 ? reason.substring(0, 256) : reason);
         boolean stopped = repository.markStopped(taskId, r, utc(now.getEpochSecond())) > 0;

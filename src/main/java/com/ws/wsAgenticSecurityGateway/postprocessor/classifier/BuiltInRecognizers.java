@@ -121,7 +121,7 @@ final class BuiltInRecognizers {
         List<Recognition> out = new ArrayList<>();
         Matcher m = IBAN_CANDIDATE.matcher(text);
         while (m.find()) {
-            if (ibanValid(m.group())) {
+            if (ValueShapes.ibanValid(m.group())) {
                 out.add(new Recognition("FINANCIAL", Sensitivity.RESTRICTED, 0.85, "iban", "iban", m.start(), m.end()));
             }
         }
@@ -225,29 +225,6 @@ final class BuiltInRecognizers {
             alt = !alt;
         }
         return sum % 10 == 0;
-    }
-
-    /** IBAN mod-97 checksum (ISO 7064): move the first four chars to the end, map letters A→10…Z→35, mod 97 == 1. */
-    private static boolean ibanValid(String raw) {
-        String s = raw.replaceAll("\\s", "").toUpperCase(Locale.ROOT);
-        if (s.length() < 15 || s.length() > 34) {
-            return false;
-        }
-        String r = s.substring(4) + s.substring(0, 4);
-        int rem = 0;
-        for (int i = 0; i < r.length(); i++) {
-            char c = r.charAt(i);
-            int v;
-            if (c >= '0' && c <= '9') {
-                v = c - '0';
-            } else if (c >= 'A' && c <= 'Z') {
-                v = c - 'A' + 10;
-            } else {
-                return false;
-            }
-            rem = v < 10 ? (rem * 10 + v) % 97 : (rem * 100 + v) % 97;
-        }
-        return rem == 1;
     }
 
     /** A JWT-shaped token whose first two segments base64url-decode to JSON, with an {@code alg} in the header. */

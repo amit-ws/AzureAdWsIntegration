@@ -51,12 +51,12 @@ class IntentRuleSetTest {
     }
 
     @Test
-    @DisplayName("the ten rules pass the start-up check on the real engine")
+    @DisplayName("the twelve rules pass the start-up check on the real engine")
     void checkPasses() {
         IntentRuleSet set = new IntentRuleSet(new CedarPolicyEngine());
         assertThat(set.problems()).isEmpty();
         assertThatCode(set::check).doesNotThrowAnyException();
-        assertThat(set.size()).isEqualTo(10);
+        assertThat(set.size()).isEqualTo(12);
     }
 
     @Test
@@ -150,7 +150,7 @@ class IntentRuleSetTest {
         when(misreads.evaluateEntities(any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.allow(Set.of(IntentRuleSet.CHECK_PERMIT), 0));
         List<String> problems = new IntentRuleSet(misreads, IntentRules.ALL).problems();
-        assertThat(problems).hasSize(11) // each rule alone, and no facts at all
+        assertThat(problems).hasSize(13) // each rule alone, and no facts at all
                 .anyMatch(p -> p.contains("expected DENY by intent-off-task, got ALLOW"))
                 .anyMatch(p -> p.contains("expected REQUIRE_APPROVAL by intent-call-budget"))
                 .anyMatch(p -> p.startsWith("with no intent facts at all: expected DENY by intent-no-valid-task"));

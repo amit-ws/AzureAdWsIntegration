@@ -8,15 +8,38 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldRequest;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldKeys;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunService;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.McpAdapter;
@@ -451,8 +474,8 @@ class ApprovedRunTest {
     }
 
     @Test
-    @DisplayName("the tool's own error is FAILED with its text (outside content not marked); no clear answer is "
-            + "OUTCOME_UNKNOWN; a server gone at the last moment is FAILED, not sent")
+    @DisplayName("the tool's own error is FAILED with its text (it was sent: whatever came back was read); no clear "
+            + "answer is OUTCOME_UNKNOWN; a server gone at the last moment is FAILED, not sent")
     void honestOutcomes() {
         when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any())).thenReturn(
                 new McpSchema.CallToolResult(List.of(new McpSchema.TextContent("Invalid API call")), true));
@@ -463,6 +486,7 @@ class ApprovedRunTest {
         assertThat(failed.result().error()).isTrue();
         assertThat(failed.result().summary()).isEqualTo("Invalid API call");
         assertThat(hop.resultOk()).isFalse();
+        assertThat(hop.notSentAfterAll()).isFalse();
 
         when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
                 .thenThrow(new RuntimeException("read timed out"));
@@ -475,6 +499,32 @@ class ApprovedRunTest {
         ApprovedRun notSent = run();
         assertThat(notSent.outcome()).isEqualTo(ApprovedRun.Outcome.FAILED);
         assertThat(notSent.code()).isEqualTo("NOT_SENT");
+    }
+
+    @Test
+    @DisplayName("M1: an approved run that never left (the server dropped, or its session went away just before the "
+            + "send) is noted as not sent, so it marks no outside content; one that left and timed out is still sent")
+    void approvedRunNotSentDoesNotSetTheMark() {
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true, false);
+        Hop dropped = hop();
+        assertThat(orchestrator.runApproved(call(List.of("admin-quotes")), dropped, claim(true)).code())
+                .isEqualTo("NOT_SENT");
+        assertThat(dropped.notSentAfterAll()).isTrue();
+
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+                .thenThrow(new com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.SessionMissingException(
+                        SERVER));
+        Hop gone = hop();
+        orchestrator.runApproved(call(List.of("admin-quotes")), gone, claim(true));
+        assertThat(gone.notSentAfterAll()).isTrue();
+
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+                .thenThrow(new RuntimeException("read timed out"));
+        Hop timedOut = hop();
+        orchestrator.runApproved(call(List.of("admin-quotes")), timedOut, claim(true));
+        assertThat(timedOut.dispatched()).isTrue();
+        assertThat(timedOut.notSentAfterAll()).as("it may have run: it counts as sent").isFalse();
     }
 
     // ── Runs (M0b step 6) ──────────────────────────────────────────────────────────────────────────────────
@@ -537,5 +587,91 @@ class ApprovedRunTest {
         assertThat(r.reason()).isEqualTo(ApprovalService.WITHDRAWN_OFF);
         assertThat(claims.get()).isZero();
         nothingSent();
+    }
+
+    // ── Unreviewed tools after M1 (engine plan M1 step 2): the real facts, not a stand-in ──────────────────
+
+    private static final String ORDER = "broker_place_order";
+    private static final String ORDER_SCHEMA = "{\"properties\":{\"symbol\":{},\"side\":{},\"quantity\":{}}}";
+
+    private TaskStateRegistry registry;
+
+    /** The real facts on this test's task (an order of 10 TSLA, sending asked or not), with the given reviews. */
+    private IntentFactsService realFacts(boolean sendAsked, ToolLabelCatalog labels) {
+        IntentProperties props = new IntentProperties();
+        registry = new TaskStateRegistry(props);
+        TaskStore store = mock(TaskStore.class);
+        long exp = Instant.now().getEpochSecond() + 900;
+        TaskSpec spec = new TaskSpec(TaskMode.WRITE, false,
+                List.of(new TaskTarget("TSLA", 0, 4, TaskTarget.Provenance.LITERAL)), new TaskSlot("BUY", 0, 1),
+                new TaskSlot("10", 0, 1), sendAsked, sendAsked ? new TaskSlot("me", 0, 1) : null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", "person@example.com"), "turn-1", "w", spec,
+                exp - 900, exp);
+        when(store.check(eq(taskId), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.VALID, new StoredTask(taskId, env, "ACTIVE", "trace")));
+        registry.register(taskId, Instant.ofEpochSecond(exp));
+        IntentFactsService real = new IntentFactsService(props, store, registry, labels);
+        orchestrator.setIntentFactsService(real);
+        return real;
+    }
+
+    @Test
+    @DisplayName("M1: a card for an unreviewed tool made before M1, in a request that asked no send, no longer runs: "
+            + "the tool now counts as a send nobody asked for")
+    void preM1UnreviewedToolCardRefused() {
+        realFacts(false, mock(ToolLabelCatalog.class));
+        ApprovedRun r = orchestrator.runApproved(call(List.of(IntentRules.UNLABELLED)), hop(), claim(true));
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.NOT_RUN);
+        assertThat(r.code()).isEqualTo("FACT_SEND_NOT_ASKED");
+        assertThat(r.reason()).isEqualTo("This action no longer fits your request, so it won't run.");
+        assertThat(claims.get()).isZero();
+        nothingSent();
+    }
+
+    @Test
+    @DisplayName("M1: in a request that asked for a send, a tool whose review no longer matches it runs through its "
+            + "card, marks the request as having read outside content (its stale review said it reads none), and a "
+            + "later order card asks the person to type the quantity")
+    void brokenLabelCardRunMarksOutsideContent() {
+        ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
+        // The stale review names an input the tool no longer has (it now takes none) and says it reads nothing
+        // from outside.
+        when(labels.find(CapabilityType.TOOL, TOOL)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, TOOL,
+                ToolEffect.READ, "symbol", false, null, null, null, false, "n")));
+        when(labels.find(CapabilityType.TOOL, ORDER)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL,
+                ORDER, ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n")));
+        IntentFactsService real = realFacts(true, labels);
+
+        ApprovedRun run = orchestrator.runApproved(call(List.of(IntentRules.UNLABELLED, IntentRules.CHANGE_NOT_CONFIRMED,
+                IntentRules.ANY_SEND)), hop(), claim(true));
+        assertThat(run.outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+        TaskState after = registry.find(taskId).orElseThrow();
+        assertThat(after.outsideContentRead()).isTrue();
+        assertThat(after.outsideContentSource()).contains(TOOL);
+
+        IntentProperties props = new IntentProperties();
+        FakeHoldStore holdStore = new FakeHoldStore(props);
+        HoldService realHolds = new HoldService(props, holdStore,
+                new HoldKeys(new SecretCryptoService("test-only-key-material"), props), registry, labels, auditService);
+        Hop order = new Hop(CapabilityType.TOOL, ORDER, Map.of("symbol", "TSLA", "side", "BUY", "quantity", 10), null,
+                RequestContext.empty());
+        order.setTaskRef(new TaskRef(taskId, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256("t")));
+        order.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.NONE, null));
+        order.setSealOutcome(new SealOutcome(SealOutcome.Outcome.CARRIED, null, taskId));
+        ActChain chain = new ActChain(List.of(Principal.human(SUB, "person", IDP, true),
+                Principal.agent("id-advisor", "advisor", "KEYCLOAK", true)));
+        PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
+                .resourceName(ORDER).build();
+        real.apply(order, chain, TENANT, pdp, ORDER_SCHEMA);
+        assertThat(pdp.getCustomAttributes()).containsEntry(IntentFacts.OUTSIDE_CONTENT_READ, true);
+        HoldOutcome held = realHolds.hold(new HoldRequest(order, chain, TENANT, "MCP", AGENT_ID, "session-1", "corr-2",
+                "advisor", pdp, PolicyEvaluationResult.requireApproval(Set.of(IntentRules.CHANGE_NOT_CONFIRMED), 1L), 3,
+                false, ORDER_SCHEMA));
+        assertThat(held.waiting()).as(held.result() + " " + held.detail()).isTrue();
+        NewHold card = holdStore.created.get(0);
+        assertThat(card.flags().outsideContent()).isTrue();
+        assertThat(card.retypeArg()).isEqualTo("quantity");
     }
 }

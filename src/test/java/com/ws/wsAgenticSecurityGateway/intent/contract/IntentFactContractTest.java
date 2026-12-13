@@ -58,7 +58,8 @@ class IntentFactContractTest {
      */
     static final Map<Integer, String> RELEASED = Map.of(
             1, "6973ccfc093eee5a737d85626a2c04abbd7976e575b9dd844867d53052f307f5",
-            2, "a9d3c9d1df4fe7461def5bdce6c4114e008cea182529f7cb674bbe2fd2efb7ad");
+            2, "a9d3c9d1df4fe7461def5bdce6c4114e008cea182529f7cb674bbe2fd2efb7ad",
+            3, "c60205a0903e7e73ae4b9d4893b3bbc094f563e46e769a3723e817680279e1c7");
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")
@@ -138,8 +139,18 @@ class IntentFactContractTest {
         private final Contract v1 = IntentFactContract.loadAll().get(0);
         private final Map<Integer, String> pins = Map.of(1, IntentFactContract.pin(v1));
 
+        /**
+         * The code as v1 knew it (each v1 fact's constant holding its name): the cases change it from there, so facts
+         * added to the code in later versions don't enter the checker's own cases.
+         */
+        private Map<String, String> v1Code() {
+            Map<String, String> code = new LinkedHashMap<>();
+            v1.facts().forEach(f -> code.put(f.constant(), f.name()));
+            return code;
+        }
+
         private Map<String, String> codeWith(String constant, String name) {
-            Map<String, String> code = new LinkedHashMap<>(IntentFactContract.codeFacts());
+            Map<String, String> code = new LinkedHashMap<>(v1Code());
             code.put(constant, name);
             return code;
         }
@@ -231,7 +242,7 @@ class IntentFactContractTest {
             Contract v2 = v2(v1.facts(), changes, List.of());
             Map<Integer, String> both = Map.of(1, pins.get(1), 2, IntentFactContract.pin(v2));
             String kinds = "; the kinds are " + new TreeSet<>(IntentFactContract.CHANGE_KINDS);
-            assertThat(IntentFactContract.problems(IntentFactContract.codeFacts(), List.of(v1, v2), both))
+            assertThat(IntentFactContract.problems(v1Code(), List.of(v1, v2), both))
                     .containsExactly("intent-facts-v2.json: a change has no \"kind\"" + kinds,
                             "intent-facts-v2.json: a change is empty" + kinds);
         }
@@ -358,7 +369,7 @@ class IntentFactContractTest {
                     .containsExactly(undeclared);
             Contract declared = v2(replaced(now), List.of(change(kind, now.name())), List.of());
             assertThat(IntentFactContract.explained(v1, declared)).isEmpty();
-            assertThat(IntentFactContract.problems(IntentFactContract.codeFacts(), List.of(v1, declared),
+            assertThat(IntentFactContract.problems(v1Code(), List.of(v1, declared),
                     Map.of(1, pins.get(1), 2, IntentFactContract.pin(declared)))).isEmpty();
             String wrong = property.equals("rule") ? "PRESENCE_CHANGED" : "RULE_CHANGED";
             String wrongKey = property.equals("rule") ? "presence" : "rule";
@@ -434,7 +445,7 @@ class IntentFactContractTest {
         @Test
         @DisplayName("a constant renamed in code under the same fact name: fixed in place, no new version")
         void constantRenamed() {
-            Map<String, String> code = new LinkedHashMap<>(IntentFactContract.codeFacts());
+            Map<String, String> code = new LinkedHashMap<>(v1Code());
             code.remove("CHANGE_IN_RESEARCH");
             code.put("CHANGE_WHILE_READ_ONLY", "intentChangeInResearch");
             assertThat(IntentFactContract.problems(code, List.of(v1), pins)).singleElement().asString()
@@ -455,7 +466,7 @@ class IntentFactContractTest {
         @Test
         @DisplayName("two constants that swap their names: a change of meaning for each, never a relabel")
         void swappedConstants() {
-            Map<String, String> code = new LinkedHashMap<>(IntentFactContract.codeFacts());
+            Map<String, String> code = new LinkedHashMap<>(v1Code());
             code.put("STEPS_USED", "intentStepAllowance");
             code.put("STEP_ALLOWANCE", "intentStepsUsed");
             List<String> problems = IntentFactContract.problems(code, List.of(v1), pins);
@@ -476,14 +487,14 @@ class IntentFactContractTest {
         @Test
         @DisplayName("two constants that hold one name: said once, as such, and never a relabel")
         void twoConstantsHoldOneName() {
-            Map<String, String> added = new LinkedHashMap<>(IntentFactContract.codeFacts());
+            Map<String, String> added = new LinkedHashMap<>(v1Code());
             added.put("OFF_TASK_AGAIN", "intentOffTask");
             assertThat(IntentFactContract.problems(added, List.of(v1), pins)).containsExactly("IntentFacts.OFF_TASK and "
                     + "IntentFacts.OFF_TASK_AGAIN hold 'intentOffTask', which intent-facts-v1.json lists under "
                     + "IntentFacts.OFF_TASK: two constants hold this name. A name is one fact, written by one "
                     + "constant: keep one, and take each other one out or give what it writes a name that is new, "
                     + "declared ADDED in intent-facts-v2.json");
-            Map<String, String> bothRenamed = new LinkedHashMap<>(IntentFactContract.codeFacts());
+            Map<String, String> bothRenamed = new LinkedHashMap<>(v1Code());
             bothRenamed.remove("CHANGE_IN_RESEARCH");
             bothRenamed.put("CHANGE_WHILE_READ_ONLY", "intentChangeInResearch");
             bothRenamed.put("CHANGE_IN_A_READ_ONLY_TASK", "intentChangeInResearch");
@@ -497,7 +508,7 @@ class IntentFactContractTest {
         @Test
         @DisplayName("a constant that held another fact taking over a name whose constant is gone: not a relabel")
         void constantReused() {
-            Map<String, String> code = new LinkedHashMap<>(IntentFactContract.codeFacts());
+            Map<String, String> code = new LinkedHashMap<>(v1Code());
             code.remove("CHANGE_IN_RESEARCH");
             code.put("OFF_TASK", "intentChangeInResearch");
             List<String> problems = IntentFactContract.problems(code, List.of(v1), pins);
@@ -513,7 +524,7 @@ class IntentFactContractTest {
         @Test
         @DisplayName("a fact added in code but not in the contract, and one removed from code")
         void addedAndRemoved() {
-            Map<String, String> code = new LinkedHashMap<>(IntentFactContract.codeFacts());
+            Map<String, String> code = new LinkedHashMap<>(v1Code());
             code.put("REASON_CODE", "intentReasonCode");
             code.remove("OPEN_TARGETS_USED");
             List<String> problems = IntentFactContract.againstCode(code, v1);
@@ -588,7 +599,7 @@ class IntentFactContractTest {
             for (String b : List.of("intentOpenTask", "intentFallback", "intentUnlabelled", "intentLabelBroken",
                     "intentOffTask", "intentSendNotAsked", "intentChangeInResearch", "intentChangeNotConfirmed",
                     "intentAnySend", "intentLoop", "intentBudgetReached", "intentBudgetQuestionPending",
-                    "intentOutsideContentRead")) {
+                    "intentOutsideContentRead", "intentHandover", "intentUnlabelledValue")) {
                 f.put(b, false);
             }
             f.put("intentEffect", "READ");

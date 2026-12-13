@@ -61,7 +61,9 @@ public class AgentCapabilityFilterService {
      * whatever it held at warm time: EMPTY if the MCP server was down at startup and connected later, or stale
      * after a disable/re-enable — silently locking agents out of tools they are actually granted.
      */
+    // @Order(100): before the intent label coverage report (@Order(200)), which reads the refreshed grants (M1).
     @EventListener(CapabilityRegistryChangedEvent.class)
+    @Order(100)
     @Transactional(readOnly = true)
     public void onCapabilityRegistryChanged(CapabilityRegistryChangedEvent event) {
         int n = reloadAllAgents();
@@ -97,6 +99,17 @@ public class AgentCapabilityFilterService {
             return Set.of();
         }
         return byType.getOrDefault(type, Set.of());
+    }
+
+    /**
+     * Every agent's grants as enforcement reads them, by agent and then capability type (TOOL, PROMPT, RESOURCE,
+     * SKILL): an unmodifiable copy, for reports (M1). Grants resolve against the live registry, so they depend on which
+     * servers are connected.
+     */
+    public Map<UUID, Map<String, Set<String>>> grantsByAgent() {
+        Map<UUID, Map<String, Set<String>>> copy = new HashMap<>();
+        agentAllowedCapabilities.forEach((agent, byType) -> copy.put(agent, Map.copyOf(byType)));
+        return Collections.unmodifiableMap(copy);
     }
 
     public UUID resolveAgentId(String sessionId) {
