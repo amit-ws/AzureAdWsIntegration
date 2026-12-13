@@ -1,0 +1,38 @@
+package com.ws.wsAgenticSecurityGateway.intent.setup;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/** The kept rows of what servers and agents declare (engine M2). */
+public interface IntentCapabilitySnapshotRepository extends JpaRepository<IntentCapabilitySnapshotEntity, UUID> {
+
+    /** Every row of one owner, any status. */
+    List<IntentCapabilitySnapshotEntity> findByWsTenantNameAndProtocolAndOwnerName(String wsTenantName,
+                                                                                   String protocol,
+                                                                                   String ownerName);
+
+    /** One row, only within its tenant. */
+    Optional<IntentCapabilitySnapshotEntity> findByIdAndWsTenantName(UUID id, String wsTenantName);
+
+    /**
+     * Per owner and status, how many declared items a tenant keeps: protocol, owner, status, count. The owner's own
+     * row (its server or card) isn't an item: it counts 0, so an owner with no items is still listed.
+     */
+    @Query("select s.protocol, s.ownerName, s.status, "
+            + "sum(case when s.kind = 'SERVER' or s.kind = 'CARD' then 0 else 1 end) "
+            + "from IntentCapabilitySnapshotEntity s "
+            + "where s.wsTenantName = :tenant group by s.protocol, s.ownerName, s.status")
+    List<Object[]> countByOwnerAndStatus(@Param("tenant") String tenant);
+
+    /** How many of the two unique keys exist (2 when the tables were created correctly). */
+    @Query(value = "select (select count(*) from pg_constraint where conname = 'uk_intent_capability_snapshot_key' "
+            + "and conrelid = to_regclass('ws_agentic_security.intent_capability_snapshot')) "
+            + "+ (select count(*) from pg_constraint where conname = 'uk_intent_capability_definition_declared' "
+            + "and conrelid = to_regclass('ws_agentic_security.intent_capability_definition'))", nativeQuery = true)
+    long countSetupKeys();
+}

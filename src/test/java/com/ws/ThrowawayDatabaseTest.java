@@ -39,6 +39,7 @@ import java.lang.annotation.Target;
 @SpringBootTest(properties = {
         "ws.gateway.intent.enabled=false",
         "ws.gateway.intent.background-jobs=false",
+        "ws.gateway.intent.setup.enabled=false",
         "ws.gateway.intent.mode-seed-writes=false",
         "ws.gateway.session.cleanup-on-startup=false",
         "ws.gateway.session.reaper-enabled=false"})

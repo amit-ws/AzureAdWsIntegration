@@ -587,8 +587,9 @@ Points 1-19 follow the critic's must_settle list in its own numbering. Further d
 - **Basis.** OWASP Logging Cheat Sheet: never log secrets. OWASP Secrets Management Cheat Sheet: keep secrets out of records. Nothing reads the stored URL back (grep: the only use is the builder at :169).
 - **Rejected.** The first draft's flat "result values are never stored", which Decision 12 contradicted (E4).
 
-**30. No setup API in M2.**
-- M4 owns /api/admin/intent/setup (plan :403).
+**30. No setup API in M2, except one read-only route (changed in plan Step 26).**
+- M4 owns /api/admin/intent/setup (plan :403): every change to the setup goes there.
+- Plan Step 26 adds GET /api/admin/intent/declarations, /declarations/owner and /declarations/history: the owners kept, one owner's items with their kept definitions and last listing, and one item's events. They sit behind the admin sign-in (AdminRoutes.INTENT), read only the admin's own tenant, and change nothing. The dashboard's server detail reads them.
 - M3 reads pins through CapabilitySnapshotStore and OfflinePins.
 - **Rejected.** C's SetupController.
 
@@ -1282,7 +1283,7 @@ NEW-3 moved the agents repository's commit ahead of the results stage. Stage 5 i
   - after two restarts and an admin reconnect of Alpha Vantage: 137 TOOL rows and 2 SERVER rows are ACTIVE, every change_count is 0, and there are no CHANGED or GONE events;
   - every sync row written after each restart has applied=true (E1);
   - a full ./mvnw test leaves the setup tables' row counts unchanged (count-only).
-- **What people see:** nothing (new tables, one INFO line per sync).
+- **What people see:** nothing (new tables, one INFO line per sync). Changed in plan Step 26: the read-only route (Decision 30) and the dashboard's server detail show it.
 - **Live check:** the done-when steps above; 0 Alpha Vantage calls.
 
 **Stage 4: Agent cards and skills (gateway).**

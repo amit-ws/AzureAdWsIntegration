@@ -171,6 +171,8 @@ ws:
       max-held-args-bytes: ${WS_INTENT_MAX_HELD_ARGS_BYTES:65536}  # A held call's arguments are at most this big
       hold-sweep-interval-ms: ${WS_INTENT_HOLD_SWEEP_MS:30000}  # How often expired holds are marked EXPIRED (for the panel; every decision checks expiry itself)
       approval-login-max-age: ${WS_INTENT_APPROVAL_LOGIN_MAX_AGE:5m}  # Every answer to an approval needs a sign-in at most this old (30s to 15m)
+      setup:
+        enabled: ${WS_INTENT_SETUP_ENABLED:true}  # Keep what tool servers and agents declare, with fingerprints and their history, and record whether tool results match their declared shape. Needs background-jobs on
     server-config-encryption:
       key: ${WS_GATEWAY_SERVER_CONFIG_ENCRYPTION_KEY:}
     pdp:

@@ -111,6 +111,20 @@ public class IntentProperties {
     /** Capture: the local model that writes the task from the person's words. */
     private Capture capture = new Capture();
 
+    /** Setup: keeping what tool servers and agents declare, with fingerprints and their history. */
+    private Setup setup = new Setup();
+
+    /** Settings for keeping what servers and agents declare ({@code ws.gateway.intent.setup.*}). */
+    @Data
+    public static class Setup {
+
+        /**
+         * Keep what tool servers and agents declare, with fingerprints and their history. Writes only where
+         * {@link IntentProperties#backgroundJobs} is on too, so test boots never write these records.
+         */
+        private boolean enabled = true;
+    }
+
     /** Settings for capture ({@code ws.gateway.intent.capture.*}). */
     @Data
     public static class Capture {

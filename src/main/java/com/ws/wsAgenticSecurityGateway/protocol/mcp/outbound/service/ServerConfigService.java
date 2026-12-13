@@ -4,6 +4,8 @@ import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityOwnerRemovedEvent;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.ListingSequence;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpServerConfig;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSession;
@@ -15,9 +17,11 @@ import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.entity.GatewayServe
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.repository.GatewayServerConfigRepository;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -34,17 +38,20 @@ public class ServerConfigService {
     private final GatewayAuditService auditService;
     private final SecretCryptoService cryptoService;
     private final ObjectMapper objectMapper;
+    private final ApplicationEventPublisher eventPublisher;
 
     public ServerConfigService(GatewayServerConfigRepository configRepository,
                                McpSessionManager sessionManager,
                                GatewayAuditService auditService,
                                SecretCryptoService cryptoService,
-                               ObjectMapper objectMapper) {
+                               ObjectMapper objectMapper,
+                               ApplicationEventPublisher eventPublisher) {
         this.configRepository = configRepository;
         this.sessionManager = sessionManager;
         this.auditService = auditService;
         this.cryptoService = cryptoService;
         this.objectMapper = objectMapper;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -171,6 +178,10 @@ public class ServerConfigService {
 
         configRepository.delete(entity);
         log.info("Server config '{}' deleted", serverName);
+        // An admin's delete is the only thing that marks what the server declared as removed (applied after commit);
+        // a disconnect, an update or a reconnect leaves those records as they are.
+        eventPublisher.publishEvent(new CapabilityOwnerRemovedEvent(entity.getWsTenantName(), "MCP", serverName,
+                ListingSequence.next(), Instant.now()));
 
         auditService.auditServerConfigDeleted(serverName);
     }

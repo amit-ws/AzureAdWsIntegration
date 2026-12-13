@@ -38,7 +38,7 @@ class ServerConfigServiceUrlSecretTest {
     // Real crypto with a fixed test key — exercises the actual encrypt/decrypt, not a stub.
     private final SecretCryptoService crypto = new SecretCryptoService("unit-test-encryption-key-0123456789");
     private final ServerConfigService service =
-            new ServerConfigService(repo, sessionManager, audit, crypto, new ObjectMapper());
+            new ServerConfigService(repo, sessionManager, audit, crypto, new ObjectMapper(), event -> { });
 
     @BeforeEach
     void setUp() {
