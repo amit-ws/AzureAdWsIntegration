@@ -1,5 +1,9 @@
 package com.ws.wsAgenticSecurityGateway.postprocessor.service;
 
+import java.util.TreeSet;
+import java.util.Set;
+import java.util.Objects;
+import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.EgressClassifier;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.Sensitivity;
 import com.ws.wsAgenticSecurityGateway.postprocessor.dto.CapabilityFingerprint;
@@ -165,8 +169,10 @@ public class PostProcessorInsightsService {
             }
             int recentPeak = a.recentPeak();
             if (recentPeak > a.baselinePeak) {
+                String peak = Sensitivity.labelOf(recentPeak);
                 signals.add(new DriftSignal(a.producer, a.capability,
-                        Sensitivity.labelOf(a.baselinePeak), Sensitivity.labelOf(recentPeak), a.recentCountAtPeak()));
+                        Sensitivity.labelOf(a.baselinePeak), peak, a.recentCountAtPeak(),
+                        addedChecksExplaining(tenant, a.producer, a.capability, peak, cutoff)));
             }
         }
         signals.sort(Comparator.comparingInt((DriftSignal d) -> Sensitivity.rankOf(d.recentPeak())).reversed());
@@ -232,6 +238,59 @@ public class PostProcessorInsightsService {
             return new SharingEdge(a, b, total, sensitiveCount(), peak(), new LinkedHashMap<>(bySensitivity), lastSeen);
         }
     }
+
+    /**
+     * The checks added since a capability's baseline was read that alone explain its rise: every recent classification
+     * at the elevated level was found only by such checks, and no baseline classification was read by a classifier
+     * that had them. Then the gateway reads more, and the tool's replies may not have changed. Empty otherwise, so a
+     * rise any older check found, or one the added check found after it had already read the baseline, gets no note.
+     */
+    private List<String> addedChecksExplaining(String tenant, String producer, String capability, String peak,
+                                               LocalDateTime cutoff) {
+        String p = producer == null ? "" : producer;
+        String c = capability == null ? "" : capability;
+        int baselineRead = repository.baselineVersions(tenant, p, c, cutoff).stream()
+                .mapToInt(EgressClassifier::versionNumber).max().orElse(1);
+        Set<String> added = new TreeSet<>();
+        EgressClassifier.ADDED_IN.forEach((matcher, version) -> {
+            if (version > baselineRead) {
+                added.add(matcher);
+            }
+        });
+        if (added.isEmpty()) {
+            return List.of();
+        }
+        List<String> recent = repository.recentDetectorsAt(tenant, p, c, peak, cutoff);
+        if (recent.isEmpty()) {
+            return List.of();
+        }
+        Set<String> used = new TreeSet<>();
+        for (String detectors : recent) {
+            Set<String> found = detectorNames(detectors);
+            found.remove("prompt_injection"); // a flag, never a sensitivity level
+            if (found.isEmpty() || !added.containsAll(found)) {
+                return List.of();
+            }
+            used.addAll(found);
+        }
+        return used.stream().map(m -> Objects.requireNonNullElse(ClassifierRuleService.describe(m), m)).toList();
+    }
+
+    private static Set<String> detectorNames(String json) {
+        Set<String> names = new TreeSet<>();
+        if (json == null || json.isBlank()) {
+            return names;
+        }
+        try {
+            DETECTORS_JSON.readTree(json).fieldNames().forEachRemaining(names::add);
+        } catch (Exception e) {
+            names.add("(unreadable)"); // never claim a note on a row that can't be read
+        }
+        return names;
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper DETECTORS_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
 
     private static final class DriftAcc {
         private final String producer;

@@ -1,5 +1,16 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config;
 
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.ArrayList;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.McpErrors;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.capability.pin.McpDefinitions;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Projection;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.DeclaredCapability;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.ListingSequence;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.ListingOutcome;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilitySyncEvent;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.EndpointFingerprint;
+import com.ws.wsAgenticSecurityGateway.common.crypto.KnownSecrets;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
@@ -41,6 +52,8 @@ public class McpSessionManager {
     private final GatewayMcpServerSessionRepository serverSessionRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final GatewayServerConfigRepository serverConfigRepository;
+    /** Re-lists a server after its change notices, off the client library's notification thread. */
+    private final RelistWorker relistWorker;
 
     public McpSessionManager(GatewayAuditService auditService,
                              McpCapabilityRegistrar capabilityRegistrar,
@@ -53,9 +66,32 @@ public class McpSessionManager {
         this.eventPublisher = eventPublisher;
         this.serverConfigRepository = serverConfigRepository;
         this.objectMapper = new ObjectMapper();
+        this.relistWorker = RelistWorker.onOwnThread(this, (server, session) -> sessions.get(server) == session,
+                this::relistAfterNotice);
     }
 
+    /** The change notices a server can send; each one re-lists the server (coalesced per server). */
+    static McpClient.SyncSpec withChangeNotices(McpClient.SyncSpec spec, java.util.function.Consumer<String> onNotice) {
+        return spec
+                .toolsChangeConsumer(tools -> onNotice.accept(TOOLS_CHANGED))
+                .resourcesChangeConsumer(resources -> onNotice.accept(RESOURCES_CHANGED))
+                .promptsChangeConsumer(prompts -> onNotice.accept(PROMPTS_CHANGED));
+    }
+
+    static final String TOOLS_CHANGED = "notifications/tools/list_changed";
+    static final String RESOURCES_CHANGED = "notifications/resources/list_changed";
+    static final String PROMPTS_CHANGED = "notifications/prompts/list_changed";
+
     public synchronized void connect(String serverName, McpServerConfig config, String wsTenantName) throws Exception {
+        try (TenantScope ignored = TenantScope.of(wsTenantName)) {
+            connectInTenant(serverName, config, wsTenantName);
+        }
+    }
+
+    private void connectInTenant(String serverName, McpServerConfig config, String wsTenantName) throws Exception {
+        if (config != null) {
+            KnownSecrets.learn(config.getUrl(), config.getHeaders(), config.getConfig()); // before any network call
+        }
         HttpMcpTransport.clearRequestOverrideHeaders();
 
         if (sessions.containsKey(serverName)) {
@@ -78,7 +114,7 @@ public class McpSessionManager {
         try {
             Map<String, String> headers = config.getHeaders();
 
- log.debug("Creating HTTP transport for: {}", config.getUrl());
+ log.debug("Creating HTTP transport for: {}", EndpointFingerprint.originOf(config.getUrl()));
             HttpMcpTransport httpTransport = new HttpMcpTransport(
                     config.getUrl(),
                     headers,
@@ -95,13 +131,15 @@ public class McpSessionManager {
             );
 
  log.debug("Building MCP client for '{}'...", serverName);
-            McpSyncClient client = McpClient.sync(mcpTransport)
+            // The session a notice belongs to is known only after initialize; a notice before that is skipped, since
+            // the connect's own listing follows it.
+            AtomicReference<McpSession> noticeOwner = new AtomicReference<>();
+            McpSyncClient client = withChangeNotices(McpClient.sync(mcpTransport)
                     .clientInfo(new McpSchema.Implementation(
                             "ws-agentic-gateway", "1.0.0"))
-                    .capabilities(capabilities)
-                    .toolsChangeConsumer(updatedTools -> {
- log.info("WS Client-side notification: tools/list_changed from '{}' — re-fetching capabilities", serverName);
-                        handleSouthboundCapabilityChange(serverName);
+                    .capabilities(capabilities), notice -> {
+ log.info("Server '{}' sent {} — re-listing its capabilities", serverName, notice);
+                        relistWorker.submit(serverName, noticeOwner.get(), notice);
                     })
                     .build();
 
@@ -117,19 +155,25 @@ public class McpSessionManager {
             }
 
             McpSession session = new McpSession(serverName, client, httpTransport, wsTenantName);
+            noticeOwner.set(session);
 
             session.setServerInfo(client.getServerInfo());
             session.setCapabilities(client.getServerCapabilities());
+            session.setInstructions(client.getServerInstructions());
+            McpSchema.InitializeResult agreed = client.getCurrentInitializationResult();
+            session.setAgreedVersion(agreed != null ? agreed.protocolVersion() : null);
+            keepEndpoint(session, config.getUrl());
 
  log.debug("Server '{}' connected successfully — {} v{}",
                     serverName,
                     client.getServerInfo().name(),
                     client.getServerInfo().version());
 
-            fetchAndCacheTools(serverName, session);
+            ListingOutcomes outcomes = fetchAndCacheTools(serverName, session);
 
             sessions.put(serverName, session);
 
+            boolean registered = false;
             try {
                 JsonNode capsJson = null;
                 if (client.getServerCapabilities() != null) {
@@ -146,7 +190,7 @@ public class McpSessionManager {
                         serverName,
                         client.getServerInfo() != null ? client.getServerInfo().name() : serverName,
                         client.getServerInfo() != null ? client.getServerInfo().version() : null,
-                        null,
+                        session.getAgreedVersion(),
                         capsJson,
                         session.getTools(),
                         session.getResources(),
@@ -154,10 +198,14 @@ public class McpSessionManager {
                         wsTenantName
                 );
  log.debug("Server '{}' capabilities registered in registry", serverName);
+                registered = true;
                 eventPublisher.publishEvent(new CapabilityRegistryChangedEvent("SERVER_CONNECTED", serverName));
             } catch (Exception regEx) {
  log.error("⚠ Failed to register server '{}' in registry: {}",
                         serverName, regEx.getMessage(), regEx);
+            }
+            if (registered) {
+                publishSync(session, outcomes, CapabilitySyncEvent.Trigger.CONNECT);
             }
 
             try {
@@ -166,7 +214,7 @@ public class McpSessionManager {
                         .sessionId(session.getSessionId())
                         .serverDisplayName(client.getServerInfo() != null ? client.getServerInfo().name() : serverName)
                         .serverVersion(client.getServerInfo() != null ? client.getServerInfo().version() : null)
-                        .serverUrl(config.getUrl())
+                        .serverUrl(EndpointFingerprint.address(config.getUrl()))
                         .toolCount(session.getTools() != null ? session.getTools().size() : 0)
                         .resourceCount(session.getResources() != null ? session.getResources().size() : 0)
                         .promptCount(session.getPrompts() != null ? session.getPrompts().size() : 0)
@@ -199,18 +247,21 @@ public class McpSessionManager {
             auditService.auditClientSessionInitialized(
                     session.getSessionId(), serverName, null, serverInfoMap, capsMap, duration);
 
-            log.info("MCP server '{}' connected — {} v{}, {} tools, {} resources, {} prompts",
+            log.info("MCP server '{}' connected — {} v{}, protocol {}, {} tools, {} resources, {} prompts; listing {}",
                     serverName,
                     client.getServerInfo() != null ? client.getServerInfo().name() : serverName,
                     client.getServerInfo() != null ? client.getServerInfo().version() : "?",
+                    session.getAgreedVersion() != null ? session.getAgreedVersion() : "?",
                     session.getToolCount(),
                     session.getResources() != null ? session.getResources().size() : 0,
-                    session.getPrompts() != null ? session.getPrompts().size() : 0);
+                    session.getPrompts() != null ? session.getPrompts().size() : 0,
+                    outcomes.text());
 
         } catch (Exception e) {
             long duration = System.currentTimeMillis() - startTime;
-            auditService.auditClientSessionInitFailed(null, serverName, e.getMessage(), duration);
- log.error("Failed to connect to server '{}': {}", serverName, e.getMessage(), e);
+            String reason = McpErrors.reason(e);
+            auditService.auditClientSessionInitFailed(null, serverName, reason, duration);
+ log.error("Failed to connect to server '{}': {}", serverName, reason, e);
             throw new RuntimeException("Failed to connect to MCP server '" + serverName + "': " + e.getMessage(), e);
         } finally {
             HttpMcpTransport.clearRequestOverrideHeaders();
@@ -226,6 +277,7 @@ public class McpSessionManager {
      * failure (validation, handshake, or I/O); the caller turns that into a test result.
      */
     public ProbeResult probe(McpServerConfig config) throws Exception {
+        KnownSecrets.learn(config.getUrl(), config.getHeaders(), config.getConfig()); // before any network call
         config.validate();
         HttpMcpTransport.clearRequestOverrideHeaders();
         long start = System.currentTimeMillis();
@@ -250,7 +302,7 @@ public class McpSessionManager {
             long latency = System.currentTimeMillis() - start;
             McpSchema.Implementation info = client.getServerInfo();
             log.info("Probe OK for {} — {} tool(s), {} resource(s), {} prompt(s) in {}ms",
-                    config.getUrl(), tools, resources, prompts, latency);
+                    EndpointFingerprint.originOf(config.getUrl()), tools, resources, prompts, latency);
             return new ProbeResult(
                     latency,
                     info != null ? info.name() : null,
@@ -270,7 +322,9 @@ public class McpSessionManager {
     public record ProbeResult(long latencyMs, String serverInfoName, String serverInfoVersion,
                               int toolCount, int resourceCount, int promptCount) {}
 
-    private void fetchAndCacheTools(String serverName, McpSession session) {
+    ListingOutcomes fetchAndCacheTools(String serverName, McpSession session) {
+        ListingOutcomes.Builder outcomes = ListingOutcomes.start(session.getCapabilities());
+        String listing = null; // the kind whose call is running, so the one catch knows which kind ended the try
         try {
             McpSyncClient client = session.getClient();
 
@@ -279,8 +333,10 @@ public class McpSessionManager {
 
  log.debug("Fetching tools for server '{}'...", serverName);
                 long toolsStart = System.currentTimeMillis();
+                listing = ListingOutcomes.TOOL;
                 List<McpSchema.Tool> tools = client.listTools().tools();
                 session.setTools(tools);
+                outcomes.completed(ListingOutcomes.TOOL, tools.size());
                 long toolsDuration = System.currentTimeMillis() - toolsStart;
 
                 log.debug("Found {} tools:", tools.size());
@@ -300,8 +356,10 @@ public class McpSessionManager {
 
  log.debug("Fetching resources for server '{}'...", serverName);
                 long resStart = System.currentTimeMillis();
+                listing = ListingOutcomes.RESOURCE;
                 List<McpSchema.Resource> resources = client.listResources().resources();
                 session.setResources(resources);
+                outcomes.completed(ListingOutcomes.RESOURCE, resources.size());
                 long resDuration = System.currentTimeMillis() - resStart;
                 log.debug("Found {} resources", resources.size());
 
@@ -314,8 +372,10 @@ public class McpSessionManager {
 
  log.debug("Fetching prompts for server '{}'...", serverName);
                 long promptStart = System.currentTimeMillis();
+                listing = ListingOutcomes.PROMPT;
                 List<McpSchema.Prompt> prompts = client.listPrompts().prompts();
                 session.setPrompts(prompts);
+                outcomes.completed(ListingOutcomes.PROMPT, prompts.size());
                 long promptDuration = System.currentTimeMillis() - promptStart;
                 log.debug("Found {} prompts", prompts.size());
 
@@ -326,21 +386,110 @@ public class McpSessionManager {
         } catch (Exception e) {
  log.error("⚠ Failed to fetch capabilities for '{}': {}", serverName, e.getMessage());
             auditService.auditClientToolsListFailed(session.getSessionId(), serverName, e.getMessage(), 0);
+            outcomes.ended(listing, e);
+        }
+
+        // Templates belong to resources, so they are listed only when the resources listing got an answer, in their
+        // own try so a failure here leaves the other kinds' outcomes as they are.
+        if (outcomes.listTemplates()) {
+            try {
+                List<McpSchema.ResourceTemplate> templates = session.getClient().listResourceTemplates().resourceTemplates();
+                session.setTemplates(templates);
+                outcomes.templates(templates.size());
+                log.debug("Found {} resource templates for '{}'", templates.size(), serverName);
+            } catch (Exception e) {
+                outcomes.templatesFailed(e);
+                if (McpErrors.isCapabilityUnsupported(e)) {
+                    session.setTemplates(List.of());
+                } else {
+                    log.warn("Listing the resource templates of '{}' failed: {}", serverName, e.getMessage());
+                }
+            }
+        }
+        ListingOutcomes done = outcomes.build(ListingSequence.next());
+        session.setLastOutcomes(done);
+        return done;
+    }
+
+    /** Keeps the digest and origin of the server's address on the session; never the address, which can hold a key. */
+    private static void keepEndpoint(McpSession session, String url) {
+        try {
+            EndpointFingerprint endpoint = EndpointFingerprint.of(url);
+            session.setEndpoint(endpoint.s256(), endpoint.origin());
+        } catch (RuntimeException e) {
+            session.setEndpoint(null, EndpointFingerprint.UNREADABLE);
         }
     }
 
-    private void handleSouthboundCapabilityChange(String serverName) {
-        McpSession session = sessions.get(serverName);
-        if (session == null) {
-            log.warn("Received tool change notification for unknown server '{}' — ignoring", serverName);
-            return;
+    /**
+     * Publishes what the server declares, with a fingerprint per item, after the registry has learned the listing.
+     * Its own try: nothing here can stop or undo the registry event, and an item with no standard form is skipped on
+     * its own. Only kinds whose listing completed carry items; the others are left as they are.
+     */
+    private void publishSync(McpSession session, ListingOutcomes outcomes, CapabilitySyncEvent.Trigger trigger) {
+        try {
+            String owner = session.getServerName();
+            List<DeclaredCapability> items = new ArrayList<>();
+            List<CapabilitySyncEvent.Skipped> skipped = new ArrayList<>();
+            List<String> notes = new ArrayList<>();
+            if (session.getServerInfo() != null) {
+                collect(McpDefinitions.server(session.getServerInfo(), session.getInstructions()), "SERVER", items,
+                        skipped, notes);
+            }
+            if (completed(outcomes, ListingOutcomes.TOOL)) {
+                collect(McpDefinitions.tools(owner, session.getTools()), ListingOutcomes.TOOL, items, skipped, notes);
+            }
+            if (completed(outcomes, ListingOutcomes.PROMPT)) {
+                collect(McpDefinitions.prompts(owner, session.getPrompts()), ListingOutcomes.PROMPT, items, skipped,
+                        notes);
+            }
+            if (completed(outcomes, ListingOutcomes.RESOURCE)) {
+                collect(McpDefinitions.resources(owner, session.getResources()), ListingOutcomes.RESOURCE, items,
+                        skipped, notes);
+            }
+            if (completed(outcomes, ListingOutcomes.RESOURCE_TEMPLATE)) {
+                collect(McpDefinitions.templates(session.getTemplates()), ListingOutcomes.RESOURCE_TEMPLATE, items,
+                        skipped, notes);
+            }
+            eventPublisher.publishEvent(new CapabilitySyncEvent(session.getWsTenantName(), "MCP", owner, null, trigger,
+                    outcomes.sequence(), outcomes.listedAt(), outcomes.asMap(), items, skipped, notes,
+                    session.getEndpointS256(), session.getEndpointOrigin(), session.getAgreedVersion(), null, null));
+        } catch (Exception e) {
+            log.warn("What server '{}' declares couldn't be fingerprinted this time: {}", session.getServerName(),
+                    e.getMessage());
+        }
+    }
+
+    private static boolean completed(ListingOutcomes outcomes, String kind) {
+        return outcomes.of(kind).status() == ListingOutcome.Status.COMPLETED;
+    }
+
+    private static void collect(Projection projection, String kind, List<DeclaredCapability> items,
+                                List<CapabilitySyncEvent.Skipped> skipped, List<String> notes) {
+        items.addAll(projection.items());
+        projection.skipped().forEach(key -> skipped.add(new CapabilitySyncEvent.Skipped(kind, key)));
+        notes.addAll(projection.notes());
+    }
+
+    /**
+     * Re-lists a server after its change notices (run by the re-list worker, under this manager's monitor, for the
+     * server's current session only). Each notice received is audited under its own name.
+     */
+    void relistAfterNotice(String serverName, McpSession session, List<String> notices) {
+        try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
+            relistInTenant(serverName, session, notices);
+        }
+    }
+
+    private void relistInTenant(String serverName, McpSession session, List<String> notices) {
+        for (String notice : notices) {
+            auditService.auditClientNotificationReceived(session.getSessionId(), serverName, notice);
         }
 
-        auditService.auditClientNotificationReceived(
-                session.getSessionId(), serverName, "notifications/tools/list_changed");
-
+        boolean registered = false;
+        ListingOutcomes outcomes = null;
         try {
-            fetchAndCacheTools(serverName, session);
+            outcomes = fetchAndCacheTools(serverName, session);
 
             JsonNode capsJson = null;
             if (session.getCapabilities() != null) {
@@ -357,7 +506,7 @@ public class McpSessionManager {
                     serverName,
                     session.getServerInfo() != null ? session.getServerInfo().name() : serverName,
                     session.getServerInfo() != null ? session.getServerInfo().version() : null,
-                    null,
+                    session.getAgreedVersion(),
                     capsJson,
                     session.getTools(),
                     session.getResources(),
@@ -366,6 +515,7 @@ public class McpSessionManager {
             );
 
  log.info("Server '{}' capabilities refreshed after WS Client-side notification", serverName);
+            registered = true;
 
             eventPublisher.publishEvent(
                     new CapabilityRegistryChangedEvent("SOUTHBOUND_TOOLS_CHANGED", serverName));
@@ -373,6 +523,9 @@ public class McpSessionManager {
         } catch (Exception e) {
  log.error("⚠ Failed to handle WS Client-side capability change for '{}': {}",
                     serverName, e.getMessage(), e);
+        }
+        if (registered) {
+            publishSync(session, outcomes, CapabilitySyncEvent.Trigger.SERVER_NOTICE);
         }
     }
 
@@ -461,7 +614,7 @@ public class McpSessionManager {
             }
 
             if (!shuttingDown) {
-                try {
+                try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
                     auditService.auditClientSessionDisconnectedSync(session.getSessionId(), serverName);
                 } catch (Exception e) {
  log.error("⚠ Failed audit for '{}': {}", serverName, e.getMessage());
@@ -481,7 +634,7 @@ public class McpSessionManager {
                             serverName, dbEx.getMessage(), dbEx);
                 }
 
-                try {
+                try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
                     capabilityRegistrar.removeServer(session.getSessionId(), serverName);
                     eventPublisher.publishEvent(new CapabilityRegistryChangedEvent("SERVER_DISCONNECTED", serverName));
                 } catch (Exception e) {
@@ -498,6 +651,7 @@ public class McpSessionManager {
     public synchronized void shutdown() {
  log.info("Gateway shutting down — disconnecting all WS Client-side MCP servers...");
         shuttingDown = true;
+        relistWorker.shutdown();
 
         try {
             serverSessionRepository.markAllDisconnected();
@@ -509,7 +663,7 @@ public class McpSessionManager {
         for (String serverName : List.copyOf(sessions.keySet())) {
             McpSession session = sessions.remove(serverName);
             if (session != null) {
-                try {
+                try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
                     auditService.auditClientSessionDisconnectedSync(session.getSessionId(), serverName);
                 } catch (Exception e) {
  log.error("⚠ Failed shutdown audit for '{}': {}", serverName, e.getMessage());
@@ -532,7 +686,9 @@ public class McpSessionManager {
             List<GatewayMcpServerSessionEntity> orphaned = serverSessionRepository.findByStatus("CONNECTED");
             if (!orphaned.isEmpty()) {
                 for (GatewayMcpServerSessionEntity session : orphaned) {
-                    auditService.auditClientSessionDisconnectedSync(session.getSessionId(), session.getServerName());
+                    try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
+                        auditService.auditClientSessionDisconnectedSync(session.getSessionId(), session.getServerName());
+                    }
                 }
                 serverSessionRepository.markAllDisconnected();
  log.info("Startup cleanup: marked {} orphaned WS Client-side session(s) as DISCONNECTED", orphaned.size());
@@ -541,6 +697,40 @@ public class McpSessionManager {
             }
         } catch (Exception e) {
  log.error("⚠ Failed to cleanup orphaned WS Client-side sessions: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Puts a server's tenant on the thread for one step, so the step's records file under that tenant. Startup, the
+     * re-list thread and shutdown carry none, and their records fell to "system", where the tenant's admins can't
+     * see them. Closing restores what was there.
+     */
+    static final class TenantScope implements AutoCloseable {
+        private final String previous;
+        private final boolean changed;
+
+        private TenantScope(String tenant) {
+            previous = TenantContext.get();
+            changed = tenant != null && !tenant.isBlank();
+            if (changed) {
+                TenantContext.set(tenant);
+            }
+        }
+
+        static TenantScope of(String tenant) {
+            return new TenantScope(tenant);
+        }
+
+        @Override
+        public void close() {
+            if (!changed) {
+                return;
+            }
+            if (previous == null) {
+                TenantContext.clear();
+            } else {
+                TenantContext.set(previous);
+            }
         }
     }
 }

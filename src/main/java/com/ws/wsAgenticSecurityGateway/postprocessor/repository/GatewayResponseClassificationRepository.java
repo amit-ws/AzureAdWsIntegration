@@ -217,6 +217,26 @@ public interface GatewayResponseClassificationRepository
             + "group by producer, capability_name, sensitivity, 4", nativeQuery = true)
     List<Object[]> driftRows(@Param("tenant") String tenant, @Param("cutoff") LocalDateTime cutoff);
 
+    /**
+     * The detectors of a capability's recent classifications at one sensitivity (a drift's elevated level), as JSON
+     * text, so Insights can tell a rise that only a check added since the baseline explains. Producer and capability
+     * are matched with null read as "", as the drift buckets group them.
+     */
+    @Query(value = "select cast(detectors as text) from ws_agentic_security.gateway_response_classification "
+            + "where ws_tenant_name = :tenant and coalesce(producer, '') = :producer "
+            + "and coalesce(capability_name, '') = :capability and sensitivity = :sensitivity "
+            + "and classified_at >= :cutoff limit 500", nativeQuery = true)
+    List<String> recentDetectorsAt(@Param("tenant") String tenant, @Param("producer") String producer,
+                                   @Param("capability") String capability, @Param("sensitivity") String sensitivity,
+                                   @Param("cutoff") LocalDateTime cutoff);
+
+    /** The classifier versions that read a capability's baseline (its classifications before the drift window). */
+    @Query(value = "select distinct coalesce(classifier_version, 'v1') from ws_agentic_security.gateway_response_classification "
+            + "where ws_tenant_name = :tenant and coalesce(producer, '') = :producer "
+            + "and coalesce(capability_name, '') = :capability and classified_at < :cutoff", nativeQuery = true)
+    List<String> baselineVersions(@Param("tenant") String tenant, @Param("producer") String producer,
+                                  @Param("capability") String capability, @Param("cutoff") LocalDateTime cutoff);
+
     // ── Entity-sensitivity rollups (per agent / server / tool, keyed by exact id) ──
 
     /** [consumerAgentId, sensitivity, count] — an agent as the receiver of data. */

@@ -1,0 +1,39 @@
+{
+  "tools": [
+    {
+      "name": "ANY_REPORT",
+      "description": "Accepts any object of options.",
+      "inputSchema": {"type": "object"},
+      "_meta": {"source": "sample"}
+    },
+    {
+      "name": "BATCH_QUOTES",
+      "title": "Batch quotes",
+      "description": "Quotes for a list of codes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "codes": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 100},
+          "format": {"type": "string", "enum": ["json", "csv"], "default": null}
+        },
+        "required": ["codes"],
+        "additionalProperties": false
+      },
+      "outputSchema": {"type": "object", "properties": {"rows": {"type": "array"}, "note": {"type": ["string", "null"]}}},
+      "annotations": {"title": "Batch quotes", "readOnlyHint": true, "destructiveHint": false, "openWorldHint": true}
+    },
+    {
+      "name": "DISPATCH",
+      "description": "Runs one named function with its parameters.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "function": {"type": "string", "enum": ["ALPHA", "BETA", "GAMMA"]},
+          "params": {"type": "object", "additionalProperties": true}
+        },
+        "required": ["function"],
+        "$defs": {"param": {"type": "string"}}
+      }
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+ "name": "Secured Agent",
+ "description": "A v0.3 card with security.",
+ "url": "https://secured.example.org/",
+ "version": "1.0.0",
+ "protocolVersion": "0.3.0",
+ "capabilities": {},
+ "defaultInputModes": [
+  "text/plain"
+ ],
+ "defaultOutputModes": [
+  "application/json"
+ ],
+ "securitySchemes": {
+  "oauth": {
+   "type": "oauth2",
+   "flows": {
+    "clientCredentials": {
+     "tokenUrl": "https://auth.example.org/token",
+     "scopes": {
+      "read": "Read"
+     }
+    }
+   }
+  }
+ },
+ "security": [
+  {
+   "oauth": [
+    "read"
+   ]
+  }
+ ],
+ "skills": [
+  {
+   "id": "read",
+   "name": "Read",
+   "description": "Reads.",
+   "tags": [
+    "a"
+   ],
+   "inputModes": [],
+   "security": [
+    {
+     "oauth": [
+      "read",
+      "write"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "list",
+   "name": "List",
+   "description": "Lists.",
+   "tags": [
+    "b"
+   ],
+   "outputModes": [
+    "text/csv"
+   ]
+  }
+ ]
+}

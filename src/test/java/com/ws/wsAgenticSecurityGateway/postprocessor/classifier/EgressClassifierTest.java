@@ -178,4 +178,13 @@ class EgressClassifierTest {
         assertThat(ssn).containsKey("confidence");
         assertThat(((Number) ssn.get("confidence")).doubleValue()).isGreaterThanOrEqualTo(0.60);
     }
+
+    @Test
+    void knownCredentialMarker_isSecretRestricted() {
+        // A configured tool-server key reaching an agent is read as the marker before classifying (M2, Decision 37).
+        DetectionResult r = classifier.classify("We have detected your API key as [credential removed] and our limit is 25.");
+        assertThat(r.categories()).contains("SECRET");
+        assertThat(r.sensitivity()).isEqualTo("RESTRICTED");
+        assertThat(r.detectors()).containsKey("known_credential");
+    }
 }

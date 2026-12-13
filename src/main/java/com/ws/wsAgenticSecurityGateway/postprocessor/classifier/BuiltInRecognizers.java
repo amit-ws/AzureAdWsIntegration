@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.postprocessor.classifier;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.KnownSecrets;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -36,6 +37,8 @@ final class BuiltInRecognizers {
     private static final Pattern PRIVATE_KEY =
             Pattern.compile("-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----");
     private static final Pattern CERTIFICATE = Pattern.compile("-----BEGIN CERTIFICATE-----");
+    /** The marker records and the classifier's input carry where a configured tool-server credential was. */
+    private static final Pattern KNOWN_CREDENTIAL = Pattern.compile(Pattern.quote(KnownSecrets.MARKER));
     private static final Pattern BEARER = Pattern.compile("(?i)bearer\\s+[A-Za-z0-9._~+/-]{20,}={0,2}");
     private static final Pattern LABELLED_SECRET = Pattern.compile(
             "(?i)(?:api[_-]?key|secret|token|password|passwd|access[_-]?key)[\"']?\\s*[:=]\\s*"
@@ -164,6 +167,7 @@ final class BuiltInRecognizers {
         addAll(out, CERTIFICATE, text, 0.95, "certificate");
         addAll(out, BEARER, text, 0.90, "bearer_token");
         addAll(out, LABELLED_SECRET, text, 0.85, "labelled_secret");
+        addAll(out, KNOWN_CREDENTIAL, text, 0.99, "known_credential");
         return out;
     }
 

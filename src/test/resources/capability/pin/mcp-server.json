@@ -1,0 +1,1 @@
+{"protocolVersion": "2024-11-05", "capabilities": {"tools": {"listChanged": true}}, "serverInfo": {"name": "broker", "title": "Demo broker", "version": "0.1.0"}, "instructions": "Read the tool descriptions before calling a tool."}

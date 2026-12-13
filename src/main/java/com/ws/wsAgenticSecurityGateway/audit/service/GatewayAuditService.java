@@ -2751,6 +2751,7 @@ public class GatewayAuditService {
                         }
                         // Every value fits its column, so a long or unstorable value the sender chose can't make the save
                         // fail and lose the record (M1 review).
+                        AuditMasking.mask(auditLog);   // known tool-server credentials, before fit copies any full value
                         AuditColumns.fit(auditLog);
                         repository.save(auditLog);
                         log.debug("Audit [{}] {} — {} | server={} capability={}",
@@ -2786,6 +2787,7 @@ public class GatewayAuditService {
                                 // thread and pdp_audit_log.ws_tenant_name is NOT NULL — never let a null crash the row.
                                 pdpLog.setWsTenantName("system");
                         }
+                        AuditMasking.mask(pdpLog);
                         AuditColumns.fit(pdpLog);   // as for the gateway's records (M1 review)
                         pdpRepository.save(pdpLog);
                         log.debug("PDP Audit [{}] {} — {} | subject={} resource={} decision={}",

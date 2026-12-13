@@ -23,6 +23,17 @@ public class McpSession {
     private List<McpSchema.Prompt> prompts;
     private McpSchema.ServerCapabilities capabilities;
     private McpSchema.Implementation serverInfo;
+    private List<McpSchema.ResourceTemplate> templates;
+    /** The server's instructions from initialize. */
+    private String instructions;
+    /** The protocol version agreed at initialize. */
+    private String agreedVersion;
+    /** How the last listing ended, per kind. */
+    private ListingOutcomes lastOutcomes;
+    /** The digest of the server's normalized address (never the address, which can hold a key). */
+    private String endpointS256;
+    /** The address's origin, for display. */
+    private String endpointOrigin;
 
     public McpSession(String serverName,
                       McpSyncClient client,
@@ -54,6 +65,28 @@ public class McpSession {
 
     public void setServerInfo(McpSchema.Implementation serverInfo) {
         this.serverInfo = serverInfo;
+    }
+
+    public void setTemplates(List<McpSchema.ResourceTemplate> templates) {
+        this.templates = templates;
+    }
+
+    public void setInstructions(String instructions) {
+        this.instructions = instructions;
+    }
+
+    public void setAgreedVersion(String agreedVersion) {
+        this.agreedVersion = agreedVersion;
+    }
+
+    public void setLastOutcomes(ListingOutcomes lastOutcomes) {
+        this.lastOutcomes = lastOutcomes;
+    }
+
+    /** Keeps the digest and origin of the server's address, never the address itself. */
+    public void setEndpoint(String endpointS256, String endpointOrigin) {
+        this.endpointS256 = endpointS256;
+        this.endpointOrigin = endpointOrigin;
     }
 
     public boolean isActive() {

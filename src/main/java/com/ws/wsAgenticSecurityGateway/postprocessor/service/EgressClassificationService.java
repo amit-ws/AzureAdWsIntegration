@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.postprocessor.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.KnownSecrets;
 import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.DetectionResult;
 import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.EgressClassifier;
 import com.ws.wsAgenticSecurityGateway.postprocessor.entity.GatewayResponseClassificationEntity;
@@ -27,7 +28,7 @@ import java.util.ArrayList;
 @Slf4j
 public class EgressClassificationService {
 
-    private static final String CLASSIFIER_VERSION = "v1";
+    private static final String CLASSIFIER_VERSION = EgressClassifier.VERSION;
     private static final String SCHEMA_VERSION = "1";
 
     private final EgressClassifier classifier;
@@ -48,6 +49,8 @@ public class EgressClassificationService {
      */
     @Async("auditExecutor")
     public void classifyAsync(EgressContext ctx, String responseText) {
+        // A configured tool-server credential is read as the marker, so live and reprocessed findings agree (M2).
+        responseText = KnownSecrets.mask(responseText);
         long start = System.currentTimeMillis();
         try {
             // Idempotency: one classification per leg. Skip if this correlation is already classified (retry/reprocess

@@ -1,0 +1,30 @@
+{
+ "name": "Signed Agent",
+ "description": "A card with a signature.",
+ "url": "https://agent.example.org/",
+ "version": "2.0.0",
+ "protocolVersion": "0.3.0",
+ "capabilities": {
+  "streaming": false
+ },
+ "defaultInputModes": [
+  "text/plain"
+ ],
+ "defaultOutputModes": [
+  "text/plain"
+ ],
+ "skills": [
+  {
+   "id": "summarise",
+   "name": "Summarise",
+   "description": "Summarises text.",
+   "tags": []
+  }
+ ],
+ "signatures": [
+  {
+   "protected": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImtleS0xIiwidHlwIjoiSk9TRSIsImprdSI6Imh0dHBzOi8va2V5cy5leGFtcGxlLm9yZy9qd2tzLmpzb24iLCJ4NXUiOiJodHRwczovL2tleXMuZXhhbXBsZS5vcmcveDUifQ",
+   "signature": "c2lnbmF0dXJl"
+  }
+ ]
+}

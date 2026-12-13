@@ -1,0 +1,1 @@
+{"prompts": [{"name": "summarise", "title": "Summarise", "description": "Summarise a topic.", "arguments": [{"name": "topic", "description": "What to summarise.", "required": true}, {"name": "length", "title": "", "required": false}], "_meta": {"x": 1}}]}

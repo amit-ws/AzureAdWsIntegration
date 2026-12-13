@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.postprocessor.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.KnownSecrets;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
@@ -178,7 +179,7 @@ public class PostProcessorReprocessService {
             if (payload != null && !payload.isNull()) {
                 String text = payload.toString();
                 if (text != null && !text.isBlank() && !"null".equals(text)) {
-                    return text;
+                    return KnownSecrets.mask(text); // as the live path reads it (M2)
                 }
             }
         }
@@ -196,7 +197,7 @@ public class PostProcessorReprocessService {
         row.setDetectors(d.detectors());
         row.setInjectionDetected(d.injectionDetected());
         row.setVolumeBytes((long) raw.getBytes(StandardCharsets.UTF_8).length);
-        row.setClassifierVersion("v1");
+        row.setClassifierVersion(EgressClassifier.VERSION);
         row.setStatus("CLASSIFIED");
         row.setClassifiedAt(LocalDateTime.now());
     }

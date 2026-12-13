@@ -319,7 +319,8 @@ public class McpCapabilityRegistrar {
         }
     }
 
-    private String buildPublicName(String serverConfigName, String originalName) {
+    /** The name the gateway publishes a server's tool, resource or prompt under; also used by the pins (McpDefinitions). */
+    public static String buildPublicName(String serverConfigName, String originalName) {
         return serverConfigName + "_" + originalName;
     }
 

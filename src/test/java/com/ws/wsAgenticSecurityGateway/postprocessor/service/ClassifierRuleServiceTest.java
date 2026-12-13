@@ -67,4 +67,11 @@ class ClassifierRuleServiceTest {
         assertThat(r.categories()).doesNotContain("PROJECT");
         assertThat(r.detectors()).doesNotContainKey("rule:empty");
     }
+
+    @Test
+    void builtinCatalog_listsKnownCredential() {
+        // Listed like every other built-in detector, so the Rules page shows it and an admin can tune it (M2, V14).
+        assertThat(svc.builtinDetectors()).contains(new com.ws.wsAgenticSecurityGateway.postprocessor.dto.DetectorInfo(
+                "known_credential", "SECRET", "RESTRICTED", "Configured tool-server keys and passwords"));
+    }
 }

@@ -179,6 +179,12 @@ public class ClassifierRuleService {
     private record Cached(RulePolicy policy, long expiresAt) {
     }
 
+    /** A built-in detector's description, or null for a matcher that isn't built in. */
+    public static String describe(String matcher) {
+        return BUILTIN_DETECTORS.stream().filter(d -> d.matcher().equals(matcher)).map(DetectorInfo::description)
+                .findFirst().orElse(null);
+    }
+
     /** The shipped built-in detectors (matcher id, default category, default sensitivity, human description). */
     private static final List<DetectorInfo> BUILTIN_DETECTORS = List.of(
             new DetectorInfo("email", "PII", "CONFIDENTIAL", "Email addresses"),
@@ -192,6 +198,7 @@ public class ClassifierRuleService {
             new DetectorInfo("certificate", "SECRET", "RESTRICTED", "PEM certificates"),
             new DetectorInfo("bearer_token", "SECRET", "RESTRICTED", "Authorization bearer tokens"),
             new DetectorInfo("labelled_secret", "SECRET", "RESTRICTED", "key=value secrets (api_key, password, ...)"),
+            new DetectorInfo("known_credential", "SECRET", "RESTRICTED", "Configured tool-server keys and passwords"),
             new DetectorInfo("google_api_key", "SECRET", "RESTRICTED", "Google API keys (AIza...)"),
             new DetectorInfo("github_token", "SECRET", "RESTRICTED", "GitHub tokens (ghp_ / github_pat_)"),
             new DetectorInfo("slack_token", "SECRET", "RESTRICTED", "Slack tokens (xox...)"),

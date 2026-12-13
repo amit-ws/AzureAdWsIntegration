@@ -4,8 +4,9 @@
 Class totals alone stay green when the real checks didn't run: most of the tests they count are the checkers' own
 self-tests, and a test left out by a tag CI excludes isn't reported at all, not even as skipped. So the checks that hold
 the code to the golden file, the fact contract (with the reason's fixed 'on task' word and length limit) and the
-finance-word baseline, and the one that checks CI's rise check reads that same baseline and runs after its self-tests,
-are named here, and each must have run without being skipped, failing or erroring. test_safety_net_ran.py lists them
+finance-word baseline, the one that checks CI's rise check reads that same baseline and runs after its self-tests, and
+the one that holds every sample's fingerprints to the released ones (a change to a pin format needs a new tag), are
+named here, and each must have run without being skipped, failing or erroring. test_safety_net_ran.py lists them
 again, so a name dropped from here fails it.
 
 Usage: safety_net_ran.py [reports folder]   (default: target/surefire-reports)
@@ -23,6 +24,7 @@ REQUIRED = {
     "intent.golden.FinanceGoldenNetTest": ("matchesTheGoldenFile", "mustHold", "factsFollowTheContract"),
     "intent.contract.IntentFactContractTest": ("contractHolds", "rules", "values", "onTaskSentinel"),
     "intent.guard.NeutralityRatchetTest": ("ratchet", "ciReadsThisBaseline", "scope"),
+    "intent.setup.CapabilityPinContractTest": ("everySamplesPinsMatchTheReleasedOnes",),
 }
 NOT_PASSED = ("skipped", "failure", "error")
 

@@ -1,0 +1,27 @@
+# The released pins of every sample (CapabilityPinContractTest). Checked against an independent second implementation
+# when written. A change that moves any row needs a new format tag (for example mcp.tool/2), never an edit here.
+# file	format	key	pin	declared
+mcp-tools-sample.json	mcp.tool/1	ANY_REPORT	bLKAl_9c_kx4fbsRof3dEEmLVcz246dXYlUU6TfY5-M	bLKAl_9c_kx4fbsRof3dEEmLVcz246dXYlUU6TfY5-M
+mcp-tools-sample.json	mcp.tool/1	BATCH_QUOTES	xrgxsSU1ectcxRTrytCdEY5l-AsMn2jxwq38F3Wr-Lo	xrgxsSU1ectcxRTrytCdEY5l-AsMn2jxwq38F3Wr-Lo
+mcp-tools-sample.json	mcp.tool/1	DISPATCH	nitCwfH3mXY-T7GznfnndCxnk-aDlEHU8zLcAqljtHM	nitCwfH3mXY-T7GznfnndCxnk-aDlEHU8zLcAqljtHM
+broker-tools.json	mcp.tool/1	place_order	RSZ4JzdyIQEgZuPyz9T3sPW0yEsMIJFqWk9mY8uAtUg	RSZ4JzdyIQEgZuPyz9T3sPW0yEsMIJFqWk9mY8uAtUg
+broker-tools.json	mcp.tool/1	send_report	ilN42pc1kZz2Az7TvFPhaMtVJW0TMlS9hMMmqJGkltU	ilN42pc1kZz2Az7TvFPhaMtVJW0TMlS9hMMmqJGkltU
+broker-tools.json	mcp.tool/1	news_sentiment	79l9MGup6n7XCqA-Rg4Ze19SpJgu6sr2Ai7HUi4Q100	79l9MGup6n7XCqA-Rg4Ze19SpJgu6sr2Ai7HUi4Q100
+broker-tools.json	mcp.tool/1	market_data	l2QAw3zEK_DXCe1NNv-UZJuATYFcSj7H5fobV2QEecs	l2QAw3zEK_DXCe1NNv-UZJuATYFcSj7H5fobV2QEecs
+card-advisor.json	a2a.card/1	card	RMm83pjRqADiy2MBDzcVQbQCODRmJSJT4dLWExdT1zk	I_LyxA_Vmm2tKPNrHwECZnlXFoBEZPm6lnrXtViQpU4
+card-advisor.json	a2a.skill/1	analyze	m6h5uB3Yk0nQrRnqLzz9KqKooB9RVnoV0vWK2_I_3Po	m6h5uB3Yk0nQrRnqLzz9KqKooB9RVnoV0vWK2_I_3Po
+card-market-data.json	a2a.card/1	card	YLJ-77vW_YidJY0C_UVvJ_AujbobBNqPxsm02jFKsh8	Lo6qUwbOdXms246RSujSLsYUo5LnRWCo8CH8F1XGa_k
+card-market-data.json	a2a.skill/1	quote	NvfGC49Q4I0D18pKHndrLkI7Izxli1yUGEkaskr_Tu0	NvfGC49Q4I0D18pKHndrLkI7Izxli1yUGEkaskr_Tu0
+card-fundamentals.json	a2a.card/1	card	q22VliW-zr815sqj5LAai038FJXdFuNhJQXsqUg38dw	esYbTOa-vUfDGSCYo-qeW6e0FCF9CtHjMuXdr5s5K_s
+card-fundamentals.json	a2a.skill/1	earnings	YJEscaIlz2kenGFD654hY0ccRQuShTO11OLgdq9eEZU	YJEscaIlz2kenGFD654hY0ccRQuShTO11OLgdq9eEZU
+card-news.json	a2a.card/1	card	w2dMxcfaRaoZRG9SSlFIiQ5odInu-21iA2aWQJWGvww	3lmji23NIT4XWm5DaXQh22o7VFexw5IEoKuhGPuaCRY
+card-news.json	a2a.skill/1	sentiment	boA14hWdiyorG87wuZPkUKzNsN3za8lF_0KPM092vRY	boA14hWdiyorG87wuZPkUKzNsN3za8lF_0KPM092vRY
+card-signed.json	a2a.card/1	card	xAA41q2ZpixWTICVvhtlLFycMMd_CQgawIf938lUua8	eZtflHf90UCRORP3ozg_C3bLC4Juc6Ij6MlrUz2ZnTc
+card-signed.json	a2a.skill/1	summarise	9y9NLq_U8R3EyEZCpcyNl_BMY2TeM_9z84i65TTOdu0	9y9NLq_U8R3EyEZCpcyNl_BMY2TeM_9z84i65TTOdu0
+card-v03-security.json	a2a.card/1	card	0PyD9Mt5At_bOeU1gQQcMRW9dva3ye9BgdiMgOBxTsk	-3PfwYtX7CVbofKqgRpU8M8FJgHJ0EhDgESo10qhCAk
+card-v03-security.json	a2a.skill/1	read	tjupbmPIs_VtRnNGDM76WtMeCEUGYLgEo-ep7r1Bd4s	tjupbmPIs_VtRnNGDM76WtMeCEUGYLgEo-ep7r1Bd4s
+card-v03-security.json	a2a.skill/1	list	_LQEzQB9e6ZQrOvHwJGAq57iYKiJevKB2Pd8TeSPf_U	_LQEzQB9e6ZQrOvHwJGAq57iYKiJevKB2Pd8TeSPf_U
+mcp-prompt.json	mcp.prompt/1	summarise	9RT7XB6grhCShCWTIh84cgRiwE_NXrUFMOKb6qP4fPo	9RT7XB6grhCShCWTIh84cgRiwE_NXrUFMOKb6qP4fPo
+mcp-resource.json	mcp.resource/1	file:///reports/q3.txt	VWTYn8VnebV4FCSlwJdRyoroD68Jsf1QliLaJelgSJs	VWTYn8VnebV4FCSlwJdRyoroD68Jsf1QliLaJelgSJs
+mcp-template.json	mcp.resource-template/1	file:///reports/{quarter}.txt	Y0thRsg863gm-o_sReDYycP5yT-81Nkvbp6WUwInHkc	Y0thRsg863gm-o_sReDYycP5yT-81Nkvbp6WUwInHkc
+mcp-server.json	mcp.server/1	server	VPVsp1SQC4g0kmhk94R1o2YVlM9DWFaqbIjFgGuTrNo	8opA_YsZsvSHVVnXhgB3-Meoqh3-q2J9bPvVuknvQA8

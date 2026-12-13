@@ -1,0 +1,1 @@
+{"resourceTemplates": [{"uriTemplate": "file:///reports/{quarter}.txt", "name": "quarterly", "mimeType": "text/plain", "annotations": {"audience": ["assistant"]}}]}

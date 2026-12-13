@@ -124,4 +124,47 @@ class PostProcessorInsightsServiceTest {
 
         assertThat(svc.insights().drift()).isEmpty();
     }
+
+    private void driftFromPublicToRestricted() {
+        when(repo.driftRows(eq("t1"), any(LocalDateTime.class))).thenReturn(List.of(
+                new Object[]{"alpha", "GLOBAL_QUOTE", "PUBLIC", Boolean.FALSE, 40L},
+                new Object[]{"alpha", "GLOBAL_QUOTE", "RESTRICTED", Boolean.TRUE, 1L}));
+    }
+
+    @Test
+    void drift_onlyAnAddedCheckExplainsIt_isNoted() {
+        // The baseline was read before the gateway checked for configured tool-server keys; the one recent RESTRICTED
+        // reply was found only by that check (M2): the gateway reads more, the tool may not have changed.
+        driftFromPublicToRestricted();
+        when(repo.baselineVersions(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), any(LocalDateTime.class)))
+                .thenReturn(List.of("v1"));
+        when(repo.recentDetectorsAt(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), eq("RESTRICTED"), any(LocalDateTime.class)))
+                .thenReturn(List.of("{\"known_credential\":{\"count\":1,\"matcher\":\"literal\",\"confidence\":0.99}}"));
+        DriftSignal drift = svc.insights().drift().get(0);
+        assertThat(drift.addedChecks()).containsExactly("Configured tool-server keys and passwords");
+    }
+
+    @Test
+    void drift_withAnOlderCheckOrABaselineReadByTheNewClassifier_hasNoNote() {
+        driftFromPublicToRestricted();
+        when(repo.baselineVersions(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), any(LocalDateTime.class)))
+                .thenReturn(List.of("v1"));
+        when(repo.recentDetectorsAt(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), eq("RESTRICTED"), any(LocalDateTime.class)))
+                .thenReturn(List.of("{\"known_credential\":{\"count\":1}}", "{\"known_credential\":{\"count\":1},\"ssn\":{\"count\":1}}"));
+        assertThat(svc.insights().drift().get(0).addedChecks()).as("an SSN is a real change").isEmpty();
+
+        when(repo.baselineVersions(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), any(LocalDateTime.class)))
+                .thenReturn(List.of("v1", "v2"));
+        when(repo.recentDetectorsAt(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), eq("RESTRICTED"), any(LocalDateTime.class)))
+                .thenReturn(List.of("{\"known_credential\":{\"count\":1}}"));
+        assertThat(svc.insights().drift().get(0).addedChecks())
+                .as("the new check already read part of the baseline, so the key reaching the agent is new").isEmpty();
+    }
+
+    @Test
+    void classifierVersions_readAsNumbers() {
+        assertThat(com.ws.wsAgenticSecurityGateway.postprocessor.classifier.EgressClassifier.versionNumber("v2")).isEqualTo(2);
+        assertThat(com.ws.wsAgenticSecurityGateway.postprocessor.classifier.EgressClassifier.versionNumber(null)).isEqualTo(1);
+        assertThat(com.ws.wsAgenticSecurityGateway.postprocessor.classifier.EgressClassifier.versionNumber("x")).isEqualTo(1);
+    }
 }

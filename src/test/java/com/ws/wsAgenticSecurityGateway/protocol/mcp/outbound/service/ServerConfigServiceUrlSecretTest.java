@@ -72,14 +72,22 @@ class ServerConfigServiceUrlSecretTest {
         assertThat(storedUrl).doesNotContain(SECRET);
         assertThat(storedUrl).contains("ENCv1");
 
-        // 2) In the API response: masked, never the real key.
+        // 2) In the API response: masked, never the real key, and at most its last 4 characters.
         assertThat(resp.getUrl()).doesNotContain(SECRET);
-        assertThat(resp.getUrl()).contains("REDACTED");
+        assertThat(resp.getUrl()).endsWith("apikey=***REDACTED***alue");
+        assertThat(resp.getUrl()).doesNotContain("SECR");
 
         // 3) For the outbound connection: decrypted back to the real key.
         service.connectFromConfig(saved.getValue());
         ArgumentCaptor<McpServerConfig> cfg = ArgumentCaptor.forClass(McpServerConfig.class);
         verify(sessionManager).connect(eq("alphavantage"), cfg.capture(), anyString());
         assertThat(cfg.getValue().getUrl()).contains(SECRET);
+    }
+
+    @Test
+    void aKeyShowsOnlyItsLast4_andAShortOneShowsNothing() {
+        assertThat(ServerConfigService.maskValue("04GEABCDEFGHVEH1")).isEqualTo("***REDACTED***VEH1");
+        assertThat(ServerConfigService.maskValue("short-key-123")).isEqualTo("***REDACTED***");
+        assertThat(ServerConfigService.maskValue(null)).isNull();
     }
 }

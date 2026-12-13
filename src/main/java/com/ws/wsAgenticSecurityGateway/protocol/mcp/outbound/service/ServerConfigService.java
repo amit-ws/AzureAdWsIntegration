@@ -1,4 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service;
+import com.ws.wsAgenticSecurityGateway.common.crypto.KnownSecrets;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -26,10 +27,6 @@ import java.util.regex.Pattern;
 public class ServerConfigService {
 
     private static final Pattern ENV_VAR_PATTERN = Pattern.compile("\\$\\{env:([^}]+)}");
-    private static final Set<String> SECRET_HEADER_KEYWORDS = Set.of(
-            "auth", "authorization", "token", "secret", "key", "password",
-            "bearer", "credential", "api-key", "apikey", "cookie", "session"
-    );
     private static final String REDACTED_MARKER = "***REDACTED***";
 
     private final GatewayServerConfigRepository configRepository;
@@ -516,10 +513,9 @@ public class ServerConfigService {
         return masked;
     }
 
+    /** The one rule for secret names (KnownSecrets.isSecretName), so storage encryption and masking can't drift apart. */
     private boolean isSecretHeaderKey(String headerKey) {
-        if (headerKey == null) return false;
-        String keyLower = headerKey.toLowerCase(Locale.ROOT);
-        return SECRET_HEADER_KEYWORDS.stream().anyMatch(keyLower::contains);
+        return KnownSecrets.isSecretName(headerKey);
     }
 
     private boolean isMaskedPlaceholder(String value) {
@@ -530,10 +526,15 @@ public class ServerConfigService {
         return value != null && value.contains("${env:");
     }
 
-    private String maskValue(String value) {
+    /**
+     * What admins and records see of a stored key: the marker, plus the last 4 characters when the key is at least 16
+     * long, enough to tell keys apart without giving much away (the usual console practice). Before, the first 4 and
+     * the last 4 both showed: half of a 16-character key, in every record of a change.
+     */
+    static String maskValue(String value) {
         if (value == null) return null;
-        if (value.length() <= 8) return "***REDACTED***";
-        return value.substring(0, 4) + "***REDACTED***" + value.substring(value.length() - 4);
+        if (value.length() < 16) return REDACTED_MARKER;
+        return REDACTED_MARKER + value.substring(value.length() - 4);
     }
 
     private String findHeaderValueIgnoreCase(Map<String, String> headers, String requestedKey) {

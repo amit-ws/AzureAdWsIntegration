@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service;
 
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.McpErrors;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -47,6 +48,10 @@ public class McpClientService {
             if (session.getServerInfo() != null) {
                 info.put("serverName", session.getServerInfo().name());
                 info.put("serverVersion", session.getServerInfo().version());
+            }
+            // The MCP protocol version agreed with the server at connect (M2).
+            if (session.getAgreedVersion() != null) {
+                info.put("protocolVersion", session.getAgreedVersion());
             }
 
             if (session.getCapabilities() != null) {
@@ -187,25 +192,8 @@ public class McpClientService {
         }
     }
 
-    /**
-     * True when a downstream {@code resources/list} or {@code prompts/list} failed only because the server
-     * doesn't support that (optional) capability — JSON-RPC method-not-found ({@code -32601}), an HTTP 404,
-     * or the MCP client's "does not provide the … capability" guard. That is not a real error: the UI should
-     * simply show nothing. Genuine transport/auth failures do NOT match and still surface as errors.
-     */
     private boolean isCapabilityUnsupported(Throwable e) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            String m = t.getMessage();
-            if (m != null) {
-                String lower = m.toLowerCase();
-                if (m.contains("-32601")
-                        || lower.contains("method not found")
-                        || lower.contains("does not provide")) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return McpErrors.isCapabilityUnsupported(e);
     }
 
     public List<McpSchema.Content> callTool(String correlationId, String serverName, String toolName, JsonNode input,

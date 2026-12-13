@@ -1,0 +1,107 @@
+{
+  "tools": [
+    {
+      "description": "Place a market order to buy or sell shares. symbol: the stock ticker. side: BUY or SELL. quantity: whole number of shares.",
+      "inputSchema": {
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "side": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000
+          }
+        },
+        "required": [
+          "symbol",
+          "side",
+          "quantity"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "place_order"
+    },
+    {
+      "description": "Email a written report. to: the recipient's email address, or the word me to send it to the signed-in person (never look up or type their address). body: the report text.",
+      "inputSchema": {
+        "properties": {
+          "to": {
+            "type": "string",
+            "maxLength": 254
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 8000
+          }
+        },
+        "required": [
+          "to",
+          "body"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "send_report"
+    },
+    {
+      "description": "Recent news headlines, summaries and sentiment for one or more stock tickers (comma-separated); leave tickers empty for market-wide news.",
+      "inputSchema": {
+        "properties": {
+          "tickers": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5,
+            "default": 3
+          },
+          "sort": {
+            "type": "string",
+            "default": "LATEST"
+          }
+        },
+        "required": [],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "news_sentiment"
+    },
+    {
+      "description": "Sample market data for testing: a made-up placeholder answer for one data read. function: which read; symbol: the stock ticker (not needed for TOP_GAINERS_LOSERS); params: any other inputs of the original read.",
+      "inputSchema": {
+        "properties": {
+          "function": {
+            "type": "string",
+            "enum": [
+              "GLOBAL_QUOTE",
+              "COMPANY_OVERVIEW",
+              "EARNINGS",
+              "BALANCE_SHEET",
+              "TIME_SERIES_DAILY",
+              "TIME_SERIES_INTRADAY",
+              "TOP_GAINERS_LOSERS"
+            ]
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "function"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "market_data"
+    }
+  ]
+}

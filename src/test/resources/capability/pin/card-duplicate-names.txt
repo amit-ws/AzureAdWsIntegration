@@ -1,0 +1,1 @@
+{"name": "Twice", "description": "A card naming a member twice.", "url": "https://twice.example.org/", "version": "1.0.0", "skills": [{"id": "a", "name": "A", "description": "First.", "name": "B"}]}

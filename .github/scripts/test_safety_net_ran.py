@@ -22,6 +22,7 @@ NAMED = {
     "intent.golden.FinanceGoldenNetTest": ("matchesTheGoldenFile", "mustHold", "factsFollowTheContract"),
     "intent.contract.IntentFactContractTest": ("contractHolds", "rules", "values", "onTaskSentinel"),
     "intent.guard.NeutralityRatchetTest": ("ratchet", "ciReadsThisBaseline", "scope"),
+    "intent.setup.CapabilityPinContractTest": ("everySamplesPinsMatchTheReleasedOnes",),
 }
 EVERY = [(cls, check) for cls, checks in NAMED.items() for check in checks]
 
@@ -35,7 +36,7 @@ def write_reports(folder, outcome=None):
     for cls, checks in NAMED.items():
         name = PACKAGE + cls
         own = [(name, check) for check in list(checks) + ["anotherTest"]]
-        if cls.endswith("FinanceGoldenNetTest"):
+        if cls.endswith(("FinanceGoldenNetTest", "CapabilityPinContractTest")):
             reports = {name: own}
         else:
             reports = {name: [], name + "$Nested": own + [(name + "$Nested", "nestedTest")]}

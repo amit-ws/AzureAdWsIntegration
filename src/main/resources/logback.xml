@@ -1,8 +1,13 @@
 <configuration>
+    <!-- Every message and exception text is written with known tool-server credentials replaced by
+         "[credential removed]". The pattern names %ex itself, so Logback adds no exception writer of its own. -->
+    <conversionRule conversionWord="msg" converterClass="com.ws.wsAgenticSecurityGateway.common.crypto.MaskedMessageConverter"/>
+    <conversionRule conversionWord="ex" converterClass="com.ws.wsAgenticSecurityGateway.common.crypto.MaskedThrowableConverter"/>
+
     <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
         <target>System.err</target>
         <encoder>
-            <pattern>%d{HH:mm:ss} %-5level [%X{traceId:-}/%X{correlationId:-}] %logger - %msg%n</pattern>
+            <pattern>%d{HH:mm:ss} %-5level [%X{traceId:-}/%X{correlationId:-}] %logger - %msg%n%ex</pattern>
         </encoder>
     </appender>
 

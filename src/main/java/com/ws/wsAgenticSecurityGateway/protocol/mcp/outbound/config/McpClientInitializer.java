@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config;
 
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.EndpointFingerprint;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.entity.GatewayServerConfigEntity;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service.ServerConfigService;
 import lombok.extern.slf4j.Slf4j;
@@ -50,7 +51,7 @@ public class McpClientInitializer implements ApplicationRunner {
                 log.info("-----------------------------------------------------------");
                 log.info("Connecting to server: {}", config.getServerName());
                 log.info("Type: {}", config.getType());
-                log.info("URL: {}", config.getUrl());
+                log.info("Address: {}", EndpointFingerprint.originOf(config.getUrl())); // the origin only: a stored address can hold a key
 
                 try {
                     serverConfigService.connectFromConfig(config);
