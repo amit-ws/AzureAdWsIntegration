@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
 
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import io.modelcontextprotocol.common.McpTransportContext;
 import org.junit.jupiter.api.DisplayName;
@@ -15,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class McpGatewayContextExtractorTenantTest {
 
-    private final McpGatewayContextExtractor extractor = new McpGatewayContextExtractor();
+    private final McpGatewayContextExtractor extractor = new McpGatewayContextExtractor(ClientAddress.loopbackOnly());
 
     @Test
     @DisplayName("the decided tenant is copied into the request context")

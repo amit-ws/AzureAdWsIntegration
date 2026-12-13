@@ -253,6 +253,9 @@ class TaskSealRoundTripTest {
         when(registry.discoverAgent(any(), any(), any(), any(), any(), any(), any())).thenReturn(
                 com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity.builder()
                         .id(UUID.randomUUID()).build());
+        when(registry.listStanding(any(), any())).thenReturn(
+                com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService.ListStanding
+                        .usable(UUID.randomUUID()));
         com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.StatelessIdentityService door =
                 new com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.StatelessIdentityService(registry, audit,
                         new com.ws.wsAgenticSecurityGateway.security.TenantResolver(signInOn(),

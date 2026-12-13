@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
@@ -17,6 +18,7 @@ import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -61,7 +63,7 @@ class HttpMcpAuditFilterTenantTest {
         TenantResolver tenants = new TenantResolver(authConfig, issuerTenants, mock(StsJwtDecoder.class));
         filter = new HttpMcpAuditFilter(mock(AgentRegistryService.class), mock(AgentCapabilityFilterService.class),
                 audit, json, mock(TokenClassificationService.class),
-                mock(StsRevocationService.class), tenants, mock(AgentAssertionVerifier.class));
+                mock(StsRevocationService.class), tenants, mock(AgentAssertionVerifier.class), ClientAddress.loopbackOnly());
     }
 
     private static MockHttpServletRequest call(String method, String issuer, String tenantHeader, String session) {
@@ -72,6 +74,8 @@ class HttpMcpAuditFilterTenantTest {
         if (issuer != null) {
             request.setAttribute(GatewayOAuth2Filter.ATTR_ISSUER, issuer);
             request.setAttribute(GatewayOAuth2Filter.ATTR_RAW_CLAIMS, Map.of("iss", issuer));
+            request.setAttribute(GatewayOAuth2Filter.ATTR_SUBJECT, "person-1");
+            request.setAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID, "news");
         }
         if (tenantHeader != null) {
             request.addHeader("X-WS-Tenant", tenantHeader);
@@ -92,6 +96,22 @@ class HttpMcpAuditFilterTenantTest {
         return body;
     }
 
+    /**
+     * The record of a refusal as its sender's (M1 review): under the tenant the sign-in belongs to, naming that sign-in
+     * and no session's agent. Returns who it names.
+     */
+    private GatewayAuditService.AuditIdentityContext recordedAsTheSenders(String session, String method,
+                                                                           GatewayErrorCode code) {
+        ArgumentCaptor<GatewayAuditService.AuditIdentityContext> sender =
+                ArgumentCaptor.forClass(GatewayAuditService.AuditIdentityContext.class);
+        verify(audit).auditSignInRefused(session == null ? isNull() : eq(session), eq("7"), isNull(), eq(method),
+                eq("HTTP"), eq(code), anyString(), sender.capture());
+        assertThat(sender.getValue().authIdentity()).as("names the sign-in that sent it").isEqualTo("person-1");
+        assertThat(sender.getValue().agentClientId()).isEqualTo("news");
+        assertThat(sender.getValue().sourceIp()).isEqualTo("127.0.0.1");
+        return sender.getValue();
+    }
+
     @SuppressWarnings("unchecked")
     private void sessionOpenedUnder(String session, String tenant) {
         ((Set<String>) ReflectionTestUtils.getField(filter, "knownSessionIds")).add(session);
@@ -100,7 +120,7 @@ class HttpMcpAuditFilterTenantTest {
 
     @Test
     @DisplayName("a forged tenant header on the very first call is refused (-33017), recorded under the sign-in's "
-            + "own tenant, and never reaches the tool servers")
+            + "own tenant naming the sign-in, and never reaches the tool servers")
     void forgedHeaderAtTheFirstCall() throws Exception {
         MockHttpServletResponse response = new MockHttpServletResponse();
         MockFilterChain chain = new MockFilterChain();
@@ -108,8 +128,9 @@ class HttpMcpAuditFilterTenantTest {
         filter.doFilter(call("initialize", KC, "tenant.b", null), response, chain);
 
         refused(response, chain, GatewayErrorCode.TENANT_MISMATCH);
-        verify(audit).auditTenantRefused(isNull(), eq("7"), any(), eq("initialize"), eq("HTTP"),
-                eq(GatewayErrorCode.TENANT_MISMATCH), anyString(), eq("amitdev.local"));
+        assertThat(recordedAsTheSenders(null, "initialize", GatewayErrorCode.TENANT_MISMATCH).wsTenantName())
+                .isEqualTo("amitdev.local");
+        verify(audit, never()).auditTenantRefused(any(), any(), any(), any(), any(), any(), any(), any(), any());
         assertThat(filter.resolveTenant("anything")).as("no session was opened").isEqualTo("unknown");
     }
 
@@ -122,13 +143,13 @@ class HttpMcpAuditFilterTenantTest {
         filter.doFilter(call("tools/call", "https://unlinked.example.com/realms/x", null, null), response, chain);
 
         refused(response, chain, GatewayErrorCode.TENANT_UNKNOWN);
-        verify(audit).auditTenantRefused(isNull(), eq("7"), any(), eq("tools/call"), eq("HTTP"),
-                eq(GatewayErrorCode.TENANT_UNKNOWN), anyString(), isNull());
+        assertThat(recordedAsTheSenders(null, "tools/call", GatewayErrorCode.TENANT_UNKNOWN).wsTenantName())
+                .as("a tenant no one can tell: the records' own fallback").isNull();
     }
 
     @Test
-    @DisplayName("a session opened under one tenant, used with another tenant's sign-in, is refused (-33017) and "
-            + "recorded under the session's own tenant")
+    @DisplayName("a session opened under one tenant, used with another tenant's sign-in, is refused (-33017): recorded "
+            + "under the sender's tenant naming the sender, and under the session's tenant naming no one")
     void sessionOfAnotherTenant() throws Exception {
         sessionOpenedUnder("s-1", "amitdev.local");
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -138,8 +159,34 @@ class HttpMcpAuditFilterTenantTest {
 
         refused(response, chain, GatewayErrorCode.TENANT_MISMATCH);
         verify(audit).auditTenantRefused(eq("s-1"), eq("7"), any(), eq("tools/call"), eq("HTTP"),
-                eq(GatewayErrorCode.TENANT_MISMATCH), anyString(), eq("amitdev.local"));
-        verify(audit, never()).auditTenantRefused(any(), any(), any(), any(), any(), any(), any(), eq("tenant.b"));
+                eq(GatewayErrorCode.TENANT_MISMATCH), anyString(), eq("amitdev.local"), eq("127.0.0.1"));
+        verify(audit, never()).auditTenantRefused(any(), any(), any(), any(), any(), any(), any(), eq("tenant.b"),
+                any());
+        assertThat(recordedAsTheSenders("s-1", "tools/call", GatewayErrorCode.TENANT_MISMATCH).wsTenantName())
+                .isEqualTo("tenant.b");
+    }
+
+    @Test
+    @DisplayName("on a session of the sign-in's own tenant, a header naming another tenant is refused (-33017) and "
+            + "recorded under the sign-in's own tenant, naming the session's agent, and never as another tenant's "
+            + "use of the session")
+    @SuppressWarnings("unchecked")
+    void forgedHeaderOnTheSendersOwnSession() throws Exception {
+        sessionOpenedUnder("s-1", "amitdev.local");
+        ((Map<String, String>) ReflectionTestUtils.getField(filter, "sessionAgentNames")).put("s-1", "market-data");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(call("tools/call", KC, "tenant.b", "s-1"), response, chain);
+
+        refused(response, chain, GatewayErrorCode.TENANT_MISMATCH);
+        ArgumentCaptor<GatewayAuditService.AuditIdentityContext> sender =
+                ArgumentCaptor.forClass(GatewayAuditService.AuditIdentityContext.class);
+        verify(audit).auditSignInRefused(eq("s-1"), eq("7"), eq("market-data"), eq("tools/call"), eq("HTTP"),
+                eq(GatewayErrorCode.TENANT_MISMATCH), anyString(), sender.capture());
+        assertThat(sender.getValue().wsTenantName()).isEqualTo("amitdev.local");
+        assertThat(sender.getValue().authIdentity()).isEqualTo("person-1");
+        verify(audit, never()).auditTenantRefused(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -154,7 +201,7 @@ class HttpMcpAuditFilterTenantTest {
             assertThat(chain.getRequest()).as("passed on (header %s)", header).isNotNull();
             assertThat(request.getAttribute(TenantResolver.ATTR_TENANT)).isEqualTo("amitdev.local");
         }
-        verify(audit, never()).auditTenantRefused(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(audit, never()).auditTenantRefused(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -168,6 +215,6 @@ class HttpMcpAuditFilterTenantTest {
 
         assertThat(chain.getRequest()).isNotNull();
         assertThat(request.getAttribute(TenantResolver.ATTR_TENANT)).isEqualTo("acme");
-        verify(audit, never()).auditTenantRefused(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(audit, never()).auditTenantRefused(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 }

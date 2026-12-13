@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayHumanUser
 import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayNhiRepository;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.event.BlockedSessionEvent;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.dto.AgentDto;
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor.CapabilityType;
@@ -631,6 +632,20 @@ public class AgentRegistryService {
     }
 
     /**
+     * The agent of a session of {@code tenant}, or {@code null} when that tenant has no such session (M1 review): a
+     * record filed under one tenant names a session's agent only when the session is that tenant's own.
+     */
+    @Transactional(readOnly = true)
+    public String getAgentNameForSessionInTenant(String sessionId, String tenant) {
+        if (sessionId == null || tenant == null) {
+            return null;
+        }
+        return sessionRepository.findBySessionIdAndWsTenantName(sessionId, tenant)
+                .map(s -> s.getAgent() != null ? s.getAgent().getAgentName() : null)
+                .orElse(null);
+    }
+
+    /**
      * The agent id for a verified agent NAME in the current tenant, or null. Used by the session-less A2A
      * path so skill capability profiles (#6) can be enforced there — MCP resolves the id from its session,
      * but A2A has none, so we resolve it from the caller's verified identity instead.
@@ -724,6 +739,63 @@ public class AgentRegistryService {
 
     public List<GatewayAgentEntity> findAgentsByName(String agentName) {
         return agentRepository.findByAgentNameAndWsTenantName(agentName, TenantContext.get());
+    }
+
+    /**
+     * What a list on the stateless door may show the agent its verified client id names (M1): the agent's id, when
+     * it's approved and not deprovisioned; the door's refusal, as on {@code /mcp}, when it's deprovisioned or blocked;
+     * otherwise nothing, and why (no such agent in the tenant, or one not approved yet, whose calls are refused too).
+     * Exactly one of the three is set.
+     */
+    public record ListStanding(UUID agentId, GatewayErrorCode refusalCode, String refusal, String recordReason,
+                               String nothingBecause) {
+        public static ListStanding usable(UUID agentId) {
+            return new ListStanding(agentId, null, null, null, null);
+        }
+
+        public static ListStanding refused(GatewayErrorCode code, String refusal, String recordReason) {
+            return new ListStanding(null, code, refusal, recordReason, null);
+        }
+
+        public static ListStanding nothing(String because) {
+            return new ListStanding(null, null, null, null, because);
+        }
+    }
+
+    /**
+     * The standing of the agent a request with no session acts as (the stateless door: the agent its verified client
+     * id names), read without creating or changing anything, unlike {@link #discoverAgent} (M1). It reads the agent
+     * discoverAgent acts on: the gateway's own copy first, as discoverAgent and the session door read it, else the
+     * saved row (the first by tenant and name). So an administrator's block or deprovision counts from the moment the
+     * gateway acts on it, before it's saved (M1 re-review: a call read the saved row as approved meanwhile). It's
+     * judged as the session door judges a session's agent: deprovisioned first, then blocked, in the same words.
+     */
+    @Transactional(readOnly = true)
+    public ListStanding listStanding(String name, String tenant) {
+        if (name == null || name.isBlank() || tenant == null || tenant.isBlank()) {
+            return ListStanding.nothing("The sign-in names no agent");
+        }
+        GatewayAgentEntity cached = agentCache.get(cacheKey(name, tenant));
+        Optional<GatewayAgentEntity> row = cached != null ? Optional.of(cached)
+                : agentRepository.findByAgentNameAndWsTenantName(name, tenant).stream().findFirst();
+        if (row.isEmpty()) {
+            return ListStanding.nothing("No agent is known by this client id in the tenant");
+        }
+        GatewayAgentEntity agent = row.get();
+        if ("DEPROVISIONED".equals(agent.getStatus())) {
+            return ListStanding.refused(GatewayErrorCode.AGENT_DEPROVISIONED, "Agent '" + name
+                    + "' has been deprovisioned by an administrator and can no longer operate through this gateway.",
+                    "Agent '" + name + "' has been deprovisioned");
+        }
+        if ("BLOCKED".equals(agent.getApprovalStatus())) {
+            return ListStanding.refused(GatewayErrorCode.AGENT_BLOCKED,
+                    "Agent '" + name + "' is blocked by admin. Contact your gateway administrator.",
+                    "Agent '" + name + "' is BLOCKED");
+        }
+        if (!"APPROVED".equals(agent.getApprovalStatus())) {
+            return ListStanding.nothing("The agent isn't approved yet");
+        }
+        return ListStanding.usable(agent.getId());
     }
 
     public List<GatewayAgentSessionEntity> getAgentSessions(UUID agentId) {

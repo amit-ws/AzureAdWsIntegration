@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.security.admin;
 
 import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayHumanUserRepository;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
@@ -38,9 +39,10 @@ public class AdminSecurityConfig {
     public SecurityFilterChain adminSecurityFilterChain(HttpSecurity http, AdminJwtDecoder decoder,
                                                         AdminProperties properties, IssuerTenants issuerTenants,
                                                         GatewayHumanUserRepository people, AdminBootstrap bootstrap,
-                                                        AdminRefusalRecorder recorder) throws Exception {
+                                                        AdminRefusalRecorder recorder,
+                                                        ClientAddress clientAddress) throws Exception {
         log.info("Configuring the admin security chain (intent settings, sign-in settings changes, people changes)");
-        AdminResponses responses = new AdminResponses(recorder, properties);
+        AdminResponses responses = new AdminResponses(recorder, properties, clientAddress);
         http
             .securityMatcher(AdminRoutes.ALL)
             .csrf(AbstractHttpConfigurer::disable)

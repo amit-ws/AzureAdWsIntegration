@@ -2,15 +2,30 @@ package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
+import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
+import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.ProtocolRouteRegistry;
+import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
+import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import io.modelcontextprotocol.server.transport.HttpServletStreamableServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 
 import java.lang.reflect.Field;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 
 class HttpTransportConfigTest {
 
@@ -20,7 +35,7 @@ class HttpTransportConfigTest {
         ObjectMapper appMapper = new ObjectMapper();
         HttpServletStreamableServerTransportProvider transport = config.mcpStreamableTransport(
                 appMapper,
-                new McpGatewayContextExtractor());
+                new McpGatewayContextExtractor(ClientAddress.loopbackOnly()));
 
         String initializeParams = """
                 {
@@ -43,6 +58,56 @@ class HttpTransportConfigTest {
         ObjectMapper transportMapper = extractTransportMapper(transport);
         assertDoesNotThrow(
                 () -> transportMapper.readValue(initializeParams, McpSchema.InitializeRequest.class));
+    }
+
+    /**
+     * The one switch that turns the stateless door's list filtering on (M1): every request to that door, after the
+     * token step (1) and the run tag (2), as the session door's filter runs on its own door. A wrong address or order
+     * would show the whole catalogue again with every other test passing (found by the M1 review).
+     */
+    @Test
+    @DisplayName("the stateless list filter runs on every stateless request, after the token step, as on the session "
+            + "door")
+    @SuppressWarnings("unchecked")
+    void statelessListFilterIsSwitchedOnForTheStatelessDoor() {
+        HttpTransportConfig config = new HttpTransportConfig(new ProtocolRouteRegistry());
+
+        FilterRegistrationBean<StatelessListFilter> lists = config.statelessListFilterRegistration(
+                mock(AgentRegistryService.class), mock(AgentCapabilityFilterService.class),
+                mock(GatewayAuditService.class), new ObjectMapper(), mock(TenantResolver.class),
+                mock(StsRevocationService.class), mock(ObjectProvider.class));
+        FilterRegistrationBean<GatewayOAuth2Filter> token = config.mcpOAuth2FilterRegistration(
+                mock(GatewayAuditService.class), mock(TokenClassificationService.class), mock(AuthConfigService.class),
+                mock(TenantResolver.class), ClientAddress.loopbackOnly());
+
+        assertThat(lists.getFilter()).isInstanceOf(StatelessListFilter.class);
+        assertThat(lists.getUrlPatterns()).containsExactly("/stateless/mcp/*");
+        assertThat(lists.getOrder()).isEqualTo(3);
+        assertThat(token.getUrlPatterns()).containsExactlyInAnyOrder("/mcp/*", "/stateless/mcp/*");
+        assertThat(token.getOrder()).as("the token step runs first").isLessThan(lists.getOrder());
+    }
+
+    /** Both transports read requests with the mapper the doors read them with (M1 review). */
+    @Test
+    void bothTransportsReadWithTheDoorsMapper() throws Exception {
+        HttpTransportConfig config = new HttpTransportConfig(new ProtocolRouteRegistry());
+        ObjectMapper appMapper = new ObjectMapper();
+        ObjectMapper doors = McpRequestReading.libraryMapper(appMapper);
+
+        ObjectMapper session = extractTransportMapper(config.mcpStreamableTransport(appMapper,
+                new McpGatewayContextExtractor(ClientAddress.loopbackOnly())));
+        Field statelessField = io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport.class
+                .getDeclaredField("objectMapper");
+        statelessField.setAccessible(true);
+        ObjectMapper stateless = (ObjectMapper) statelessField.get(config.mcpStatelessTransport(appMapper,
+                new McpGatewayContextExtractor(ClientAddress.loopbackOnly())));
+
+        for (ObjectMapper transport : new ObjectMapper[] {session, stateless}) {
+            assertThat(transport.getDeserializationConfig().getDeserializationFeatures())
+                    .isEqualTo(doors.getDeserializationConfig().getDeserializationFeatures());
+            assertThat(transport.getFactory().streamReadConstraints().getMaxNameLength())
+                    .isEqualTo(doors.getFactory().streamReadConstraints().getMaxNameLength());
+        }
     }
 
     private static ObjectMapper extractTransportMapper(HttpServletStreamableServerTransportProvider transport)

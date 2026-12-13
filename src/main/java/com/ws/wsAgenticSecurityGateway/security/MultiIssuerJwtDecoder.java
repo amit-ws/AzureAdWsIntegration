@@ -40,7 +40,7 @@ public class MultiIssuerJwtDecoder implements JwtDecoder {
     public Jwt decode(String token) throws JwtException {
         String issuer = peekIssuer(token);
         if (stsDecoder.handles(issuer)) {
-            return stsDecoder.decode(token); // gateway-minted OBO (multi-hop return leg)
+            return namingWhoItsFor(stsDecoder.decode(token)); // gateway-minted OBO (multi-hop return leg)
         }
         Jwt jwt = idpDecoder.decode(token);  // external IdP (first hop)
         // Routing reads the raw issuer, but downstream code sees the issuer Spring normalised (a URL's scheme in lower
@@ -51,6 +51,20 @@ public class MultiIssuerJwtDecoder implements JwtDecoder {
         }
         if (admin != null && PersonTokenRules.isAdminToken(jwt, admin.getClientId(), admin.getAudience())) {
             throw new BadJwtException("A gateway admin's sign-in is for the dashboard only");
+        }
+        return namingWhoItsFor(jwt);
+    }
+
+    /**
+     * A token on the agent and tool routes names who it was issued to: its {@code sub}, which a JWT access token must
+     * carry (RFC 9068, section 2.2). Sessions, the records and the person and service-identity checks all go by it, so
+     * a token that named no one passed them all as no one (M1: found when the second review's fixes were checked; the
+     * admin routes already refuse such a token).
+     */
+    private static Jwt namingWhoItsFor(Jwt jwt) {
+        String subject = jwt.getSubject();
+        if (subject == null || subject.isBlank()) {
+            throw new BadJwtException("The token doesn't name who it was issued to");
         }
         return jwt;
     }

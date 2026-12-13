@@ -14,6 +14,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.wire.A2aRoleWire;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.workload.WorkloadIdentity;
 import com.ws.wsAgenticSecurityGateway.security.workload.WorkloadIdentitySource;
@@ -55,6 +56,7 @@ public class A2aInboundController {
     private final AgentAssertionVerifier assertionVerifier;
     private final ObjectMapper objectMapper;
     private final GatewayAuditService auditService;
+    private final ClientAddress clientAddress;
 
     public A2aInboundController(HopOrchestrator hopOrchestrator,
                                A2aAgentCardService agentCardService,
@@ -62,7 +64,8 @@ public class A2aInboundController {
                                TenantResolver tenantResolver,
                                AgentAssertionVerifier assertionVerifier,
                                ObjectMapper objectMapper,
-                               GatewayAuditService auditService) {
+                               GatewayAuditService auditService,
+                               ClientAddress clientAddress) {
         this.hopOrchestrator = hopOrchestrator;
         this.agentCardService = agentCardService;
         this.workloadIdentitySource = workloadIdentitySource;
@@ -70,6 +73,7 @@ public class A2aInboundController {
         this.assertionVerifier = assertionVerifier;
         this.objectMapper = objectMapper;
         this.auditService = auditService;
+        this.clientAddress = clientAddress;
     }
 
     /** Agent discovery (public, served at the spec's well-known root): the gateway's self-describing Agent Card. */
@@ -166,7 +170,7 @@ public class A2aInboundController {
             Map<String, Object> arguments = A2aMessageMapper.toArguments(params);
             // Establish the calling agent's identity through the pluggable seam (JWT today, SPIFFE later).
             WorkloadIdentity identity = workloadIdentitySource.resolve(request);
-            RequestContext ctx = A2aRequestContextFactory.from(request, params.message(), identity,
+            RequestContext ctx = A2aRequestContextFactory.from(request, clientAddress, params.message(), identity,
                     A2aMessageMapper.turnWords(params), A2aMessageMapper.turnId(params));
             Hop hop = new Hop(CapabilityType.SKILL, skillName, arguments, null, ctx);
 

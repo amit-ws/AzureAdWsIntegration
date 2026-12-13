@@ -5,18 +5,21 @@ import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
 import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport;
 import io.modelcontextprotocol.server.transport.HttpServletStreamableServerTransportProvider;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionLifecycleProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -53,8 +56,7 @@ public class HttpTransportConfig {
             ObjectMapper objectMapper,
             McpGatewayContextExtractor contextExtractor) {
 
-        ObjectMapper mcpObjectMapper = objectMapper.copy()
-                .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+        ObjectMapper mcpObjectMapper = McpRequestReading.libraryMapper(objectMapper); // the doors read with the same
 
         HttpServletStreamableServerTransportProvider transport =
                 HttpServletStreamableServerTransportProvider.builder()
@@ -87,8 +89,7 @@ public class HttpTransportConfig {
             ObjectMapper objectMapper,
             McpGatewayContextExtractor contextExtractor) {
 
-        ObjectMapper mcpObjectMapper = objectMapper.copy()
-                .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+        ObjectMapper mcpObjectMapper = McpRequestReading.libraryMapper(objectMapper); // the doors read with the same
 
         HttpServletStatelessServerTransport transport =
                 HttpServletStatelessServerTransport.builder()
@@ -118,9 +119,12 @@ public class HttpTransportConfig {
     public FilterRegistrationBean<GatewayOAuth2Filter> mcpOAuth2FilterRegistration(
             GatewayAuditService auditService,
             TokenClassificationService tokenClassificationService,
-            AuthConfigService authConfigService) {
+            AuthConfigService authConfigService,
+            TenantResolver tenantResolver,
+            ClientAddress clientAddress) {
         FilterRegistrationBean<GatewayOAuth2Filter> registration = new FilterRegistrationBean<>();
-        registration.setFilter(new GatewayOAuth2Filter(auditService, tokenClassificationService, authConfigService));
+        registration.setFilter(new GatewayOAuth2Filter(auditService, tokenClassificationService, authConfigService,
+                tenantResolver, clientAddress));
         registration.addUrlPatterns("/mcp/*", "/stateless/mcp/*");
         registration.setOrder(1);
         registration.setName("mcpOAuth2Filter");
@@ -138,12 +142,14 @@ public class HttpTransportConfig {
             TokenClassificationService tokenClassificationService,
             StsRevocationService revocationService,
             TenantResolver tenantResolver,
-            AgentAssertionVerifier assertionVerifier) {
+            AgentAssertionVerifier assertionVerifier,
+            ClientAddress clientAddress) {
 
         FilterRegistrationBean<HttpMcpAuditFilter> registration = new FilterRegistrationBean<>();
         registration.setFilter(new HttpMcpAuditFilter(
                 agentRegistryService, capabilityFilterService, auditService,
-                objectMapper, tokenClassificationService, revocationService, tenantResolver, assertionVerifier));
+                objectMapper, tokenClassificationService, revocationService, tenantResolver, assertionVerifier,
+                clientAddress));
         registration.addUrlPatterns("/mcp/*");
         registration.setOrder(3); // after the token (1) and the run tag (2, M0b)
         registration.setName("mcpAuditFilter");
@@ -152,10 +158,42 @@ public class HttpTransportConfig {
         return registration;
     }
 
-    /** The session door forgets a session the gateway ended on its own (see {@link HttpSessionEndListener}). */
+    /**
+     * The stateless door's lists show an agent only its own tools, prompts and resources, as the session door's do: a
+     * list meets a call's rules, and shows nothing when it can't be tied to an approved agent (M1; see
+     * {@link StatelessListFilter}).
+     */
+    @Bean
+    public FilterRegistrationBean<StatelessListFilter> statelessListFilterRegistration(
+            AgentRegistryService agentRegistryService,
+            AgentCapabilityFilterService capabilityFilterService,
+            GatewayAuditService auditService,
+            ObjectMapper objectMapper,
+            TenantResolver tenantResolver,
+            StsRevocationService revocationService,
+            ObjectProvider<StatelessDoorChecks> doorChecks) {
+
+        FilterRegistrationBean<StatelessListFilter> registration = new FilterRegistrationBean<>();
+        registration.setFilter(new StatelessListFilter(new ListReplies(objectMapper, capabilityFilterService,
+                ListReplies.NOT_THIS_DOORS_ADDRESS),
+                objectMapper, agentRegistryService, auditService, tenantResolver, revocationService,
+                doorChecks::getIfAvailable));
+        registration.addUrlPatterns("/stateless/mcp/*");
+        registration.setOrder(3); // after the token (1) and the run tag (2), as on the session door
+        registration.setName("statelessListFilter");
+
+        log.info("Stateless MCP list filter registered for /stateless/mcp/*");
+        return registration;
+    }
+
+    /**
+     * The session door forgets a session the gateway ended on its own, and one it never registered once it's idle
+     * (see {@link HttpSessionEndListener}).
+     */
     @Bean
     public HttpSessionEndListener httpSessionEndListener(
-            FilterRegistrationBean<HttpMcpAuditFilter> mcpAuditFilterRegistration) {
-        return new HttpSessionEndListener(mcpAuditFilterRegistration.getFilter());
+            FilterRegistrationBean<HttpMcpAuditFilter> mcpAuditFilterRegistration,
+            SessionLifecycleProperties sessionLifecycle) {
+        return new HttpSessionEndListener(mcpAuditFilterRegistration.getFilter(), sessionLifecycle);
     }
 }

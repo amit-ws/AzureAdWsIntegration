@@ -32,6 +32,7 @@ public enum GatewayErrorCode {
     SENDER_CONSTRAINT_VIOLATION(-33016, "Delegation token is bound to a different agent — presenter identity does not match its cnf"),
     TENANT_MISMATCH(-33017, "This sign-in doesn't match the tenant the request names."),
     TENANT_UNKNOWN(-33018, "The gateway doesn't know which tenant this sign-in belongs to."),
+    SIGN_IN_NAMES_NO_ONE(-33019, "This sign-in doesn't say who it is, so the gateway can't open a session for it."),
     APPROVAL_REQUIRED(-33020, "Waiting for approval");
 
     private final int code;

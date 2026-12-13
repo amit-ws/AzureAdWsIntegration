@@ -89,6 +89,7 @@ spring:
 server:
   port: 9492
   shutdown: graceful
+  forward-headers-strategy: none       # Every address the gateway records or gives to the rules is read by its own rule (ws.gateway.trusted-proxies below, which lists the proxies to believe); on Kubernetes, Spring Boot would otherwise let Tomcat rewrite the client's address first, trusting any private-network caller as a proxy
   max-http-request-header-size: 16KB   # Intent: the console sends the person's words (up to 4 KB, base64url ≈ 5.5 KB) in a header next to the bearer token; the 8 KB default is too tight
 
 
@@ -126,6 +127,7 @@ logging:
 ws:
   gateway:
     transport: http                    # "http" (default, production) or "stdio" (dev/Claude Desktop)
+    trusted-proxies: ${WS_GATEWAY_TRUSTED_PROXIES:}  # Proxies whose X-Forwarded-For is believed: addresses or CIDR ranges, comma-separated; none by default, so every address is the connection's own. List only the proxies themselves and keep callers from reaching the gateway around them: anyone inside a listed range can set the address the records and the rules see
     auth:
       mode: ${AUTH_MODE:none}          # "oauth2" (production, JWT via OIDC) or "none" (dev/stdio)
       config-poll-interval-ms: 60000   # Multi-instance DB sync interval for auth config changes

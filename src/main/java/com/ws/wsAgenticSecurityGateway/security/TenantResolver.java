@@ -140,8 +140,9 @@ public class TenantResolver {
      * A session opened under one tenant can't be used with another tenant's sign-in: the decision for a request on a
      * session, given the tenant the session was opened under ({@code null} when not known). Only a sign-in binds a
      * session; with sign-in off, the header decides each request, as before.
-     * <p>The refusal is filed under the session's own tenant: its record is filled in from the session (who opened
-     * it, from where), which belongs to that tenant, so the other tenant's records never get those details.
+     * <p>The refusal is filed under the session's own tenant, whose session was named. Its record says where the
+     * request came from and names no one: not who opened the session (they didn't send it, M1), nor the other
+     * tenant's sign-in, so neither tenant's people show up in the other's records.
      */
     public static Decision onSession(Decision decided, String openedUnder) {
         if (decided == null || decided.refused() || !decided.fromSignIn() || openedUnder == null

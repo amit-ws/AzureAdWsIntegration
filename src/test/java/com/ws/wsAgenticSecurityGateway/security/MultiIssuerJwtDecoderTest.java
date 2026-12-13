@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.security;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
@@ -17,6 +18,7 @@ import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 import java.time.Instant;
+import java.util.Date;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -116,5 +118,48 @@ class MultiIssuerJwtDecoderTest {
         when(idp.decode(anyString())).thenReturn(console);
         assertThat(decoder.decode(token(iss))).as("the role alone doesn't make a console sign-in an admin one")
                 .isSameAs(console);
+    }
+
+    @Test
+    @DisplayName("an identity provider's token that names no one is refused on the agent and tool routes (M1: sessions, "
+            + "records and the person and service-identity checks all go by who a token names)")
+    void idpTokenThatNamesNoOne_refused() throws Exception {
+        String iss = "http://localhost:8180/realms/ws-gateway";
+        Jwt noSubject = Jwt.withTokenValue("t").header("alg", "RS256").issuer(iss).claim("azp", "market-data")
+                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(60)).build();
+        when(idp.decode(anyString())).thenReturn(noSubject);
+        assertThatThrownBy(() -> decoder.decode(token(iss))).isInstanceOf(BadJwtException.class)
+                .hasMessageContaining("who it was issued to");
+
+        Jwt blankSubject = Jwt.withTokenValue("t").header("alg", "RS256").issuer(iss).subject(" ")
+                .claim("azp", "market-data").issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(60)).build();
+        when(idp.decode(anyString())).thenReturn(blankSubject);
+        assertThatThrownBy(() -> decoder.decode(token(iss))).isInstanceOf(BadJwtException.class);
+    }
+
+    @Test
+    @DisplayName("a token the gateway itself issued is refused too when it names no one; one that names its person "
+            + "passes")
+    void gatewayTokenThatNamesNoOne_refused() throws Exception {
+        StsKeyService keys = mock(StsKeyService.class);
+        when(keys.jwks("amitdev.local")).thenReturn(new JWKSet(key.toPublicJWK()));
+        MultiIssuerJwtDecoder withKeys = new MultiIssuerJwtDecoder(idp, new StsJwtDecoder(keys, BASE),
+                new AdminProperties());
+
+        assertThatThrownBy(() -> withKeys.decode(gatewayToken(null))).isInstanceOf(BadJwtException.class)
+                .hasMessageContaining("who it was issued to");
+        assertThat(withKeys.decode(gatewayToken("alice-sub")).getSubject()).isEqualTo("alice-sub");
+    }
+
+    /** A token signed as the gateway's own for tenant amitdev.local, naming {@code subject} (none when null). */
+    private String gatewayToken(String subject) throws Exception {
+        JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder().issuer(BASE + "/sts/amitdev.local")
+                .issueTime(new Date()).expirationTime(new Date(System.currentTimeMillis() + 60_000));
+        if (subject != null) {
+            claims.subject(subject);
+        }
+        SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("k").build(), claims.build());
+        jwt.sign(new RSASSASigner(key));
+        return jwt.serialize();
     }
 }

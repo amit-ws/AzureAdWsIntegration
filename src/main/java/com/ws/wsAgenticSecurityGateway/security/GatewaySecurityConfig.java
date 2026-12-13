@@ -16,6 +16,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 import java.util.*;
 import java.util.stream.Collectors;
@@ -53,12 +54,7 @@ public class GatewaySecurityConfig {
         log.info("Configuring protocol data-plane security filter chain (adapter-registered routes, request-time auth mode check)");
 
         http
-            .securityMatcher(request -> {
-                // Any route an adapter registered as a protocol data plane (MCP: /mcp, /stateless/mcp;
-                // A2A later: its own) — not a hardcoded literal, so new adapters are authenticated by default.
-                if (!protocolRoutes.isProtected(request.getRequestURI())) return false;
-                return "oauth2".equals(authConfigService.getEffectiveMode());
-            })
+            .securityMatcher(dataPlane(protocolRoutes, authConfigService))
             .csrf(csrf -> csrf.disable())
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
@@ -69,6 +65,17 @@ public class GatewaySecurityConfig {
             );
 
         return http.build();
+    }
+
+    /**
+     * The requests the sign-in check takes while sign-in is on: any request routed to a door an adapter registered as
+     * a protocol data plane (MCP: /mcp, /stateless/mcp; A2A: /a2a), not a hardcoded literal, so new adapters are
+     * authenticated by default. Matched on the path the request is routed by as well as the address as sent, so an
+     * encoded letter can't take a door's request past the check (M1 review).
+     */
+    static RequestMatcher dataPlane(ProtocolRouteRegistry protocolRoutes, AuthConfigService authConfigService) {
+        return request -> protocolRoutes.isProtected(request)
+                && "oauth2".equals(authConfigService.getEffectiveMode());
     }
 
     @Bean

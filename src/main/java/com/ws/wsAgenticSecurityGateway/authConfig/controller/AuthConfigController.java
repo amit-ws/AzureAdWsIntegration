@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.authConfig.controller;
 
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import com.ws.wsAgenticSecurityGateway.authConfig.dto.*;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
@@ -21,9 +22,11 @@ import java.util.Map;
 public class AuthConfigController {
 
     private final AuthConfigService authConfigService;
+    private final ClientAddress clientAddress;
 
-    public AuthConfigController(AuthConfigService authConfigService) {
+    public AuthConfigController(AuthConfigService authConfigService, ClientAddress clientAddress) {
         this.authConfigService = authConfigService;
+        this.clientAddress = clientAddress;
     }
 
     @GetMapping
@@ -129,15 +132,12 @@ public class AuthConfigController {
     private String resolveAdminIdentity(HttpServletRequest request) {
         AdminActor actor = AdminActor.of(request);
         if (actor != null) return actor.recordedName();
-        return "setup@" + request.getRemoteAddr();
+        return "setup@" + clientAddress.of(request);
     }
 
+    /** The address the request came from, as the gateway can vouch for it (see {@link ClientAddress}). */
     private String resolveClientIp(HttpServletRequest request) {
-        String xForwardedFor = request.getHeader("X-Forwarded-For");
-        if (xForwardedFor != null && !xForwardedFor.isBlank()) {
-            return xForwardedFor.split(",")[0].trim();
-        }
-        return request.getRemoteAddr();
+        return clientAddress.of(request);
     }
 
     private Map<String, String> errorMap(String message) {

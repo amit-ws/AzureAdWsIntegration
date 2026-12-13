@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import jakarta.servlet.*;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -49,16 +50,22 @@ public class GatewayOAuth2Filter implements Filter {
     private final GatewayAuditService auditService;
     private final TokenClassificationService tokenClassificationService;
     private final AuthConfigService authConfigService;
+    private final TenantResolver tenantResolver;
+    private final ClientAddress clientAddress;
     /** Sessions whose auth-success is already audited — a session-bound client re-presents its token every
      *  request, so auditing each is noise (and floods when an agent retries a stale session). Audit once. */
     private final Set<String> authAuditedSessions = ConcurrentHashMap.newKeySet();
 
     public GatewayOAuth2Filter(GatewayAuditService auditService,
                                TokenClassificationService tokenClassificationService,
-                               AuthConfigService authConfigService) {
+                               AuthConfigService authConfigService,
+                               TenantResolver tenantResolver,
+                               ClientAddress clientAddress) {
         this.auditService = auditService;
         this.tokenClassificationService = tokenClassificationService;
         this.authConfigService = authConfigService;
+        this.tenantResolver = tenantResolver;
+        this.clientAddress = clientAddress;
     }
 
     @Override
@@ -74,13 +81,18 @@ public class GatewayOAuth2Filter implements Filter {
 
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
 
-        if (authentication instanceof JwtAuthenticationToken jwtAuth) {
-            Jwt jwt = jwtAuth.getToken();
-            extractAndStoreJwtClaims(request, jwt);
-        } else {
-            log.warn("No JWT authentication found in SecurityContext for request from {}",
-                    request.getRemoteAddr());
+        if (!(authentication instanceof JwtAuthenticationToken jwtAuth)) {
+            // With sign-in on, a door's request carries a verified sign-in or goes no further. The sign-in check
+            // should have taken it, so this is a request that got past it: refused as unsigned, as that check
+            // would (M1 review: it was only logged, and the request reached the door with no identity).
+            log.warn("Refused a request with no verified sign-in that reached a door (from {}, address {})",
+                    clientAddress.of(request), request.getRequestURI());
+            HttpServletResponse response = (HttpServletResponse) servletResponse;
+            response.setHeader("WWW-Authenticate", "Bearer"); // the sign-in check's own answer: 401, no body
+            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+            return;
         }
+        extractAndStoreJwtClaims(request, jwtAuth.getToken());
 
         chain.doFilter(servletRequest, servletResponse);
     }
@@ -142,9 +154,12 @@ public class GatewayOAuth2Filter implements Filter {
         boolean stateless = (sessionId == null || sessionId.isBlank());
         if (!stateless && authAuditedSessions.size() > 8192) authAuditedSessions.clear();   // bound the dedup set
         if (stateless || authAuditedSessions.add(sessionId)) {
+            // Recorded as its sender's: under the tenant this sign-in belongs to, with the address it came from (M1
+            // review: it was filled in from the session's owner, who may not be who sent it).
             auditService.auditOAuth2AuthSuccess(
                     sessionId, clientId, subject, allRoles, tokenType,
-                    preferredUsername, rawClaims, null);
+                    preferredUsername, rawClaims, null, tenantResolver.decide(request).tenant(),
+                    clientAddress.of(request));
         }
     }
 

@@ -171,6 +171,90 @@ class StatelessDoorChecksTest {
                 "Human user 'sub-3' is BLOCKED");
     }
 
+    // ── Person, for a list (M1, as on /mcp) ──────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("list: a blocked person is refused, with the same record as a call")
+    void list_blocked_refused_withRecord() {
+        when(registry.getHumanStatus("sub-5")).thenReturn("BLOCKED");
+        assertThatThrownBy(() -> checks.requireUnblockedPerson("sub-5", "amit", "stateless-8", "news"))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessage(StatelessDoorChecks.PERSON_BLOCKED);
+        verify(audit).auditHumanConnectionRejected("stateless-8", null, "amit", "sub-5", "news", "stateless/mcp",
+                "Human user 'amit' is BLOCKED");
+    }
+
+    @Test
+    @DisplayName("list: a person waiting for approval may list, as on /mcp, but still can't call")
+    void list_pending_passes_callStillRefused() {
+        when(registry.getHumanStatus("sub-6")).thenReturn("PENDING");
+        assertThatCode(() -> checks.requireUnblockedPerson("sub-6", "amit", "s", "news")).doesNotThrowAnyException();
+        verifyNoInteractions(audit);
+        assertThatThrownBy(() -> checks.requireActivePerson("sub-6", "amit", "s", "news"))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessage(StatelessDoorChecks.PERSON_PENDING);
+    }
+
+    @Test
+    @DisplayName("list: an active or unknown person, or no subject, passes")
+    void list_activeUnknownOrNone_passes() {
+        when(registry.getHumanStatus("active-sub")).thenReturn("ACTIVE");
+        assertThatCode(() -> checks.requireUnblockedPerson("active-sub", "amit", "s", "news"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> checks.requireUnblockedPerson("unknown-sub", null, "s", "news"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> checks.requireUnblockedPerson(null, "amit", "s", "news")).doesNotThrowAnyException();
+        verifyNoInteractions(audit);
+    }
+
+    // ── Service identity (M1 review) ───────────────────────────────────────────────────────────────────────────
+
+    private static final String SERVICE_BLOCKED = "Service identity 'market-data' has been blocked by an "
+            + "administrator. Contact your gateway administrator to request access restoration.";
+
+    @Test
+    @DisplayName("service identity: a blocked one is refused with the session door's words and record, on calls and "
+            + "lists alike; one waiting for approval only on calls, as on the session door")
+    void serviceIdentity_blockedRefused_pendingRefusedOnlyOnCalls() {
+        when(registry.getNhiStatus("sa-1")).thenReturn("BLOCKED");
+        when(registry.getNhiStatus("sa-2")).thenReturn("PENDING");
+
+        assertThatThrownBy(() -> checks.requireActiveServiceIdentity("sa-1", "market-data", "stateless-1"))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class).hasMessage(SERVICE_BLOCKED);
+        assertThatThrownBy(() -> checks.requireUnblockedServiceIdentity("sa-1", "market-data", "stateless-2"))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class).hasMessage(SERVICE_BLOCKED);
+        verify(audit).auditNhiConnectionRejected("stateless-1", null, "market-data", "market-data", "sa-1",
+                "market-data", "stateless/mcp", "Service identity 'market-data' is BLOCKED");
+        verify(audit).auditNhiConnectionRejected("stateless-2", null, "market-data", "market-data", "sa-1",
+                "market-data", "stateless/mcp", "Service identity 'market-data' is BLOCKED");
+
+        assertThatThrownBy(() -> checks.requireActiveServiceIdentity("sa-2", "market-data", "stateless-3"))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessage("Service identity 'market-data' is pending admin approval. An administrator must approve "
+                        + "this identity before it can execute operations through this gateway.");
+        verify(audit).auditNhiConnectionRejected("stateless-3", null, "market-data", "market-data", "sa-2",
+                "market-data", "stateless/mcp", "Service identity 'market-data' is PENDING admin approval");
+        assertThatCode(() -> checks.requireUnblockedServiceIdentity("sa-2", "market-data", "stateless-4"))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    @DisplayName("service identity: no subject, a subject that's no service identity, or an approved one passes; with "
+            + "no client id the refusal names the subject")
+    void serviceIdentity_othersPass_subjectNamesItWithoutAClientId() {
+        when(registry.getNhiStatus("sa-3")).thenReturn("APPROVED");
+        when(registry.getNhiStatus("sa-4")).thenReturn("BLOCKED");
+
+        assertThatCode(() -> checks.requireActiveServiceIdentity(null, "market-data", "s")).doesNotThrowAnyException();
+        assertThatCode(() -> checks.requireActiveServiceIdentity("person-1", "market-data", "s"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> checks.requireActiveServiceIdentity("sa-3", "market-data", "s"))
+                .doesNotThrowAnyException();
+        assertThatThrownBy(() -> checks.requireActiveServiceIdentity("sa-4", null, "s"))
+                .hasMessageStartingWith("Service identity 'sa-4' has been blocked");
+        verify(registry, never()).getNhiStatus(isNull());
+    }
+
     // ── General ────────────────────────────────────────────────────────────────────────────────────────────────
 
     @Test

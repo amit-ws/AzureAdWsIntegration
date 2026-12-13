@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.agentRegistry.controller;
 
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentSessionEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
@@ -32,15 +33,18 @@ public class AgentController {
     private final AuditQueryService auditQueryService;
     private final HumanUserService humanUserService;
     private final NhiService nhiService;
+    private final ClientAddress clientAddress;
 
     public AgentController(AgentRegistryService agentRegistryService,
                            AuditQueryService auditQueryService,
                            HumanUserService humanUserService,
-                           NhiService nhiService) {
+                           NhiService nhiService,
+                           ClientAddress clientAddress) {
         this.agentRegistryService = agentRegistryService;
         this.auditQueryService = auditQueryService;
         this.humanUserService = humanUserService;
         this.nhiService = nhiService;
+        this.clientAddress = clientAddress;
     }
 
     // Unified Agent Model (#2/#3): one canonical row per agent enriched with protocols + identity +
@@ -257,14 +261,8 @@ public class AgentController {
         return "anonymous";
     }
 
+    /** The address the request came from, as the gateway can vouch for it (see {@link ClientAddress}). */
     private String resolveAdminIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            String[] ips = forwarded.split(",");
-            if (ips.length > 0 && !ips[0].trim().isBlank()) {
-                return ips[0].trim();
-            }
-        }
-        return request.getRemoteAddr();
+        return clientAddress.of(request);
     }
 }

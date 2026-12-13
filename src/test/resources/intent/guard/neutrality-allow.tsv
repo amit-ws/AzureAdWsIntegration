@@ -2,3 +2,4 @@
 # Columns (tab-separated): path, stream, token, count, reason citing a plan item (M<n>). Starts empty.
 config/RunFilterConfig.java	id	order	1	Spring filter registration (setOrder: the order the request filters run in, not a trade order); M0b runs
 postprocessor/classifier/ValueShapes.java	str	price	1	M1 item 1: an unreviewed tool's input named for a cost (unit_price) is checked for an amount of money
+protocol/mcp/transport/HttpTransportConfig.java	id	order	3	Spring filter registration (setOrder: the order the request filters run in, not a trade order); in scope since M1 item 10

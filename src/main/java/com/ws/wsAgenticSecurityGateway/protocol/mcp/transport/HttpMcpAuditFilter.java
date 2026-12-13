@@ -4,7 +4,6 @@ import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.event.BlockedSessionEvent;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
@@ -18,6 +17,7 @@ import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import jakarta.servlet.*;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
@@ -30,12 +30,15 @@ import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 @Slf4j
 public class HttpMcpAuditFilter implements Filter {
@@ -48,6 +51,7 @@ public class HttpMcpAuditFilter implements Filter {
     private final StsRevocationService revocationService;
     private final TenantResolver tenantResolver;
     private final AgentAssertionVerifier assertionVerifier;
+    private final ClientAddress clientAddress;
 
     private final ConcurrentHashMap<String, Boolean> registeredSessions = new ConcurrentHashMap<>();
 
@@ -59,14 +63,24 @@ public class HttpMcpAuditFilter implements Filter {
 
     private final Set<String> blockedSessionIds = ConcurrentHashMap.newKeySet();
 
-    private final ConcurrentHashMap<String, String> sessionIdentityCache = new ConcurrentHashMap<>();
+    /** Who opened each session (see {@link SessionOwner}); none for a session opened while sign-in was off. */
+    private final ConcurrentHashMap<String, SessionOwner> sessionOwners = new ConcurrentHashMap<>();
+
+    /**
+     * The sessions the gateway has finished registering: only these may run anything (M1 review). A session whose
+     * registration failed, or a test client's, which isn't registered, has no agent, approval or profile behind it.
+     */
+    private final Set<String> governedSessions = ConcurrentHashMap.newKeySet();
 
     private final ConcurrentHashMap<String, String> sessionToTenant = new ConcurrentHashMap<>();
 
+    /** When the door last saw a request naming each session it knows (see {@link #forgetIdleUnregistered}). */
+    private final ConcurrentHashMap<String, Long> lastSeen = new ConcurrentHashMap<>();
+    private volatile LongSupplier clock = System::currentTimeMillis;
+
     private static final Set<String> PROBE_NAMES = Set.of("mcp-remote-fallback-test");
 
-    private static final Set<String> LIST_METHODS = Set.of(
-            "tools/list", "prompts/list", "resources/list", "resources/templates/list");
+    private static final Set<String> LIST_METHODS = ListReplies.METHODS;
 
     private static final Set<String> EXECUTION_METHODS = Set.of(
             "tools/call", "prompts/get", "resources/read", "resources/templates/read");
@@ -75,19 +89,52 @@ public class HttpMcpAuditFilter implements Filter {
     static final String ATTR_LIST_OUTCOME = HttpMcpAuditFilter.class.getName() + ".listOutcome";
 
     /** The JSON-RPC error a list reply is replaced with when the gateway can't check it against the agent's profile. */
-    static final String LIST_REFUSED_MESSAGE = "The gateway couldn't prepare this list. Please try again.";
+    static final String LIST_REFUSED_MESSAGE = ListReplies.REFUSED_MESSAGE;
+
+    /** Filters every list reply on a session (shared with the stateless door, M1). */
+    private final ListReplies listReplies;
+
+    /** Reads each request as the MCP library behind the door reads it (M1; see {@link McpRequestReading}). */
+    private final ObjectMapper libraryMapper;
+
+    /** The answer to a request the library behind either door can't read as one message (M1). */
+    static final String UNREADABLE = "This request couldn't be read as one JSON-RPC message.";
+
+    /** The answer to anything sent on a session by a sign-in other than the one that opened it. */
+    static final String OTHER_SIGN_IN = "This session was opened under a different sign-in. Reconnect to start a new "
+            + "session.";
+
+    /** The answer to a session's ended or unknown id. */
+    static final String SESSION_ENDED = PlainLibraryErrors.SESSION_ENDED;
+
+    /** -32001: the code the door has always answered a session's own refusals with (ended, another sign-in). */
+    private static final GatewayErrorCode SESSION_REFUSAL = GatewayErrorCode.REQUEST_TIMEOUT;
+
+    /** The answer to a request that runs something on a session the gateway hasn't registered. */
+    static final String NOT_REGISTERED = "This session isn't registered with the gateway, so it can't run anything. "
+            + "Reconnect to start a new session.";
+
+    /** The answer to an initialize whose sign-in doesn't say who it is. */
+    static final String NAMELESS_SIGN_IN = "This sign-in doesn't say who it is, so the gateway can't open a session "
+            + "for it. Sign in again; if this keeps happening, ask your gateway administrator to check the sign-in "
+            + "settings.";
 
     /**
-     * What a list reply showed the agent: how many entries, or, when it showed none because the list failed or was
-     * refused, why. The record of the list is written from this, never from the size of the whole catalogue.
+     * Who opened a session (M1): the sign-in's issuer, its subject, and the client it was issued to (its authorized
+     * party, client id, or only audience). A person's sign-in at their console and each agent's delegated token for them
+     * share the subject but not the client, so an agent acting for the same person doesn't own a session the console or
+     * another agent opened (M1 review: only the subject was compared, so it did, and its requests ran as that
+     * session's agent).
      */
-    record ListOutcome(int shown, String failure) {
-        static ListOutcome shown(int n) {
-            return new ListOutcome(n, null);
+    record SessionOwner(String issuer, String subject, String clientId) {
+
+        static SessionOwner of(HttpServletRequest request) {
+            return new SessionOwner(text(request, GatewayOAuth2Filter.ATTR_ISSUER),
+                    text(request, GatewayOAuth2Filter.ATTR_SUBJECT), text(request, GatewayOAuth2Filter.ATTR_CLIENT_ID));
         }
 
-        static ListOutcome failed(String why) {
-            return new ListOutcome(0, why);
+        private static String text(HttpServletRequest request, String attribute) {
+            return request.getAttribute(attribute) instanceof String value ? value : null;
         }
     }
 
@@ -98,7 +145,8 @@ public class HttpMcpAuditFilter implements Filter {
             TokenClassificationService tokenClassificationService,
             StsRevocationService revocationService,
             TenantResolver tenantResolver,
-            AgentAssertionVerifier assertionVerifier) {
+            AgentAssertionVerifier assertionVerifier,
+            ClientAddress clientAddress) {
         this.agentRegistryService = agentRegistryService;
         this.capabilityFilterService = capabilityFilterService;
         this.auditService = auditService;
@@ -107,6 +155,9 @@ public class HttpMcpAuditFilter implements Filter {
         this.revocationService = revocationService;
         this.tenantResolver = tenantResolver;
         this.assertionVerifier = assertionVerifier;
+        this.clientAddress = clientAddress;
+        this.listReplies = new ListReplies(objectMapper, capabilityFilterService, ListReplies.SESSION_HAD_ENDED);
+        this.libraryMapper = McpRequestReading.libraryMapper(objectMapper);
     }
 
     /** The workload id a presented OBO is sender-bound to (its {@code cnf.workload_id}), or null if none. */
@@ -137,256 +188,102 @@ public class HttpMcpAuditFilter implements Filter {
         HttpServletResponse httpResponse = (HttpServletResponse) response;
         String httpMethod = httpRequest.getMethod();
 
+        String existingSessionId = httpRequest.getHeader("Mcp-Session-Id");
+        if (existingSessionId != null) {
+            // Only a session the door already knows: an id it doesn't know adds nothing.
+            lastSeen.computeIfPresent(existingSessionId, (id, at) -> clock.getAsLong());
+        }
+
         if ("DELETE".equalsIgnoreCase(httpMethod)) {
+            if (existingSessionId != null && knownSessionIds.contains(existingSessionId)
+                    && refusedOnSession(httpRequest, httpResponse, existingSessionId, "DELETE")) {
+                return;
+            }
             handleDelete(httpRequest, httpResponse, chain);
             return;
         }
 
-        String existingSessionId = httpRequest.getHeader("Mcp-Session-Id");
         if (existingSessionId != null && !knownSessionIds.contains(existingSessionId)) {
-            // An ended session (a pre-restart id, or one the gateway closed after a period of inactivity) is expected
-            // and is often retried ~1/sec. Log + audit it ONCE, then silently reject the retries so the terminal and
-            // audit trail don't flood. The client opens a new session on the refusal.
-            if (staleSessionsReported.size() > 4096) staleSessionsReported.clear();   // bound the dedup set
-            boolean firstReport = staleSessionsReported.add(existingSessionId);
+            // An ended session (a pre-restart id, one the gateway closed after a period of inactivity, or one its owner
+            // ended) is expected and is often retried ~1/sec. Log + audit it once for each sign-in that sends on it,
+            // then silently reject that sign-in's retries so the terminal and audit trail don't flood (M1: only the
+            // first sign-in's was recorded, so another sign-in trying the session afterwards left no trace). The
+            // client opens a new session on the refusal.
+            boolean firstReport = firstReportFor(existingSessionId, httpRequest);
             if (firstReport) {
-                log.warn("Rejecting request(s) on an ended session: {} (gateway restart or closed after inactivity);"
-                        + " the agent must reconnect (subsequent retries for this session are suppressed)",
-                        existingSessionId);
+                log.warn("Rejecting request(s) on an ended session: {} (gateway restart, closed after inactivity or"
+                        + " ended by its client); the agent must reconnect (this sign-in's retries on it are"
+                        + " suppressed)", existingSessionId);
             }
-            rejectStaleSession(httpRequest, httpResponse, existingSessionId, firstReport);
+            // Read as the library would read it, so the record has the request's method and the answer its id (M1
+            // re-review: a list split over lines or with a very long name was recorded as no method at all).
+            McpRequestReading staleReading = "POST".equalsIgnoreCase(httpMethod)
+                    ? McpRequestReading.of(libraryMapper, new CachedBodyHttpServletRequest(httpRequest).getText())
+                    : null;
+            rejectStaleSession(httpRequest, httpResponse, existingSessionId, firstReport, staleReading);
             return;
         }
 
         if (!"POST".equalsIgnoreCase(httpMethod)) {
-            chain.doFilter(request, response);
+            // A session's event stream (GET) belongs to the sign-in that opened the session, as its requests do.
+            if (existingSessionId != null
+                    && refusedOnSession(httpRequest, httpResponse, existingSessionId, httpMethod)) {
+                return;
+            }
+            PlainLibraryErrors plain = new PlainLibraryErrors(httpResponse);
+            chain.doFilter(request, plain);
+            plain.finish("Session", null);
             return;
         }
 
         CachedBodyHttpServletRequest wrappedRequest = new CachedBodyHttpServletRequest(httpRequest);
 
-        JsonNode requestJson = parseRequestJson(wrappedRequest.getCachedBody());
-        String requestIdRaw = extractRequestIdRaw(requestJson);
-        String requestId = extractRequestId(requestJson);
-        String protocolMethod = requestJson != null ? requestJson.path("method").asText("") : "";
+        // The door decides on the request as the library will read it, and refuses here one the library couldn't
+        // read either, so nothing the door hasn't checked reaches the library (M1).
+        McpRequestReading reading = McpRequestReading.of(libraryMapper, wrappedRequest.getText());
+        if (reading == null) {
+            refuseUnreadable(httpResponse, "Session", wrappedRequest.getHeader("Mcp-Session-Id"));
+            return;
+        }
+        JsonNode requestJson = reading.json();
+        String requestIdRaw = reading.requestIdRaw();
+        String requestId = reading.requestId();
+        String protocolMethod = reading.method();
 
         String sessionId = wrappedRequest.getHeader("Mcp-Session-Id");
-        if (sessionId != null && blockedSessionIds.contains(sessionId)) {
-            String blockedAgentName = resolveAgentName(sessionId);
-            auditService.auditAgentConnectionRejected(
-                    sessionId,
-                    requestId,
-                    blockedAgentName,
-                    null,
-                    protocolMethod,
-                    "HTTP",
-                    "Blocked session attempted request; reconnect after admin approval.");
-            rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.AGENT_BLOCKED,
-                    "Agent '" + (blockedAgentName != null ? blockedAgentName : "unknown") + "' is blocked by admin. Reconnect after approval.");
+        boolean opening = reading.isRequestFor("initialize");
+        // A request that runs something waits for an administrator's approval; a notification of the same name runs
+        // nothing (M1: it was refused and recorded as a refused call).
+        boolean runsSomething = reading.isRequest() && EXECUTION_METHODS.contains(protocolMethod);
+        // Only an initialize request opens a session: a new one, whatever session its header names (the library never
+        // reads that header for it). So nothing about the named session is checked, told or recorded for it (M1 review:
+        // the named session's checks ran, the answer told its state, and the refusal was recorded as its owner's).
+        if (refused(wrappedRequest, opening ? null : sessionId, requestId, protocolMethod, runsSomething, false,
+                (code, message) -> rejectBlocked(httpResponse, requestIdRaw, code, message))) {
             return;
         }
 
-        // Honor-time revocation gate (runs for ALL methods, including initialize): reject at the door if this
-        // session was revoked, or if the inbound gateway-minted OBO token's jti was revoked. The jti check
-        // bites on a later hop in a multi-hop / A2A flow, when a previously-minted token is presented back.
-        String inboundJti = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_JTI);
-        if ((sessionId != null && revocationService.isSessionRevoked(sessionId))
-                || revocationService.isRevoked(inboundJti)) {
-            log.warn("Request rejected — revoked delegation (session={}, jti={}, method={})",
-                    sessionId, inboundJti, protocolMethod);
-            auditService.auditAgentConnectionRejected(sessionId, requestId, resolveAgentName(sessionId),
-                    null, protocolMethod, "HTTP",
-                    "Delegation revoked by admin (session or token jti on the revocation list)");
-            rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.TOKEN_REVOKED,
-                    "This delegation has been revoked by an administrator. Reconnect with a fresh token or session.");
-            return;
-        }
-
-        // Sender-constraint honor gate (#41): a gateway-minted OBO that carries a `cnf` is bound to ONE agent
-        // identity — the recipient it was minted for. The presenter must prove that same identity with its own
-        // X-Agent-Assertion, or the token is refused. A stolen/leaked bearer OBO is therefore useless without
-        // the matching credential. Fail-SAFE: an OBO with no cnf (human root / legacy) is unaffected.
-        // Verify the agent's OWN credential (X-Agent-Assertion) once — it drives BOTH the sender-constraint
-        // (#41) and, since a delegated OBO carries no roles/groups, the agent's own roles/groups for RBAC (#5).
-        AgentAssertionVerifier.VerifiedAgent presenter = assertionVerifier.verify(wrappedRequest);
-        String presenterId = presenter != null ? presenter.workloadId() : null;
-        String boundWorkloadId = oboCnfWorkloadId(wrappedRequest);
-        if (boundWorkloadId != null && !boundWorkloadId.equals(presenterId)) {
-            log.warn("Request rejected — sender-constraint: OBO bound to '{}' but presenter proved '{}' (session={}, method={})",
-                    boundWorkloadId, presenterId, sessionId, protocolMethod);
-            auditService.auditAgentConnectionRejected(sessionId, requestId, resolveAgentName(sessionId),
-                    null, protocolMethod, "HTTP",
-                    "Sender-constraint violation: token bound to '" + boundWorkloadId
-                            + "', presenter proved '" + (presenterId != null ? presenterId : "none") + "'");
-            rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION,
-                    "This delegation token is bound to agent '" + boundWorkloadId
-                            + "'. It must be presented with that agent's own credential (X-Agent-Assertion).");
-            return;
-        }
-        if (presenter != null) {
-            // The delegated OBO carries no roles/groups; the agent's OWN verified assertion supplies them so
-            // role/group policies evaluate the CALLING agent. (No assertion → the inbound token's own roles
-            // stand — e.g. a human root on the first hop.)
-            wrappedRequest.setAttribute(GatewayOAuth2Filter.ATTR_ALL_ROLES, presenter.roles());
-            wrappedRequest.setAttribute(GatewayOAuth2Filter.ATTR_REALM_ROLES, presenter.roles());
-            wrappedRequest.setAttribute(GatewayOAuth2Filter.ATTR_GROUPS, presenter.groups());
-        }
-
-        // One tenant rule (M0b, step 4): a signed-in request's tenant comes from its verified sign-in, and a tenant
-        // header may only agree with it. A session opened under one tenant can't be used with another tenant's
-        // sign-in. With sign-in off, the header (else "default") decides, as before.
-        TenantResolver.Decision tenantDecision = TenantResolver.onSession(tenantResolver.decide(wrappedRequest),
-                sessionId != null ? sessionToTenant.get(sessionId) : null);
-        if (tenantDecision.refused()) {
-            refuseTenant(httpResponse, requestIdRaw, sessionId, requestId, protocolMethod, tenantDecision);
-            return;
-        }
-
-        boolean isExecutionMethod = EXECUTION_METHODS.contains(protocolMethod);
-        String reqJwtSubject = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_SUBJECT);
-
-        if (reqJwtSubject != null) {
-            String humanStatus = agentRegistryService.getHumanStatus(reqJwtSubject);
-            if ("BLOCKED".equals(humanStatus)) {
-                String humanUsername = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_PREFERRED_USERNAME);
-                String displayUsername = humanUsername != null ? humanUsername : reqJwtSubject;
-                log.warn("Request rejected — human '{}' BLOCKED, session={}, method={}",
-                        displayUsername, sessionId, protocolMethod);
-                auditService.auditHumanConnectionRejected(sessionId, requestId,
-                        displayUsername, reqJwtSubject, resolveAgentName(sessionId), protocolMethod,
-                        "Human user '" + displayUsername + "' is BLOCKED");
-                rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.HUMAN_BLOCKED,
-                        "Your account '" + displayUsername
-                                + "' has been blocked by an administrator."
-                                + " Contact your gateway administrator to request access restoration.");
-                return;
-            }
-            if (isExecutionMethod && "PENDING".equals(humanStatus)) {
-                String humanUsername = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_PREFERRED_USERNAME);
-                String displayUsername = humanUsername != null ? humanUsername : reqJwtSubject;
-                log.warn("Execution rejected — human '{}' PENDING approval, session={}, method={}",
-                        displayUsername, sessionId, protocolMethod);
-                auditService.auditHumanConnectionRejected(sessionId, requestId,
-                        displayUsername, reqJwtSubject, resolveAgentName(sessionId), protocolMethod,
-                        "Human user '" + displayUsername + "' is PENDING admin approval");
-                rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.HUMAN_PENDING_APPROVAL,
-                        "Your account '" + displayUsername
-                                + "' is pending admin approval. An administrator must approve your identity"
-                                + " before you can execute operations through this gateway.");
-                return;
-            }
-
-            String nhiStatus = agentRegistryService.getNhiStatus(reqJwtSubject);
-            if ("BLOCKED".equals(nhiStatus)) {
-                String nhiClientId = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
-                String displayName = nhiClientId != null ? nhiClientId : reqJwtSubject;
-                log.warn("Request rejected — NHI '{}' BLOCKED, session={}, method={}",
-                        displayName, sessionId, protocolMethod);
-                auditService.auditNhiConnectionRejected(sessionId, requestId,
-                        displayName, nhiClientId, reqJwtSubject, resolveAgentName(sessionId), protocolMethod,
-                        "Service identity '" + displayName + "' is BLOCKED");
-                rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.NHI_BLOCKED,
-                        "Service identity '" + displayName
-                                + "' has been blocked by an administrator."
-                                + " Contact your gateway administrator to request access restoration.");
-                return;
-            }
-            if (isExecutionMethod && "PENDING".equals(nhiStatus)) {
-                String nhiClientId = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
-                String displayName = nhiClientId != null ? nhiClientId : reqJwtSubject;
-                log.warn("Execution rejected — NHI '{}' PENDING approval, session={}, method={}",
-                        displayName, sessionId, protocolMethod);
-                auditService.auditNhiConnectionRejected(sessionId, requestId,
-                        displayName, nhiClientId, reqJwtSubject, resolveAgentName(sessionId), protocolMethod,
-                        "Service identity '" + displayName + "' is PENDING admin approval");
-                rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.NHI_PENDING_APPROVAL,
-                        "Service identity '" + displayName
-                                + "' is pending admin approval. An administrator must approve this identity"
-                                + " before it can execute operations through this gateway.");
-                return;
-            }
-        }
-
-        if (sessionId != null) {
-            String lifecycleStatus = agentRegistryService.getAgentLifecycleStatusForSession(sessionId);
-            if ("DEPROVISIONED".equals(lifecycleStatus)) {
-                String deprovAgentName = agentRegistryService.getAgentNameForSession(sessionId);
-                log.warn("Request rejected — agent '{}' DEPROVISIONED, session={}, method={}",
-                        deprovAgentName, sessionId, protocolMethod);
-                auditService.auditAgentConnectionRejected(sessionId, requestId,
-                        deprovAgentName, null, protocolMethod, "HTTP",
-                        "Agent '" + deprovAgentName + "' has been deprovisioned");
-                rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.AGENT_DEPROVISIONED,
-                        "Agent '" + deprovAgentName
-                                + "' has been deprovisioned by an administrator and can no longer operate through this gateway.");
-                return;
-            }
-            String agentStatus = agentRegistryService.getAgentStatusForSession(sessionId);
-            if ("BLOCKED".equals(agentStatus)) {
-                String blockedAgentName = agentRegistryService.getAgentNameForSession(sessionId);
-                log.warn("Request rejected — agent '{}' BLOCKED, session={}, method={}",
-                        blockedAgentName, sessionId, protocolMethod);
-                auditService.auditAgentConnectionRejected(sessionId, requestId,
-                        blockedAgentName, null, protocolMethod, "HTTP",
-                        "Agent '" + blockedAgentName + "' is BLOCKED");
-                rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.AGENT_BLOCKED,
-                        "Agent '" + blockedAgentName
-                                + "' is blocked by admin. Contact your gateway administrator.");
-                return;
-            }
-            if (isExecutionMethod && "PENDING".equals(agentStatus)) {
-                String pendingAgentName = agentRegistryService.getAgentNameForSession(sessionId);
-                log.warn("Execution rejected — agent '{}' PENDING approval, session={}, method={}",
-                        pendingAgentName, sessionId, protocolMethod);
-                auditService.auditAgentConnectionRejected(sessionId, requestId,
-                        pendingAgentName, null, protocolMethod, "HTTP",
-                        "Agent '" + pendingAgentName + "' is PENDING admin approval");
-                rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.AGENT_PENDING_APPROVAL,
-                        "Agent '" + pendingAgentName
-                                + "' is pending admin approval. An administrator must approve this agent"
-                                + " before it can execute operations.");
-                return;
-            }
-        }
-
-        if (sessionId != null && !"initialize".equals(protocolMethod)) {
-            String jwtSubject = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_SUBJECT);
-            String foundingSub = sessionIdentityCache.get(sessionId);
-            if (foundingSub != null && jwtSubject != null && !foundingSub.equals(jwtSubject)) {
-                String mismatchAgentName = resolveAgentName(sessionId);
-                String currentClientId = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
-                String currentUsername = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_PREFERRED_USERNAME);
-                String currentEmail = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_EMAIL);
-                String currentTokenType = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_TOKEN_TYPE);
-                String currentIssuer = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_ISSUER);
-                String xForwardedFor = wrappedRequest.getHeader("X-Forwarded-For");
-                String remoteAddr = xForwardedFor != null ? xForwardedFor.split(",")[0].trim() : wrappedRequest.getRemoteAddr();
-                String userAgent = wrappedRequest.getHeader("User-Agent");
-                @SuppressWarnings("unchecked")
-                java.util.List<String> currentRoles = (java.util.List<String>) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_ALL_ROLES);
-
-                log.warn("SESSION IDENTITY MISMATCH on session {}: founding={}, intruder={}, ip={}, clientId={}, tokenType={}",
-                        sessionId, foundingSub, jwtSubject, remoteAddr, currentClientId, currentTokenType);
-                auditService.auditSessionIdentityMismatch(
-                        sessionId, mismatchAgentName, foundingSub, jwtSubject,
-                        currentClientId, currentUsername, currentEmail, currentTokenType,
-                        currentIssuer, currentRoles, remoteAddr, userAgent, requestId);
-                response.setContentType("application/json");
-                ((HttpServletResponse) response).setStatus(200);
-                response.getWriter().write(
-                        "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32001,\"message\":\"Session bound to different identity — reconnect required\"},\"id\":"
-                                + requestIdRaw + "}");
-                return;
-            }
-        }
-
-        if ("initialize".equals(protocolMethod) && requestJson != null) {
+        if (opening) {
             JsonNode clientInfoNode = requestJson.path("params").path("clientInfo");
             String agentName = clientInfoNode.path("name").asText("unknown");
             String agentVersion = clientInfoNode.path("version").asText(null);
             String preAuthClientId = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
 
             String jwtSubject = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_SUBJECT);
+            if (jwtSubject == null && tenantResolver.decide(wrappedRequest).fromSignIn()) {
+                // With sign-in on, a session belongs to the sign-in that opened it, so a sign-in that doesn't say who
+                // it is can't open one (M1 review: the session opened, then nothing sent on it could be used or ended).
+                if (firstNamelessReport(wrappedRequest)) {
+                    log.warn("Refused to open a session: the sign-in names no subject (client={}, issuer={}); this"
+                                    + " client's retries are refused without a record",
+                            preAuthClientId, wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_ISSUER));
+                    auditService.auditSignInRefused(null, requestId, null, "initialize", "HTTP",
+                            GatewayErrorCode.SIGN_IN_NAMES_NO_ONE,
+                            "The sign-in names no subject, so no session was opened", senderOf(wrappedRequest));
+                }
+                refuseNameless(httpResponse, requestIdRaw);
+                return;
+            }
             if (jwtSubject != null && agentRegistryService.isHumanBlockedBySubject(jwtSubject)) {
                 String humanUsername = (String) wrappedRequest.getAttribute(GatewayOAuth2Filter.ATTR_PREFERRED_USERNAME);
                 String displayUsername = humanUsername != null ? humanUsername : jwtSubject;
@@ -424,7 +321,8 @@ public class HttpMcpAuditFilter implements Filter {
 
         // A list on a session always goes through the agent's own allow-list. A session the gateway can't tie to an
         // agent is shown nothing, never the whole catalogue: listing must not be a way around an agent's profile.
-        boolean shouldFilterResponse = LIST_METHODS.contains(protocolMethod) && sessionId != null;
+        boolean shouldFilterResponse = reading.isRequest() && LIST_METHODS.contains(protocolMethod)
+                && sessionId != null;
 
         if (shouldFilterResponse) {
             UUID filterAgentId = capabilityFilterService.resolveAgentId(sessionId);
@@ -438,7 +336,7 @@ public class HttpMcpAuditFilter implements Filter {
 
             long durationMs = System.currentTimeMillis() - startTime;
 
-            ListOutcome outcome = filterListResponse(responseWrapper, httpResponse, filterAgentId, protocolMethod,
+            ListOutcome outcome = listReplies.filter(responseWrapper, httpResponse, filterAgentId, protocolMethod,
                     requestIdRaw);
             wrappedRequest.setAttribute(ATTR_LIST_OUTCOME, outcome);
             if (outcome.failure() != null) {
@@ -446,47 +344,69 @@ public class HttpMcpAuditFilter implements Filter {
                         outcome.failure());
             }
 
-            afterSdkProcessing(wrappedRequest, httpResponse, durationMs);
+            afterSdkProcessing(wrappedRequest, httpResponse, durationMs, reading);
+        } else if (opening) {
+            // The library sends its answer to an initialize the moment it has written it, before it returns here. That
+            // answer is held until the door has registered the session it names, so nothing can be sent on a session
+            // the gateway is still registering (M1 review: a request sent at once could run before the agent's
+            // approval and profile applied to it).
+            ContentCachingResponseWrapper held = new ContentCachingResponseWrapper(httpResponse);
+            try {
+                PlainLibraryErrors plain = new PlainLibraryErrors(held);
+                chain.doFilter(wrappedRequest, plain);
+                plain.finish("Session", requestIdRaw);
+                afterSdkProcessing(wrappedRequest, held, System.currentTimeMillis() - startTime, reading);
+            } finally {
+                held.copyBodyToResponse();
+            }
         } else {
-            chain.doFilter(wrappedRequest, httpResponse);
+            PlainLibraryErrors plain = new PlainLibraryErrors(httpResponse);
+            chain.doFilter(wrappedRequest, plain);
+            plain.finish("Session", requestIdRaw);
 
             long durationMs = System.currentTimeMillis() - startTime;
 
-            afterSdkProcessing(wrappedRequest, httpResponse, durationMs);
+            afterSdkProcessing(wrappedRequest, httpResponse, durationMs, reading);
         }
     }
 
     private void afterSdkProcessing(CachedBodyHttpServletRequest wrappedRequest,
             HttpServletResponse httpResponse,
-            long durationMs) {
+            long durationMs,
+            McpRequestReading reading) {
         try {
-            byte[] body = wrappedRequest.getCachedBody();
-            if (body.length == 0)
+            // Recorded as the door read it before the library answered: the one reading of the request (M1).
+            JsonNode json = reading.json();
+            String protocolMethod = reading.method();
+            String requestId = reading.requestId();
+
+            if (reading.isRequestFor("initialize")) {
+                // The library names the session it opened in its answer. An initialize it turned down opened none,
+                // so nothing changes at the door: never the session the request's header names (M1 re-review).
+                String opened = httpResponse.getHeader("Mcp-Session-Id");
+                if (opened != null) {
+                    handleInitialize(json, opened, requestId, wrappedRequest);
+                }
                 return;
-
-            JsonNode json = objectMapper.readTree(body);
-            String protocolMethod = json.path("method").asText("");
-            String requestId = json.has("id") ? json.get("id").asText() : null;
-
-            String sessionId = httpResponse.getHeader("Mcp-Session-Id");
-            if (sessionId == null) {
-                sessionId = wrappedRequest.getHeader("Mcp-Session-Id");
             }
+            String sessionId = wrappedRequest.getHeader("Mcp-Session-Id");
             if (sessionId == null)
                 return;
 
+            if (reading.kind() == McpRequestReading.Kind.NOTIFICATION) {
+                if (!"notifications/initialized".equals(protocolMethod) && !protocolMethod.isEmpty()) {
+                    handleNotification(sessionId, protocolMethod, json.path("params"));
+                }
+                return;
+            }
+            if (!reading.isRequest())
+                return;
             switch (protocolMethod) {
-                case "initialize" -> handleInitialize(json, sessionId, requestId, wrappedRequest);
                 case "tools/list" -> handleToolsList(sessionId, requestId, durationMs, outcome(wrappedRequest));
                 case "prompts/list" -> handlePromptsList(sessionId, requestId, durationMs, outcome(wrappedRequest));
                 case "resources/list" -> handleResourcesList(sessionId, requestId, durationMs,
                         outcome(wrappedRequest));
-                case "notifications/initialized" -> {
-                }
                 default -> {
-                    if (requestId == null && !protocolMethod.isEmpty()) {
-                        handleNotification(sessionId, protocolMethod, json.path("params"));
-                    }
                 }
             }
             if (LIST_METHODS.contains(protocolMethod) || "ping".equals(protocolMethod)) {
@@ -538,11 +458,22 @@ public class HttpMcpAuditFilter implements Filter {
             log.error("Session {} was opened without a decided tenant, so it isn't registered", sessionId);
             return;
         }
+        if (registeredSessions.containsKey(sessionId)) {
+            return; // already registered: its tenant, agent and owner stay as they were
+        }
         knownSessionIds.add(sessionId);
+        lastSeen.put(sessionId, clock.getAsLong());
         sessionToTenant.put(sessionId, wsTenantName);
+        // The session belongs to the sign-in that opened it from the moment the door knows it, before anything that
+        // can fail (M1: a session whose registration failed, or a test client's, had no owner, so any sign-in could
+        // use it).
+        String jwtSubject = (String) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_SUBJECT);
+        SessionOwner owner = SessionOwner.of(httpRequest);
+        if (owner.subject() != null) {
+            sessionOwners.put(sessionId, owner);
+        }
 
         String authClientId = (String) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
-        String jwtSubject = (String) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_SUBJECT);
         String tokenType = (String) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_TOKEN_TYPE);
         String authMethod = (String) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_AUTH_METHOD);
         String preferredUsername = (String) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_PREFERRED_USERNAME);
@@ -559,8 +490,15 @@ public class HttpMcpAuditFilter implements Filter {
         Map<String, Object> customClaims = (Map<String, Object>) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_CUSTOM_CLAIMS);
         Map<String, Object> rawJwtClaims = (Map<String, Object>) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_RAW_CLAIMS);
 
-        String xForwardedFor = httpRequest.getHeader("X-Forwarded-For");
-        String clientIp = xForwardedFor != null ? xForwardedFor.split(",")[0].trim() : httpRequest.getRemoteAddr();
+        // An address the gateway can vouch for, never one the client wrote (M1 review: the first forwarded address was
+        // taken as written, and a long one made registration fail and left the session ungoverned).
+        String clientIp = clientAddress.of(httpRequest);
+        // The session's records are filed under its tenant and opener from the start, even when registering it fails
+        // or it's a test client's, which isn't registered (M1 review: records on such a session were filed under no
+        // tenant). Registration fills in the person or service identity below.
+        auditService.registerSessionIdentity(sessionId, new GatewayAuditService.AuditIdentityContext(tokenType,
+                preferredUsername, null, authMethod != null ? authMethod : "HTTP", jwtSubject, authClientId, allRoles,
+                null, clientIp, wsTenantName));
 
         String earlyAgentName = "unknown";
         try {
@@ -569,12 +507,9 @@ public class HttpMcpAuditFilter implements Filter {
         } catch (Exception ignored) {
         }
         String resolvedAgentName = earlyAgentName;
-        sessionAgentNames.put(sessionId, resolvedAgentName);
-
-        if (registeredSessions.containsKey(sessionId))
-            return;
         if (registeredSessions.putIfAbsent(sessionId, Boolean.TRUE) != null)
             return;
+        sessionAgentNames.put(sessionId, resolvedAgentName);
 
         String agentName = earlyAgentName;
         String agentVersion = null;
@@ -682,10 +617,6 @@ public class HttpMcpAuditFilter implements Filter {
                             clientIp,
                             wsTenantName));
 
-            if (jwtSubject != null) {
-                sessionIdentityCache.put(sessionId, jwtSubject);
-            }
-
             List<String> replaced = agentRegistryService.disconnectExistingSessionsForIdentity(
                     agent.getId(), humanUserId, nhiId, jwtSubject, sessionId);
             if (!replaced.isEmpty()) {
@@ -716,6 +647,15 @@ public class HttpMcpAuditFilter implements Filter {
             if (!replaced.isEmpty()) {
                 log.info("Replaced:   {} stale session(s)", replaced.size());
             }
+            governedSessions.add(sessionId);
+            // Another reconnect by the same person or service with this agent may have replaced this session while it
+            // was being registered, and the door then forgot it: it isn't left governed (M1 final review: its entry
+            // stayed for good). forgetSession drops the session from the known set before the governed one, so
+            // checking after the add is enough.
+            if (!knownSessionIds.contains(sessionId)) {
+                governedSessions.remove(sessionId);
+                log.info("Session {} was replaced while it was being registered, so it has ended", sessionId);
+            }
 
         } catch (AgentBlockedException blocked) {
             blockedSessionIds.add(sessionId);
@@ -737,174 +677,14 @@ public class HttpMcpAuditFilter implements Filter {
         }
     }
 
+    /**
+     * Whether the client is a known test client (mcp-remote's connection test), whose session isn't registered and so
+     * can't run anything. Only its exact name counts: a real client whose name merely starts like a test client's, or
+     * contains part of one, is registered and governed like any other (M1 final review: since an unregistered session
+     * can't run anything, such clients were refused every call).
+     */
     private boolean isProbeAgent(String agentName) {
-        if (agentName == null)
-            return false;
-        if (PROBE_NAMES.contains(agentName))
-            return true;
-        if (agentName.startsWith("local-agent-mode"))
-            return true;
-        if (agentName.contains("fallback-test"))
-            return true;
-        return false;
-    }
-
-    /**
-     * Keep only the entries the agent's profiles allow (none when no agent is tied to the session) and say what the
-     * agent was shown. An error reply carries no entries and goes out as it was, so the client can recover. Anything
-     * else that can't be checked (no list in the reply, an unreadable or batched reply, a failure while checking) is
-     * refused with an error instead of being passed on: an agent is never shown entries the gateway didn't check.
-     */
-    private ListOutcome filterListResponse(ContentCachingResponseWrapper responseWrapper,
-                                           HttpServletResponse originalResponse,
-                                           UUID agentId,
-                                           String protocolMethod,
-                                           String requestIdRaw) {
-        byte[] responseBody = responseWrapper.getContentAsByteArray();
-        String trimmed = new String(responseBody, StandardCharsets.UTF_8).trim();
-        boolean sse = !trimmed.isEmpty() && !trimmed.startsWith("{") && !trimmed.startsWith("[");
-        try {
-            if (originalResponse.getStatus() == HttpServletResponse.SC_NOT_FOUND) {
-                // The gateway's MCP server no longer has the session (it drops one whose event stream it can't write
-                // to, such as a connection the client let go quiet). The client opens a new session on a 404.
-                return refuseList(originalResponse, sse, requestIdRaw,
-                        "The session had already ended (HTTP 404), so the client opens a new one");
-            }
-            if (responseBody.length == 0) {
-                responseWrapper.copyBodyToResponse();
-                return ListOutcome.failed("The list request got an empty reply" + httpStatus(originalResponse));
-            }
-
-            String capabilityType;
-            String resultArrayField;
-            switch (protocolMethod) {
-                case "tools/list" -> { capabilityType = "TOOL"; resultArrayField = "tools"; }
-                case "prompts/list" -> { capabilityType = "PROMPT"; resultArrayField = "prompts"; }
-                case "resources/list", "resources/templates/list" -> {
-                    capabilityType = "RESOURCE"; resultArrayField = "resources";
-                    if ("resources/templates/list".equals(protocolMethod)) {
-                        resultArrayField = "resourceTemplates";
-                    }
-                }
-                default -> {
-                    return refuseList(originalResponse, sse, requestIdRaw, "Not a list request: " + protocolMethod);
-                }
-            }
-
-            String jsonPayload;
-            String sseIdLine = null;
-            if (sse) {
-                String dataPayload = null;
-                for (String line : trimmed.split("\n")) {
-                    String l = line.trim();
-                    if (l.startsWith("id:")) {
-                        sseIdLine = l;
-                    } else if (l.startsWith("data:")) {
-                        dataPayload = l.substring(5);
-                    }
-                }
-                if (dataPayload == null) {
-                    return refuseList(originalResponse, true, requestIdRaw,
-                            "The reply to the list request had no content" + httpStatus(originalResponse));
-                }
-                jsonPayload = dataPayload;
-            } else {
-                jsonPayload = trimmed;
-            }
-
-            JsonNode responseJson = objectMapper.readTree(jsonPayload);
-            if (responseJson == null || !responseJson.isObject()) {
-                return refuseList(originalResponse, sse, requestIdRaw,
-                        "The reply to the list request wasn't a single answer" + httpStatus(originalResponse));
-            }
-            JsonNode resultNode = responseJson.path("result");
-            JsonNode errorNode = responseJson.get("error");
-            if (resultNode.isMissingNode() && errorNode != null) {
-                responseWrapper.copyBodyToResponse();
-                return ListOutcome.failed("The list request failed: " + describeError(errorNode)
-                        + httpStatus(originalResponse));
-            }
-            if (!(resultNode.get(resultArrayField) instanceof ArrayNode itemsArray)) {
-                return refuseList(originalResponse, sse, requestIdRaw,
-                        "The reply to the list request had no list" + httpStatus(originalResponse));
-            }
-
-            Set<String> allowedNames = agentId != null
-                    ? capabilityFilterService.getAllowedCapabilities(agentId, capabilityType)
-                    : Set.of();
-            ArrayNode filteredArray = objectMapper.createArrayNode();
-            for (JsonNode item : itemsArray) {
-                String itemName = item.path("name").asText("");
-                if (allowedNames.contains(itemName)) {
-                    filteredArray.add(item);
-                }
-            }
-
-            ((ObjectNode) resultNode).set(resultArrayField, filteredArray);
-
-            byte[] filteredBody;
-            if (sseIdLine != null) {
-                String sseOutput = sseIdLine + "\ndata:" + objectMapper.writeValueAsString(responseJson) + "\n\n";
-                filteredBody = sseOutput.getBytes(StandardCharsets.UTF_8);
-            } else if (sse) {
-                filteredBody = ("data:" + objectMapper.writeValueAsString(responseJson) + "\n\n")
-                        .getBytes(StandardCharsets.UTF_8);
-            } else {
-                filteredBody = objectMapper.writeValueAsBytes(responseJson);
-            }
-            originalResponse.setContentLength(filteredBody.length);
-            originalResponse.getOutputStream().write(filteredBody);
-            originalResponse.getOutputStream().flush();
-
-            log.debug("Filtered {}: {} -> {} items for agent {}",
-                    protocolMethod, itemsArray.size(), filteredArray.size(), agentId);
-            return ListOutcome.shown(filteredArray.size());
-
-        } catch (Exception e) {
-            log.error("Error filtering {} response for agent {}: {}",
-                    protocolMethod, agentId, e.getMessage(), e);
-            if (originalResponse.isCommitted()) {
-                // Part of the checked reply is already out: nothing unchecked is added to it.
-                return ListOutcome.failed("The list reply couldn't be finished ("
-                        + e.getClass().getSimpleName() + ")");
-            }
-            return refuseList(originalResponse, sse, requestIdRaw,
-                    "The gateway couldn't check the list against the agent's profile ("
-                            + e.getClass().getSimpleName() + ")");
-        }
-    }
-
-    /**
-     * Answer a list request with an error in place of a reply the gateway couldn't check, so nothing unchecked reaches
-     * the agent. The status the tool server set is kept; only the body is replaced.
-     */
-    private ListOutcome refuseList(HttpServletResponse response, boolean sse, String requestIdRaw, String why) {
-        String error = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32603,\"message\":\"" + LIST_REFUSED_MESSAGE
-                + "\"},\"id\":" + (requestIdRaw != null ? requestIdRaw : "null") + "}";
-        byte[] body = (sse ? "data:" + error + "\n\n" : error).getBytes(StandardCharsets.UTF_8);
-        try {
-            response.resetBuffer();
-            response.setContentLength(body.length);
-            response.getOutputStream().write(body);
-            response.getOutputStream().flush();
-        } catch (IOException | IllegalStateException e) {
-            log.error("Couldn't send the refusal of a list reply: {}", e.getMessage());
-        }
-        return ListOutcome.failed(why);
-    }
-
-    /** A JSON-RPC error as "code n: message" for the record (the message cut to 200 characters). */
-    private static String describeError(JsonNode error) {
-        String message = error.path("message").asText("");
-        if (message.length() > 200) {
-            message = message.substring(0, 200) + "...";
-        }
-        return "code " + error.path("code").asText("?") + (message.isEmpty() ? "" : ": " + message);
-    }
-
-    private static String httpStatus(HttpServletResponse response) {
-        int status = response.getStatus();
-        return status == 200 ? "" : " (HTTP " + status + ")";
+        return agentName != null && PROBE_NAMES.contains(agentName);
     }
 
     private void handleToolsList(String sessionId, String requestId, long durationMs, ListOutcome outcome) {
@@ -950,46 +730,458 @@ public class HttpMcpAuditFilter implements Filter {
         log.debug("Audited HTTP notification: session={}, method={}", sessionId, method);
     }
 
+    /**
+     * Refuses a request on an ended session, recording it when {@code audit} (a sign-in's first on it) as its
+     * sender's. {@code reading} is the request as the library would read it, {@code null} for one with no body or one
+     * the library couldn't read.
+     */
     private void rejectStaleSession(HttpServletRequest request, HttpServletResponse response,
-            String existingSessionId, boolean audit) throws IOException {
-        String errorMessage = "This session has ended. Please reconnect the AI agent.";
-        String requestId = null;
-        JsonNode requestJson = null;
-        try {
-            byte[] body = request.getInputStream().readAllBytes();
-            if (body.length > 0) {
-                requestJson = objectMapper.readTree(body);
-                if (requestJson.has("id")) {
-                    requestId = requestJson.get("id").toString();
-                }
-            }
-        } catch (Exception e) {
-            log.debug("Could not parse request body for stale session rejection: {}", e.getMessage());
-        }
-
+                                    String existingSessionId, boolean audit, McpRequestReading reading)
+            throws IOException {
         if (audit) {
-            String agentName = agentRegistryService.getAgentNameBySessionId(existingSessionId);
-            auditService.auditServerRequestRejected(existingSessionId, agentName, requestJson, errorMessage);
+            GatewayAuditService.AuditIdentityContext sender = senderOf(request);
+            auditService.auditServerRequestRejected(existingSessionId, agentOfEndedSession(existingSessionId, sender),
+                    reading != null ? reading.json() : null, SESSION_ENDED, sender);
         }
 
         response.setStatus(HttpServletResponse.SC_OK);
         response.setContentType("application/json");
         response.getWriter().write(
-                "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32001,\"message\":\"" + errorMessage + "\"},\"id\":"
-                        + (requestId != null ? requestId : "null") + "}");
+                "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32001,\"message\":\"" + SESSION_ENDED + "\"},\"id\":"
+                        + (reading != null ? reading.requestIdRaw() : "null") + "}");
     }
 
-    /** Refuses a request whose tenant couldn't be decided or doesn't match, with a record of why. */
-    private void refuseTenant(HttpServletResponse response, String requestIdRaw, String sessionId, String requestId,
-                              String protocolMethod, TenantResolver.Decision decision) throws IOException {
-        log.warn("Request rejected — tenant: {} (session={}, method={}, recorded under tenant={})", decision.why(),
-                sessionId, protocolMethod, decision.tenant());
-        auditService.auditTenantRefused(sessionId, requestId, resolveAgentName(sessionId), protocolMethod, "HTTP",
-                decision.code(), decision.why(), decision.tenant());
-        rejectBlocked(response, requestIdRaw, decision.code(), decision.message());
+    /**
+     * Whether a session's event stream (GET), its ending (DELETE) or another HTTP method on it is refused: they meet
+     * the checks the session's messages meet ({@link #refused}), refused with HTTP 403 and the record a message gets
+     * (M1: anyone signed in who knew a session's id could end it or open its event stream, and then a revoked or
+     * stolen token, or a blocked identity, still could). Ending it meets only the checks on who sent it and on their
+     * token: ending a session uses nothing. With sign-in off, no sign-in binds a session, as before.
+     */
+    private boolean refusedOnSession(HttpServletRequest request, HttpServletResponse response, String sessionId,
+                                     String verb) throws IOException {
+        return refused(request, sessionId, null, verb, false, "DELETE".equalsIgnoreCase(verb),
+                (code, message) -> refuseOnSession(response, code.getCode(), message));
     }
 
-    private void rejectBlocked(HttpServletResponse response, String requestIdRaw,
+    /** How a door answers a refusal: with the code and the words, in the form its message needs. */
+    @FunctionalInterface
+    private interface Refusal {
+        void send(GatewayErrorCode code, String message) throws IOException;
+    }
+
+    /**
+     * The checks everything sent to this door meets before the library sees it, whatever its HTTP method, in three
+     * steps. First, who is asking: the tenant rule, and on a session, that the sign-in that opened it sent this. A
+     * request from another tenant's sign-in or another sign-in is refused as that before anything about the session
+     * is checked or told, and recorded as that request (M1: the session's own refusals came first, so such a request
+     * learnt the session's state, and was recorded as its owner's own refusal). Then the request's own token: one an
+     * administrator revoked, or one bound to an agent sent without that agent's own credential. Last, whether the
+     * session may still be used: one an administrator blocked or revoked, a blocked person or service identity, a
+     * blocked or removed agent, and, for a request that runs something, one waiting for an administrator's approval.
+     * Ending a session uses nothing, so it skips the last step: its owner can always end a session they may no longer
+     * use, and the door then forgets it (M1: such a session couldn't be ended and stayed until a restart). Each
+     * refusal is recorded and answered through {@code refusal}.
+     *
+     * @param method        the request's JSON-RPC method; for a session's event stream or ending, the HTTP method
+     * @param sessionId     the session the request is sent on; {@code null} for none, and for an initialize request,
+     *                      which opens a new session whatever its header says
+     * @param runsSomething whether the message runs something (a call, a prompt, a read): only then does a wait for
+     *                      an administrator's approval stop it
+     * @param endsSession   whether it ends the session (DELETE)
+     * @return whether the message was refused
+     */
+    private boolean refused(HttpServletRequest request, String sessionId, String requestId, String method,
+                            boolean runsSomething, boolean endsSession, Refusal refusal)
+            throws IOException {
+        // 1. Who is asking. One tenant rule (M0b, step 4): a signed-in request's tenant comes from its verified
+        // sign-in, and a tenant header may only agree with it. A session opened under one tenant can't be used with
+        // another tenant's sign-in. With sign-in off, the header (else "default") decides, as before.
+        TenantResolver.Decision own = tenantResolver.decide(request);
+        String sessionTenant = sessionId != null ? sessionToTenant.get(sessionId) : null;
+        TenantResolver.Decision tenantDecision = TenantResolver.onSession(own, sessionTenant);
+        if (tenantDecision.refused()) {
+            refuseTenant(request, sessionId, sessionTenant, requestId, method, own, tenantDecision, refusal);
+            return true;
+        }
+        // With sign-in on, a session belongs to the sign-in that opened it. A notification named "initialize" is
+        // checked like any other message (M1 re-review: it skipped this check and relabelled the session in the
+        // records with the sender's agent).
+        if (sessionId != null && own.fromSignIn()) {
+            SessionOwner owner = sessionOwners.get(sessionId);
+            if (owner == null) {
+                // No sign-in owns it: the door forgot it after its first look at this request (its owner ended it, it
+                // was closed after a period of inactivity, or replaced), or it was opened while sign-in was off. It has
+                // ended for this sign-in, which opens a new session under its sign-in (M1 review: its owner's own
+                // request was refused and recorded as another sign-in's). Ending it goes ahead.
+                if (!endsSession) {
+                    endedForThisSignIn(request, sessionId, requestId, method);
+                    refusal.send(SESSION_REFUSAL, SESSION_ENDED);
+                    return true;
+                }
+            } else if (!owner.equals(SessionOwner.of(request))) {
+                recordOwnerMismatch(request, sessionId, owner, requestId);
+                refusal.send(SESSION_REFUSAL, OTHER_SIGN_IN);
+                return true;
+            }
+        }
+
+        // 2. The request's own token. Honor-time revocation: the jti check bites on a later hop in a multi-hop / A2A
+        // flow, when a previously-minted token is presented back.
+        String inboundJti = (String) request.getAttribute(GatewayOAuth2Filter.ATTR_JTI);
+        if (revocationService.isRevoked(inboundJti)) {
+            log.warn("Request rejected — revoked token (session={}, method={})", sessionId, method);
+            auditService.auditAgentConnectionRejected(sessionId, requestId, resolveAgentName(sessionId),
+                    null, method, "HTTP", "An administrator revoked this token");
+            refusal.send(GatewayErrorCode.TOKEN_REVOKED,
+                    "This delegation has been revoked by an administrator. Reconnect with a fresh token or session.");
+            return true;
+        }
+
+        // Sender-constraint honor gate (#41): a gateway-minted OBO that carries a `cnf` is bound to ONE agent
+        // identity — the recipient it was minted for. The presenter must prove that same identity with its own
+        // X-Agent-Assertion, or the token is refused. A stolen/leaked bearer OBO is therefore useless without
+        // the matching credential. Fail-SAFE: an OBO with no cnf (human root / legacy) is unaffected.
+        // Verify the agent's OWN credential (X-Agent-Assertion) once — it drives BOTH the sender-constraint
+        // (#41) and, since a delegated OBO carries no roles/groups, the agent's own roles/groups for RBAC (#5).
+        AgentAssertionVerifier.VerifiedAgent presenter = assertionVerifier.verify(request);
+        String presenterId = presenter != null ? presenter.workloadId() : null;
+        String boundWorkloadId = oboCnfWorkloadId(request);
+        if (boundWorkloadId != null && !boundWorkloadId.equals(presenterId)) {
+            log.warn("Request rejected — sender-constraint: OBO bound to '{}' but presenter proved '{}' (session={}, method={})",
+                    boundWorkloadId, presenterId, sessionId, method);
+            auditService.auditAgentConnectionRejected(sessionId, requestId, resolveAgentName(sessionId),
+                    null, method, "HTTP",
+                    "Sender-constraint violation: token bound to '" + boundWorkloadId
+                            + "', presenter proved '" + (presenterId != null ? presenterId : "none") + "'");
+            refusal.send(GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION,
+                    "This delegation token is bound to agent '" + boundWorkloadId
+                            + "'. It must be presented with that agent's own credential (X-Agent-Assertion).");
+            return true;
+        }
+        if (presenter != null) {
+            // The delegated OBO carries no roles/groups; the agent's OWN verified assertion supplies them so
+            // role/group policies evaluate the CALLING agent. (No assertion → the inbound token's own roles
+            // stand — e.g. a human root on the first hop.)
+            request.setAttribute(GatewayOAuth2Filter.ATTR_ALL_ROLES, presenter.roles());
+            request.setAttribute(GatewayOAuth2Filter.ATTR_REALM_ROLES, presenter.roles());
+            request.setAttribute(GatewayOAuth2Filter.ATTR_GROUPS, presenter.groups());
+        }
+
+        // 3. Whether the session may still be used. Ending it uses nothing.
+        if (endsSession) {
+            return false;
+        }
+        // A session the door forgot while this request was being checked (its owner ended it, it was closed after a
+        // period of inactivity, or a reconnect replaced it) has ended: the request is told so, as any request on an
+        // ended session is, not refused as one the gateway never registered (M1 final review).
+        if (sessionId != null && !knownSessionIds.contains(sessionId)) {
+            endedForThisSignIn(request, sessionId, requestId, method);
+            refusal.send(SESSION_REFUSAL, SESSION_ENDED);
+            return true;
+        }
+        if (sessionId != null && blockedSessionIds.contains(sessionId)) {
+            String blockedAgentName = resolveAgentName(sessionId);
+            auditService.auditAgentConnectionRejected(
+                    sessionId,
+                    requestId,
+                    blockedAgentName,
+                    null,
+                    method,
+                    "HTTP",
+                    "Blocked session attempted request; reconnect after admin approval.");
+            refusal.send(GatewayErrorCode.AGENT_BLOCKED,
+                    "Agent '" + (blockedAgentName != null ? blockedAgentName : "unknown") + "' is blocked by admin. Reconnect after approval.");
+            return true;
+        }
+        if (sessionId != null && revocationService.isSessionRevoked(sessionId)) {
+            log.warn("Request rejected — revoked session (session={}, method={})", sessionId, method);
+            auditService.auditAgentConnectionRejected(sessionId, requestId, resolveAgentName(sessionId),
+                    null, method, "HTTP", "An administrator revoked this session");
+            refusal.send(GatewayErrorCode.TOKEN_REVOKED,
+                    "This delegation has been revoked by an administrator. Reconnect with a fresh token or session.");
+            return true;
+        }
+        // A session the gateway hasn't registered (its registration failed, or it's a test client's) has no agent,
+        // approval or profile behind it, so it can't run anything; it can still be listed (it's shown nothing), pinged
+        // and ended (M1 review: such a session ran tools with no approval or profile applied).
+        if (runsSomething && sessionId != null && !governedSessions.contains(sessionId)) {
+            if (!knownSessionIds.contains(sessionId)) {
+                // Forgotten since it was checked above: a session leaves the known set before the governed one, so
+                // it has ended rather than never been registered (M1 fixes check).
+                endedForThisSignIn(request, sessionId, requestId, method);
+                refusal.send(SESSION_REFUSAL, SESSION_ENDED);
+                return true;
+            }
+            log.warn("Execution rejected — session {} isn't registered with the gateway (method={})", sessionId,
+                    method);
+            auditService.auditAgentConnectionRejected(sessionId, requestId, resolveAgentName(sessionId), null, method,
+                    "HTTP", "The session isn't registered with the gateway, so it can't run anything",
+                    GatewayErrorCode.REGISTRY_ERROR);
+            refusal.send(GatewayErrorCode.REGISTRY_ERROR, NOT_REGISTERED);
+            return true;
+        }
+
+        String reqJwtSubject = (String) request.getAttribute(GatewayOAuth2Filter.ATTR_SUBJECT);
+
+        if (reqJwtSubject != null) {
+            String humanStatus = agentRegistryService.getHumanStatus(reqJwtSubject);
+            if ("BLOCKED".equals(humanStatus)) {
+                String humanUsername = (String) request.getAttribute(GatewayOAuth2Filter.ATTR_PREFERRED_USERNAME);
+                String displayUsername = humanUsername != null ? humanUsername : reqJwtSubject;
+                log.warn("Request rejected — human '{}' BLOCKED, session={}, method={}",
+                        displayUsername, sessionId, method);
+                auditService.auditHumanConnectionRejected(sessionId, requestId,
+                        displayUsername, reqJwtSubject, resolveAgentName(sessionId), method,
+                        "Human user '" + displayUsername + "' is BLOCKED");
+                refusal.send(GatewayErrorCode.HUMAN_BLOCKED,
+                        "Your account '" + displayUsername
+                                + "' has been blocked by an administrator."
+                                + " Contact your gateway administrator to request access restoration.");
+                return true;
+            }
+            if (runsSomething && "PENDING".equals(humanStatus)) {
+                String humanUsername = (String) request.getAttribute(GatewayOAuth2Filter.ATTR_PREFERRED_USERNAME);
+                String displayUsername = humanUsername != null ? humanUsername : reqJwtSubject;
+                log.warn("Execution rejected — human '{}' PENDING approval, session={}, method={}",
+                        displayUsername, sessionId, method);
+                auditService.auditHumanConnectionRejected(sessionId, requestId,
+                        displayUsername, reqJwtSubject, resolveAgentName(sessionId), method,
+                        "Human user '" + displayUsername + "' is PENDING admin approval");
+                refusal.send(GatewayErrorCode.HUMAN_PENDING_APPROVAL,
+                        "Your account '" + displayUsername
+                                + "' is pending admin approval. An administrator must approve your identity"
+                                + " before you can execute operations through this gateway.");
+                return true;
+            }
+
+            String nhiStatus = agentRegistryService.getNhiStatus(reqJwtSubject);
+            if ("BLOCKED".equals(nhiStatus)) {
+                String nhiClientId = (String) request.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
+                String displayName = nhiClientId != null ? nhiClientId : reqJwtSubject;
+                log.warn("Request rejected — NHI '{}' BLOCKED, session={}, method={}",
+                        displayName, sessionId, method);
+                auditService.auditNhiConnectionRejected(sessionId, requestId,
+                        displayName, nhiClientId, reqJwtSubject, resolveAgentName(sessionId), method,
+                        "Service identity '" + displayName + "' is BLOCKED");
+                refusal.send(GatewayErrorCode.NHI_BLOCKED,
+                        "Service identity '" + displayName
+                                + "' has been blocked by an administrator."
+                                + " Contact your gateway administrator to request access restoration.");
+                return true;
+            }
+            if (runsSomething && "PENDING".equals(nhiStatus)) {
+                String nhiClientId = (String) request.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
+                String displayName = nhiClientId != null ? nhiClientId : reqJwtSubject;
+                log.warn("Execution rejected — NHI '{}' PENDING approval, session={}, method={}",
+                        displayName, sessionId, method);
+                auditService.auditNhiConnectionRejected(sessionId, requestId,
+                        displayName, nhiClientId, reqJwtSubject, resolveAgentName(sessionId), method,
+                        "Service identity '" + displayName + "' is PENDING admin approval");
+                refusal.send(GatewayErrorCode.NHI_PENDING_APPROVAL,
+                        "Service identity '" + displayName
+                                + "' is pending admin approval. An administrator must approve this identity"
+                                + " before it can execute operations through this gateway.");
+                return true;
+            }
+        }
+
+        if (sessionId != null) {
+            String lifecycleStatus = agentRegistryService.getAgentLifecycleStatusForSession(sessionId);
+            if ("DEPROVISIONED".equals(lifecycleStatus)) {
+                String deprovAgentName = agentRegistryService.getAgentNameForSession(sessionId);
+                log.warn("Request rejected — agent '{}' DEPROVISIONED, session={}, method={}",
+                        deprovAgentName, sessionId, method);
+                auditService.auditAgentConnectionRejected(sessionId, requestId,
+                        deprovAgentName, null, method, "HTTP",
+                        "Agent '" + deprovAgentName + "' has been deprovisioned");
+                refusal.send(GatewayErrorCode.AGENT_DEPROVISIONED,
+                        "Agent '" + deprovAgentName
+                                + "' has been deprovisioned by an administrator and can no longer operate through this gateway.");
+                return true;
+            }
+            String agentStatus = agentRegistryService.getAgentStatusForSession(sessionId);
+            if ("BLOCKED".equals(agentStatus)) {
+                String blockedAgentName = agentRegistryService.getAgentNameForSession(sessionId);
+                log.warn("Request rejected — agent '{}' BLOCKED, session={}, method={}",
+                        blockedAgentName, sessionId, method);
+                auditService.auditAgentConnectionRejected(sessionId, requestId,
+                        blockedAgentName, null, method, "HTTP",
+                        "Agent '" + blockedAgentName + "' is BLOCKED");
+                refusal.send(GatewayErrorCode.AGENT_BLOCKED,
+                        "Agent '" + blockedAgentName
+                                + "' is blocked by admin. Contact your gateway administrator.");
+                return true;
+            }
+            if (runsSomething && "PENDING".equals(agentStatus)) {
+                String pendingAgentName = agentRegistryService.getAgentNameForSession(sessionId);
+                log.warn("Execution rejected — agent '{}' PENDING approval, session={}, method={}",
+                        pendingAgentName, sessionId, method);
+                auditService.auditAgentConnectionRejected(sessionId, requestId,
+                        pendingAgentName, null, method, "HTTP",
+                        "Agent '" + pendingAgentName + "' is PENDING admin approval");
+                refusal.send(GatewayErrorCode.AGENT_PENDING_APPROVAL,
+                        "Agent '" + pendingAgentName
+                                + "' is pending admin approval. An administrator must approve this agent"
+                                + " before it can execute operations.");
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void refuseOnSession(HttpServletResponse response, int code, String message) throws IOException {
+        response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+        response.setContentType("application/json");
+        response.getWriter().write("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":" + code + ",\"message\":\""
+                + escapeJson(message) + "\"},\"id\":null}");
+    }
+
+    /**
+     * The record of a message sent on a session by a sign-in other than the one that opened it, filed under the
+     * session's tenant and naming both: the session's owner and the sign-in that sent it.
+     */
+    @SuppressWarnings("unchecked")
+    private void recordOwnerMismatch(HttpServletRequest request, String sessionId, SessionOwner owner,
+                                     String requestId) {
+        SessionOwner sender = SessionOwner.of(request);
+        String currentTokenType = (String) request.getAttribute(GatewayOAuth2Filter.ATTR_TOKEN_TYPE);
+        String remoteAddr = clientAddress.of(request);
+        log.warn("SESSION IDENTITY MISMATCH on session {}: founding={} (client {}), intruder={} (client {}), ip={},"
+                        + " tokenType={}", sessionId, owner.subject(), owner.clientId(), sender.subject(),
+                sender.clientId(), remoteAddr, currentTokenType);
+        auditService.auditSessionIdentityMismatch(sessionId, resolveAgentName(sessionId),
+                sessionToTenant.get(sessionId), owner.issuer(), owner.subject(), owner.clientId(), sender.issuer(),
+                sender.subject(), sender.clientId(),
+                (String) request.getAttribute(GatewayOAuth2Filter.ATTR_PREFERRED_USERNAME),
+                (String) request.getAttribute(GatewayOAuth2Filter.ATTR_EMAIL), currentTokenType,
+                (List<String>) request.getAttribute(GatewayOAuth2Filter.ATTR_ALL_ROLES), remoteAddr,
+                request.getHeader("User-Agent"), requestId);
+    }
+
+    /**
+     * Refuses a request whose tenant couldn't be decided or doesn't match. It's recorded as its sender's: under the
+     * tenant its sign-in belongs to, naming that sign-in (M1 review: it was filed under the session's tenant and named
+     * no one, so the sender's own administrators never saw it). When it named a session of another tenant, that tenant
+     * gets a record too, of when and from where, naming no one of the other tenant's. Nothing in either comes from the
+     * session's owner, who didn't send it.
+     */
+    private void refuseTenant(HttpServletRequest request, String sessionId, String sessionTenant, String requestId,
+                              String method, TenantResolver.Decision own, TenantResolver.Decision decision,
+                              Refusal refusal) throws IOException {
+        GatewayAuditService.AuditIdentityContext sender = senderOf(request);
+        boolean sendersOwnTenant = sessionTenant != null && sessionTenant.equals(own.tenant());
+        log.warn("Request rejected — tenant: {} (session={}, method={}, subject={}, sign-in's tenant={})",
+                decision.why(), sessionId, method, sender.authIdentity(), own.tenant());
+        auditService.auditSignInRefused(sessionId, requestId, sendersOwnTenant ? resolveAgentName(sessionId) : null,
+                method, "HTTP", decision.code(), decision.why(), sender);
+        if (sessionId != null && sessionTenant != null && !sendersOwnTenant) {
+            auditService.auditTenantRefused(sessionId, requestId, resolveAgentName(sessionId), method, "HTTP",
+                    decision.code(), decision.why(), sessionTenant, sender.sourceIp());
+        }
+        refusal.send(decision.code(), decision.message());
+    }
+
+    /**
+     * Whether this is the first time the door tells this request's sign-in (its issuer, subject and client) that
+     * {@code sessionId} has ended. A client retrying an ended session does so about once a second: each sign-in's
+     * first try is logged and recorded, its retries only refused.
+     */
+    private boolean firstReportFor(String sessionId, HttpServletRequest request) {
+        if (staleSessionsReported.size() > 4096) {
+            staleSessionsReported.clear();   // bound the set
+        }
+        SessionOwner sender = SessionOwner.of(request);
+        return staleSessionsReported.add(sessionId + "\n" + sender.issuer() + "\n" + sender.subject() + "\n"
+                + sender.clientId());
+    }
+
+    /**
+     * A request on a session that has ended for its sender: one the door no longer knows (its owner ended it, it was
+     * closed after a period of inactivity, a reconnect replaced it, or it was forgotten while this request was being
+     * checked), or, with sign-in on, one no sign-in owns (see {@link #refused}). A session still known at the door
+     * (opened while sign-in was off) is forgotten there, so it stays ended for every sign-in (as sessions are when
+     * sign-in is required of them). Recorded once for each sign-in, as its sender's.
+     */
+    private void endedForThisSignIn(HttpServletRequest request, String sessionId, String requestId, String method) {
+        if (knownSessionIds.contains(sessionId)) {
+            log.info("Session {} was opened without a sign-in; sign-in is now required, so it has ended", sessionId);
+            forgetSession(sessionId);
+        }
+        if (!firstReportFor(sessionId, request)) {
+            return;
+        }
+        log.warn("Rejecting request(s) on an ended session: {} (method={}); the agent must reconnect", sessionId,
+                method);
+        ObjectNode sent = objectMapper.createObjectNode();
+        if (requestId != null) {
+            sent.put("id", requestId);
+        }
+        if (method != null) {
+            sent.put("method", method);
+        }
+        GatewayAuditService.AuditIdentityContext sender = senderOf(request);
+        auditService.auditServerRequestRejected(sessionId, agentOfEndedSession(sessionId, sender), sent,
+                SESSION_ENDED, sender);
+    }
+
+    /**
+     * The agent named in the record of a request on an ended session: the session's own agent only when the session
+     * was of the sender's tenant, else the sender's own client (M1 review: another tenant's agent was named in the
+     * sender's records).
+     */
+    private String agentOfEndedSession(String sessionId, GatewayAuditService.AuditIdentityContext sender) {
+        String agent = agentRegistryService.getAgentNameForSessionInTenant(sessionId, sender.wsTenantName());
+        if (agent != null) {
+            return agent;
+        }
+        return sender.agentClientId() != null ? sender.agentClientId() : "unknown";
+    }
+
+    /** Whether this is the first time the door refuses to open a session for this nameless sign-in's client. */
+    private boolean firstNamelessReport(HttpServletRequest request) {
+        if (staleSessionsReported.size() > 4096) {
+            staleSessionsReported.clear();
+        }
+        SessionOwner sender = SessionOwner.of(request);
+        return staleSessionsReported.add("\u0000nameless\n" + sender.issuer() + "\n" + sender.clientId());
+    }
+
+    /**
+     * Who sent a request, for a record that isn't filled in from a session's owner: the request's own verified
+     * sign-in, the tenant it belongs to (none when that can't be told) and the address it came from.
+     */
+    @SuppressWarnings("unchecked")
+    private GatewayAuditService.AuditIdentityContext senderOf(HttpServletRequest request) {
+        return new GatewayAuditService.AuditIdentityContext(
+                (String) request.getAttribute(GatewayOAuth2Filter.ATTR_TOKEN_TYPE),
+                (String) request.getAttribute(GatewayOAuth2Filter.ATTR_PREFERRED_USERNAME),
+                null,
+                (String) request.getAttribute(GatewayOAuth2Filter.ATTR_AUTH_METHOD),
+                (String) request.getAttribute(GatewayOAuth2Filter.ATTR_SUBJECT),
+                (String) request.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID),
+                (List<String>) request.getAttribute(GatewayOAuth2Filter.ATTR_ALL_ROLES),
+                null,
+                clientAddress.of(request),
+                tenantResolver.decide(request).tenant());
+    }
+
+    /**
+     * The answer to an initialize whose sign-in doesn't say who it is: 401 with a Bearer challenge naming the token as
+     * unusable (RFC 6750, section 3.1), so the client signs in again, and the reason in plain words.
+     */
+    private static void refuseNameless(HttpServletResponse response, String requestIdRaw) throws IOException {
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        response.setHeader("WWW-Authenticate", "Bearer error=\"invalid_token\", error_description=\"The sign-in"
+                + " names no subject\"");
+        response.setContentType("application/json");
+        response.getWriter().write("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":"
+                + GatewayErrorCode.SIGN_IN_NAMES_NO_ONE.getCode() + ",\"message\":\"" + escapeJson(NAMELESS_SIGN_IN)
+                + "\"},\"id\":" + requestIdRaw + "}");
+    }
+
+    static void rejectBlocked(HttpServletResponse response, String requestIdRaw,
                                GatewayErrorCode errorCode, String message) throws IOException {
         response.setStatus(HttpServletResponse.SC_OK);
         response.setContentType("application/json");
@@ -1018,42 +1210,67 @@ public class HttpMcpAuditFilter implements Filter {
                 event.identityType(), event.identityName(), event.sessionId());
     }
 
-    private JsonNode parseRequestJson(byte[] body) {
-        if (body == null || body.length == 0) {
-            return null;
-        }
-        try {
-            return objectMapper.readTree(body);
-        } catch (Exception e) {
-            log.debug("Could not parse request JSON in HTTP audit filter: {}", e.getMessage());
-            return null;
-        }
+    /**
+     * A body the MCP library behind the doors can't read as one JSON-RPC message either: refused here (HTTP 400, as the
+     * library answers it), so nothing the doors haven't checked reaches the library (M1). Nothing was asked, so there
+     * is no record; the log says which door.
+     */
+    static void refuseUnreadable(HttpServletResponse response, String door, String sessionId) throws IOException {
+        log.warn("{} door: refused a request that can't be read as one JSON-RPC message (session={})", door,
+                sessionId);
+        response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+        response.setContentType("application/json");
+        response.getWriter().write("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":" + GatewayErrorCode.PARSE_ERROR.getCode()
+                + ",\"message\":\"" + UNREADABLE + "\"},\"id\":null}");
     }
 
-    private String extractRequestIdRaw(JsonNode requestJson) {
-        if (requestJson != null && requestJson.has("id")) {
-            return requestJson.get("id").toString();
-        }
-        return "null";
-    }
-
-    private String extractRequestId(JsonNode requestJson) {
-        if (requestJson != null && requestJson.has("id")) {
-            return requestJson.get("id").asText();
-        }
-        return null;
-    }
-
-    private static class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
+    static class CachedBodyHttpServletRequest extends HttpServletRequestWrapper {
+        private final String text;
         private final byte[] cachedBody;
 
         CachedBodyHttpServletRequest(HttpServletRequest request) throws IOException {
             super(request);
-            this.cachedBody = request.getInputStream().readAllBytes();
+            this.text = asTheLibraryReadsIt(request.getInputStream().readAllBytes());
+            this.cachedBody = text.getBytes(StandardCharsets.UTF_8);
+        }
+
+        /**
+         * The body as the MCP library behind the doors reads it (both its transports, 0.12.1): decoded as UTF-8, one
+         * line at a time, the lines joined with nothing between them. The library is handed exactly this text and the
+         * doors read exactly this text the library's way ({@link McpRequestReading}), so they check the request the
+         * library acts on (M1). Read as it arrived, a request split over lines isn't JSON, so it passed the doors'
+         * checks as no method at all, while the library joined it back into, say, a tools/list and answered with the
+         * whole catalogue. A valid request reads the same either way: no two of its parts need a line break between
+         * them, and none may appear inside its strings.
+         */
+        static String asTheLibraryReadsIt(byte[] arrived) throws IOException {
+            StringBuilder text = new StringBuilder(arrived.length);
+            try (BufferedReader lines = new BufferedReader(
+                    new InputStreamReader(new ByteArrayInputStream(arrived), StandardCharsets.UTF_8))) {
+                for (String line = lines.readLine(); line != null; line = lines.readLine()) {
+                    text.append(line);
+                }
+            }
+            return text.toString();
+        }
+
+        /** The text the library is handed and the doors read (see {@link #asTheLibraryReadsIt}). */
+        String getText() {
+            return text;
         }
 
         byte[] getCachedBody() {
             return cachedBody;
+        }
+
+        @Override
+        public int getContentLength() {
+            return cachedBody.length;
+        }
+
+        @Override
+        public long getContentLengthLong() {
+            return cachedBody.length;
         }
 
         @Override
@@ -1081,9 +1298,10 @@ public class HttpMcpAuditFilter implements Filter {
             };
         }
 
+        /** The library reads this: the very text the doors read. */
         @Override
         public BufferedReader getReader() {
-            return new BufferedReader(new InputStreamReader(getInputStream(), StandardCharsets.UTF_8));
+            return new BufferedReader(new StringReader(text));
         }
     }
 
@@ -1092,9 +1310,14 @@ public class HttpMcpAuditFilter implements Filter {
             FilterChain chain) throws IOException, ServletException {
         String sessionId = request.getHeader("Mcp-Session-Id");
 
-        chain.doFilter(request, response);
+        PlainLibraryErrors plain = new PlainLibraryErrors(response);
+        chain.doFilter(request, plain);
+        plain.finish("Session", null);
 
-        if (sessionId != null && registeredSessions.containsKey(sessionId)) {
+        if (sessionId == null) {
+            return;
+        }
+        if (registeredSessions.containsKey(sessionId)) {
             try {
                 String agentName = resolveAgentName(sessionId);
 
@@ -1102,23 +1325,62 @@ public class HttpMcpAuditFilter implements Filter {
 
                 agentRegistryService.disconnectSession(sessionId);
 
-                auditService.evictSessionIdentity(sessionId);
-
-                forgetSession(sessionId);
-
                 log.info("HTTP session disconnected: {} (agent={})", sessionId, agentName);
             } catch (Exception e) {
                 log.error("Failed to audit HTTP session disconnect {}: {}", sessionId, e.getMessage());
             }
         }
+        // The door forgets any session it knew once its client ends it, registered or not: one refused at its opening
+        // (its agent blocked or removed) or blocked later is released too (M1: it stayed until a restart).
+        if (knownSessionIds.contains(sessionId)) {
+            auditService.evictSessionIdentity(sessionId);
+            forgetSession(sessionId);
+        }
+    }
+
+    /** For tests: the clock the door reads, in milliseconds. */
+    void useClock(LongSupplier clock) {
+        this.clock = clock;
+    }
+
+    /**
+     * Forgets each session the gateway never registered (refused at its opening, its registration failed, or a test
+     * client's) once no request has named it for {@code idle}, as on its client's own disconnect. Such a session has no
+     * session record, so the session reaper, which ends registered sessions from their records, never sees it: it
+     * stayed at the door, and its identity with the records' writer, until its client ended it, which a client need
+     * never do (M1 final review). Registered sessions are left to the reaper.
+     *
+     * @return how many sessions were forgotten
+     */
+    public int forgetIdleUnregistered(Duration idle) {
+        long now = clock.getAsLong();
+        // An entry a forget left behind while the session was opening, for a session the door no longer knows.
+        lastSeen.keySet().removeIf(id -> !knownSessionIds.contains(id));
+        int forgotten = 0;
+        for (String sessionId : knownSessionIds) {
+            if (governedSessions.contains(sessionId)) {
+                continue;
+            }
+            long seen = lastSeen.computeIfAbsent(sessionId, id -> now);
+            if (now - seen >= idle.toMillis()) {
+                log.info("Session {} was never registered and no request has named it for {} minutes; the door"
+                        + " forgets it", sessionId, (now - seen) / 60_000);
+                forgetSession(sessionId);
+                forgotten++;
+            }
+        }
+        return forgotten;
     }
 
     /**
      * Forget a session at the door, as on a client's own disconnect: a later request carrying its id is refused as
      * ended (the client then opens a new session) instead of going through with no agent behind it. Used for a
-     * client's disconnect and when the gateway ends a session itself (closed after a period of inactivity). The audit
-     * identity is left to the caller: the gateway's own close is recorded in the background and still needs the
-     * session's person and tenant.
+     * client's disconnect, when the gateway ends a session itself (closed after a period of inactivity), when a
+     * reconnect replaces it, for a session never registered that has gone unused (see
+     * {@link #forgetIdleUnregistered}), and, once sign-in is required, for a session no sign-in owns (one opened while
+     * sign-in was off; see {@link #endedForThisSignIn}). Its identity for the records is kept a little longer (see
+     * {@link GatewayAuditService#evictSessionIdentityLater}): the gateway's own close is recorded in the background
+     * and still needs the session's person and tenant.
      */
     public void forgetSession(String sessionId) {
         if (sessionId == null) {
@@ -1126,11 +1388,15 @@ public class HttpMcpAuditFilter implements Filter {
         }
         registeredSessions.remove(sessionId);
         knownSessionIds.remove(sessionId);
+        lastSeen.remove(sessionId);
         blockedSessionIds.remove(sessionId);
         sessionAgentNames.remove(sessionId);
-        sessionIdentityCache.remove(sessionId);
+        sessionOwners.remove(sessionId);
+        governedSessions.remove(sessionId);
         sessionToTenant.remove(sessionId);
         tokenClassificationService.evictSession(sessionId);
+        // The records still being written about it (its close among them) need its person and tenant for a while.
+        auditService.evictSessionIdentityLater(sessionId);
     }
 
     private String resolveAgentName(String sessionId) {
@@ -1142,7 +1408,15 @@ public class HttpMcpAuditFilter implements Filter {
 
         String dbName = agentRegistryService.getAgentNameBySessionId(sessionId);
         if (dbName != null && !"unknown".equals(dbName)) {
-            sessionAgentNames.putIfAbsent(sessionId, dbName);
+            // Kept only for a session the door still knows: one it has forgotten would otherwise stay in memory for
+            // good (M1 final review). Checked again after the put, since forgetSession drops the session from the
+            // known set before it drops its name.
+            if (knownSessionIds.contains(sessionId)) {
+                sessionAgentNames.putIfAbsent(sessionId, dbName);
+                if (!knownSessionIds.contains(sessionId)) {
+                    sessionAgentNames.remove(sessionId, dbName);
+                }
+            }
             return dbName;
         }
 

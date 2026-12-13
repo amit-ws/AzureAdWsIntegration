@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.controller.McpClientController;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -62,10 +63,12 @@ public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfig
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final GatewayAuditService audit;
+    private final ClientAddress clientAddress;
     private volatile IntentModeSource modes;
 
-    public PlaygroundSideDoorGuard(GatewayAuditService audit) {
+    public PlaygroundSideDoorGuard(GatewayAuditService audit, ClientAddress clientAddress) {
         this.audit = audit;
+        this.clientAddress = clientAddress;
         log.info("Dashboard side-door guard loaded: direct tool runs and resource reads are refused while task "
                 + "checks are on");
     }
@@ -123,7 +126,7 @@ public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfig
                 audit.auditIntentSideDoorWatched(TenantContext.get(), server, name,
                         tool ? "TOOL" : resource ? "RESOURCE" : null,
                         tool ? "tools/call" : resource ? "resources/read" : action,
-                        req.getRemoteAddr(), req.getHeader("Origin"));
+                        clientAddress.of(req), req.getHeader("Origin"));
             } catch (RuntimeException e) {
                 log.warn("Side door: the watched call couldn't be recorded ({})", e.getClass().getSimpleName());
             }
@@ -135,7 +138,7 @@ public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfig
             audit.auditIntentSideDoorRefused(TenantContext.get(), server, name,
                     tool ? "TOOL" : resource ? "RESOURCE" : null,
                     tool ? "tools/call" : resource ? "resources/read" : action,
-                    req.getRemoteAddr(), req.getHeader("Origin"));
+                    clientAddress.of(req), req.getHeader("Origin"));
         } catch (RuntimeException e) {
             log.warn("Side door: the refusal couldn't be recorded ({})", e.getClass().getSimpleName());
         }

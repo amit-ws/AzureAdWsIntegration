@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.protocol.a2a.inbound;
 
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.workload.WorkloadIdentity;
 import org.junit.jupiter.api.DisplayName;
@@ -21,7 +22,7 @@ class A2aRequestContextFactoryTenantTest {
     void decidedTenantCarried() {
         MockHttpServletRequest req = new MockHttpServletRequest("POST", "/a2a");
         req.setAttribute(TenantResolver.ATTR_TENANT, "amitdev.local");
-        RequestContext rc = A2aRequestContextFactory.from(req, null, WorkloadIdentity.ANONYMOUS);
+        RequestContext rc = A2aRequestContextFactory.from(req, ClientAddress.loopbackOnly(), null, WorkloadIdentity.ANONYMOUS);
         assertThat(rc.attributes().get(RequestAttributeKeys.TENANT)).isEqualTo("amitdev.local");
     }
 
@@ -30,7 +31,7 @@ class A2aRequestContextFactoryTenantTest {
     void noDecisionNoTenant() {
         MockHttpServletRequest req = new MockHttpServletRequest("POST", "/a2a");
         req.addHeader("X-WS-Tenant", "named.by.header");
-        RequestContext rc = A2aRequestContextFactory.from(req, null, WorkloadIdentity.ANONYMOUS);
+        RequestContext rc = A2aRequestContextFactory.from(req, ClientAddress.loopbackOnly(), null, WorkloadIdentity.ANONYMOUS);
         assertThat(rc.attributes().get(RequestAttributeKeys.TENANT)).isNull();
     }
 }

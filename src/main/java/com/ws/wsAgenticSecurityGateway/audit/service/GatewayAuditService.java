@@ -93,6 +93,41 @@ public class GatewayAuditService {
                 }
         }
 
+        /** How long a session's identity is kept, once the gateway has forgotten the session, for its last records. */
+        @org.springframework.beans.factory.annotation.Value("${ws.gateway.audit.identity-evict-grace-seconds:60}")
+        private long identityEvictGraceSeconds = 60;
+
+        private final java.util.concurrent.ScheduledExecutorService identityEvictions =
+                        java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                                Thread thread = new Thread(r, "audit-identity-evict");
+                                thread.setDaemon(true);
+                                return thread;
+                        });
+
+        /**
+         * Forgets a session's identity once the records still being written about it have been saved. A session the
+         * gateway ends itself (closed after a period of inactivity, or replaced when its owner reconnects) is recorded in
+         * the background, and that record still needs the session's person and tenant (M1 review: such sessions'
+         * identities were never forgotten, so the cache only grew, and records on those ids kept being filled in from
+         * them).
+         */
+        public void evictSessionIdentityLater(String sessionId) {
+                if (sessionId == null) {
+                        return;
+                }
+                try {
+                        identityEvictions.schedule(() -> evictSessionIdentity(sessionId),
+                                        Math.max(0, identityEvictGraceSeconds), java.util.concurrent.TimeUnit.SECONDS);
+                } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
+                        evictSessionIdentity(sessionId);
+                }
+        }
+
+        @jakarta.annotation.PreDestroy
+        void stopIdentityEvictions() {
+                identityEvictions.shutdownNow();
+        }
+
         public GatewayAuditService(GatewayAuditLogRepository repository,
                         PdpAuditLogRepository pdpRepository) {
                 this.repository = repository;
@@ -104,6 +139,14 @@ public class GatewayAuditService {
 
         /** Counts the records that couldn't be saved. Optional, so tests that build this class directly still work. */
         private volatile AuditGapTracker gaps;
+
+        /** Finds whose sign-in a sign-in record is about. Optional, like the gap tracker. */
+        private volatile SignInPeople signInPeople;
+
+        @Autowired(required = false)
+        public void setSignInPeople(SignInPeople signInPeople) {
+                this.signInPeople = signInPeople;
+        }
 
         @Autowired(required = false)
         public void setGapTracker(AuditGapTracker gaps) {
@@ -650,11 +693,16 @@ public class GatewayAuditService {
                                 .build());
         }
 
+        /**
+         * A request on a session the gateway no longer knows (its owner ended it, it was closed after a period of
+         * inactivity, or it's from before a restart), recorded as its sender's: {@code sender} is the request's own
+         * sign-in, the tenant that sign-in belongs to and the address it came from. Nothing is filled in from whoever
+         * owned the session, who may not be who sent it (M1: such a record named no one and was filed under no
+         * tenant, so the tenant's administrators never saw it).
+         */
         @Async("auditExecutor")
-        public void auditServerRequestRejected(String sessionId,
-                        String agentName,
-                        JsonNode requestJson,
-                        String errorMessage) {
+        public void auditServerRequestRejected(String sessionId, String agentName, JsonNode requestJson,
+                        String errorMessage, AuditIdentityContext sender) {
 
                 String requestId = "null";
                 String method = "unknown";
@@ -666,6 +714,8 @@ public class GatewayAuditService {
                                 method = requestJson.get("method").asText();
                         }
                 }
+                AuditIdentityContext from = sender != null ? sender
+                                : new AuditIdentityContext(null, null, null, null, null, null, null);
 
                 persist(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.SERVER_REQUEST_REJECTED)
@@ -676,11 +726,21 @@ public class GatewayAuditService {
                                 .agentName(agentName)
                                 .requestId(requestId)
                                 .protocolMethod(method)
+                                .tokenType(from.tokenType())
+                                .userIdentity(from.userIdentity())
+                                .humanUserId(from.humanUserId())
+                                .nhiId(from.nhiId())
+                                .authMethod(from.authMethod())
+                                .authIdentity(from.authIdentity())
+                                .agentClientId(from.agentClientId())
+                                .agentRoles(from.agentRoles())
+                                .sourceIp(cut(from.sourceIp(), 64))
+                                .wsTenantName(from.wsTenantName())
                                 .correlationId(generateCorrelationId())
                                 .errorCode(GatewayErrorCode.REQUEST_TIMEOUT.getCode())
                                 .errorMessage(errorMessage)
                                 .requestPayload(toJson(requestJson))
-                                .build());
+                                .build(), true, false);
         }
 
         @Async("auditExecutor")
@@ -1657,6 +1717,13 @@ public class GatewayAuditService {
                         String method,
                         String transport,
                         String reason) {
+                auditAgentConnectionRejected(sessionId, requestId, agentName, agentVersion, method, transport, reason,
+                                GatewayErrorCode.AGENT_BLOCKED);
+        }
+
+        /** As above, with the code the request was refused with. */
+        public void auditAgentConnectionRejected(String sessionId, String requestId, String agentName,
+                        String agentVersion, String method, String transport, String reason, GatewayErrorCode code) {
                 persist(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.AGENT_CONNECTION_REJECTED)
                                 .module(AuditModule.AGENT_REGISTRY)
@@ -1667,7 +1734,7 @@ public class GatewayAuditService {
                                 .agentName(agentName)
                                 .protocolMethod(method != null ? method : "initialize")
                                 .correlationId(generateCorrelationId())
-                                .errorCode(GatewayErrorCode.AGENT_BLOCKED.getCode())
+                                .errorCode((code != null ? code : GatewayErrorCode.AGENT_BLOCKED).getCode())
                                 .errorMessage(reason != null ? reason : "Agent rejected by admin policy")
                                 .requestPayload(toJson(Map.of(
                                                 "agentName", agentName != null ? agentName : "unknown",
@@ -1678,12 +1745,20 @@ public class GatewayAuditService {
 
         /**
          * A door refused a request because of its tenant (M0b, step 4): the sign-in belongs to no tenant, or not to
-         * the tenant the request names. The record carries the refusal's own code, and is filed under the sign-in's
-         * own tenant when it's known ({@code tenant}), else as other door refusals are.
+         * the tenant the request names, or a session it named was opened under another tenant. The record carries the
+         * refusal's own code, and is filed under {@code tenant} when it's known (the sign-in's own, or the session's
+         * for a request on another tenant's session), else as other door refusals are. Nothing in it comes from who
+         * opened a session the request named: they didn't send it.
          */
         public void auditTenantRefused(String sessionId, String requestId, String agentName, String method,
                         String transport, GatewayErrorCode code, String why, String tenant) {
-                persist(GatewayAuditLog.builder()
+                auditTenantRefused(sessionId, requestId, agentName, method, transport, code, why, tenant, null);
+        }
+
+        /** As above, with the address the request came from ({@code null} when not known). */
+        public void auditTenantRefused(String sessionId, String requestId, String agentName, String method,
+                        String transport, GatewayErrorCode code, String why, String tenant, String sourceIp) {
+                persistNotTheOwners(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.AGENT_CONNECTION_REJECTED)
                                 .module(AuditModule.AGENT_REGISTRY)
                                 .status(AuditStatus.DENIED)
@@ -1696,10 +1771,53 @@ public class GatewayAuditService {
                                 .errorCode(code != null ? code.getCode() : GatewayErrorCode.TENANT_UNKNOWN.getCode())
                                 .errorMessage(why != null ? why : "Refused: the request's tenant couldn't be decided")
                                 .wsTenantName(tenant != null && !tenant.isBlank() ? tenant : null)
+                                .sourceIp(cut(sourceIp, 64))
                                 .requestPayload(toJson(Map.of(
                                                 "agentName", agentName != null ? agentName : "unknown",
                                                 "transport", transport != null ? transport : "HTTP")))
                                 .build());
+        }
+
+        /**
+         * A door refused a request because of its sign-in, recorded as its sender's (M1 review): naming the sign-in that
+         * sent it, under the tenant that sign-in belongs to (as other door refusals are when it belongs to none). Used
+         * when a sign-in doesn't match the tenant its request names, belongs to no tenant, or names a session of another
+         * tenant (whose own record of it names no one, see {@link #auditTenantRefused}), and when a sign-in doesn't say
+         * who it is. {@code agentName} is a session's agent only when that session is of the sender's own tenant;
+         * otherwise the record names the sender's own client. Nothing in it comes from a session's owner.
+         */
+        public void auditSignInRefused(String sessionId, String requestId, String agentName, String method,
+                        String transport, GatewayErrorCode code, String why, AuditIdentityContext sender) {
+                AuditIdentityContext from = sender != null ? sender
+                                : new AuditIdentityContext(null, null, null, null, null, null, null);
+                String agent = agentName != null && !agentName.isBlank() ? agentName
+                                : from.agentClientId() != null ? from.agentClientId() : "unknown";
+                persist(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.AGENT_CONNECTION_REJECTED)
+                                .module(AuditModule.AGENT_REGISTRY)
+                                .status(AuditStatus.DENIED)
+                                .severity(AuditSeverity.WARN)
+                                .sessionId(sessionId)
+                                .requestId(requestId)
+                                .agentName(agent)
+                                .protocolMethod(method != null && !method.isBlank() ? method : "unknown")
+                                .tokenType(from.tokenType())
+                                .userIdentity(from.userIdentity())
+                                .humanUserId(from.humanUserId())
+                                .nhiId(from.nhiId())
+                                .authMethod(from.authMethod())
+                                .authIdentity(from.authIdentity())
+                                .agentClientId(from.agentClientId())
+                                .agentRoles(from.agentRoles())
+                                .sourceIp(from.sourceIp())
+                                .wsTenantName(from.wsTenantName())
+                                .correlationId(generateCorrelationId())
+                                .errorCode(code != null ? code.getCode() : GatewayErrorCode.TENANT_UNKNOWN.getCode())
+                                .errorMessage(why != null ? why : "Refused: the request's sign-in")
+                                .requestPayload(toJson(Map.of(
+                                                "agentName", agent,
+                                                "transport", transport != null ? transport : "HTTP")))
+                                .build(), true, false);
         }
 
         @Async("auditExecutor")
@@ -1903,11 +2021,18 @@ public class GatewayAuditService {
                                 .build());
         }
 
+        /**
+         * A request on a session from a sign-in other than the one that opened it (M1): another subject, or the same
+         * subject at another issuer or through another client (another agent acting for the same person). Filed under
+         * {@code sessionTenant}, the tenant the session was opened under (when {@code null}, the session's recorded
+         * tenant), and never filled in from the owner, who didn't send it. It names the session's owner (issuer,
+         * subject, client) and the sign-in that sent the request.
+         */
         @Async("auditExecutor")
-        public void auditSessionIdentityMismatch(String sessionId, String agentName,
-                        String foundingSubject, String currentSubject,
-                        String currentClientId, String currentUsername, String currentEmail,
-                        String currentTokenType, String currentIssuer,
+        public void auditSessionIdentityMismatch(String sessionId, String agentName, String sessionTenant,
+                        String foundingIssuer, String foundingSubject, String foundingClientId,
+                        String currentIssuer, String currentSubject, String currentClientId,
+                        String currentUsername, String currentEmail, String currentTokenType,
                         java.util.List<String> currentRoles,
                         String remoteAddr, String userAgent, String requestId) {
 
@@ -1917,6 +2042,8 @@ public class GatewayAuditService {
 
                 Map<String, Object> legitimateOwner = new java.util.LinkedHashMap<>();
                 legitimateOwner.put("jwtSubject", foundingSubject != null ? foundingSubject : "");
+                legitimateOwner.put("clientId", foundingClientId != null ? foundingClientId : "");
+                legitimateOwner.put("idpIssuer", foundingIssuer != null ? foundingIssuer : "");
                 forensics.put("legitimateOwner", legitimateOwner);
 
                 Map<String, Object> intruder = new java.util.LinkedHashMap<>();
@@ -1937,7 +2064,7 @@ public class GatewayAuditService {
                 forensics.put("timestamp", java.time.LocalDateTime.now().toString());
                 forensics.put("action", "REQUEST_REJECTED");
 
-                persist(GatewayAuditLog.builder()
+                persistNotTheOwners(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.SESSION_IDENTITY_MISMATCH)
                                 .module(AuditModule.AGENT_REGISTRY)
                                 .status(AuditStatus.DENIED)
@@ -1950,10 +2077,13 @@ public class GatewayAuditService {
                                 .userIdentity(currentUsername)
                                 .tokenType(currentTokenType)
                                 .agentRoles(currentRoles)
+                                .sourceIp(cut(remoteAddr, 64))
+                                .wsTenantName(sessionTenant)
                                 .correlationId(generateCorrelationId())
                                 .errorCode(-32001)
                                 .errorMessage("Session identity mismatch: founding=" + foundingSubject
-                                        + ", intruder=" + currentSubject + ", ip=" + remoteAddr)
+                                        + " (client " + foundingClientId + "), intruder=" + currentSubject
+                                        + " (client " + currentClientId + "), ip=" + remoteAddr)
                                 .requestPayload(toJson(forensics))
                                 .build());
         }
@@ -2449,10 +2579,20 @@ public class GatewayAuditService {
                                 .build());
         }
 
+        /**
+         * A verified sign-in, recorded the first time it's presented on a session (and on every request with no session)
+         * as its sender's: under {@code tenant}, the tenant the sign-in belongs to ({@code null} when it belongs to none),
+         * with the address it came from, and never filled in from the session's owner, who may not be who sent it (M1
+         * review: another sign-in's first request on a session was recorded with the owner's person, address and
+         * tenant, and another tenant's claims landed in the owner's tenant). It names the sender's own person, or
+         * service identity, found by its subject in its own tenant (M1 final review: with no person at all, every
+         * sign-in lowered the tenant's share of records tied to a verified person).
+         */
         @Async("auditExecutor")
         public void auditOAuth2AuthSuccess(String sessionId, String agentClientId, String subject,
                         List<String> roles, String tokenType, String userIdentity,
-                        Map<String, Object> rawClaims, String requestId) {
+                        Map<String, Object> rawClaims, String requestId, String tenant, String sourceIp) {
+                SignInPeople.Ids sender = sendersPeople(subject, tokenType, tenant);
                 persist(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.OAUTH2_AUTH_SUCCESS)
                                 .module(AuditModule.MCP_INBOUND)
@@ -2467,8 +2607,28 @@ public class GatewayAuditService {
                                 .tokenType(tokenType)
                                 .userIdentity(userIdentity)
                                 .agentName(agentClientId)
+                                .sourceIp(sourceIp)
+                                .wsTenantName(tenant)
+                                .humanUserId(sender.humanUserId())
+                                .nhiId(sender.nhiId())
                                 .requestPayload(toJson(rawClaims))
-                                .build());
+                                .build(), true, false);
+        }
+
+        /** The sign-in's own person or service identity; none when it can't be found, so the record is still saved. */
+        private SignInPeople.Ids sendersPeople(String subject, String tokenType, String tenant) {
+                SignInPeople people = this.signInPeople;
+                if (people == null) {
+                        return SignInPeople.Ids.NONE;
+                }
+                try {
+                        SignInPeople.Ids found = people.find(subject, tokenType, tenant);
+                        return found != null ? found : SignInPeople.Ids.NONE;
+                } catch (RuntimeException e) {
+                        log.warn("Couldn't look up whose sign-in this is; recording it without a person: {}",
+                                        e.getMessage());
+                        return SignInPeople.Ids.NONE;
+                }
         }
 
         @Async("auditExecutor")
@@ -2494,7 +2654,22 @@ public class GatewayAuditService {
         }
 
         private void persist(GatewayAuditLog auditLog) {
-                persist(auditLog, true);
+                persist(auditLog, true, true);
+        }
+
+        /**
+         * A record of a request someone other than the session's owner sent on it (another sign-in, or another
+         * tenant's): filed under the session's tenant, and never filled in from the session's owner, who didn't send
+         * it (M1: such a record carried the owner's name, person and address, so it read as the owner's own).
+         */
+        private void persistNotTheOwners(GatewayAuditLog auditLog) {
+                if (auditLog.getWsTenantName() == null && auditLog.getSessionId() != null) {
+                        AuditIdentityContext ctx = sessionIdentityCache.get(auditLog.getSessionId());
+                        if (ctx != null && ctx.wsTenantName() != null) {
+                                auditLog.setWsTenantName(ctx.wsTenantName());
+                        }
+                }
+                persist(auditLog, true, false);
         }
 
         /**
@@ -2505,10 +2680,10 @@ public class GatewayAuditService {
                 RunStamp r = run != null ? run : RunStamp.NONE;
                 auditLog.setRunId(r.runId());
                 auditLog.setIntentMode(modeValue(r.intentMode()));
-                persist(auditLog, false);
+                persist(auditLog, false, true);
         }
 
-        private void persist(GatewayAuditLog auditLog, boolean stampFromMdc) {
+        private void persist(GatewayAuditLog auditLog, boolean stampFromMdc, boolean fromSessionOwner) {
                 try {
                         if (auditLog.getTimestamp() == null) {
                                 auditLog.setTimestamp(LocalDateTime.now());
@@ -2541,7 +2716,7 @@ public class GatewayAuditService {
                                 }
                         }
 
-                        if (auditLog.getSessionId() != null) {
+                        if (fromSessionOwner && auditLog.getSessionId() != null) {
                                 AuditIdentityContext ctx = sessionIdentityCache.get(auditLog.getSessionId());
                                 if (ctx != null) {
                                         if (auditLog.getTokenType() == null) auditLog.setTokenType(ctx.tokenType());
@@ -2574,6 +2749,9 @@ public class GatewayAuditService {
                         if (legProtocol != null && !legProtocol.isBlank()) {
                         	auditLog.setProtocol(legProtocol);
                         }
+                        // Every value fits its column, so a long or unstorable value the sender chose can't make the save
+                        // fail and lose the record (M1 review).
+                        AuditColumns.fit(auditLog);
                         repository.save(auditLog);
                         log.debug("Audit [{}] {} — {} | server={} capability={}",
                                         auditLog.getModule(),
@@ -2608,6 +2786,7 @@ public class GatewayAuditService {
                                 // thread and pdp_audit_log.ws_tenant_name is NOT NULL — never let a null crash the row.
                                 pdpLog.setWsTenantName("system");
                         }
+                        AuditColumns.fit(pdpLog);   // as for the gateway's records (M1 review)
                         pdpRepository.save(pdpLog);
                         log.debug("PDP Audit [{}] {} — {} | subject={} resource={} decision={}",
                                         pdpLog.getEventType(),

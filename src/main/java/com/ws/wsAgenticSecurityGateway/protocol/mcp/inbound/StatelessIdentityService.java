@@ -68,9 +68,8 @@ public class StatelessIdentityService {
     }
 
     /**
-     * The door's checks while intent is on (intent-authZ MVP, piece 14): a gateway-issued token's sender, and the
-     * person's status. {@code null} with intent off (the bean doesn't exist), or in a test that builds
-     * this class itself: the door then works exactly as before.
+     * The door's checks, in every state since M0b (intent-authZ MVP piece 14): a gateway-issued token's sender, and
+     * the person's status. {@code null} only in a test that builds this class itself: the door then skips them.
      */
     private volatile StatelessDoorChecks doorChecks;
 
@@ -89,7 +88,7 @@ public class StatelessIdentityService {
      * agent is blocked or deprovisioned (governance at the door).
      */
     public void bootstrap(McpTransportContext ctx, String sessionId) {
-        StatelessDoorChecks checks = doorChecks; // null with intent off: every statement below is as before
+        StatelessDoorChecks checks = doorChecks; // null only in a test that builds this class itself
         String jwtSubject = str(ctx.get("jwtSubject"));
         String clientId = str(ctx.get("agentClientId"));
         String tokenType = str(ctx.get("tokenType"));
@@ -136,17 +135,39 @@ public class StatelessIdentityService {
                     "This delegation has been revoked by an administrator.");
         }
 
-        // Intent on (piece 14): a token bound to one agent counts only with that agent's own credential, as on /mcp.
+        // In every state (piece 14, M0b): a token bound to one agent counts only with that agent's own credential,
+        // as on /mcp.
         // Checked before anything is written to the registry.
         if (checks != null) {
             checks.requireBoundPresenter(rawClaims, ctx.get("_httpHeaders"), sessionId, clientId);
         }
 
-        // Agent — identified by the JWT client_id (the authoritative caller id in stateless mode).
+        // Agent — identified by the JWT client_id (the authoritative caller id in stateless mode). A deprovisioned or
+        // blocked agent is refused with the words its lists get and a record, before anything is written to the
+        // registry (M1 review: calls had other words and no record).
         UUID agentId = null;
         if (clientId != null) {
-            GatewayAgentEntity agent = agentRegistry.discoverAgent(
-                    clientId, "stateless", null, null, clientId, tokenType, tenant);
+            refuseIfNotStanding(clientId, tenant, sessionId);
+        }
+
+        // A blocked person or service identity is refused before anything is written to the registry, as on /mcp
+        // (M1 re-review: the agent's row was rewritten first). One waiting for approval is recorded first, below.
+        if (checks != null) {
+            checks.requireUnblockedPerson(jwtSubject, str(ctx.get("userIdentity")), sessionId, clientId);
+            checks.requireUnblockedServiceIdentity(jwtSubject, clientId, sessionId);
+        }
+
+        if (clientId != null) {
+            GatewayAgentEntity agent;
+            try {
+                agent = agentRegistry.discoverAgent(clientId, "stateless", null, null, clientId, tokenType, tenant);
+            } catch (AgentRegistryService.AgentBlockedException e) {
+                // Blocked or deprovisioned while this request was checked: refused in the words its lists get, with
+                // the record (M1 re-review: the call got other words and no record).
+                refuseIfNotStanding(clientId, tenant, sessionId);
+                recordRefusal(sessionId, clientId, e.getMessage());
+                throw e;
+            }
             agentId = agent.getId();
         }
 
@@ -163,10 +184,12 @@ public class StatelessIdentityService {
             humanUserId = human.getId();
         }
 
-        // Intent on (piece 14): a blocked person, or one waiting for approval, is refused, as on /mcp. After discovery,
-        // so a first-time person is recorded (waiting for approval) and then refused, as /mcp does.
+        // In every state (piece 14, M0b): a blocked person, or one waiting for approval, is refused, as on /mcp.
+        // After discovery, so a first-time person is recorded (waiting for approval) and then refused, as /mcp does.
+        // Then the service identity the call comes from, the same way (M1 review).
         if (checks != null) {
             checks.requireActivePerson(jwtSubject, str(ctx.get("userIdentity")), sessionId, clientId);
+            checks.requireActiveServiceIdentity(jwtSubject, clientId, sessionId);
         }
 
         agentRegistry.linkSessionIdentity(sessionId, agentId, humanUserId, null, jwtSubject);
@@ -178,6 +201,29 @@ public class StatelessIdentityService {
 
         log.debug("Stateless identity bootstrapped: session={}, tenant={}, agent={}, human={}",
                 sessionId, tenant, agentId, humanUserId);
+    }
+
+    /**
+     * Refuses the call, with its record, when the agent its client id names is deprovisioned or blocked: in the words
+     * its lists get, before anything is written to the registry (M1 review: calls had other words and no record).
+     */
+    private void refuseIfNotStanding(String clientId, String tenant, String sessionId) {
+        AgentRegistryService.ListStanding standing = agentRegistry.listStanding(clientId, tenant);
+        if (standing.refusalCode() != null) {
+            log.warn("Stateless request rejected — {} (session={})", standing.recordReason(), sessionId);
+            recordRefusal(sessionId, clientId, standing.recordReason());
+            throw new AgentRegistryService.AgentBlockedException(standing.refusal());
+        }
+    }
+
+    /** A refusal's record; one that can't be written never turns the refusal into an error. */
+    private void recordRefusal(String sessionId, String clientId, String reason) {
+        try {
+            auditService.auditAgentConnectionRejected(sessionId, null, clientId, null, "stateless/mcp",
+                    "HTTP-STATELESS", reason);
+        } catch (RuntimeException e) {
+            log.warn("Stateless: couldn't record the refusal ({})", e.getClass().getSimpleName());
+        }
     }
 
     /**

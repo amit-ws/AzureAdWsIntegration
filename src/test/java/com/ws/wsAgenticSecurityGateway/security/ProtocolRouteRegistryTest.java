@@ -1,6 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.security;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -39,11 +41,37 @@ class ProtocolRouteRegistryTest {
         assertThat(registry.isProtected("/a2a/skill")).isTrue();    // after registration → matched
     }
 
+    /** A request as the server routes it: the address as sent, and the decoded path the servlet was chosen by. */
+    private static MockHttpServletRequest routed(String sent, String servletPath, String pathInfo) {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", sent);
+        request.setServletPath(servletPath);
+        request.setPathInfo(pathInfo);
+        return request;
+    }
+
+    @Test
+    @DisplayName("a request is protected by the path the server routes it by, however its address was spelled (found "
+            + "by the M1 review: an encoded letter skipped the sign-in check, the address as sent matching no prefix)")
+    void anAddressSpelledDifferentlyIsStillProtected() {
+        registry.registerProtectedPrefix("/mcp");
+        registry.registerProtectedPrefix("/stateless/mcp");
+        registry.registerProtectedPrefix("/a2a");
+
+        assertThat(registry.isProtected(routed("/stateless/%6Dcp/stateless/mcp", "/stateless/mcp", "/stateless/mcp")))
+                .isTrue();
+        assertThat(registry.isProtected(routed("/%6Dcp", "/mcp", null))).isTrue();
+        assertThat(registry.isProtected(routed("/%61%32a", "/a2a", null))).isTrue();
+        assertThat(registry.isProtected(routed("/mcp", "/mcp", null))).as("as before").isTrue();
+        assertThat(registry.isProtected(routed("/api/admin/agents", "/api/admin/agents", null))).isFalse();
+        assertThat(registry.isProtected(routed("/api/%61dmin", "/api/admin", null))).isFalse();
+    }
+
     @Test
     void handlesNullAndBlankSafely() {
         registry.registerProtectedPrefix(null);
         registry.registerProtectedPrefix("  ");
         assertThat(registry.prefixes()).isEmpty();
-        assertThat(registry.isProtected(null)).isFalse();
+        assertThat(registry.isProtected((String) null)).isFalse();
+        assertThat(registry.isProtected((jakarta.servlet.http.HttpServletRequest) null)).isFalse();
     }
 }

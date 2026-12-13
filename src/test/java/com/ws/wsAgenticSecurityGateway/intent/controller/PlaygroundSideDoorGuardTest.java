@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.interceptor.TenantInterceptor;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.controller.McpClientController;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service.McpClientService;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -54,7 +55,7 @@ class PlaygroundSideDoorGuardTest {
 
     private final McpClientService service = mock(McpClientService.class);
     private final GatewayAuditService audit = mock(GatewayAuditService.class);
-    private final PlaygroundSideDoorGuard guard = new PlaygroundSideDoorGuard(audit);
+    private final PlaygroundSideDoorGuard guard = new PlaygroundSideDoorGuard(audit, ClientAddress.loopbackOnly());
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new McpClientController(service))
             .addMappedInterceptors(new String[]{"/api/mcp/**"}, new TenantInterceptor(), guard)
             .build();
@@ -163,6 +164,36 @@ class PlaygroundSideDoorGuardTest {
         verifyNoInteractions(service);
         verify(audit).auditIntentSideDoorRefused(TENANT, "broker", "place_order", "TOOL", "tools/call",
                 "127.0.0.1", null);
+    }
+
+    @Test
+    @DisplayName("a refused call is recorded with the caller's address as the gateway reads it: through a trusted proxy, "
+            + "the address the proxy forwarded for; on a direct connection, never one the caller wrote (M1 final review)")
+    void refusalRecordsTheCallersAddressByTheGatewaysRule() throws Exception {
+        mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)
+                        .header("X-Forwarded-For", "203.0.113.9")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isForbidden());
+        verify(audit).auditIntentSideDoorRefused(TENANT, "broker", "place_order", "TOOL", "tools/call",
+                "203.0.113.9", null);
+
+        mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)
+                        .header("X-Forwarded-For", "10.9.9.9").with(r -> {
+                            r.setRemoteAddr("198.51.100.4");
+                            return r;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isForbidden());
+        verify(audit).auditIntentSideDoorRefused(TENANT, "broker", "place_order", "TOOL", "tools/call",
+                "198.51.100.4", null);
+
+        // in Watch only, the call goes ahead and its record carries the same address
+        guard.setIntentModeSource(strictest(() -> com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.WATCH));
+        mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("X-WS-Tenant", TENANT)
+                .header("X-Forwarded-For", "203.0.113.9")
+                .contentType(MediaType.APPLICATION_JSON).content("{}"));
+        verify(audit).auditIntentSideDoorWatched(TENANT, "broker", "place_order", "TOOL", "tools/call",
+                "203.0.113.9", null);
     }
 
     @Test

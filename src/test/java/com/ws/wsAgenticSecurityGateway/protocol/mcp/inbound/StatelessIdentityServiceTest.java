@@ -57,6 +57,8 @@ class StatelessIdentityServiceTest {
                 .thenReturn(new IssuerTenants.Lookup("amitdev.local", IssuerTenants.Outcome.ONE));
         when(issuerTenants.lookup(IDP_ISSUER))
                 .thenReturn(new IssuerTenants.Lookup("idp.tenant", IssuerTenants.Outcome.ONE));
+        when(agentRegistry.listStanding(any(), any())).thenReturn(
+                AgentRegistryService.ListStanding.nothing("No agent is known by this client id in the tenant"));
     }
 
     @AfterEach
@@ -318,6 +320,49 @@ class StatelessIdentityServiceTest {
         }
     }
 
+    /**
+     * A deprovisioned or blocked agent's call gets the words its lists get and a record, before anything is written to
+     * the registry (M1 review: calls had other words, naming the version "stateless", and no record).
+     */
+    @Test
+    void deprovisionedOrBlockedAgentsCallIsRefusedWithTheListsWordsAndARecord() {
+        when(agentRegistry.listStanding("rogue-agent", "idp.tenant")).thenReturn(
+                AgentRegistryService.ListStanding.refused(GatewayErrorCode.AGENT_BLOCKED,
+                        "Agent 'rogue-agent' is blocked by admin. Contact your gateway administrator.",
+                        "Agent 'rogue-agent' is BLOCKED"));
+        McpTransportContext ctx = McpTransportContext.create(Map.of(
+                "agentClientId", "rogue-agent", "tokenType", "AUTOMATED_AGENT", "idpIssuer", IDP_ISSUER));
+
+        assertThatThrownBy(() -> withChecks().bootstrap(ctx, "stateless-12"))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessage("Agent 'rogue-agent' is blocked by admin. Contact your gateway administrator.");
+
+        verify(auditService).auditAgentConnectionRejected("stateless-12", null, "rogue-agent", null, "stateless/mcp",
+                "HTTP-STATELESS", "Agent 'rogue-agent' is BLOCKED");
+        verify(agentRegistry, never()).discoverAgent(any(), any(), any(), any(), any(), any(), any());
+        verify(agentRegistry, never()).linkSessionIdentity(any(), any(), any(), any(), any());
+    }
+
+    /** A blocked service identity's call is refused, and one waiting for approval too, as on the session door. */
+    @Test
+    void serviceIdentityStatusIsCheckedOnCalls() {
+        when(agentRegistry.discoverAgent(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(GatewayAgentEntity.builder().id(UUID.randomUUID()).build());
+        when(agentRegistry.getNhiStatus("sa-1")).thenReturn("BLOCKED");
+        when(agentRegistry.getNhiStatus("sa-2")).thenReturn("PENDING");
+        StatelessIdentityService door = withChecks();
+
+        for (String[] identity : new String[][] {{"sa-1", "has been blocked"}, {"sa-2", "is pending admin approval"}}) {
+            McpTransportContext ctx = McpTransportContext.create(Map.of("jwtSubject", identity[0],
+                    "agentClientId", "market-data", "tokenType", "AUTOMATED_AGENT", "idpIssuer", IDP_ISSUER));
+
+            assertThatThrownBy(() -> door.bootstrap(ctx, "stateless-13"))
+                    .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                    .hasMessageStartingWith("Service identity 'market-data' " + identity[1]);
+        }
+        verify(agentRegistry, never()).linkSessionIdentity(any(), any(), any(), any(), any());
+    }
+
     /** A record that can't be written never turns the refusal into an error. */
     @Test
     void revokedRecordFailureStillRefuses() {
@@ -331,5 +376,57 @@ class StatelessIdentityServiceTest {
         } finally {
             org.slf4j.MDC.remove("wsTenant");
         }
+    }
+
+    /**
+     * A blocked person or service identity is refused before anything is written to the registry, as on the session
+     * door (M1 re-review: the call rewrote the agent's row first). One waiting for approval is still recorded first,
+     * and then refused, as before.
+     */
+    @Test
+    void blockedPersonOrServiceIdentityIsRefusedBeforeAnythingIsWritten() {
+        agentAndPersonFound();
+        when(agentRegistry.getHumanStatus("person-sub")).thenReturn("BLOCKED");
+        assertThatThrownBy(() -> withChecks().bootstrap(gatewayStep(true, Map.of()), "stateless-14"))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessage("The person this request acts for has been blocked by an administrator.");
+
+        when(agentRegistry.getNhiStatus("sa-1")).thenReturn("BLOCKED");
+        McpTransportContext service = McpTransportContext.create(Map.of("jwtSubject", "sa-1",
+                "agentClientId", "market-data", "tokenType", "AUTOMATED_AGENT", "idpIssuer", IDP_ISSUER));
+        assertThatThrownBy(() -> withChecks().bootstrap(service, "stateless-15"))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessageStartingWith("Service identity 'market-data' has been blocked");
+
+        verify(agentRegistry, never()).discoverAgent(any(), any(), any(), any(), any(), any(), any());
+        verify(agentRegistry, never()).discoverHumanUser(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any());
+        org.slf4j.MDC.remove("wsTenant");
+    }
+
+    /**
+     * An agent an administrator blocks while its call is being checked is refused with the words its lists get and a
+     * record (M1 re-review: the call got the old words, naming the version "stateless", and no record).
+     */
+    @Test
+    void anAgentBlockedWhileItsCallIsCheckedIsRefusedWithTheListsWordsAndARecord() {
+        when(agentRegistry.listStanding("market-data", "idp.tenant")).thenReturn(
+                AgentRegistryService.ListStanding.usable(UUID.randomUUID()),
+                AgentRegistryService.ListStanding.refused(GatewayErrorCode.AGENT_BLOCKED,
+                        "Agent 'market-data' is blocked by admin. Contact your gateway administrator.",
+                        "Agent 'market-data' is BLOCKED"));
+        when(agentRegistry.discoverAgent(any(), any(), any(), any(), any(), any(), any())).thenThrow(
+                new AgentRegistryService.AgentBlockedException(
+                        "Agent 'market-data' vstateless is blocked by admin. Contact your gateway administrator."));
+        McpTransportContext ctx = McpTransportContext.create(Map.of(
+                "agentClientId", "market-data", "tokenType", "AUTOMATED_AGENT", "idpIssuer", IDP_ISSUER));
+
+        assertThatThrownBy(() -> withChecks().bootstrap(ctx, "stateless-16"))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessage("Agent 'market-data' is blocked by admin. Contact your gateway administrator.");
+
+        verify(auditService).auditAgentConnectionRejected("stateless-16", null, "market-data", null, "stateless/mcp",
+                "HTTP-STATELESS", "Agent 'market-data' is BLOCKED");
+        verify(agentRegistry, never()).linkSessionIdentity(any(), any(), any(), any(), any());
     }
 }

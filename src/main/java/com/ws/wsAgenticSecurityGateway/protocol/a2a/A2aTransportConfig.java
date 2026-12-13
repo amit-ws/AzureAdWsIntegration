@@ -2,8 +2,10 @@ package com.ws.wsAgenticSecurityGateway.protocol.a2a;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.ProtocolRouteRegistry;
+import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
@@ -55,9 +57,12 @@ public class A2aTransportConfig {
     public FilterRegistrationBean<GatewayOAuth2Filter> a2aOAuth2FilterRegistration(
             GatewayAuditService auditService,
             TokenClassificationService tokenClassificationService,
-            AuthConfigService authConfigService) {
+            AuthConfigService authConfigService,
+            TenantResolver tenantResolver,
+            ClientAddress clientAddress) {
         FilterRegistrationBean<GatewayOAuth2Filter> registration = new FilterRegistrationBean<>();
-        registration.setFilter(new GatewayOAuth2Filter(auditService, tokenClassificationService, authConfigService));
+        registration.setFilter(new GatewayOAuth2Filter(auditService, tokenClassificationService, authConfigService,
+                tenantResolver, clientAddress));
         registration.addUrlPatterns(A2A_DATA_PLANE_PREFIX);
         registration.setOrder(1);
         registration.setName("a2aOAuth2Filter");

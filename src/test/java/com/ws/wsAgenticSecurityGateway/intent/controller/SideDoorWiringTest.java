@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.StatelessIdentityService;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
@@ -61,7 +62,7 @@ class SideDoorWiringTest {
     private final AgentRegistryService registry = mock(AgentRegistryService.class);
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
-            .withUserConfiguration(PlaygroundSideDoorGuard.class, StatelessDoorChecks.class,
+            .withUserConfiguration(PlaygroundSideDoorGuard.class, ClientAddress.class, StatelessDoorChecks.class,
                     StatelessIdentityService.class, TenantResolver.class)
             .withBean(GatewayAuditService.class, () -> mock(GatewayAuditService.class))
             .withBean(StsJwtDecoder.class, () -> sts)
@@ -107,6 +108,8 @@ class SideDoorWiringTest {
                 new AgentAssertionVerifier.VerifiedAgent("news", List.of(), List.of()));
         when(registry.discoverAgent(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(GatewayAgentEntity.builder().id(UUID.randomUUID()).build());
+        when(registry.listStanding(any(), any()))
+                .thenReturn(AgentRegistryService.ListStanding.usable(UUID.randomUUID()));
 
         runner.withPropertyValues("ws.gateway.intent.enabled=true").run(ctx -> {
             StatelessIdentityService door = ctx.getBean(StatelessIdentityService.class);

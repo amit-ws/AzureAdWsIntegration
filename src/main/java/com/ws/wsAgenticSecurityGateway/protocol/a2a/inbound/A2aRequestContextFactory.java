@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.ClientInfo;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributes;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.workload.WorkloadIdentity;
@@ -30,22 +31,22 @@ final class A2aRequestContextFactory {
     private A2aRequestContextFactory() {
     }
 
-    static RequestContext from(HttpServletRequest request, Message message, WorkloadIdentity identity) {
-        return from(request, message, identity, null);
+    /**
+     * The request's context. {@code addresses} reads the source address the rules see (M1 final review: it was the
+     * connection's own address, which behind an ingress is the ingress's).
+     */
+    static RequestContext from(HttpServletRequest request, ClientAddress addresses, Message message,
+                               WorkloadIdentity identity) {
+        return from(request, addresses, message, identity, null, null);
     }
 
     /**
-     * As {@link #from(HttpServletRequest, Message, WorkloadIdentity)}, also carrying the person's words found on
-     * the message (intent-authZ). They are only carried here; whether they are accepted is decided at the front door.
+     * As {@link #from(HttpServletRequest, ClientAddress, Message, WorkloadIdentity)}, also carrying the person's words
+     * found on the message (intent-authZ) and the console's turn id when it is well-formed (M0b), which names the
+     * call's run. The words are only carried here; whether they are accepted is decided at the front door.
      */
-    static RequestContext from(HttpServletRequest request, Message message, WorkloadIdentity identity,
-                               TurnWords turnWords) {
-        return from(request, message, identity, turnWords, null);
-    }
-
-    /** As above, also carrying the console's turn id when it is well-formed (M0b): it names the call's run. */
-    static RequestContext from(HttpServletRequest request, Message message, WorkloadIdentity identity,
-                               TurnWords turnWords, String turnId) {
+    static RequestContext from(HttpServletRequest request, ClientAddress addresses, Message message,
+                               WorkloadIdentity identity, TurnWords turnWords, String turnId) {
         if (request == null) {
             return RequestContext.empty();
         }
@@ -66,7 +67,7 @@ final class A2aRequestContextFactory {
         put(attrs, RequestAttributeKeys.REALM_ROLES, request.getAttribute(GatewayOAuth2Filter.ATTR_REALM_ROLES));
         put(attrs, RequestAttributeKeys.CLIENT_ROLES, request.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ROLES));
         put(attrs, RequestAttributeKeys.GROUPS, request.getAttribute(GatewayOAuth2Filter.ATTR_GROUPS));
-        put(attrs, RequestAttributeKeys.CLIENT_IP, request.getRemoteAddr());
+        put(attrs, RequestAttributeKeys.CLIENT_IP, addresses.of(request));
         // The tenant the door decided from the sign-in (A2aInboundController, M0b step 4).
         put(attrs, RequestAttributeKeys.TENANT, request.getAttribute(TenantResolver.ATTR_TENANT));
         if (message != null) {

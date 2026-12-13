@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.agentRegistry.controller;
 
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentSessionEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
@@ -18,9 +19,11 @@ import java.util.stream.Collectors;
 public class HumanUserController {
 
     private final HumanUserService humanUserService;
+    private final ClientAddress clientAddress;
 
-    public HumanUserController(HumanUserService humanUserService) {
+    public HumanUserController(HumanUserService humanUserService, ClientAddress clientAddress) {
         this.humanUserService = humanUserService;
+        this.clientAddress = clientAddress;
     }
 
     @GetMapping
@@ -150,15 +153,9 @@ public class HumanUserController {
         return actor != null ? actor.recordedName() : "unknown";
     }
 
+    /** The address the request came from, as the gateway can vouch for it (see {@link ClientAddress}). */
     private String resolveAdminIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            String[] ips = forwarded.split(",");
-            if (ips.length > 0 && !ips[0].trim().isBlank()) {
-                return ips[0].trim();
-            }
-        }
-        return request.getRemoteAddr();
+        return clientAddress.of(request);
     }
 
     @GetMapping("/{id}/lineage")

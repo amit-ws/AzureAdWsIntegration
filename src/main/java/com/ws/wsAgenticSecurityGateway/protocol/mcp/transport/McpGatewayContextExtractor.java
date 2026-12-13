@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 
@@ -27,6 +28,12 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
             // The person's words never go into the headers bag that policies and audit can read.
             "x-ws-user-utterance", "x-ws-turn-id"
     );
+
+    private final ClientAddress clientAddress;
+
+    public McpGatewayContextExtractor(ClientAddress clientAddress) {
+        this.clientAddress = clientAddress;
+    }
 
     @Override
     public McpTransportContext extract(HttpServletRequest request) {
@@ -60,7 +67,9 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
             ctx.put(RequestAttributeKeys.CORRELATION_ID, correlationId);
         }
 
-        String clientIp = request.getRemoteAddr();
+        // The source address the rules see, read by the gateway's rule for forwarded addresses (M1 final review: the
+        // connection's own address, which behind an ingress is the ingress's).
+        String clientIp = clientAddress.of(request);
         if (clientIp != null) {
             ctx.put(RequestAttributeKeys.CLIENT_IP, clientIp);
         }
@@ -155,7 +164,10 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
 
         while (headerNames.hasMoreElements()) {
             String name = headerNames.nextElement();
-            if (name != null && !EXCLUDED_HEADERS.contains(name.toLowerCase())) {
+            // Forwarding headers stay out too: the caller's address reaches the rules only as the source address,
+            // read by the gateway's own rule (check of the M1 final review's fixes).
+            String lower = name == null ? null : name.toLowerCase(Locale.ROOT);
+            if (lower != null && !EXCLUDED_HEADERS.contains(lower) && !ClientAddress.ADDRESS_HEADERS.contains(lower)) {
                 String value = request.getHeader(name);
                 if (value != null && !value.isBlank()) {
                     headers.put(name, value);

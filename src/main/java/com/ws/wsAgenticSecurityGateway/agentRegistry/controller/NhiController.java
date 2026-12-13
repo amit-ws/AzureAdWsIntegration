@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.agentRegistry.controller;
 
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentSessionEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayNhiEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.NhiService;
@@ -17,9 +18,11 @@ import java.util.stream.Collectors;
 public class NhiController {
 
     private final NhiService nhiService;
+    private final ClientAddress clientAddress;
 
-    public NhiController(NhiService nhiService) {
+    public NhiController(NhiService nhiService, ClientAddress clientAddress) {
         this.nhiService = nhiService;
+        this.clientAddress = clientAddress;
     }
 
     @GetMapping
@@ -151,15 +154,9 @@ public class NhiController {
         return "anonymous";
     }
 
+    /** The address the request came from, as the gateway can vouch for it (see {@link ClientAddress}). */
     private String resolveAdminIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            String[] ips = forwarded.split(",");
-            if (ips.length > 0 && !ips[0].trim().isBlank()) {
-                return ips[0].trim();
-            }
-        }
-        return request.getRemoteAddr();
+        return clientAddress.of(request);
     }
 
     @GetMapping("/{id}/lineage")

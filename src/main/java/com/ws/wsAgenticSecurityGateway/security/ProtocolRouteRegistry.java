@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.security;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.stereotype.Component;
 
 import java.util.Set;
@@ -41,6 +42,22 @@ public class ProtocolRouteRegistry {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether a request is protocol data-plane traffic: its address as sent, or the decoded path the server routed it
+     * by (the servlet path and path info), falls under a registered prefix. The routed path is what decides which door
+     * serves the request, so an address spelled with an encoded letter ({@code /stateless/%6Dcp}) is still protected;
+     * matching the address as sent alone let such a request skip the sign-in check (found by the M1 review).
+     */
+    public boolean isProtected(HttpServletRequest request) {
+        if (request == null) {
+            return false;
+        }
+        String servletPath = request.getServletPath();
+        String pathInfo = request.getPathInfo();
+        String routed = (servletPath != null ? servletPath : "") + (pathInfo != null ? pathInfo : "");
+        return isProtected(request.getRequestURI()) || isProtected(routed);
     }
 
     /** The currently registered prefixes (immutable snapshot). */

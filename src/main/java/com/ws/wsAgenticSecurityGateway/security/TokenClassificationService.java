@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.security.TokenClassificationProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -37,7 +38,20 @@ public class TokenClassificationService {
 
     public TokenClassificationService(TokenClassificationProperties props) {
         this.props = props;
-        this.restTemplate = new RestTemplate();
+        this.restTemplate = new RestTemplate(timedRequests(props.getIntrospectionTimeoutMs()));
+    }
+
+    /**
+     * Calls to the identity provider give up after the configured time, and the token's own signals decide (M1 final
+     * review: they had no limit, and a session's opening waits on them, so a provider that stopped answering held
+     * every new session). A limit of zero or less means the default, 3 seconds.
+     */
+    private static SimpleClientHttpRequestFactory timedRequests(int timeoutMs) {
+        int limit = timeoutMs > 0 ? timeoutMs : 3000;
+        SimpleClientHttpRequestFactory requests = new SimpleClientHttpRequestFactory();
+        requests.setConnectTimeout(limit);
+        requests.setReadTimeout(limit);
+        return requests;
     }
 
     public ClassificationResult classifyFromJwtSignals(

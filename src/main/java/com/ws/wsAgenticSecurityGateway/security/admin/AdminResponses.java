@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.security.admin;
 
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -22,9 +23,11 @@ public class AdminResponses implements AuthenticationEntryPoint, AccessDeniedHan
 
     private final AdminRefusalRecorder recorder;
     private final AdminProperties properties;
+    private final ClientAddress clientAddress;
 
-    public AdminResponses(AdminRefusalRecorder recorder, AdminProperties properties) {
+    public AdminResponses(AdminRefusalRecorder recorder, AdminProperties properties, ClientAddress clientAddress) {
         this.recorder = recorder;
+        this.clientAddress = clientAddress;
         this.properties = properties;
     }
 
@@ -64,7 +67,7 @@ public class AdminResponses implements AuthenticationEntryPoint, AccessDeniedHan
     public void refuse(HttpServletRequest request, HttpServletResponse response, AdminRefusal reason, String tenant)
             throws IOException {
         if (recorder != null) {
-            recorder.refused(reason, request.getRemoteAddr(), tenant);
+            recorder.refused(reason, clientAddress.of(request), tenant);
         }
         if (response.isCommitted()) {
             return;

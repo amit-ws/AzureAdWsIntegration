@@ -12,6 +12,7 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeService;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.ModeView;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
+import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.CorsConfig;
 import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
@@ -117,6 +118,15 @@ class AdminChainMvcTest {
         AdminBootstrap adminBootstrap(GatewayAuthConfigRepository repository, AdminProperties properties,
                                       Environment env) {
             return new AdminBootstrap(repository, properties, env.getProperty("ws.gateway.auth.mode", "none"));
+        }
+
+        /**
+         * The gateway's rule for forwarded addresses, with this machine listed as a proxy, as a deployment whose proxy
+         * runs on the same machine would list it (out of the box no proxy is listed).
+         */
+        @Bean
+        ClientAddress clientAddress() {
+            return ClientAddress.loopbackOnly();
         }
 
         @Bean
@@ -583,6 +593,19 @@ class AdminChainMvcTest {
     }
 
     @Test
+    @DisplayName("first setup through a proxy on this machine is allowed only when the address the proxy forwarded for "
+            + "is this machine's too: a forwarded address can refuse a setup change, never allow one (M1 final review)")
+    void firstSetupThroughALocalProxy() throws Exception {
+        MockMvc mvc = mvc();
+        mvc.perform(post("/api/admin/auth-config/probe").header("X-WS-Tenant", "t1")
+                .header("X-Forwarded-For", "203.0.113.9")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/admin/auth-config/probe").header("X-WS-Tenant", "t1")
+                .header("X-Forwarded-For", "127.0.0.1")).andExpect(status().isOk());
+        mvc.perform(from(post("/api/admin/auth-config/probe"), "10.1.2.3").header("X-WS-Tenant", "t1")
+                .header("X-Forwarded-For", "127.0.0.1")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
     @DisplayName("first setup is refused when the settings file turns sign-in on, whatever the database says")
     void firstSetupRefusedWhenFileSaysOauth2() throws Exception {
         mvc(Map.of("ws.gateway.auth.mode", "oauth2"))
@@ -654,6 +677,20 @@ class AdminChainMvcTest {
                 eq(TestTokens.TENANT));
         verify(audit).auditAdminCallRefused(eq("NOT_ADMIN"), anyString(), eq("127.0.0.1"), any(), eq(1),
                 eq(TestTokens.TENANT));
+    }
+
+    @Test
+    @DisplayName("a refusal through a trusted proxy is counted under the address the proxy forwarded for; one a caller "
+            + "wrote on a direct connection is ignored (M1 final review)")
+    void refusalsCountedUnderTheCallersAddress() throws Exception {
+        MockMvc mvc = mvc();
+        mvc.perform(get(MODE).header("X-Forwarded-For", "203.0.113.9")).andExpect(status().isUnauthorized());
+        mvc.perform(from(get(MODE), "198.51.100.4").header("X-Forwarded-For", "203.0.113.9"))
+                .andExpect(status().isUnauthorized());
+        bean(AdminRefusalRecorder.class).writeAll();
+        GatewayAuditService audit = bean(GatewayAuditService.class);
+        verify(audit).auditAdminCallRefused(eq("NO_TOKEN"), anyString(), eq("203.0.113.9"), any(), eq(1), isNull());
+        verify(audit).auditAdminCallRefused(eq("NO_TOKEN"), anyString(), eq("198.51.100.4"), any(), eq(1), isNull());
     }
 
     // ---- run reports (step 10)
