@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -39,4 +40,12 @@ public interface IntentCapabilityDefinitionRepository extends JpaRepository<Inte
 
     /** How many versions one row keeps. */
     long countBySnapshotId(UUID snapshotId);
+
+    /** Every version one row keeps, oldest first. */
+    List<IntentCapabilityDefinitionEntity> findBySnapshotIdOrderByFirstSeenAtAsc(UUID snapshotId);
+
+    /** For each version of these rows: its row, its pin and when it was first seen (no texts). */
+    @Query("select d.snapshotId, d.pin, d.firstSeenAt from IntentCapabilityDefinitionEntity d "
+            + "where d.snapshotId in :ids")
+    List<Object[]> pinsOf(@Param("ids") Collection<UUID> ids);
 }

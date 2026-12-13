@@ -65,6 +65,16 @@ public class IntentCapabilityEventEntity {
     @Column(name = "to_pin", length = 43)
     private String toPin;
 
+    /**
+     * The declared digest before and after (plan step 27): which kept version each side of a comparison is, also when
+     * two versions share a pin. Null on events written before step 27 and, for the before side, on NEW.
+     */
+    @Column(name = "from_declared_s256", length = 43)
+    private String fromDeclaredS256;
+
+    @Column(name = "to_declared_s256", length = 43)
+    private String toDeclaredS256;
+
     /** The top-level members whose standard form differs, joined by commas (CHANGED, and RETURNED with a new pin). */
     @Column(name = "changed_members", columnDefinition = "text")
     private String changedMembers;

@@ -40,6 +40,10 @@ class SnapshotDiffTest {
         assertThat(r.newCount).isEqualTo(3);
         assertThat(r.definitions).hasSize(3);
         assertThat(r.events).extracting(IntentCapabilityEventEntity::getEventType).containsOnly("NEW");
+        assertThat(r.events).allSatisfy(e -> {
+            assertThat(e.getFromDeclaredS256()).isNull();
+            assertThat(e.getToDeclaredS256()).isNotNull();
+        });
         assertThat(r.inserted).allSatisfy(row -> {
             assertThat(row.getStatus()).isEqualTo("ACTIVE");
             assertThat(row.getFirstSeenAt()).isEqualTo(T0);
@@ -72,6 +76,7 @@ class SnapshotDiffTest {
         List<IntentCapabilitySnapshotEntity> rows = keep(apply(List.of(),
                 listing(complete("TOOL"), tool("a", "Reads a")), T0));
         String before = rows.get(0).getPin();
+        String beforeDeclared = rows.get(0).getDeclaredS256();
 
         SnapshotDiff.Result r = apply(rows, listing(complete("TOOL"), tool("a", "Reads a, and sends it on")), T1);
 
@@ -80,6 +85,8 @@ class SnapshotDiffTest {
         assertThat(e.getEventType()).isEqualTo("CHANGED");
         assertThat(e.getChangedMembers()).isEqualTo("description");
         assertThat(e.getFromPin()).isEqualTo(before);
+        assertThat(e.getFromDeclaredS256()).isEqualTo(beforeDeclared);
+        assertThat(e.getToDeclaredS256()).isEqualTo(rows.get(0).getDeclaredS256()).isNotEqualTo(beforeDeclared);
         IntentCapabilitySnapshotEntity row = rows.get(0);
         assertThat(row.getPreviousPin()).isEqualTo(before);
         assertThat(row.getPin()).isEqualTo(e.getToPin()).isNotEqualTo(before);
@@ -102,6 +109,7 @@ class SnapshotDiffTest {
         assertThat(e.getKind()).isEqualTo("SERVER");
         assertThat(e.getChangedMembers()).isEqualTo("version");
         assertThat(e.getFromPin()).isEqualTo(e.getToPin());
+        assertThat(e.getFromDeclaredS256()).isNotNull().isNotEqualTo(e.getToDeclaredS256());
         assertThat(r.redeclaredCount).isEqualTo(1);
         assertThat(r.unchangedCount).isEqualTo(1);
         assertThat(r.definitions).hasSize(1);
@@ -221,6 +229,8 @@ class SnapshotDiffTest {
 
         assertThat(r.removedCount).isEqualTo(2);
         assertThat(r.events).extracting(IntentCapabilityEventEntity::getFromStatus).containsExactly("ACTIVE", "GONE");
+        assertThat(r.events).allSatisfy(e -> assertThat(e.getFromDeclaredS256()).isNotNull()
+                .isEqualTo(e.getToDeclaredS256()));
         assertThat(rows).extracting(IntentCapabilitySnapshotEntity::getStatus).containsOnly("REMOVED");
         assertThat(row(rows, "c").getStatusChangedAt()).isEqualTo(T0);
     }

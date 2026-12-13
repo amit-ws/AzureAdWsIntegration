@@ -9,12 +9,14 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilt
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.setup.DeclaredBaseline;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.entity.GatewayServerConfigEntity;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.repository.GatewayServerConfigRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,7 +28,10 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -49,6 +54,8 @@ class LabelReviewViewTest {
     private final GatewayAgentRepository agents = mock(GatewayAgentRepository.class);
     private final AgentCapabilityProfileRepository profiles = mock(AgentCapabilityProfileRepository.class);
     private final GatewayServerConfigRepository servers = mock(GatewayServerConfigRepository.class);
+    private final DeclaredBaseline baseline = mock(DeclaredBaseline.class);
+    private final Map<String, DeclaredBaseline.Changed> changedSinceFirstSeen = new HashMap<>();
     private final Map<String, CapabilityDescriptor> registered = new LinkedHashMap<>();
     private final Map<UUID, Map<String, Set<String>>> byAgent = new HashMap<>();
 
@@ -59,7 +66,9 @@ class LabelReviewViewTest {
         IntentProperties props = new IntentProperties();
         ToolLabelCatalog catalog = new ToolLabelCatalog(props);
         LabelCoverageReport coverage = new LabelCoverageReport(grants, registry, catalog, agents);
-        view = new LabelReviewView(catalog, coverage, registry, grants, agents, profiles, servers);
+        view = new LabelReviewView(catalog, coverage, registry, grants, agents, profiles, servers, baseline);
+        when(baseline.byName(anyString(), any())).thenAnswer(inv -> MINE.equals(inv.getArgument(0))
+                ? Map.copyOf(changedSinceFirstSeen) : Map.of());
 
         when(registry.getAllCapabilities()).thenAnswer(inv -> List.copyOf(registered.values()));
         when(registry.lookupByPublicName(anyString()))
@@ -99,6 +108,32 @@ class LabelReviewViewTest {
         assertThat(byName(labels, "broker_place_order")).containsEntry("effect", "write")
                 .containsEntry("registered", false).containsEntry("fits", null);
         assertThat(byName(labels, "news.sentiment")).containsEntry("type", "SKILL").containsEntry("registered", true);
+    }
+
+    @Test
+    @DisplayName("A label whose tool changed since the gateway first kept it is flagged; no other label is")
+    void changedSinceFirstSeen() {
+        UUID item = UUID.randomUUID();
+        LocalDateTime first = LocalDateTime.of(2026, 12, 14, 4, 22, 20);
+        LocalDateTime last = LocalDateTime.of(2026, 12, 14, 5, 1, 0);
+        changedSinceFirstSeen.put(DeclaredBaseline.key("TOOL", "alphavantage_GLOBAL_QUOTE"),
+                new DeclaredBaseline.Changed(item, "TOOL", "alphavantage_GLOBAL_QUOTE", first, last, 2));
+        // A changed tool whose label isn't registered for this tenant isn't flagged.
+        changedSinceFirstSeen.put(DeclaredBaseline.key("TOOL", "broker_place_order"),
+                new DeclaredBaseline.Changed(UUID.randomUUID(), "TOOL", "broker_place_order", first, last, 1));
+        List<Map<String, Object>> labels = rows(view.forTenant(MINE).get("labels"));
+        assertThat(map(byName(labels, "alphavantage_GLOBAL_QUOTE").get("changed")))
+                .containsEntry("item", item).containsEntry("firstSeenAt", "2026-12-14T04:22:20Z")
+                .containsEntry("lastChangedAt", "2026-12-14T05:01:00Z").containsEntry("changes", 2);
+        assertThat(byName(labels, "broker_place_order")).containsEntry("changed", null);
+        assertThat(byName(labels, "alphavantage_COMPANY_OVERVIEW")).containsEntry("changed", null);
+        // The same name changed under a skill's kind doesn't flag the tool's label.
+        changedSinceFirstSeen.clear();
+        changedSinceFirstSeen.put(DeclaredBaseline.key("SKILL", "alphavantage_GLOBAL_QUOTE"),
+                new DeclaredBaseline.Changed(item, "SKILL", "alphavantage_GLOBAL_QUOTE", first, last, 1));
+        assertThat(byName(rows(view.forTenant(MINE).get("labels")), "alphavantage_GLOBAL_QUOTE"))
+                .containsEntry("changed", null);
+        verify(baseline, never()).byName(eq(THEIRS), any());
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,13 +39,18 @@ public class DeclarationsView {
     private final IntentCapabilityDefinitionRepository definitions;
     private final IntentCapabilityEventRepository events;
     private final IntentCapabilitySyncRepository syncs;
+    private final ToolLabelCatalog labels;
+    private final DeclaredBaseline baseline;
 
     public DeclarationsView(SetupGate gate, IntentCapabilitySnapshotRepository snapshots,
                             IntentCapabilityDefinitionRepository definitions, IntentCapabilityEventRepository events,
-                            IntentCapabilitySyncRepository syncs) {
+                            IntentCapabilitySyncRepository syncs, ToolLabelCatalog labels,
+                            DeclaredBaseline baseline) {
         this.gate = gate;
         this.snapshots = snapshots;
         this.definitions = definitions;
+        this.labels = labels;
+        this.baseline = baseline;
         this.events = events;
         this.syncs = syncs;
     }
@@ -92,6 +98,7 @@ public class DeclarationsView {
         }
         rows.sort(Comparator.comparing(IntentCapabilitySnapshotEntity::getKind)
                 .thenComparing(IntentCapabilitySnapshotEntity::getUpstreamKey));
+        Map<UUID, DeclaredBaseline.Changed> changed = baseline.byItem(rows);
         Map<String, Object> self = null;
         List<Map<String, Object>> items = new ArrayList<>();
         Map<String, Long> counts = new LinkedHashMap<>();
@@ -106,6 +113,7 @@ public class DeclarationsView {
                 continue;
             }
             counts.merge(statusKey(row.getStatus()), 1L, Long::sum);
+            item.put("label", DeclaredChangesView.labelOf(labels, row, changed.containsKey(row.getId())));
             items.add(item);
         }
         Map<String, Object> body = new LinkedHashMap<>();

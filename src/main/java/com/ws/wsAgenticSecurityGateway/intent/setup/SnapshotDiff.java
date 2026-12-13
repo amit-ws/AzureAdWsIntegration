@@ -163,12 +163,14 @@ final class SnapshotDiff {
                         .build();
                 r.inserted.add(row);
                 r.definitions.add(new NewDefinition(row, d));
-                r.events.add(event(row, listing, NEW, null, ACTIVE, null, item.pin(), null, syncId, now));
+                r.events.add(event(row, listing, NEW, null, ACTIVE, null, item.pin(), null, item.declaredS256(),
+                        null, syncId, now));
                 r.newCount++;
                 continue;
             }
             String oldStatus = row.getStatus();
             String oldPin = row.getPin();
+            String oldDeclared = row.getDeclaredS256();
             boolean pinChanged = !oldPin.equals(item.pin());
             boolean declaredChanged = !row.getDeclaredS256().equals(item.declaredS256());
             String members = null;
@@ -196,15 +198,16 @@ final class SnapshotDiff {
             if (!ACTIVE.equals(oldStatus)) {
                 row.setStatus(ACTIVE);
                 row.setStatusChangedAt(now);
-                r.events.add(event(row, listing, RETURNED, oldStatus, ACTIVE, oldPin, item.pin(), members, syncId,
-                        now));
+                r.events.add(event(row, listing, RETURNED, oldStatus, ACTIVE, oldPin, item.pin(), oldDeclared,
+                        item.declaredS256(), members, syncId, now));
                 r.returnedCount++;
             } else if (pinChanged) {
-                r.events.add(event(row, listing, CHANGED, ACTIVE, ACTIVE, oldPin, item.pin(), members, syncId, now));
+                r.events.add(event(row, listing, CHANGED, ACTIVE, ACTIVE, oldPin, item.pin(), oldDeclared,
+                        item.declaredS256(), members, syncId, now));
                 r.changedCount++;
             } else if (declaredChanged) {
-                r.events.add(event(row, listing, REDECLARED, ACTIVE, ACTIVE, oldPin, item.pin(), members, syncId,
-                        now));
+                r.events.add(event(row, listing, REDECLARED, ACTIVE, ACTIVE, oldPin, item.pin(), oldDeclared,
+                        item.declaredS256(), members, syncId, now));
                 r.redeclaredCount++;
             } else {
                 r.unchangedCount++;
@@ -234,7 +237,8 @@ final class SnapshotDiff {
             row.setStatus(GONE);
             row.setStatusChangedAt(now);
             row.setLastSyncId(syncId);
-            r.events.add(event(row, listing, GONE, ACTIVE, GONE, row.getPin(), row.getPin(), null, syncId, now));
+            r.events.add(event(row, listing, GONE, ACTIVE, GONE, row.getPin(), row.getPin(), row.getDeclaredS256(),
+                    row.getDeclaredS256(), null, syncId, now));
             r.goneCount++;
             r.touched.put(row.getId(), row);
         }
@@ -244,7 +248,7 @@ final class SnapshotDiff {
             if (own != null && own.getEndpointS256() != null
                     && !own.getEndpointS256().equals(listing.endpointS256())) {
                 r.events.add(event(own, listing, MOVED, own.getStatus(), own.getStatus(), own.getPin(), own.getPin(),
-                        null, syncId, now));
+                        own.getDeclaredS256(), own.getDeclaredS256(), null, syncId, now));
             }
             for (IntentCapabilitySnapshotEntity row : rows) {
                 if (!listing.endpointS256().equals(row.getEndpointS256())) {
@@ -270,7 +274,8 @@ final class SnapshotDiff {
             row.setStatus(REMOVED);
             row.setStatusChangedAt(now);
             row.setLastSyncId(syncId);
-            r.events.add(event(row, who, REMOVED, from, REMOVED, row.getPin(), row.getPin(), null, syncId, now));
+            r.events.add(event(row, who, REMOVED, from, REMOVED, row.getPin(), row.getPin(), row.getDeclaredS256(),
+                    row.getDeclaredS256(), null, syncId, now));
             r.removedCount++;
             r.touched.put(row.getId(), row);
         }
@@ -329,7 +334,8 @@ final class SnapshotDiff {
 
     private static IntentCapabilityEventEntity event(IntentCapabilitySnapshotEntity row, Listing listing, String type,
                                                      String fromStatus, String toStatus, String fromPin, String toPin,
-                                                     String members, UUID syncId, LocalDateTime now) {
+                                                     String fromDeclared, String toDeclared, String members,
+                                                     UUID syncId, LocalDateTime now) {
         return IntentCapabilityEventEntity.builder()
                 .id(UUID.randomUUID())
                 .snapshotId(row.getId())
@@ -343,6 +349,8 @@ final class SnapshotDiff {
                 .toStatus(toStatus)
                 .fromPin(fromPin)
                 .toPin(toPin)
+                .fromDeclaredS256(fromDeclared)
+                .toDeclaredS256(toDeclared)
                 .changedMembers(members)
                 .syncId(syncId)
                 .occurredAt(now)

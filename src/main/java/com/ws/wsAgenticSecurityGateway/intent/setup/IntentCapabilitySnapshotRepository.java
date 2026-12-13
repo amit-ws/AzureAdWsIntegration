@@ -4,6 +4,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -18,6 +19,10 @@ public interface IntentCapabilitySnapshotRepository extends JpaRepository<Intent
 
     /** One row, only within its tenant. */
     Optional<IntentCapabilitySnapshotEntity> findByIdAndWsTenantName(UUID id, String wsTenantName);
+
+    /** A tenant's rows published under these names, any owner and status. */
+    List<IntentCapabilitySnapshotEntity> findByWsTenantNameAndPublishedNameIn(String wsTenantName,
+                                                                              Collection<String> publishedNames);
 
     /**
      * Per owner and status, how many declared items a tenant keeps: protocol, owner, status, count. The owner's own

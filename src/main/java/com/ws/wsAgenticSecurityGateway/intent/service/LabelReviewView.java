@@ -10,11 +10,13 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilt
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.setup.DeclaredBaseline;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.entity.GatewayServerConfigEntity;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.repository.GatewayServerConfigRepository;
 import org.springframework.stereotype.Component;
 
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -62,10 +64,12 @@ public class LabelReviewView {
     private final GatewayAgentRepository agents;
     private final AgentCapabilityProfileRepository profiles;
     private final GatewayServerConfigRepository servers;
+    private final DeclaredBaseline baseline;
 
     public LabelReviewView(ToolLabelCatalog labels, LabelCoverageReport coverage, CapabilityRegistryService registry,
                            AgentCapabilityFilterService grants, GatewayAgentRepository agents,
-                           AgentCapabilityProfileRepository profiles, GatewayServerConfigRepository servers) {
+                           AgentCapabilityProfileRepository profiles, GatewayServerConfigRepository servers,
+                           DeclaredBaseline baseline) {
         this.labels = labels;
         this.coverage = coverage;
         this.registry = registry;
@@ -73,6 +77,7 @@ public class LabelReviewView {
         this.agents = agents;
         this.profiles = profiles;
         this.servers = servers;
+        this.baseline = baseline;
     }
 
     /**
@@ -124,7 +129,11 @@ public class LabelReviewView {
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("source", SOURCE);
-        out.put("labels", labelRows(byPublicName));
+        List<String> names = new ArrayList<>();
+        for (ToolLabel l : labels.all()) {
+            names.add(l.name());
+        }
+        out.put("labels", labelRows(byPublicName, baseline.byName(tenant, names)));
         List<Map<String, Object>> registered = new ArrayList<>();
         for (CapabilityDescriptor d : own) {
             registered.add(registeredRow(d));
@@ -183,7 +192,8 @@ public class LabelReviewView {
         return out;
     }
 
-    private List<Map<String, Object>> labelRows(Map<String, CapabilityDescriptor> byPublicName) {
+    private List<Map<String, Object>> labelRows(Map<String, CapabilityDescriptor> byPublicName,
+                                                Map<String, DeclaredBaseline.Changed> changed) {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (ToolLabel l : labels.all()) {
             // The label as written in the file, field for field (its role inputs keep the file's own names).
@@ -193,9 +203,24 @@ public class LabelReviewView {
             boolean registered = d != null && LabelCoverageReport.typeOf(d) == l.type();
             m.put("registered", registered);
             m.put("fits", registered ? ToolLabelCatalog.matchesSchema(l, d.getInputSchema()) : null);
+            // The tool declares something other than what the gateway first kept from it: the label may no longer
+            // describe it (build order step 27). Shown only; nothing is decided from it.
+            DeclaredBaseline.Changed c = registered ? changed.get(DeclaredBaseline.key(l.type().name(), l.name()))
+                    : null;
+            m.put("changed", c == null ? null : changedRow(c));
             rows.add(m);
         }
         return rows;
+    }
+
+    private static Map<String, Object> changedRow(DeclaredBaseline.Changed c) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("item", c.item());
+        m.put("firstSeenAt", c.firstSeenAt() == null ? null : c.firstSeenAt().toInstant(ZoneOffset.UTC).toString());
+        m.put("lastChangedAt", c.lastChangedAt() == null ? null
+                : c.lastChangedAt().toInstant(ZoneOffset.UTC).toString());
+        m.put("changes", c.changes());
+        return m;
     }
 
     private Map<String, Object> registeredRow(CapabilityDescriptor d) {
