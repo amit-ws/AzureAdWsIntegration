@@ -15,8 +15,10 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -35,7 +37,7 @@ class PolicyContextBuilderTest {
         AgentRegistryService agentRegistryService = mock(AgentRegistryService.class);
         customAttributeService = mock(CustomAttributeService.class);
         when(agentRegistryService.findAgentsByName(anyString())).thenReturn(List.of());
-        when(customAttributeService.resolveAttributes(any(), any(), any())).thenReturn(Map.of());
+        when(customAttributeService.resolveAttributes(any(), any(), any(), any())).thenReturn(Map.of());
         builder = new PolicyContextBuilder(agentRegistryService, customAttributeService, List.of());
     }
 
@@ -59,7 +61,7 @@ class PolicyContextBuilderTest {
         RequestContext rc = requestContextWith(new ClientInfo("agent-x", "2.1"), attrs);
 
         PolicyEvaluationRequest req = builder.buildForToolCall(
-                rc, "github_get_me", "github", "get_me", Map.of("a", 1), "corr-1", "sess-1");
+                rc, "github_get_me", "github", "get_me", Map.of("a", 1), "corr-1", "sess-1", "tenant-a");
 
         // Hardening 1 (proven identity): the VERIFIED credential (client_id "client-9") is the principal,
         // NOT the self-asserted clientInfo.name "agent-x" — a client cannot spoof its identity via clientInfo.
@@ -79,13 +81,29 @@ class PolicyContextBuilderTest {
     }
 
     @Test
+    void customValuesComeFromTheStepTenant() {
+        RequestContext rc = requestContextWith(null, Map.of());
+        when(customAttributeService.resolveAttributes(eq("tenant-a"), any(), any(), any()))
+                .thenReturn(Map.of("riskScore", 70L));
+
+        PolicyEvaluationRequest req = builder.buildForToolCall(
+                rc, "tool", "srv", "orig", Map.of(), "corr-4", "sess-4", "tenant-a");
+        PolicyEvaluationRequest other = builder.buildForPromptGet(
+                rc, "prompt", "srv", "orig", "corr-5", "sess-5", "tenant-b");
+
+        assertThat(req.getCustomAttributes()).containsEntry("riskScore", 70L);
+        assertThat(other.getCustomAttributes()).isNull();
+        verify(customAttributeService).resolveAttributes(eq("tenant-b"), any(), any(), any());
+    }
+
+    @Test
     void fallsBackToAgentClientIdWhenClientInfoAbsent() {
         // Stateless bridge: no clientInfo -> the JWT client_id becomes the policy principal.
         Map<String, Object> attrs = Map.of(RequestAttributeKeys.AGENT_CLIENT_ID, "client-42");
         RequestContext rc = requestContextWith(null, attrs);
 
         PolicyEvaluationRequest req = builder.buildForToolCall(
-                rc, "tool", "srv", "orig", Map.of(), "corr-2", "sess-2");
+                rc, "tool", "srv", "orig", Map.of(), "corr-2", "sess-2", "tenant-a");
 
         assertThat(req.getAgentName()).isEqualTo("client-42");
     }
@@ -95,7 +113,7 @@ class PolicyContextBuilderTest {
         RequestContext rc = requestContextWith(null, Map.of());
 
         PolicyEvaluationRequest req = builder.buildForToolCall(
-                rc, "tool", "srv", "orig", Map.of(), "corr-3", "sess-3");
+                rc, "tool", "srv", "orig", Map.of(), "corr-3", "sess-3", "tenant-a");
 
         assertThat(req.getAgentName()).isEqualTo("unknown");
     }

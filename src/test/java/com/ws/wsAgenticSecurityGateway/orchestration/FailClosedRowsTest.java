@@ -83,10 +83,10 @@ class FailClosedRowsTest {
                 mock(EgressClassificationService.class));
         when(chains.fromTransportContext(any(), any())).thenReturn(new ActChain(List.of()));
         PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().agentName("advisor").build();
-        when(builder.buildForToolCall(any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
-        when(builder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
-        when(builder.buildForPromptGet(any(), any(), any(), any(), any(), any())).thenReturn(request);
-        when(builder.buildForResourceRead(any(), any(), any(), any(), any(), any())).thenReturn(request);
+        when(builder.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
+        when(builder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
+        when(builder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
+        when(builder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
         when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.allow(Set.of("p"), 1L));
         for (CapabilityType t : CapabilityType.values()) {
             String name = name(t);
@@ -152,10 +152,10 @@ class FailClosedRowsTest {
             + "decided by the failure; the caller is told plainly, never the failure's text")
     void requestFails() {
         IllegalStateException boom = new IllegalStateException(SECRET);
-        when(builder.buildForToolCall(any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
-        when(builder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
-        when(builder.buildForPromptGet(any(), any(), any(), any(), any(), any())).thenThrow(boom);
-        when(builder.buildForResourceRead(any(), any(), any(), any(), any(), any())).thenThrow(boom);
+        when(builder.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
+        when(builder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
+        when(builder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
+        when(builder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
 
         for (CapabilityType t : CapabilityType.values()) {
             Hop h = hop(t);

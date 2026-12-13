@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The contract piece 12's rules rely on (intent-authZ MVP, piece 7): the facts reach the engine as
  * {@code context.intent*}, a yes/no rule fires only on {@code true}, the gate denies when its fact is false or missing,
- * and a fact wins over a same-named built-in.
+ * and a value of the request never stands in for one the gateway sets itself (engine plan M1, item 7).
  */
 class CedarPolicyEngineIntentFactsTest {
 
@@ -65,8 +65,8 @@ class CedarPolicyEngineIntentFactsTest {
     }
 
     @Test
-    @DisplayName("number facts compare as their text; a fact wins over a same-named built-in")
-    void numbersAndOverride() {
+    @DisplayName("number facts compare as their text; a same-named value never stands in for the gateway's own")
+    void numbersAndNoOverride() {
         engine.reloadPolicies(List.of(policy("allow", PERMIT_ALL), policy("step-31",
                 "@id(\"step-31\")\nforbid(principal, action, resource) when { context.intentStepsUsed == 31 };")));
         assertThat(engine.evaluate(request(Map.of("intentStepsUsed", 31L))).isDenied()).isTrue();
@@ -77,6 +77,10 @@ class CedarPolicyEngineIntentFactsTest {
                         + "forbid(principal, action, resource) when { context.rootVerified == false };")));
         PolicyEvaluationRequest req = request(Map.of("rootVerified", false));
         req.setActChain(List.of(Map.of("type", "human", "id", "p", "verified", true)));
-        assertThat(engine.evaluate(req).isDenied()).as("merged last, so it wins").isTrue();
+        assertThat(engine.evaluate(req).isAllowed()).as("the gateway's own value wins").isTrue();
+
+        PolicyEvaluationRequest unset = request(Map.of("rootVerified", false, "hour", 3L));
+        assertThat(engine.evaluate(unset).isAllowed())
+                .as("not even when the gateway left it unset on this step").isTrue();
     }
 }

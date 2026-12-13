@@ -14,6 +14,9 @@ import com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyLlmService;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyService;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyService.PolicyCreationResult;
+import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyService.ToggleResult;
+import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyReadCheck;
+import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyActivityService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
@@ -71,8 +74,9 @@ public class PolicyController {
         List<GatewayPolicyEntity> policies = (agentId != null && !agentId.isBlank())
                 ? policyService.getPoliciesForAgent(agentId)
                 : policyService.getAllPolicies();
+        PolicyService.RowChecks checks = policyService.rowChecks();
         List<Map<String, Object>> result = policies.stream()
-                .map(this::toMap)
+                .map(p -> toMap(p, checks))
                 .collect(Collectors.toList());
         return ResponseEntity.ok(result);
     }
@@ -84,13 +88,34 @@ public class PolicyController {
                 .orElse(ResponseEntity.notFound().build());
     }
 
+    /** A refusal: the message to show, and every problem the read check found (each with the part it is about). */
+    private static ResponseEntity<Map<String, Object>> refused(String error, List<PolicyReadCheck.Problem> problems) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", error);
+        if (problems != null && !problems.isEmpty()) {
+            body.put("problems", problemList(problems));
+        }
+        return ResponseEntity.badRequest().body(body);
+    }
+
+    private static List<Map<String, String>> problemList(List<PolicyReadCheck.Problem> problems) {
+        List<Map<String, String>> out = new ArrayList<>(problems.size());
+        for (PolicyReadCheck.Problem p : problems) {
+            Map<String, String> m = new LinkedHashMap<>();
+            m.put("part", p.part());
+            m.put("message", p.message());
+            out.add(m);
+        }
+        return out;
+    }
+
     @PostMapping
     public ResponseEntity<Map<String, Object>> createPolicy(@RequestBody PolicyDto dto) {
         PolicyCreationResult result = policyService.createPolicy(dto);
         if (result.success()) {
             return ResponseEntity.ok(toMap(result.policy()));
         }
-        return ResponseEntity.badRequest().body(Map.of("error", result.error()));
+        return refused(result.error(), result.problems());
     }
 
     @PutMapping("/{id}")
@@ -100,7 +125,7 @@ public class PolicyController {
         if (result.success()) {
             return ResponseEntity.ok(toMap(result.policy()));
         }
-        return ResponseEntity.badRequest().body(Map.of("error", result.error()));
+        return refused(result.error(), result.problems());
     }
 
     @DeleteMapping("/{id}")
@@ -111,11 +136,17 @@ public class PolicyController {
         return ResponseEntity.notFound().build();
     }
 
+    /** 200 with the row; 404 when not found; 400 with the problems when switching on a policy that fails the check. */
     @PostMapping("/{id}/toggle")
     public ResponseEntity<Map<String, Object>> togglePolicy(@PathVariable UUID id) {
-        return policyService.toggleEnabled(id)
-                .map(p -> ResponseEntity.ok(toMap(p)))
-                .orElse(ResponseEntity.notFound().build());
+        ToggleResult result = policyService.toggleEnabled(id);
+        if (result.policy() != null) {
+            return ResponseEntity.ok(toMap(result.policy()));
+        }
+        if (result.error() != null) {
+            return refused(result.error(), result.problems());
+        }
+        return ResponseEntity.notFound().build();
     }
 
     @PostMapping("/reload")
@@ -141,14 +172,20 @@ public class PolicyController {
         if (policyText == null || policyText.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("valid", false, "error", "policyText is required"));
         }
-        String error = cedarEngine.validatePolicy(policyText);
+        List<PolicyReadCheck.Problem> problems = policyService.readCheck(policyText, TenantContext.get());
+        String error = problems.isEmpty() ? cedarEngine.validatePolicy(policyText)
+                : PolicyReadCheck.firstMessage(problems);
         boolean valid = (error == null);
         auditService.auditPdpPolicyValidated(policyText, valid, error);
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("valid", valid);
         if (!valid) {
             resp.put("error", error);
+            resp.put("problems", problemList(problems));
         } else {
+            if (policyService.namesRequestValues(policyText)) {
+                resp.put("valuesNote", VALUES_NOTE);
+            }
             // Surface the semantic warning that was previously computed only on the LLM path — e.g. the
             // forbid-with-unless trap (looks like it grants, but under default-deny it grants nothing).
             String warning = cedarEngine.getSemanticWarnings(policyText);
@@ -167,6 +204,12 @@ public class PolicyController {
     @PostMapping("/test")
     public ResponseEntity<Map<String, Object>> testPolicy(@RequestBody Map<String, Object> body) {
         String draft = str(body.get("draftPolicyText"));
+        if (draft != null && !draft.isBlank()) {
+            List<PolicyReadCheck.Problem> problems = policyService.readCheck(draft, TenantContext.get());
+            if (!problems.isEmpty()) {
+                return refused(PolicyReadCheck.firstMessage(problems), problems);
+            }
+        }
 
         // Derive the request the policy is ABOUT straight from its text (agent/action/resource it names), so
         // the author doesn't re-enter what the policy already says. Any explicit body field overrides the
@@ -210,6 +253,9 @@ public class PolicyController {
         resp.put("reason", result.getReason());
         resp.put("diagnostics", result.getDiagnostics());
         resp.put("note", INTENT_RULES_NOTE);
+        if (draft != null && policyService.namesRequestValues(draft)) {
+            resp.put("valuesNote", VALUES_NOTE);
+        }
         // Echo back exactly what request we evaluated, so the UI can show "tested: agent X → tool Z".
         Map<String, Object> evaluated = new LinkedHashMap<>();
         evaluated.put("agentName", agentName);
@@ -242,13 +288,18 @@ public class PolicyController {
         }
         Map<String, Object> resp = new LinkedHashMap<>();
 
-        // 1. Syntax
-        String error = cedarEngine.validatePolicy(text);
+        // 1. The read check: every part must read as written
+        List<PolicyReadCheck.Problem> problems = policyService.readCheck(text, TenantContext.get());
+        String error = problems.isEmpty() ? cedarEngine.validatePolicy(text) : PolicyReadCheck.firstMessage(problems);
         boolean valid = (error == null);
         resp.put("valid", valid);
         if (!valid) {
             resp.put("error", error);
+            resp.put("problems", problemList(problems));
             return ResponseEntity.ok(resp);
+        }
+        if (policyService.namesRequestValues(text)) {
+            resp.put("valuesNote", VALUES_NOTE);
         }
         String warning = cedarEngine.getSemanticWarnings(text);
         if (warning != null) {
@@ -287,7 +338,7 @@ public class PolicyController {
 
         // 3. Effect (only meaningful when the referenced entities are real): derive the policy's own target and
         // see whether it grants/blocks, or is overridden by a forbid.
-        resp.put("effect", detectEffectPublic(text));
+        resp.put("effect", PolicyService.effectOf(text));
         PolicyEvaluationRequest req = PolicyEvaluationRequest.builder()
                 .agentName(agent)
                 .action(firstNonBlank(refs.get("actionName"), "toolCall"))
@@ -321,6 +372,11 @@ public class PolicyController {
     /** Shown with every dry run, in every state: a test can't include the intent rules. */
     static final String INTENT_RULES_NOTE = "Intent rules aren't part of a test run: they need a person's request.";
 
+    /** Shown when a tested or checked text names values worked out from the person's request, in every state. */
+    static final String VALUES_NOTE = "This policy uses values the gateway works out from the person's request. Test "
+            + "runs have no request, so a condition on them counts as false here. In live use they're there only while "
+            + "intent checks are on; in Watch only, the decision that counts is made without them.";
+
     private static String extractCedarId(String text) {
         if (text == null) return null;
         java.util.regex.Matcher m = CEDAR_ID.matcher(text);
@@ -333,12 +389,6 @@ public class PolicyController {
         m.put("value", value);
         m.put("known", known);
         return m;
-    }
-
-    private static String detectEffectPublic(String text) {
-        String t = text == null ? "" : text.toLowerCase();
-        int f = t.indexOf("forbid"), p = t.indexOf("permit");
-        return (f >= 0 && (p < 0 || f < p)) ? "FORBID" : "PERMIT";
     }
 
     private static String str(Object o) {
@@ -366,37 +416,36 @@ public class PolicyController {
         return ResponseEntity.ok(response);
     }
 
+    /**
+     * Saves the policy the assistant wrote, as the admin saw it: the text comes back in the body and goes through the
+     * same check as any other save. Nothing is generated here, so nothing is saved that the admin didn't see.
+     */
     @PostMapping("/chat/save")
     public ResponseEntity<Map<String, Object>> chatAndSavePolicy(@RequestBody PolicyChatRequest request) {
-        PolicyChatResponse chatResponse = llmService.generatePolicy(request);
-
-        if (!chatResponse.isConversationComplete()) {
+        String text = request.getPolicyText();
+        if (text == null || text.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "policyText is required"));
+        }
+        if (request.getPolicyName() == null || request.getPolicyName().isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "policyName is required"));
+        }
+        List<PolicyReadCheck.Problem> problems = policyService.readCheck(text, TenantContext.get());
+        if (!problems.isEmpty()) {
+            String first = PolicyReadCheck.firstMessage(problems);
+            auditService.auditPdpPolicyValidated(text, false, first);
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("saved", false);
-            response.put("conversationComplete", false);
-            response.put("followUpQuestion", chatResponse.getFollowUpQuestion());
-            return ResponseEntity.ok(response);
-        }
-
-        if (!chatResponse.isSuccess()) {
-            return ResponseEntity.badRequest().body(Map.of("error", chatResponse.getError()));
-        }
-
-        if (chatResponse.getValidationError() != null) {
-            Map<String, Object> response = new LinkedHashMap<>();
-            response.put("saved", false);
-            response.put("validationError", chatResponse.getValidationError());
-            response.put("generatedPolicy", chatResponse.getPolicyText());
-            response.put("explanation", chatResponse.getExplanation());
+            response.put("validationError", first);
+            response.put("problems", problemList(problems));
+            response.put("generatedPolicy", text);
             return ResponseEntity.ok(response);
         }
 
         PolicyDto dto = PolicyDto.builder()
-                .policyName(chatResponse.getSuggestedName())
-                .description(chatResponse.getDescription())
-                .policyText(chatResponse.getPolicyText())
-                .effect(chatResponse.getEffect())
-                .source(chatResponse.getSource())
+                .policyName(request.getPolicyName())
+                .description(request.getDescription())
+                .policyText(text)
+                .source("LLM_GENERATED")
                 .originalPrompt(request.getEffectivePrompt())
                 .enabled(true)
                 .build();
@@ -406,17 +455,22 @@ public class PolicyController {
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("saved", true);
             response.put("policy", toMap(result.policy()));
-            response.put("explanation", chatResponse.getExplanation());
             return ResponseEntity.ok(response);
         }
-
-        return ResponseEntity.badRequest().body(Map.of(
-                "error", result.error(),
-                "generatedPolicy", chatResponse.getPolicyText()
-        ));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", result.error());
+        if (!result.problems().isEmpty()) {
+            body.put("problems", problemList(result.problems()));
+        }
+        body.put("generatedPolicy", text);
+        return ResponseEntity.badRequest().body(body);
     }
 
     private Map<String, Object> toMap(GatewayPolicyEntity entity) {
+        return toMap(entity, policyService.rowChecks());
+    }
+
+    private Map<String, Object> toMap(GatewayPolicyEntity entity, PolicyService.RowChecks checks) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", entity.getId());
         map.put("policyName", entity.getPolicyName());
@@ -434,6 +488,12 @@ public class PolicyController {
         map.put("createdBy", entity.getCreatedBy());
         map.put("createdAt", entity.getCreatedAt());
         map.put("updatedAt", entity.getUpdatedAt());
+        // A stored policy with parts the gateway can't read (D25): what's wrong, and what the gateway does with it.
+        List<PolicyReadCheck.Problem> problems = checks.problems(entity);
+        if (!problems.isEmpty()) {
+            map.put("problems", problemList(problems));
+            map.put("note", PolicyService.rowNote(entity));
+        }
         return map;
     }
 }

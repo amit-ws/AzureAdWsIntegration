@@ -3,7 +3,9 @@ package com.ws.wsAgenticSecurityGateway.pdp.controller;
 import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayCustomAttributeEntity;
 import com.ws.wsAgenticSecurityGateway.pdp.service.CustomAttributeService;
 import com.ws.wsAgenticSecurityGateway.pdp.service.CustomAttributeService.AttributeResult;
+import com.ws.wsAgenticSecurityGateway.pdp.service.CustomAttributeService.Change;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -56,19 +58,26 @@ public class CustomAttributeController {
         return ResponseEntity.badRequest().body(Map.of("error", result.error()));
     }
 
+    /** 409 while a policy of the tenant still uses the attribute: deleting it would leave that condition always false. */
     @DeleteMapping("/{id}")
     public ResponseEntity<Map<String, Object>> delete(@PathVariable UUID id) {
-        if (customAttributeService.delete(id)) {
-            return ResponseEntity.ok(Map.of("deleted", true, "id", id.toString()));
-        }
-        return ResponseEntity.notFound().build();
+        Change change = customAttributeService.delete(id);
+        return switch (change.outcome()) {
+            case DONE -> ResponseEntity.ok(Map.of("deleted", true, "id", id.toString()));
+            case NOT_FOUND -> ResponseEntity.notFound().build();
+            case IN_USE -> ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", change.error()));
+        };
     }
 
+    /** 409 when switching off an attribute a switched-on policy of the tenant uses; switching on always works. */
     @PostMapping("/{id}/toggle")
     public ResponseEntity<Map<String, Object>> toggle(@PathVariable UUID id) {
-        return customAttributeService.toggleEnabled(id)
-                .map(a -> ResponseEntity.ok(toMap(a)))
-                .orElse(ResponseEntity.notFound().build());
+        Change change = customAttributeService.toggleEnabled(id);
+        return switch (change.outcome()) {
+            case DONE -> ResponseEntity.ok(toMap(change.attribute()));
+            case NOT_FOUND -> ResponseEntity.notFound().build();
+            case IN_USE -> ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", change.error()));
+        };
     }
 
     @GetMapping("/stats")

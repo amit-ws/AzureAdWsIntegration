@@ -696,6 +696,14 @@ public class HopOrchestrator {
      * hiccup never affects the live call. Errors carry no response body, so they are not classified. The
      * classification row links back to its audit event by {@code correlationId} (the reliable 1:1 key).
      */
+    /**
+     * The tenant whose policies decide the step, so the custom values on its policy request come from the same
+     * tenant (null before the step is stamped: no custom values).
+     */
+    private static String stepTenant(Hop hop) {
+        return hop.stepMode() != null ? hop.stepMode().tenant() : null;
+    }
+
     /** The step's own tenant, else the session's (a step always has one once handle() stamped it). */
     private String egressTenant(Hop hop, String sessionId) {
         String tenant = hop.stepMode() != null ? hop.stepMode().tenant() : null;
@@ -885,7 +893,7 @@ public class HopOrchestrator {
             actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
             pdpRequest = policyContextBuilder.buildForToolCall(
                     rc, publicName, serverName, originalName,
-                    hop.arguments(), correlationId, sessionId);
+                    hop.arguments(), correlationId, sessionId, stepTenant(hop));
             pdpRequest.setActChain(actChain.toClaim());
             requireRun(hop);
             bindFrontDoor(hop, actChain);
@@ -1576,7 +1584,7 @@ public class HopOrchestrator {
             actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
             pdpRequest = policyContextBuilder.buildForSkillInvocation(
                     rc, publicName, serverName, originalName,
-                    hop.arguments(), correlationId, sessionId);
+                    hop.arguments(), correlationId, sessionId, stepTenant(hop));
             pdpRequest.setActChain(actChain.toClaim());
             requireRun(hop);
             bindFrontDoor(hop, actChain);
@@ -1892,7 +1900,7 @@ public class HopOrchestrator {
             actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
             pdpRequest = policyContextBuilder.buildForPromptGet(
                     rc, publicName, serverName, originalName,
-                    correlationId, sessionId);
+                    correlationId, sessionId, stepTenant(hop));
             pdpRequest.setActChain(actChain.toClaim());
             requireRun(hop);
             bindFrontDoor(hop, actChain);
@@ -2181,7 +2189,7 @@ public class HopOrchestrator {
             actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
             pdpRequest = policyContextBuilder.buildForResourceRead(
                     rc, publicName, serverName, descriptor.getOriginalName(),
-                    correlationId, sessionId);
+                    correlationId, sessionId, stepTenant(hop));
             pdpRequest.setActChain(actChain.toClaim());
             requireRun(hop);
             bindFrontDoor(hop, actChain);

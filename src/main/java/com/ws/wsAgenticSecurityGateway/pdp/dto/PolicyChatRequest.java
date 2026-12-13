@@ -17,6 +17,13 @@ public class PolicyChatRequest {
 
     private List<ChatMessage> messages;
 
+    /** For saving: the policy text the admin saw, its name and its description, sent back as shown. */
+    private String policyText;
+
+    private String policyName;
+
+    private String description;
+
     @Data
     @NoArgsConstructor
     @AllArgsConstructor

@@ -131,6 +131,16 @@ class IntentRuleSetTest {
     }
 
     @Test
+    @DisplayName("every rule text goes through the policy save check too, with the intent values as known names")
+    void readCheckRunsOnEveryRuleText() {
+        assertThat(problems(IntentRules.ALL)).isEmpty();
+        assertThat(problems(change(IntentRules.OFF_TASK, r -> new IntentRules.Rule(r.id(), r.priority(), r.kind(),
+                "intentOfTask", r.description(), r.agentReason()))))
+                .anyMatch(p -> p.startsWith(IntentRules.OFF_TASK + ": The gateway has no value called "
+                        + "\"context.intentOfTask\", so this condition would always count as false."));
+    }
+
+    @Test
     @DisplayName("refused: no call-budget rule, or not exactly one gate")
     void refusesMissingRules() {
         List<IntentRules.Rule> noBudget = new ArrayList<>(IntentRules.ALL);

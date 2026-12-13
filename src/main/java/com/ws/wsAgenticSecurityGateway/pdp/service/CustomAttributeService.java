@@ -5,12 +5,17 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayCustomAttributeEntity;
+import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
 import com.ws.wsAgenticSecurityGateway.pdp.repository.GatewayCustomAttributeRepository;
+import com.ws.wsAgenticSecurityGateway.pdp.repository.GatewayPolicyRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 @Service
@@ -26,31 +31,63 @@ public class CustomAttributeService {
             "protocolVersion", "firstSeenAt", "lastSeenAt", "agentVersion"
     );
 
+    /** C1: a name the gateway uses for its own value, or the intent prefix. */
+    static final String RESERVED = "This name is used by the gateway for its own value, so it can't be a custom "
+            + "attribute. Choose another name.";
+
     private final GatewayCustomAttributeRepository repository;
     private final AgentRegistryService agentRegistryService;
     private final GatewayAuditService auditService;
+    private final GatewayPolicyRepository policyRepository;
 
-    private volatile List<GatewayCustomAttributeEntity> cachedAttributes;
-    private volatile long cacheTimestamp = 0;
+    /** One cache per tenant, so a tenant's custom values never reach another tenant's steps. */
+    private record Cached(List<GatewayCustomAttributeEntity> rows, long at) {
+    }
+
+    private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+
+    /** Reserved rows already logged (L2), so each is logged once. */
+    private final Set<UUID> reservedLogged = ConcurrentHashMap.newKeySet();
 
     public CustomAttributeService(GatewayCustomAttributeRepository repository,
                                    AgentRegistryService agentRegistryService,
-                                   GatewayAuditService auditService) {
+                                   GatewayAuditService auditService,
+                                   GatewayPolicyRepository policyRepository) {
         this.repository = repository;
         this.agentRegistryService = agentRegistryService;
         this.auditService = auditService;
+        this.policyRepository = policyRepository;
+    }
+
+    /** What a delete or a switch did: done, not found (here, for this tenant), or refused while policies use it. */
+    public enum Outcome { DONE, NOT_FOUND, IN_USE }
+
+    public record Change(Outcome outcome, GatewayCustomAttributeEntity attribute, String error) {
+        static Change done(GatewayCustomAttributeEntity attribute) {
+            return new Change(Outcome.DONE, attribute, null);
+        }
+
+        static Change notFound() {
+            return new Change(Outcome.NOT_FOUND, null, null);
+        }
+
+        static Change inUse(String error) {
+            return new Change(Outcome.IN_USE, null, error);
+        }
     }
 
     public List<GatewayCustomAttributeEntity> getAll() {
         return repository.findAllByWsTenantName(TenantContext.get());
     }
 
+    /** The caller's tenant's attribute; another tenant's id is not found. */
     public Optional<GatewayCustomAttributeEntity> getById(UUID id) {
-        return repository.findById(id);
+        return repository.findByIdAndWsTenantName(id, TenantContext.get());
     }
 
+    /** The caller's tenant's switched-on attributes, without any that use a reserved name. */
     public List<GatewayCustomAttributeEntity> getEnabledAttributes() {
-        return getCachedAttributes();
+        return enabledFor(TenantContext.get()).stream().filter(a -> !isReserved(a.getAttributeName())).toList();
     }
 
     @Transactional
@@ -60,6 +97,7 @@ public class CustomAttributeService {
             return AttributeResult.error(error);
         }
 
+        attr.setId(null); // a new row: an id in the body never picks the row to write
         attr.setDataType(attr.getDataType().toUpperCase());
         attr.setValueSource(attr.getValueSource().toUpperCase());
         if (attr.getEnabled() == null) {
@@ -78,7 +116,7 @@ public class CustomAttributeService {
 
     @Transactional
     public AttributeResult update(UUID id, GatewayCustomAttributeEntity updates) {
-        Optional<GatewayCustomAttributeEntity> existing = repository.findById(id);
+        Optional<GatewayCustomAttributeEntity> existing = repository.findByIdAndWsTenantName(id, TenantContext.get());
         if (existing.isEmpty()) {
             return AttributeResult.error("Attribute not found: " + id);
         }
@@ -121,31 +159,94 @@ public class CustomAttributeService {
         return AttributeResult.success(saved);
     }
 
+    /**
+     * Deletes the caller's tenant's attribute, unless a stored policy of the tenant names it (C2): deleting it would
+     * leave that policy's condition always false. An attribute with a reserved name never applied, so it can go.
+     */
     @Transactional
-    public boolean delete(UUID id) {
-        Optional<GatewayCustomAttributeEntity> existing = repository.findById(id);
+    public Change delete(UUID id) {
+        String tenant = TenantContext.get();
+        Optional<GatewayCustomAttributeEntity> existing = repository.findByIdAndWsTenantName(id, tenant);
         if (existing.isEmpty()) {
-            return false;
+            return Change.notFound();
         }
         String attrName = existing.get().getAttributeName();
+        if (!isReserved(attrName)) {
+            List<String> users = policiesNaming(tenant, attrName, false);
+            if (!users.isEmpty()) {
+                return Change.inUse(users.size() == 1
+                        ? "Policy \"" + users.get(0) + "\" uses this attribute. Change or delete that policy first."
+                        : "Policy \"" + users.get(0) + "\" and " + (users.size() - 1) + " more use this attribute. "
+                                + "Change or delete them first.");
+            }
+        }
         repository.deleteById(id);
         invalidateCache();
         log.info("Deleted custom attribute: {} ({})", attrName, id);
         auditService.auditPdpCustomAttrDeleted(attrName);
-        return true;
+        return Change.done(existing.get());
     }
 
+    /**
+     * Switches the caller's tenant's attribute on or off. Switching off is refused while a switched-on policy of the
+     * tenant names it (C3), since it would then always count as false there. Switching on always works.
+     */
     @Transactional
-    public Optional<GatewayCustomAttributeEntity> toggleEnabled(UUID id) {
-        return repository.findById(id).map(attr -> {
-            attr.setEnabled(!attr.getEnabled());
-            GatewayCustomAttributeEntity saved = repository.save(attr);
-            invalidateCache();
-            log.info("Toggled custom attribute '{}' to enabled={}",
-                    saved.getAttributeName(), saved.getEnabled());
-            auditService.auditPdpCustomAttrToggled(saved.getAttributeName(), saved.getEnabled());
-            return saved;
-        });
+    public Change toggleEnabled(UUID id) {
+        String tenant = TenantContext.get();
+        Optional<GatewayCustomAttributeEntity> existing = repository.findByIdAndWsTenantName(id, tenant);
+        if (existing.isEmpty()) {
+            return Change.notFound();
+        }
+        GatewayCustomAttributeEntity attr = existing.get();
+        boolean on = Boolean.TRUE.equals(attr.getEnabled());
+        if (on && !isReserved(attr.getAttributeName())) {
+            List<String> users = policiesNaming(tenant, attr.getAttributeName(), true);
+            if (!users.isEmpty()) {
+                return Change.inUse(users.size() == 1
+                        ? "Policy \"" + users.get(0) + "\" uses this attribute and is switched on. Change it or "
+                                + "switch it off first."
+                        : "Policy \"" + users.get(0) + "\" and " + (users.size() - 1) + " more use this attribute "
+                                + "and are switched on. Change them or switch them off first.");
+            }
+        }
+        attr.setEnabled(!on);
+        GatewayCustomAttributeEntity saved = repository.save(attr);
+        invalidateCache();
+        log.info("Toggled custom attribute '{}' to enabled={}", saved.getAttributeName(), saved.getEnabled());
+        auditService.auditPdpCustomAttrToggled(saved.getAttributeName(), saved.getEnabled());
+        return Change.done(saved);
+    }
+
+    /** The tenant's stored policies (switched-on ones only, when asked) that name context.&lt;name&gt;, by name. */
+    private List<String> policiesNaming(String tenant, String name, boolean onlyOn) {
+        List<GatewayPolicyEntity> rows = onlyOn
+                ? policyRepository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant)
+                : policyRepository.findAllByWsTenantName(tenant);
+        return rows.stream()
+                .filter(p -> PolicyReadCheck.namesAnyOf(p.getPolicyText(), Set.of(name)))
+                .map(GatewayPolicyEntity::getPolicyName)
+                .sorted()
+                .toList();
+    }
+
+    /**
+     * The tenant's own attribute names for the save check: the switched-on ones a policy may read, and the
+     * switched-off ones it may not name until they are on. Reserved names are left out; they never apply.
+     */
+    public PolicyReadCheck.Names namesForTenant(String tenant) {
+        if (tenant == null || tenant.isBlank()) {
+            return PolicyReadCheck.Names.BUILT_IN;
+        }
+        Set<String> on = new HashSet<>();
+        Set<String> off = new HashSet<>();
+        for (GatewayCustomAttributeEntity a : repository.findAllByWsTenantName(tenant)) {
+            if (a.getAttributeName() == null || isReserved(a.getAttributeName())) {
+                continue;
+            }
+            (Boolean.TRUE.equals(a.getEnabled()) ? on : off).add(a.getAttributeName());
+        }
+        return new PolicyReadCheck.Names(on, off);
     }
 
     public Map<String, Object> getStats() {
@@ -161,16 +262,35 @@ public class CustomAttributeService {
         return stats;
     }
 
-    public Map<String, Object> resolveAttributes(Map<String, String> httpHeaders,
+    /** At startup, names every stored attribute that uses a reserved name: it is ignored (L2). */
+    @EventListener(ApplicationReadyEvent.class)
+    public void logReservedAtStartup() {
+        for (GatewayCustomAttributeEntity attr : repository.findAll()) {
+            if (isReserved(attr.getAttributeName())) {
+                logReservedOnce(attr);
+            }
+        }
+    }
+
+    /**
+     * The step tenant's switched-on custom values for one step. Another tenant's attributes never apply, and a row
+     * with a reserved name is skipped (the gateway's own value always wins). No tenant: none.
+     */
+    public Map<String, Object> resolveAttributes(String tenant,
+                                                   Map<String, String> httpHeaders,
                                                    Map<String, Object> transportContext,
                                                    String agentName) {
-        List<GatewayCustomAttributeEntity> attrs = getCachedAttributes();
+        List<GatewayCustomAttributeEntity> attrs = enabledFor(tenant);
         if (attrs.isEmpty()) {
             return Collections.emptyMap();
         }
 
         Map<String, Object> resolved = new LinkedHashMap<>();
         for (GatewayCustomAttributeEntity attr : attrs) {
+            if (isReserved(attr.getAttributeName())) {
+                logReservedOnce(attr);
+                continue;
+            }
             try {
                 Object value = resolveValue(attr, httpHeaders, transportContext, agentName);
                 if (value != null) {
@@ -182,6 +302,13 @@ public class CustomAttributeService {
             }
         }
         return resolved;
+    }
+
+    private void logReservedOnce(GatewayCustomAttributeEntity attr) {
+        if (attr.getId() == null || reservedLogged.add(attr.getId())) {
+            log.warn("Custom attribute '{}' (tenant '{}') uses a name the gateway keeps for its own value, so it is "
+                    + "ignored.", attr.getAttributeName(), attr.getWsTenantName());
+        }
     }
 
     private Object resolveValue(GatewayCustomAttributeEntity attr,
@@ -275,34 +402,46 @@ public class CustomAttributeService {
         };
     }
 
-    private List<GatewayCustomAttributeEntity> getCachedAttributes() {
+    private List<GatewayCustomAttributeEntity> enabledFor(String tenant) {
+        if (tenant == null || tenant.isBlank()) {
+            return List.of();
+        }
         long now = System.currentTimeMillis();
-        if (cachedAttributes != null && (now - cacheTimestamp) < CACHE_TTL_MS) {
-            return cachedAttributes;
+        Cached cached = cache.get(tenant);
+        if (cached != null && now - cached.at() < CACHE_TTL_MS) {
+            return cached.rows();
         }
-        synchronized (this) {
-            if (cachedAttributes != null && (System.currentTimeMillis() - cacheTimestamp) < CACHE_TTL_MS) {
-                return cachedAttributes;
-            }
-            cachedAttributes = repository.findByEnabledTrueOrderByAttributeNameAsc();
-            cacheTimestamp = System.currentTimeMillis();
-            return cachedAttributes;
-        }
+        List<GatewayCustomAttributeEntity> rows =
+                List.copyOf(repository.findByEnabledTrueAndWsTenantNameOrderByAttributeNameAsc(tenant));
+        cache.put(tenant, new Cached(rows, now));
+        return rows;
     }
 
     private void invalidateCache() {
-        cachedAttributes = null;
-        cacheTimestamp = 0;
+        cache.clear();
     }
 
     /**
-     * Names starting with "intent" (any case) are reserved for the facts the gateway works out for task-aware
-     * authorization, so a custom attribute can never stand in for one. Null when the name is allowed.
+     * A name the gateway keeps for its own values: one of the built-in context names in any case, so look-alikes
+     * don't confuse, or a name starting with "intent" (any case). Null when the name is allowed, else C1.
      */
     static String reservedNameError(String name) {
-        return com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts.isReserved(name)
-                ? "attributeName can't start with \"intent\": those names are reserved by the gateway"
-                : null;
+        return isReserved(name) ? RESERVED : null;
+    }
+
+    static boolean isReserved(String name) {
+        if (name == null) {
+            return false;
+        }
+        if (com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts.isReserved(name)) {
+            return true;
+        }
+        for (String builtIn : CedarPolicyEngine.CONTEXT_NAMES) {
+            if (builtIn.equalsIgnoreCase(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String validate(GatewayCustomAttributeEntity attr, boolean isUpdate) {

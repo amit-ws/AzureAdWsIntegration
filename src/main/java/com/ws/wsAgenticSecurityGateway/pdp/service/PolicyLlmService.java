@@ -25,6 +25,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -55,6 +56,9 @@ public class PolicyLlmService {
     private String anthropicApiKey;
 
     private final Map<String, CachedValue> metadataCache = new ConcurrentHashMap<>();
+
+    /** A1: the assistant's answer held more than one policy. */
+    static final String MORE_THAN_ONE = "The assistant wrote more than one policy. Ask it for one policy at a time.";
 
     private record CachedValue(String data, long timestamp) {
         boolean isExpired() {
@@ -176,14 +180,15 @@ public class PolicyLlmService {
         return parseAnthropicResponse(response.body(), chatRequest.getEffectivePrompt());
     }
 
-    private PolicyChatResponse parseAnthropicResponse(String responseBody, String originalPrompt) {
+    PolicyChatResponse parseAnthropicResponse(String responseBody, String originalPrompt) {
         try {
             JsonNode root = objectMapper.readTree(responseBody);
             JsonNode content = root.path("content");
             if (content.isArray() && !content.isEmpty()) {
                 String text = content.get(0).path("text").asText("");
 
-                String policyText = extractCedarBlock(text);
+                List<String> blocks = codeBlocks(text);
+                String policyText = blocks.isEmpty() ? null : blocks.get(0);
                 if (policyText == null || policyText.isBlank()) {
                     return PolicyChatResponse.builder()
                             .success(true)
@@ -195,12 +200,20 @@ public class PolicyLlmService {
 
                 String policyName = extractField(text, "POLICY_NAME:");
                 String description = extractField(text, "DESCRIPTION:");
-                String effect = extractField(text, "EFFECT:");
                 String explanation = extractField(text, "EXPLANATION:");
 
-                String validationError = cedarEngine.validatePolicy(policyText);
+                // The same check as every save (D27): one policy per answer, read exactly as written.
+                List<PolicyReadCheck.Problem> problems;
+                if (blocks.size() > 1) {
+                    policyText = String.join("\n\n", blocks);
+                    problems = List.of(new PolicyReadCheck.Problem(PolicyReadCheck.cut(blocks.get(1)), MORE_THAN_ONE));
+                } else {
+                    problems = policyService.readCheck(policyText,
+                            com.ws.wsAgenticSecurityGateway.common.context.TenantContext.get());
+                }
+                String validationError = problems.isEmpty() ? null : PolicyReadCheck.firstMessage(problems);
                 if (validationError != null) {
- log.warn("LLM generated invalid Cedar: {}", validationError);
+                    log.warn("The policy assistant wrote a policy the gateway can't read as written: {}", validationError);
                 }
 
                 String semanticWarning = cedarEngine.getSemanticWarnings(policyText);
@@ -213,11 +226,12 @@ public class PolicyLlmService {
                         .policyText(policyText)
                         .suggestedName(policyName != null ? policyName : generatePolicyName(originalPrompt))
                         .description(description != null ? description : originalPrompt)
-                        .effect(effect != null ? effect : detectEffect(policyText))
+                        .effect(PolicyService.effectOf(policyText))
                         .explanation(explanation)
                         .source("LLM_GENERATED")
                         .conversationComplete(true)
                         .validationError(validationError)
+                        .validationProblems(problems)
                         .semanticWarning(semanticWarning)
                         .build();
             }
@@ -234,7 +248,7 @@ public class PolicyLlmService {
         return buildStaticSchema() + "\n\n" + buildLiveMetadataSection();
     }
 
-    private String buildStaticSchema() {
+    String buildStaticSchema() {
         return """
                 You are a policy generation assistant for the WS Agentic Security Gateway.
                 You generate Cedar authorization policies based on natural-language admin descriptions.
@@ -268,14 +282,16 @@ public class PolicyLlmService {
                 - `action == Action::"<action>"` — specific action
                 - `action in [Action::"<a>", Action::"<b>"]` — action set
 
-                Valid actions: `toolCall`, `promptGet`, `resourceRead`
+                Valid actions: `toolCall`, `skillInvocation`, `promptGet`, `resourceRead`
 
                 ### Resource Constraints (pick one)
                 - `resource` — any resource (no constraint)
-                - `resource is Tool` / `resource is Prompt` / `resource is Resource` — type constraint
+                - `resource is Tool` / `resource is Skill` / `resource is Prompt` / `resource is Resource` — type constraint
                 - `resource == Tool::"<name>"` — specific tool (entity equality)
+                - `resource == Skill::"<name>"` — specific skill (an agent's skill, called with `skillInvocation`)
                 - `resource == Prompt::"<name>"` — specific prompt
                 - `resource == Resource::"<name>"` — specific resource
+                - `resource in [Tool::"<a>", Tool::"<b>"]` — a list of one kind
 
                 ### Hierarchy (in when/unless blocks)
                 - `principal in AgentGroup::"APPROVED"` — agent approval group
@@ -284,15 +300,17 @@ public class PolicyLlmService {
                 - `resource in Server::"<server_name>"` — resource belongs to server
 
                 ### Attribute Sources
-                Three attribute maps are available. ALL operators work with ALL sources.
+                Three attribute maps are available. Use only the names listed here.
 
                 | Source | Syntax | Built-in attributes |
                 |--------|--------|---------------------|
-                | `principal` | `principal.X` | name, version, approvalStatus, sessionId |
+                | `principal` | `principal.X` | name, version, approvalStatus, sessionId, roles, realmRoles, clientRoles, groups |
                 | `resource` | `resource.X` | name, serverName, originalName, type |
-                | `context` | `context.X` | hour (0-23), minute (0-59), dayOfWeek (MONDAY..SUNDAY), month (JANUARY..DECEMBER), year, businessHours (bool), sourceIp, serverName, resourceName, correlationId, argumentsFlat |
+                | `context` | `context.X` | hour (0-23), minute (0-59), dayOfWeek (MONDAY..SUNDAY), month (JANUARY..DECEMBER), year, businessHours (bool), sourceIp, serverName, resourceName, correlationId, argumentsFlat, actChainDepth (number of delegation steps), rootType ("human" or "nhi"), rootId, rootVerified (bool), actorType, actorId |
 
-                Custom attributes can be used with any source (e.g., `context.riskScore`, `context.timezone`).
+                Custom attributes are read as context.<name>.
+
+                `principal.roles`, `realmRoles`, `clientRoles` and `groups` are lists: `.contains("x")` checks for one exact item, and `like` can't be used on them.
 
                 ### Operators (use in when/unless blocks)
                 | Operator | Syntax | Example |
@@ -306,7 +324,7 @@ public class PolicyLlmService {
                 | LIKE | `source.attr like "pattern"` | `context.argumentsFlat like "*production*"` |
                 | CONTAINS | `source.attr.contains("val")` | `context.argumentsFlat.contains("secret")` |
 
-                Value types: `"string"` (quoted), `123` / `-5` (integer, no quotes), `true`/`false` (boolean, no quotes)
+                Value types: `"string"` (quoted, never empty), `123` / `-5` (whole numbers, no quotes, no leading zeros), `true`/`false` (boolean, no quotes)
                 Wildcard: `*` matches any sequence of characters in `like` patterns.
 
                 ### Combining Conditions
@@ -338,7 +356,7 @@ public class PolicyLlmService {
                 When you need more information, ask a clear follow-up question WITHOUT any Cedar code block.
 
                 ## Rules
-                1. Every policy MUST have an @id annotation matching the POLICY_NAME
+                1. Every policy MUST have an @id annotation matching the POLICY_NAME. The name and @id never contain the words permit or forbid.
                 2. ONLY use syntax listed in the Engine Schema above — do NOT invent new operators or constructs
                 3. **DEFAULT-DENY**: If no `permit` policy matches a request, it is DENIED. To ALLOW something, you MUST write a `permit` policy. A `forbid-unless` does NOT grant access — it only exempts from denial.
                 4. `forbid` always overrides `permit` (explicit deny wins)
@@ -349,6 +367,8 @@ public class PolicyLlmService {
                 9. Always validate that referenced agents, servers, and tools exist in the live metadata
                 10. **CRITICAL — NEVER use `forbid-unless` as the sole policy to grant access.** The `unless` clause only exempts a request from being forbidden — it does NOT create a permit. In a default-deny system, an exempted request with no matching permit is still DENIED.
                 11. When the admin says "only allow X" or "restrict to X", always use a `permit` for X. Do NOT write `forbid everything unless X`. Default-deny already blocks everything else.
+                12. Write exactly one policy per answer, in one cedar code block. When a request needs two policies, write the block first and say in the EXPLANATION which policy to ask for next.
+                13. Never use `||`, `!`, a second `when`, or more than one condition in `unless`. Quoted values never contain `//`, `&&`, `}` or a backslash.
 
                 ## Pattern Catalog (use these — do NOT invent alternatives)
 
@@ -374,15 +394,8 @@ public class PolicyLlmService {
 
                 ### "Allow everything except specific tools"
                 Admin: "Allow agent data-bot all tools except Github_delete_file"
-                CORRECT — permit broad + forbid specific:
+                CORRECT — this needs two policies, one per answer, the block first:
                 ```cedar
-                @id("data-bot-allow-tools")
-                permit(
-                    principal == Agent::"data-bot",
-                    action == Action::"toolCall",
-                    resource is Tool
-                );
-
                 @id("data-bot-block-delete")
                 forbid(
                     principal == Agent::"data-bot",
@@ -390,6 +403,7 @@ public class PolicyLlmService {
                     resource == Tool::"Github_delete_file"
                 );
                 ```
+                EXPLANATION: this blocks Github_delete_file for data-bot. Ask next for the policy that allows data-bot's other tools (a `permit` with `resource is Tool`). Until that one is saved, the block is in place and nothing more is allowed.
 
                 ### "Business hours only"
                 Admin: "Only allow tool calls during business hours"
@@ -409,7 +423,8 @@ public class PolicyLlmService {
     }
 
     private String buildLiveMetadataSection() {
-        CachedValue cached = metadataCache.get("liveMetadata");
+        String cacheKey = "liveMetadata:" + com.ws.wsAgenticSecurityGateway.common.context.TenantContext.get();
+        CachedValue cached = metadataCache.get(cacheKey);
         if (cached != null && !cached.isExpired()) {
             return cached.data();
         }
@@ -547,7 +562,7 @@ public class PolicyLlmService {
         }
 
         String metadata = sb.toString();
-        metadataCache.put("liveMetadata", new CachedValue(metadata, System.currentTimeMillis()));
+        metadataCache.put(cacheKey, new CachedValue(metadata, System.currentTimeMillis()));
         return metadata;
     }
 
@@ -735,15 +750,33 @@ public class PolicyLlmService {
         }
     }
 
-    private String extractCedarBlock(String text) {
-        int start = text.indexOf("```cedar");
-        if (start == -1) start = text.indexOf("```");
-        if (start == -1) return null;
-
-        start = text.indexOf('\n', start) + 1;
-        int end = text.indexOf("```", start);
-        if (end == -1) return text.substring(start).trim();
-        return text.substring(start, end).trim();
+    /**
+     * Every fenced block in the answer, in place: an answer must hold one policy (A1), so a second block is never
+     * dropped unseen. An unclosed last block runs to the end of the answer.
+     */
+    static List<String> codeBlocks(String text) {
+        List<String> blocks = new ArrayList<>();
+        int from = 0;
+        while (true) {
+            int start = text.indexOf("```", from);
+            if (start == -1) {
+                return blocks;
+            }
+            int bodyStart = text.indexOf('\n', start);
+            if (bodyStart == -1) {
+                return blocks;
+            }
+            bodyStart++;
+            int end = text.indexOf("```", bodyStart);
+            String body = (end == -1 ? text.substring(bodyStart) : text.substring(bodyStart, end)).trim();
+            if (!body.isEmpty()) {
+                blocks.add(body);
+            }
+            if (end == -1) {
+                return blocks;
+            }
+            from = end + 3;
+        }
     }
 
     private String extractField(String text, String label) {
@@ -753,11 +786,6 @@ public class PolicyLlmService {
         int end = text.indexOf('\n', start);
         if (end == -1) return text.substring(start).trim();
         return text.substring(start, end).trim();
-    }
-
-    private String detectEffect(String policyText) {
-        if (policyText != null && policyText.trim().toLowerCase().startsWith("forbid")) return "FORBID";
-        return "PERMIT";
     }
 
     private String generatePolicyName(String prompt) {

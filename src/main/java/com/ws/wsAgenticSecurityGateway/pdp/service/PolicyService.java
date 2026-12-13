@@ -47,6 +47,27 @@ public class PolicyService {
     /** The gateway's own intent rules (piece 12). Required: set by Spring; tests that build this class may leave it. */
     private volatile IntentRuleSet intentRules;
 
+    /** E1, switching on a policy that fails the read check. */
+    static final String E1 = "This policy has parts the gateway can't read, so it can't be switched on until they're fixed.";
+    /** E2, any other save that leaves such a policy switched on. */
+    static final String E2 = "This policy has parts the gateway can't read. Fix them, or switch the policy off first.";
+    /** The row note for a stored policy that fails the read check and that the engine reads as a permit (D25). */
+    public static final String NOTE_NOT_APPLIED = "This policy has parts the gateway can't read, so it isn't applied "
+            + "until it's fixed.";
+    /** The row note for a switched-on one the engine reads as a forbid: it keeps blocking as it does today (D25). */
+    public static final String NOTE_STILL_BLOCKS = "This policy has parts the gateway can't read. It still applies as "
+            + "it's read today; fix it before you change it.";
+    /** The row note for a switched-off one: it applies to nothing, and can't be switched on until it's fixed (E1). */
+    public static final String NOTE_OFF = "This policy has parts the gateway can't read. Fix them before you switch it "
+            + "on.";
+
+    /** Optional name sources for the read check: the tenant's custom attributes, and values worked out per request. */
+    private volatile CustomAttributeService customAttributes;
+    private volatile List<PolicyValueNames> valueNames = List.of();
+
+    /** Stored rows already logged as unreadable (L1), by id, with the text that was logged. */
+    private final Map<UUID, String> unreadableLogged = new java.util.concurrent.ConcurrentHashMap<>();
+
     public PolicyService(GatewayPolicyRepository repository,
                          CedarPolicyEngine cedarEngine,
                          GatewayAuditService auditService,
@@ -60,6 +81,149 @@ public class PolicyService {
     @Autowired
     public void setIntentRuleSet(IntentRuleSet intentRules) {
         this.intentRules = intentRules;
+    }
+
+    /** The tenant's own attribute names for the read check. Optional: without it, the gateway's own names only. */
+    @Autowired(required = false)
+    public void setCustomAttributeService(CustomAttributeService customAttributes) {
+        this.customAttributes = customAttributes;
+    }
+
+    /** Values the gateway works out for each step of a person's request, which policies may read. Optional. */
+    @Autowired(required = false)
+    public void setPolicyValueNames(List<PolicyValueNames> valueNames) {
+        this.valueNames = valueNames == null ? List.of() : List.copyOf(valueNames);
+    }
+
+    /** The names a policy of {@code tenant} may read besides the built-in ones, and its switched-off attributes. */
+    PolicyReadCheck.Names namesFor(String tenant) {
+        Set<String> context = new HashSet<>();
+        for (PolicyValueNames v : valueNames) {
+            context.addAll(v.names());
+        }
+        Set<String> off = Set.of();
+        CustomAttributeService attributes = customAttributes;
+        if (attributes != null && tenant != null && !tenant.isBlank()) {
+            PolicyReadCheck.Names own = attributes.namesForTenant(tenant);
+            context.addAll(own.context());
+            off = own.switchedOff();
+        }
+        return new PolicyReadCheck.Names(context, off);
+    }
+
+    /** The read check of a text written for {@code tenant}. */
+    public List<PolicyReadCheck.Problem> readCheck(String text, String tenant) {
+        return PolicyReadCheck.check(text, namesFor(tenant));
+    }
+
+    /** Read-check results for stored rows, each against its own tenant's names, worked out once per tenant. */
+    public final class RowChecks {
+        private final Map<String, PolicyReadCheck.Names> byTenant = new HashMap<>();
+
+        private RowChecks() {
+        }
+
+        public List<PolicyReadCheck.Problem> problems(GatewayPolicyEntity p) {
+            String tenant = p.getWsTenantName() == null ? "" : p.getWsTenantName();
+            PolicyReadCheck.Names names = byTenant.computeIfAbsent(tenant, t -> namesFor(t.isEmpty() ? null : t));
+            return PolicyReadCheck.check(p.getPolicyText(), names);
+        }
+    }
+
+    public RowChecks rowChecks() {
+        return new RowChecks();
+    }
+
+    /** True when the engine reads the text as a permit, or can't read it at all (it then grants nothing anyway). */
+    static boolean readsAsPermit(String text) {
+        CedarPolicyEngine.Reading reading = CedarPolicyEngine.readForCheck(text);
+        return reading == null || "permit".equals(reading.effect());
+    }
+
+    /** True when the text names a value worked out from the person's request (the note on test and check answers). */
+    public boolean namesRequestValues(String text) {
+        Set<String> names = new HashSet<>();
+        for (PolicyValueNames v : valueNames) {
+            names.addAll(v.names());
+        }
+        return PolicyReadCheck.namesAnyOf(text, names);
+    }
+
+    /** The effect as the engine reads the text (D26): PERMIT or FORBID, never a stored or sent value. */
+    public static String effectOf(String text) {
+        return readsAsPermit(text) ? "PERMIT" : "FORBID";
+    }
+
+    /** The row note for a stored policy that fails the read check (D25): by its state, then how the engine reads it. */
+    public static String rowNote(GatewayPolicyEntity p) {
+        if (!Boolean.TRUE.equals(p.getEnabled())) {
+            return NOTE_OFF;
+        }
+        return readsAsPermit(p.getPolicyText()) ? NOTE_NOT_APPLIED : NOTE_STILL_BLOCKS;
+    }
+
+    /**
+     * D25: a stored row that fails the read check and that the engine reads as a permit is left out, so it grants
+     * nothing until it is fixed. A failing row the engine reads as a forbid keeps today's reading: leaving it out would
+     * remove a block.
+     */
+    private static List<GatewayPolicyEntity> applicable(List<GatewayPolicyEntity> rows, RowChecks checks) {
+        List<GatewayPolicyEntity> kept = new ArrayList<>(rows.size());
+        for (GatewayPolicyEntity p : rows) {
+            if (checks.problems(p).isEmpty() || !readsAsPermit(p.getPolicyText())) {
+                kept.add(p);
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * L1: names each stored row that fails the read check, once per text and state, in the form that says what the
+     * gateway does with it. Every row at startup, enabled or not; later reloads only for a row whose text or state
+     * changed.
+     */
+    private void logUnreadable(List<GatewayPolicyEntity> rows, RowChecks checks) {
+        for (GatewayPolicyEntity p : rows) {
+            if (p.getId() == null || p.getPolicyText() == null) {
+                continue;
+            }
+            List<PolicyReadCheck.Problem> problems = checks.problems(p);
+            if (problems.isEmpty()) {
+                unreadableLogged.remove(p.getId());
+                continue;
+            }
+            boolean on = Boolean.TRUE.equals(p.getEnabled());
+            String seen = (on ? "on|" : "off|") + p.getPolicyText();
+            if (seen.equals(unreadableLogged.put(p.getId(), seen))) {
+                continue;
+            }
+            StringBuilder all = new StringBuilder();
+            for (PolicyReadCheck.Problem problem : problems) {
+                all.append(all.isEmpty() ? "" : " ").append(problem.message());
+            }
+            if (!on) {
+                log.warn("Policy '{}' (tenant '{}') has parts the gateway can't read: {} The policy is switched off "
+                        + "and can't be switched on until it's fixed.", oneLine(p.getPolicyName()), p.getWsTenantName(),
+                        oneLine(all.toString()));
+            } else if (readsAsPermit(p.getPolicyText())) {
+                log.warn("Policy '{}' (tenant '{}') has parts the gateway can't read: {} The policy isn't applied until "
+                        + "it's fixed.", oneLine(p.getPolicyName()), p.getWsTenantName(), oneLine(all.toString()));
+            } else {
+                log.warn("Policy '{}' (tenant '{}') has parts the gateway can't read: {} The policy still blocks as "
+                        + "it's read today and must be fixed before it is changed.", oneLine(p.getPolicyName()),
+                        p.getWsTenantName(), oneLine(all.toString()));
+            }
+        }
+    }
+
+    /** The same policy text, ignoring the spaces and line breaks around it. */
+    private static boolean sameText(String a, String b) {
+        return a != null && b != null && a.strip().equals(b.strip());
+    }
+
+    /** Line breaks in an admin's text never start a new log line. */
+    private static String oneLine(String text) {
+        return text == null ? null : text.replaceAll("[\\r\\n\\t]+", " ");
     }
 
     /**
@@ -84,6 +248,7 @@ public class PolicyService {
                 kept.add(p);
             }
         }
+        kept = applicable(kept, rowChecks());
         Comparator<GatewayPolicyEntity> byPriority =
                 Comparator.comparingInt(p -> p.getPriority() == null ? 100 : p.getPriority());
         List<GatewayPolicyEntity> full = new ArrayList<>(own);
@@ -93,9 +258,12 @@ public class PolicyService {
         return new CedarPolicyEngine.EngineRows(full, kept);
     }
 
-    /** The stored rows without any that claim an intent rule's name or id (dry runs: no intent facts to decide by). */
-    private static List<GatewayPolicyEntity> withoutIntentClaims(List<GatewayPolicyEntity> stored) {
-        return stored.stream().filter(p -> !IntentRuleSet.claimsIntentId(p)).toList();
+    /**
+     * The stored rows a dry run decides by: without any that claim an intent rule's name or id (no intent facts to
+     * decide by), and, as live, without a failing row the engine reads as a permit (D25).
+     */
+    private List<GatewayPolicyEntity> withoutIntentClaims(List<GatewayPolicyEntity> stored) {
+        return applicable(stored.stream().filter(p -> !IntentRuleSet.claimsIntentId(p)).toList(), rowChecks());
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -257,7 +425,7 @@ public class PolicyService {
             policies.add(0, GatewayPolicyEntity.builder()
                     .policyName("__draft__")
                     .policyText(draftPolicyText)
-                    .effect(detectEffect(draftPolicyText))
+                    .effect(effectOf(draftPolicyText))
                     .enabled(true)
                     .priority(0)
                     .wsTenantName(tenant)
@@ -334,6 +502,10 @@ public class PolicyService {
         }
 
         String tenant = TenantContext.get();
+        List<PolicyReadCheck.Problem> problems = readCheck(dto.getPolicyText(), tenant);
+        if (!problems.isEmpty()) {
+            return refused(dto.getPolicyText(), PolicyReadCheck.firstMessage(problems), problems);
+        }
         if (repository.findByPolicyNameAndWsTenantName(dto.getPolicyName(), tenant).isPresent()) {
             return PolicyCreationResult.error("Policy with name '" + dto.getPolicyName() + "' already exists");
         }
@@ -368,7 +540,7 @@ public class PolicyService {
                 .description(dto.getDescription())
                 .cedarPolicyId(cedarId)
                 .policyText(dto.getPolicyText())
-                .effect(dto.getEffect() != null ? dto.getEffect().toUpperCase() : detectEffect(dto.getPolicyText()))
+                .effect(effectOf(dto.getPolicyText()))
                 .enabled(dto.getEnabled() != null ? dto.getEnabled() : true)
                 .priority(dto.getPriority() != null ? dto.getPriority() : 100)
                 .tags(dto.getTags())
@@ -418,6 +590,24 @@ public class PolicyService {
         }
 
         GatewayPolicyEntity entity = existing.get();
+        String tenant = TenantContext.get();
+        boolean wasOn = Boolean.TRUE.equals(entity.getEnabled());
+        boolean onAfter = dto.getEnabled() != null ? dto.getEnabled() : wasOn;
+        // A text is new only when it differs from the stored one: the edit form sends the text with every save.
+        boolean newText = dto.getPolicyText() != null && !sameText(dto.getPolicyText(), entity.getPolicyText());
+        if (newText) {
+            List<PolicyReadCheck.Problem> problems = readCheck(dto.getPolicyText(), tenant);
+            if (!problems.isEmpty()) {
+                return refused(dto.getPolicyText(), PolicyReadCheck.firstMessage(problems), problems);
+            }
+        } else if (onAfter) {
+            // Switching off is never refused; any other save that leaves a failing policy on is (E1, E2).
+            List<PolicyReadCheck.Problem> problems = readCheck(entity.getPolicyText(), tenant);
+            if (!problems.isEmpty()) {
+                return refused(entity.getPolicyText(),
+                        (wasOn ? E2 : E1) + " " + PolicyReadCheck.firstMessage(problems), problems);
+            }
+        }
         if (dto.getPolicyName() != null) entity.setPolicyName(dto.getPolicyName());
         if (dto.getDescription() != null) entity.setDescription(dto.getDescription());
         if (dto.getPolicyText() != null) {
@@ -433,7 +623,7 @@ public class PolicyService {
                 entity.setCedarPolicyId(newCedarId);
             }
             entity.setPolicyText(dto.getPolicyText());
-            entity.setEffect(dto.getEffect() != null ? dto.getEffect().toUpperCase() : detectEffect(dto.getPolicyText()));
+            entity.setEffect(effectOf(dto.getPolicyText()));
             // The principal scope can change with the text — recompute the read-model so it never drifts.
             CedarPolicyEngine.PolicyPrincipal principal = cedarEngine.extractPrincipal(dto.getPolicyText());
             entity.setPrincipalKind(principal.kind());
@@ -472,24 +662,42 @@ public class PolicyService {
         return false;
     }
 
+    /**
+     * Switches a stored policy on or off. Switching off always works; switching on a policy that fails the read check
+     * is refused (E1). A system guardrail, or another tenant's id, is not found.
+     */
     @Transactional
-    public Optional<GatewayPolicyEntity> toggleEnabled(UUID id) {
-        return repository.findByIdAndWsTenantName(id, TenantContext.get())
-                .filter(entity -> {
-                    if (isProtected(entity)) {
- log.warn("Refused to toggle system guardrail policy '{}' (source=DEFAULT)", entity.getPolicyName());
-                        return false;
-                    }
-                    return true;
-                })
-                .map(entity -> {
-            entity.setEnabled(!entity.getEnabled());
-            GatewayPolicyEntity saved = repository.save(entity);
-            reloadEngine();
- log.info("Policy {} → {}", saved.getPolicyName(), saved.getEnabled() ? "ENABLED": "DISABLED");
-            auditService.auditPdpPolicyToggled(saved.getPolicyName(), saved.getEnabled());
-            return saved;
-        });
+    public ToggleResult toggleEnabled(UUID id) {
+        Optional<GatewayPolicyEntity> found = repository.findByIdAndWsTenantName(id, TenantContext.get());
+        if (found.isEmpty()) {
+            return ToggleResult.notFound();
+        }
+        GatewayPolicyEntity entity = found.get();
+        if (isProtected(entity)) {
+            log.warn("Refused to toggle system guardrail policy '{}' (source=DEFAULT)", entity.getPolicyName());
+            return ToggleResult.notFound();
+        }
+        boolean on = Boolean.TRUE.equals(entity.getEnabled());
+        if (!on) {
+            List<PolicyReadCheck.Problem> problems = readCheck(entity.getPolicyText(), TenantContext.get());
+            if (!problems.isEmpty()) {
+                String first = PolicyReadCheck.firstMessage(problems);
+                auditService.auditPdpPolicyValidated(entity.getPolicyText(), false, first);
+                return ToggleResult.refused(E1 + " " + first, problems);
+            }
+        }
+        entity.setEnabled(!on);
+        GatewayPolicyEntity saved = repository.save(entity);
+        reloadEngine();
+        log.info("Policy {} → {}", saved.getPolicyName(), saved.getEnabled() ? "ENABLED" : "DISABLED");
+        auditService.auditPdpPolicyToggled(saved.getPolicyName(), saved.getEnabled());
+        return ToggleResult.done(saved);
+    }
+
+    /** A refusal by the read check: recorded as a failed validation (D26), with every problem for the admin. */
+    private PolicyCreationResult refused(String text, String error, List<PolicyReadCheck.Problem> problems) {
+        auditService.auditPdpPolicyValidated(text, false, PolicyReadCheck.firstMessage(problems));
+        return PolicyCreationResult.refused(error, problems);
     }
 
     /**
@@ -504,6 +712,7 @@ public class PolicyService {
             int count = cedarEngine.reloadTenant(tenant,
                     forEngine(repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant), tenant));
             cedarEngine.reloadGlobal(forEngine(repository.findByEnabledTrueOrderByPriorityAsc(), null));
+            logUnreadable(repository.findAllByWsTenantName(tenant), rowChecks());
             auditService.auditPdpEngineReloaded(Math.max(count, 0));
             return count;
         }
@@ -512,6 +721,7 @@ public class PolicyService {
         for (String t : repository.findDistinctWsTenantName()) {
             cedarEngine.reloadTenant(t, forEngine(repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(t), t));
         }
+        logUnreadable(repository.findAll(), rowChecks());
         auditService.auditPdpEngineReloaded(Math.max(globalCount, 0));
         return globalCount;
     }
@@ -519,8 +729,10 @@ public class PolicyService {
     public Map<String, Object> getStats() {
         String tenant = TenantContext.get();
         Map<String, Object> stats = new LinkedHashMap<>();
+        List<GatewayPolicyEntity> rows = tenant != null ? repository.findAllByWsTenantName(tenant) : repository.findAll();
+        RowChecks checks = rowChecks();
         if (tenant != null) {
-            stats.put("totalPolicies", repository.findAllByWsTenantName(tenant).size());
+            stats.put("totalPolicies", rows.size());
             stats.put("enabledPolicies", repository.countByEnabledTrueAndWsTenantName(tenant));
             stats.put("permitPolicies", repository.countByEffectAndWsTenantName("PERMIT", tenant));
             stats.put("forbidPolicies", repository.countByEffectAndWsTenantName("FORBID", tenant));
@@ -530,18 +742,11 @@ public class PolicyService {
             stats.put("permitPolicies", repository.countByEffect("PERMIT"));
             stats.put("forbidPolicies", repository.countByEffect("FORBID"));
         }
+        // Stored policies with parts the gateway can't read (D25): flagged here, on their rows and at startup.
+        stats.put("policiesNeedingFix", rows.stream().filter(p -> !checks.problems(p).isEmpty()).count());
         // The gateway's own intent rules aren't counted: they aren't listed with the tenant's policies, in any state.
         stats.put("engineLoaded", cedarEngine.hasPolicies(tenant));
         return stats;
-    }
-
-    private String detectEffect(String policyText) {
-        if (policyText != null) {
-            String trimmed = policyText.trim().toLowerCase();
-            if (trimmed.contains("forbid")) return "FORBID";
-            if (trimmed.contains("permit")) return "PERMIT";
-        }
-        return "PERMIT";
     }
 
     /**
@@ -560,12 +765,46 @@ public class PolicyService {
         return null;
     }
 
-    public record PolicyCreationResult(boolean success, GatewayPolicyEntity policy, String error) {
-        public static PolicyCreationResult success(GatewayPolicyEntity policy) {
-            return new PolicyCreationResult(true, policy, null);
+    /** A save's outcome. A refusal by the read check carries every problem; the error is the message to show. */
+    public record PolicyCreationResult(boolean success, GatewayPolicyEntity policy, String error,
+                                       List<PolicyReadCheck.Problem> problems) {
+        public PolicyCreationResult {
+            problems = problems == null ? List.of() : List.copyOf(problems);
         }
+
+        public static PolicyCreationResult success(GatewayPolicyEntity policy) {
+            return new PolicyCreationResult(true, policy, null, List.of());
+        }
+
         public static PolicyCreationResult error(String message) {
-            return new PolicyCreationResult(false, null, message);
+            return new PolicyCreationResult(false, null, message, List.of());
+        }
+
+        public static PolicyCreationResult refused(String message, List<PolicyReadCheck.Problem> problems) {
+            return new PolicyCreationResult(false, null, message, problems);
+        }
+    }
+
+    /** A switch's outcome: done with the saved row, not found, or refused with the read check's problems. */
+    public record ToggleResult(GatewayPolicyEntity policy, String error, List<PolicyReadCheck.Problem> problems) {
+        public ToggleResult {
+            problems = problems == null ? List.of() : List.copyOf(problems);
+        }
+
+        static ToggleResult done(GatewayPolicyEntity policy) {
+            return new ToggleResult(policy, null, List.of());
+        }
+
+        static ToggleResult notFound() {
+            return new ToggleResult(null, null, List.of());
+        }
+
+        static ToggleResult refused(String error, List<PolicyReadCheck.Problem> problems) {
+            return new ToggleResult(null, error, problems);
+        }
+
+        public boolean found() {
+            return policy != null || error != null;
         }
     }
 }

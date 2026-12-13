@@ -194,7 +194,7 @@ class PolicyServiceIntentRulesTest {
         dto.setPolicyText("permit(principal, action, resource);");
         assertThat(service.updatePolicy(id, dto).success()).isFalse();
         assertThat(service.deletePolicy(id)).isFalse();
-        assertThat(service.toggleEnabled(id)).isEmpty();
+        assertThat(service.toggleEnabled(id).found()).isFalse();
         verify(repository, never()).save(any(GatewayPolicyEntity.class));
     }
 

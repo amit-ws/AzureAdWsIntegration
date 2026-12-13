@@ -71,6 +71,28 @@ public class CedarPolicyEngine {
         String entityType;
     }
 
+    /** The agent details a policy reads as principal.&lt;name&gt;: the ones {@link #buildEvalContext} sets. */
+    static final Set<String> AGENT_DETAILS = Set.of(
+            "name", "version", "approvalStatus", "sessionId", "roles", "realmRoles", "clientRoles", "groups");
+
+    /**
+     * The agent details that are lists. On them {@code .contains("x")} asks whether the list holds exactly "x", and
+     * {@code like} can't be used, because they aren't text.
+     */
+    static final Set<String> LIST_DETAILS = Set.of("roles", "realmRoles", "clientRoles", "groups");
+
+    /** The resource details a policy reads as resource.&lt;name&gt;. */
+    static final Set<String> RESOURCE_DETAILS = Set.of("name", "serverName", "originalName", "type");
+
+    /**
+     * The values the gateway sets itself on every step, read as context.&lt;name&gt;. A custom value never replaces one
+     * of them, and a custom attribute can't take one of these names in any case.
+     */
+    static final Set<String> CONTEXT_NAMES = Set.of(
+            "businessHours", "hour", "minute", "dayOfWeek", "month", "year",
+            "sourceIp", "serverName", "resourceName", "correlationId", "argumentsFlat",
+            "actChainDepth", "rootType", "rootId", "rootVerified", "actorType", "actorId", "actorVerified");
+
     private static final Pattern ID_ANNOTATION = Pattern.compile("@id\\(\"([^\"]+)\"\\)");
 
     /** Marks a forbid as an "ask" rule (REQUIRE_APPROVAL), the design's annotation (intent-authz-design §6.3). */
@@ -522,7 +544,36 @@ public class CedarPolicyEngine {
         return m.find() ? m.group(1) : name;
     }
 
-    private ParsedPolicy parsePolicy(String policyText, String name) {
+    /** One condition as the engine reads it (source, operator and kind as the engine names them). */
+    record ReadCondition(String source, String operator, String field, String value, String kind) {}
+
+    /** A policy as the engine reads it, for the save check to compare with its own reading. */
+    record Reading(String effect, boolean approval, String id, String principalType, String principalId,
+                   String actionId, List<String> actionIds, String resourceType, String resourceId,
+                   List<String> resourceIds, List<ReadCondition> when, List<ReadCondition> unless) {}
+
+    /** How the engine reads this text, or null when it can't read it as a policy at all. */
+    static Reading readForCheck(String policyText) {
+        ParsedPolicy pp = parsePolicy(policyText, "check");
+        if (pp == null) {
+            return null;
+        }
+        return new Reading(pp.effect, pp.requiresApproval, pp.id, pp.principalType, pp.principalEntityId,
+                pp.actionId, pp.actionIds == null ? null : List.copyOf(pp.actionIds), pp.resourceType,
+                pp.resourceEntityId, pp.resourceEntityIds == null ? null : List.copyOf(pp.resourceEntityIds),
+                readConditions(pp.whenConditions), readConditions(pp.unlessConditions));
+    }
+
+    private static List<ReadCondition> readConditions(List<Condition> conditions) {
+        List<ReadCondition> out = new ArrayList<>(conditions.size());
+        for (Condition c : conditions) {
+            out.add(new ReadCondition(c.source == null ? null : c.source.name(),
+                    c.operator == null ? null : c.operator.name(), c.field, c.value, c.entityType));
+        }
+        return out;
+    }
+
+    private static ParsedPolicy parsePolicy(String policyText, String name) {
         if (policyText == null || policyText.isBlank()) return null;
 
         String clean = policyText.replaceAll("//[^\n]*", "").trim();
@@ -621,7 +672,7 @@ public class CedarPolicyEngine {
         return pp;
     }
 
-    private List<Condition> parseConditions(String body) {
+    private static List<Condition> parseConditions(String body) {
         List<Condition> conditions = new ArrayList<>();
         String[] fragments = body.split("&&");
 
@@ -640,7 +691,7 @@ public class CedarPolicyEngine {
         return conditions;
     }
 
-    private Condition parseSingleCondition(String fragment) {
+    private static Condition parseSingleCondition(String fragment) {
         Matcher m;
 
         m = PRINCIPAL_IN_GROUP.matcher(fragment);
@@ -743,7 +794,7 @@ public class CedarPolicyEngine {
         return null;
     }
 
-    private Condition buildAttrCondition(String sourceStr, String field, String value, Condition.Operator operator) {
+    private static Condition buildAttrCondition(String sourceStr, String field, String value, Condition.Operator operator) {
         Condition c = new Condition();
         c.source = parseSource(sourceStr);
         c.operator = operator;
@@ -752,7 +803,7 @@ public class CedarPolicyEngine {
         return c;
     }
 
-    private Condition.Source parseSource(String source) {
+    private static Condition.Source parseSource(String source) {
         return switch (source.toLowerCase()) {
             case "principal" -> Condition.Source.PRINCIPAL;
             case "resource" -> Condition.Source.RESOURCE;
@@ -760,7 +811,7 @@ public class CedarPolicyEngine {
         };
     }
 
-    private int findMatchingParen(String s, int pos) {
+    private static int findMatchingParen(String s, int pos) {
         int depth = 0;
         boolean inQuote = false;
         for (int i = pos; i < s.length(); i++) {
@@ -779,7 +830,7 @@ public class CedarPolicyEngine {
         return -1;
     }
 
-    private static class EvalContext {
+    static class EvalContext {
         String principalType;
         String principalId;
         String action;
@@ -790,9 +841,11 @@ public class CedarPolicyEngine {
         Map<String, Object> resourceAttrs = new HashMap<>();
         Map<String, Object> contextAttrs = new HashMap<>();
         java.util.Set<String> principalGroups = new java.util.HashSet<>();
+        /** The four list details as sets, so .contains asks whether the list holds that exact item. */
+        Map<String, Set<String>> principalLists = new HashMap<>();
     }
 
-    private EvalContext buildEvalContext(PolicyEvaluationRequest request, Instant at) {
+    EvalContext buildEvalContext(PolicyEvaluationRequest request, Instant at) {
         EvalContext ctx = new EvalContext();
 
         ctx.principalType = "Agent";
@@ -819,6 +872,10 @@ public class CedarPolicyEngine {
         if (request.getAgentGroups() != null) {
             ctx.principalGroups.addAll(request.getAgentGroups());
         }
+        ctx.principalLists.put("roles", itemsOf(request.getAgentRoles()));
+        ctx.principalLists.put("realmRoles", itemsOf(request.getRealmRoles()));
+        ctx.principalLists.put("clientRoles", itemsOf(request.getClientRoles()));
+        ctx.principalLists.put("groups", itemsOf(request.getAgentGroups()));
 
         putIfNotNull(ctx.resourceAttrs, "name", request.getResourceName());
         putIfNotNull(ctx.resourceAttrs, "serverName", request.getServerName());
@@ -857,7 +914,12 @@ public class CedarPolicyEngine {
         }
 
         if (request.getCustomAttributes() != null) {
-            ctx.contextAttrs.putAll(request.getCustomAttributes());
+            // A custom value never stands in for one the gateway sets itself, even one it left unset on this step.
+            request.getCustomAttributes().forEach((name, value) -> {
+                if (!CONTEXT_NAMES.contains(name)) {
+                    ctx.contextAttrs.put(name, value);
+                }
+            });
         }
 
         return ctx;
@@ -878,7 +940,21 @@ public class CedarPolicyEngine {
         }
     }
 
-    /** Space-joins a list into one string for the substring-based contains/like operators; "" when empty. */
+    /** A list detail's items as a set (no null items). */
+    private static Set<String> itemsOf(java.util.List<String> values) {
+        if (values == null || values.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> items = new HashSet<>();
+        for (String v : values) {
+            if (v != null) {
+                items.add(v);
+            }
+        }
+        return items;
+    }
+
+    /** Space-joins a list into one string for the == and like comparisons; "" when empty. */
     private static String joinValues(java.util.List<String> values) {
         return (values == null || values.isEmpty()) ? "" : String.join(" ", values);
     }
@@ -1124,7 +1200,11 @@ public class CedarPolicyEngine {
                 yield num != null && num <= Long.parseLong(cond.value);
             }
             case LIKE -> matchesWildcard(String.valueOf(val), cond.value);
-            case CONTAINS -> String.valueOf(val).contains(cond.value);
+            // On an agent's roles, realm roles, client roles and groups: does the list hold exactly this item. On every
+            // other value it stays a text search.
+            case CONTAINS -> cond.source == Condition.Source.PRINCIPAL && LIST_DETAILS.contains(cond.field)
+                    ? ctx.principalLists.getOrDefault(cond.field, Set.of()).contains(cond.value)
+                    : String.valueOf(val).contains(cond.value);
             default -> false;
         };
     }

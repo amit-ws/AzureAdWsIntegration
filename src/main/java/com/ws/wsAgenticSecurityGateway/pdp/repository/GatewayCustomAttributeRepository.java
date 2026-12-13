@@ -32,4 +32,7 @@ public interface GatewayCustomAttributeRepository extends JpaRepository<GatewayC
     long countByEnabledTrueAndWsTenantName(String wsTenantName);
 
     List<GatewayCustomAttributeEntity> findAllByWsTenantName(String wsTenantName);
+
+    /** The tenant's own row: another tenant's id is not found. */
+    Optional<GatewayCustomAttributeEntity> findByIdAndWsTenantName(UUID id, String wsTenantName);
 }

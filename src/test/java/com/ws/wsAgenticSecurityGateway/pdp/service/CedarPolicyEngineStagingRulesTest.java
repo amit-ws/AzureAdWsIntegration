@@ -166,11 +166,16 @@ class CedarPolicyEngineStagingRulesTest {
     }
 
     @Test
-    @DisplayName("every staging text parses, has a p11 id with no effect word in it, and avoids the reserved intent- names")
+    @DisplayName("every staging text parses, passes the save check, has a p11 id with no effect word in it, and avoids "
+            + "the reserved intent- names")
     void textsFollowTheRules() {
+        for (String text : List.of(DEMO_ADVISOR_TO_BROKER, FIN_ADVISOR_TO_AV, FIN_ADVISOR_TO_SPECIALISTS)) {
+            assertThat(PolicyReadCheck.check(text, PolicyReadCheck.Names.BUILT_IN)).as(idOf(text)).isEmpty();
+        }
         for (String text : PERMITS) {
             String id = idOf(text);
             assertThat(engine.validatePolicy(text)).as(id).isNull();
+            assertThat(PolicyReadCheck.check(text, PolicyReadCheck.Names.BUILT_IN)).as(id).isEmpty();
             assertThat(id).startsWith("p11-").doesNotContainIgnoringCase("permit").doesNotContainIgnoringCase("forbid");
             assertThat(PolicyService.reservedNameError(id)).as(id).isNull();
             assertThat(text).as(id).doesNotContain("||").doesNotContain("@outcome").doesNotContain("intent");

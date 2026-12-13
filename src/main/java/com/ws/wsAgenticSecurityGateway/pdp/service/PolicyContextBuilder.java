@@ -55,10 +55,11 @@ public class PolicyContextBuilder {
             String originalName,
             Map<String, Object> arguments,
             String correlationId,
-            String sessionId) {
+            String sessionId,
+            String tenant) {
 
         return buildRequest(requestContext, "toolCall", publicName, serverName,
-                originalName, "TOOL", arguments, correlationId, sessionId);
+                originalName, "TOOL", arguments, correlationId, sessionId, tenant);
     }
 
     public PolicyEvaluationRequest buildForSkillInvocation(
@@ -68,10 +69,11 @@ public class PolicyContextBuilder {
             String originalName,
             Map<String, Object> arguments,
             String correlationId,
-            String sessionId) {
+            String sessionId,
+            String tenant) {
 
         return buildRequest(requestContext, "skillInvocation", publicName, serverName,
-                originalName, "SKILL", arguments, correlationId, sessionId);
+                originalName, "SKILL", arguments, correlationId, sessionId, tenant);
     }
 
     public PolicyEvaluationRequest buildForPromptGet(
@@ -80,10 +82,11 @@ public class PolicyContextBuilder {
             String serverName,
             String originalName,
             String correlationId,
-            String sessionId) {
+            String sessionId,
+            String tenant) {
 
         return buildRequest(requestContext, "promptGet", publicName, serverName,
-                originalName, "PROMPT", null, correlationId, sessionId);
+                originalName, "PROMPT", null, correlationId, sessionId, tenant);
     }
 
     public PolicyEvaluationRequest buildForResourceRead(
@@ -92,10 +95,11 @@ public class PolicyContextBuilder {
             String serverName,
             String originalName,
             String correlationId,
-            String sessionId) {
+            String sessionId,
+            String tenant) {
 
         return buildRequest(requestContext, "resourceRead", publicName, serverName,
-                originalName, "RESOURCE", null, correlationId, sessionId);
+                originalName, "RESOURCE", null, correlationId, sessionId, tenant);
     }
 
     /**
@@ -140,7 +144,8 @@ public class PolicyContextBuilder {
             String resourceType,
             Map<String, Object> arguments,
             String correlationId,
-            String sessionId) {
+            String sessionId,
+            String tenant) {
 
         String agentName = "unknown";
         String agentVersion = null;
@@ -196,7 +201,7 @@ public class PolicyContextBuilder {
             log.debug("Could not extract transport context: {}", e.getMessage());
         }
 
-        Map<String, Object> customAttrs = resolveAllCustomAttributes(
+        Map<String, Object> customAttrs = resolveAllCustomAttributes(tenant,
                 httpHeaders, transportContext, agentName, action,
                 publicName, serverName, arguments);
 
@@ -266,6 +271,7 @@ public class PolicyContextBuilder {
     }
 
     private Map<String, Object> resolveAllCustomAttributes(
+            String tenant,
             Map<String, String> httpHeaders,
             Map<String, Object> transportContext,
             String agentName, String action,
@@ -276,7 +282,7 @@ public class PolicyContextBuilder {
 
         try {
             Map<String, Object> registeredAttrs = customAttributeService.resolveAttributes(
-                    httpHeaders, transportContext, agentName);
+                    tenant, httpHeaders, transportContext, agentName);
             if (!registeredAttrs.isEmpty()) {
                 merged.putAll(registeredAttrs);
             }

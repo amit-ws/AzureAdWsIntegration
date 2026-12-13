@@ -167,7 +167,7 @@ class OffToOnFailClosedTest {
             runInLogContext.add(MDC.get("wsRunId"));
             return new McpSchema.CallToolResult(List.of(new McpSchema.TextContent("ok")), false);
         }).when(mcpClientService).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
-        when(policyContextBuilder.buildForToolCall(any(), any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
                         .resourceName(inv.getArgument(1)).resourceType("TOOL").build());
         when(registryService.lookupByPublicName(QUOTE)).thenReturn(Optional.of(CapabilityDescriptor.builder()

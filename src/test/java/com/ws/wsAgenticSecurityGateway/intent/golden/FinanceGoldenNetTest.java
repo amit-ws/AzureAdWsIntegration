@@ -740,10 +740,10 @@ class FinanceGoldenNetTest {
             });
 
             PolicyContextBuilder requests = mock(PolicyContextBuilder.class);
-            when(requests.buildForToolCall(any(), any(), any(), any(), any(), any(), any())).thenAnswer(inv ->
+            when(requests.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(inv ->
                     PolicyEvaluationRequest.builder().agentName(running.peek().call().actor()).action("toolCall")
                             .resourceName(inv.getArgument(1)).resourceType("TOOL").build());
-            when(requests.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any())).thenAnswer(inv ->
+            when(requests.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(inv ->
                     PolicyEvaluationRequest.builder().agentName(running.peek().call().actor())
                             .action("skillInvocation").resourceName(inv.getArgument(1)).resourceType("SKILL")
                             .build());

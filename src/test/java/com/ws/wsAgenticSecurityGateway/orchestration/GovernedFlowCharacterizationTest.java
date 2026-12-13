@@ -114,11 +114,11 @@ class GovernedFlowCharacterizationTest {
         when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
 
         PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().agentName("test-agent").build();
-        when(policyContextBuilder.buildForToolCall(any(), any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
-        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
-        when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
         when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L));
@@ -416,7 +416,7 @@ class GovernedFlowCharacterizationTest {
                 CapabilityDescriptor.builder()
                         .publicName("news.sentiment").originalName("sentiment").serverConfigName("news")
                         .type(CapabilityDescriptor.CapabilityType.SKILL).build()));
-        when(policyContextBuilder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationRequest.builder().agentName("advisor").build());
     }
 

@@ -137,7 +137,7 @@ class IntentRulesOrchestrationTest {
         when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
         when(mcpClientService.callToolResult(any(), eq(SERVER), any(), any(), any(), any())).thenReturn(new McpSchema.CallToolResult(List.of(), false));
         // A fresh request each step, as the gateway builds one.
-        when(policyContextBuilder.buildForToolCall(any(), any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
                         .resourceName(inv.getArgument(1)).resourceType("TOOL").build());
         tool(QUOTE, "quote", ToolEffect.READ);
@@ -145,10 +145,10 @@ class IntentRulesOrchestrationTest {
         when(agents.isTargetConnected(any())).thenReturn(true);
         when(agents.invokeSkill(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(CapabilityResult.ok(List.of(), "ok", 0, "TEXT"));
-        when(policyContextBuilder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("skillInvocation")
                         .resourceName(inv.getArgument(1)).resourceType("SKILL").build());
-        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("promptGet")
                         .resourceName(inv.getArgument(1)).resourceType("PROMPT").build());
     }

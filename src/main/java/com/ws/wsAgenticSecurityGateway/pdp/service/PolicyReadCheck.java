@@ -1,0 +1,1127 @@
+package com.ws.wsAgenticSecurityGateway.pdp.service;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * The save check for policies (engine plan M1, item 7): reads a policy the way the gateway will apply it and lists what
+ * it can't read, before the policy is saved, switched on or compiled.
+ *
+ * <p>Two readings must agree. The first is a strict reading of the whole text, in which every character must belong to
+ * the accepted forms below. The second is the engine's own ({@link CedarPolicyEngine#readForCheck}). The engine reads
+ * only the parts its patterns find and skips the rest, so a part the strict reading can't account for, or one the
+ * engine would read another way, means the policy wouldn't work as written, and it is refused.
+ *
+ * <pre>
+ * policy     = annotation* effect "(" head ")" clause? clause? ";"?        nothing after it
+ * annotation = @id("TEXT") | @outcome("approval") | @name("TEXT")        id and outcome at most once each
+ * effect     = permit | forbid
+ * head       = principal "," action "," resource
+ * principal  = principal | principal == Agent::"TEXT" | principal is Agent
+ * action     = action | action == Action::"ACT" | action in [ Action::"ACT", ... ]
+ * resource   = resource | resource == KIND::"TEXT" | resource is KIND | resource in [ KIND::"TEXT", ... ]
+ * clause     = when { cond &amp;&amp; cond ... } | unless { cond }         at most one of each, either way round
+ * cond       = ( bare ) | bare
+ * bare       = principal in AgentGroup::"TEXT" | resource in Server::"TEXT"
+ *            | principal == Agent::"TEXT" | resource == KIND::"TEXT"
+ *            | NAME (== | !=) ("TEXT" | NUMBER | true | false) | NAME (&gt; | &gt;= | &lt; | &lt;=) NUMBER
+ *            | NAME like "TEXT" | NAME.contains("TEXT")
+ * NAME       = context.N | principal.N | resource.N                      N: a name a policy may read
+ * TEXT       = one or more characters, none of " \ } and holding neither // nor &amp;&amp;
+ * NUMBER     = a whole number without a leading zero that fits in 64 bits
+ * </pre>
+ *
+ * <p>The messages quote only the admin's own text and the names written in it. Nothing here reads the intent setting,
+ * so a save gets the same answer in Off, Watch only and On.
+ */
+public final class PolicyReadCheck {
+
+    /** One thing the check can't accept: the part of the text it is about (empty when it is about the whole) and why. */
+    public record Problem(String part, String message) {
+    }
+
+    /**
+     * The names a policy may read beyond the engine's own: values worked out on each step (such as the intent values)
+     * and the tenant's switched-on custom attributes. {@code switchedOff} holds the tenant's switched-off attributes,
+     * which a policy can't name while they are off.
+     */
+    public record Names(Set<String> context, Set<String> switchedOff) {
+        /** The engine's own names only. */
+        public static final Names BUILT_IN = new Names(Set.of(), Set.of());
+
+        public Names {
+            context = context == null ? Set.of() : Set.copyOf(context);
+            switchedOff = switchedOff == null ? Set.of() : Set.copyOf(switchedOff);
+        }
+    }
+
+    static final String EMPTY = "The policy text is empty.";
+    static final String R1 = "This text holds more than one policy. Save each policy on its own.";
+    static final String R2 = "The words \"permit\" and \"forbid\" can only start the policy itself, not appear in its id "
+            + "or anything before it.";
+    static final String R3 = "Only a blocking (forbid) policy can ask for approval.";
+    static final String R4 = "The only outcome a policy can ask for is \"approval\".";
+    static final String R5 = "A policy can have one id and one approval mark.";
+    static final String R6 = "The first part must name principal, then action, then resource.";
+    static final String R7 = "A policy can only be about agents. Name one, like principal == Agent::\"agent-name\", or "
+            + "leave principal open.";
+    static final String R8 = "Agent groups and servers can't be named in the first part, where they would be ignored. "
+            + "Put them in the \"when\" part, like when { resource in Server::\"name\" }.";
+    static final String R11 = "A list needs square brackets, at least one item, and items of one kind (for example all "
+            + "tools).";
+    static final String R12 = "A policy can have one \"when\" part and one \"unless\" part. Join conditions with && inside "
+            + "one part.";
+    static final String R13 = "An \"unless\" part can hold only one condition. Split it into one policy for each "
+            + "condition.";
+    static final String R14 = "A \"when\" or \"unless\" part needs a condition.";
+    static final String R15 = "\"||\" (or) can't be used. Write each alternative as its own policy.";
+    static final String R16 = "\"!\" (not) can't be used. Write the opposite comparison instead, like != in place of ==.";
+    static final String R18 = "Use whole numbers without leading zeros, like 9 or 120.";
+    static final String R19 = "Empty quotes can't be compared. Put a value between them.";
+    static final String AGENT_DETAIL_LIST = " Agent details are name, version, approvalStatus, sessionId, roles, "
+            + "realmRoles, clientRoles and groups.";
+    static final String RESOURCE_DETAIL_LIST = " Resource details are name, serverName, originalName and type.";
+    static final String ADD_ATTRIBUTE = " To use a value of your own, add it as a custom attribute first.";
+
+    /** The actions the gateway checks, matched in any case as the engine matches them. */
+    static final Set<String> ACTIONS = Set.of("toolcall", "skillinvocation", "promptget", "resourceread");
+
+    /** The resource kinds, matched exactly as the engine matches them. */
+    static final Set<String> KINDS = Set.of("Tool", "Skill", "Prompt", "Resource");
+
+    private static final int PART_MAX = 80;
+
+    private PolicyReadCheck() {
+    }
+
+    /**
+     * What can't be read in {@code text}, given the names a policy may read here. Empty when the policy reads as
+     * written. A problem that stops the reading ends the list; problems with values and names are all listed.
+     */
+    public static List<Problem> check(String text, Names names) {
+        if (text == null || text.isBlank()) {
+            return List.of(new Problem("", EMPTY));
+        }
+        Names known = names == null ? Names.BUILT_IN : names;
+        String clean = withoutComments(text);
+        Problem banned = bannedOperator(clean);
+        if (banned != null) {
+            return List.of(banned);
+        }
+        Reader reader = new Reader(clean, known);
+        try {
+            reader.policy();
+        } catch (Stop stop) {
+            reader.problems.add(stop.problem);
+            return List.copyOf(reader.problems);
+        }
+        if (!reader.problems.isEmpty()) {
+            return List.copyOf(reader.problems);
+        }
+        Problem differs = compare(reader, CedarPolicyEngine.readForCheck(text), clean);
+        return differs == null ? List.of() : List.of(differs);
+    }
+
+    /** True when the text names one of {@code names} as a context value (for the note on test answers). */
+    public static boolean namesAnyOf(String text, Set<String> names) {
+        if (text == null || names == null || names.isEmpty()) {
+            return false;
+        }
+        String clean = withoutComments(text);
+        for (String name : names) {
+            int at = clean.indexOf("context." + name);
+            while (at >= 0) {
+                int end = at + "context.".length() + name.length();
+                if (end >= clean.length() || !isWordChar(clean.charAt(end))) {
+                    return true;
+                }
+                at = clean.indexOf("context." + name, end);
+            }
+        }
+        return false;
+    }
+
+    /** The first message of a non-empty list, for answers that carry one error text. */
+    public static String firstMessage(List<Problem> problems) {
+        return problems == null || problems.isEmpty() ? null : problems.get(0).message();
+    }
+
+    /** The text without the // comments that sit outside quotes (inside quotes they are refused as values). */
+    static String withoutComments(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        boolean quoted = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '"') {
+                quoted = !quoted;
+            }
+            if (!quoted && c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '/') {
+                while (i < text.length() && text.charAt(i) != '\n') {
+                    i++;
+                }
+                if (i < text.length()) {
+                    out.append('\n');
+                }
+                continue;
+            }
+            out.append(c);
+        }
+        return out.toString().trim();
+    }
+
+    /** "||" and a lone "!" outside quotes, which the engine doesn't read as or and not. */
+    private static Problem bannedOperator(String s) {
+        boolean quoted = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') {
+                quoted = !quoted;
+            } else if (!quoted && c == '|' && i + 1 < s.length() && s.charAt(i + 1) == '|') {
+                return new Problem("||", R15);
+            } else if (!quoted && c == '!' && (i + 1 >= s.length() || s.charAt(i + 1) != '=')) {
+                return new Problem("!", R16);
+            }
+        }
+        return null;
+    }
+
+    // ── Messages that carry a name or a part ────────────────────────────────────────────────────────────────────
+
+    static String r9(String action) {
+        return "\"" + action + "\" isn't an action the gateway checks. Use toolCall, skillInvocation, promptGet or "
+                + "resourceRead.";
+    }
+
+    static String r10(String kind) {
+        return "A resource can be a Tool, Skill, Prompt or Resource, not \"" + kind + "\".";
+    }
+
+    static String r17(String part) {
+        return "This part can't be read: \"" + cut(part) + "\". The gateway would skip it, so the policy wouldn't work "
+                + "as written.";
+    }
+
+    static String r20(String value) {
+        return "A quoted value can't contain //, &&, } or \\: \"" + cut(value) + "\".";
+    }
+
+    static String r21(String word) {
+        return "Write \"" + word + "\" in lower case.";
+    }
+
+    static String r22(String name, String suggestion) {
+        return "The gateway has no value called \"context." + name + "\", so this condition would always count as "
+                + "false." + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : ADD_ATTRIBUTE);
+    }
+
+    static String r23(String name, String suggestion) {
+        return "The gateway has no agent detail called \"principal." + name + "\", so this condition would always count "
+                + "as false." + AGENT_DETAIL_LIST + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : "");
+    }
+
+    static String r24(String name, String suggestion) {
+        return "The gateway has no resource detail called \"resource." + name + "\", so this condition would always "
+                + "count as false." + RESOURCE_DETAIL_LIST
+                + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : "");
+    }
+
+    static String r25(String name) {
+        return "\"principal." + name + "\" is a list, so \"like\" can't be used on it. Use principal." + name
+                + ".contains(\"value\") to check for one item.";
+    }
+
+    static String r26(String name) {
+        return "The custom attribute \"" + name + "\" is switched off, so this condition would always count as false. "
+                + "Switch it on first.";
+    }
+
+    static String cut(String part) {
+        String p = part == null ? "" : part.strip();
+        return p.length() <= PART_MAX ? p : p.substring(0, PART_MAX) + "...";
+    }
+
+    // ── The strict reading ──────────────────────────────────────────────────────────────────────────────────────
+
+    /** Ends the reading with one problem: what follows can't be read reliably. */
+    private static final class Stop extends RuntimeException {
+        final transient Problem problem;
+
+        Stop(Problem problem) {
+            super(null, null, false, false);
+            this.problem = problem;
+        }
+    }
+
+    private static boolean isWordChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
+    private record Entity(String kind, String text) {
+    }
+
+    private static final class Reader {
+        final String s;
+        final Names names;
+        final List<Problem> problems = new ArrayList<>();
+        int i;
+
+        String effect;
+        boolean approval;
+        String id;
+        String principalType;
+        String principalId;
+        String actionId;
+        List<String> actionIds;
+        String resourceType;
+        String resourceId;
+        List<String> resourceIds;
+        final List<CedarPolicyEngine.ReadCondition> when = new ArrayList<>();
+        final List<CedarPolicyEngine.ReadCondition> unless = new ArrayList<>();
+        final List<String> whenParts = new ArrayList<>();
+        final List<String> unlessParts = new ArrayList<>();
+        int headStart;
+        int headEnd;
+
+        Reader(String s, Names names) {
+            this.s = s;
+            this.names = names;
+        }
+
+        // ── Scanning ──
+
+        boolean atEnd() {
+            return i >= s.length();
+        }
+
+        char peek() {
+            return atEnd() ? '\0' : s.charAt(i);
+        }
+
+        boolean startsWith(String t) {
+            return s.startsWith(t, i);
+        }
+
+        /** Skips spaces; true when at least one was skipped. */
+        boolean ws() {
+            int start = i;
+            while (!atEnd() && Character.isWhitespace(s.charAt(i))) {
+                i++;
+            }
+            return i > start;
+        }
+
+        String word() {
+            int start = i;
+            while (!atEnd() && isWordChar(s.charAt(i))) {
+                i++;
+            }
+            return s.substring(start, i);
+        }
+
+        String peekWord() {
+            int save = i;
+            String w = word();
+            i = save;
+            return w;
+        }
+
+        /** The part from {@code start} to the end of its condition or line, for a message. */
+        String partFrom(int start) {
+            int end = s.length();
+            for (String stop : new String[] {"\n", "&&", "}"}) {
+                int at = s.indexOf(stop, Math.min(start, s.length()));
+                if (at >= 0 && at < end) {
+                    end = at;
+                }
+            }
+            String part = s.substring(Math.min(start, s.length()), Math.max(end, Math.min(start, s.length())));
+            return part.isBlank() ? s.substring(Math.min(start, s.length())) : part;
+        }
+
+        Stop unreadable(int start) {
+            String part = partFrom(start);
+            return new Stop(new Problem(cut(part), r17(part)));
+        }
+
+        Stop stop(String part, String message) {
+            return new Stop(new Problem(cut(part), message));
+        }
+
+        void problem(String part, String message) {
+            problems.add(new Problem(cut(part), message));
+        }
+
+        /** A keyword written in any case: the lower-case form is required (R21), and a mismatch is noted. */
+        boolean keyword(String w, String expected) {
+            if (!w.equalsIgnoreCase(expected)) {
+                return false;
+            }
+            if (!w.equals(expected)) {
+                problem(w, r21(w));
+            }
+            return true;
+        }
+
+        void requireSpace(int partStart) {
+            if (!ws()) {
+                throw unreadable(partStart);
+            }
+        }
+
+        /** A quoted value: one or more characters, none of " \ } and neither // nor &&. */
+        String quoted() {
+            int start = i;
+            if (peek() != '"') {
+                throw unreadable(start);
+            }
+            int end = s.indexOf('"', i + 1);
+            if (end < 0) {
+                throw unreadable(start);
+            }
+            String v = s.substring(i + 1, end);
+            i = end + 1;
+            if (v.isEmpty()) {
+                problem("\"\"", R19);
+            } else if (v.contains("//") || v.contains("&&") || v.contains("}") || v.contains("\\")) {
+                problems.add(new Problem(cut(v), r20(v)));
+            }
+            return v;
+        }
+
+        /** Kind::"text", with no spaces inside. */
+        Entity entity() {
+            int start = i;
+            String kind = word();
+            if (kind.isEmpty() || !startsWith("::\"")) {
+                throw unreadable(start);
+            }
+            i += 2;
+            return new Entity(kind, quoted());
+        }
+
+        String number() {
+            int start = i;
+            if (peek() == '-') {
+                i++;
+            }
+            while (!atEnd() && Character.isDigit(s.charAt(i))) {
+                i++;
+            }
+            String n = s.substring(start, i);
+            boolean shaped = n.matches("0|-?[1-9][0-9]*");
+            boolean fits = false;
+            if (shaped) {
+                try {
+                    Long.parseLong(n);
+                    fits = true;
+                } catch (NumberFormatException e) {
+                    fits = false;
+                }
+            }
+            if (!shaped || !fits) {
+                problem(n.isEmpty() ? partFrom(start) : n, R18);
+            }
+            return n;
+        }
+
+        // ── The policy ──
+
+        void policy() {
+            annotations();
+            int effectStart = i;
+            String w = word();
+            if (w.equalsIgnoreCase("permit") || w.equalsIgnoreCase("forbid")) {
+                keyword(w, w.toLowerCase(Locale.ROOT));
+                effect = w.toLowerCase(Locale.ROOT);
+            } else {
+                throw unreadable(effectStart);
+            }
+            if (approval && "permit".equals(effect)) {
+                problem("@outcome(\"approval\")", R3);
+                approval = false;
+            }
+            ws();
+            if (peek() != '(') {
+                throw unreadable(i);
+            }
+            i++;
+            headStart = i;
+            ws();
+            principal();
+            headSeparator();
+            action();
+            headSeparator();
+            resource();
+            ws();
+            if (peek() != ')') {
+                throw stop(partFrom(headStart), R6);
+            }
+            headEnd = i;
+            i++;
+            clauses();
+            ws();
+            if (peek() == ';') {
+                i++;
+            }
+            ws();
+            if (!atEnd()) {
+                int start = i;
+                String next = peekWord();
+                if (peek() == '@' || next.equalsIgnoreCase("permit") || next.equalsIgnoreCase("forbid")) {
+                    throw stop(s.substring(start), R1);
+                }
+                throw unreadable(start);
+            }
+        }
+
+        void annotations() {
+            boolean sawId = false;
+            boolean sawOutcome = false;
+            while (true) {
+                ws();
+                if (peek() != '@') {
+                    return;
+                }
+                int start = i;
+                i++;
+                String name = word();
+                if (!startsWith("(\"")) {
+                    throw unreadable(start);
+                }
+                i++;
+                String value = quoted();
+                if (peek() != ')') {
+                    throw unreadable(start);
+                }
+                i++;
+                String part = s.substring(start, i);
+                switch (name) {
+                    case "id" -> {
+                        if (sawId) {
+                            problem(part, R5);
+                        }
+                        sawId = true;
+                        id = id == null ? value : id;
+                        effectWordIn(part, value);
+                    }
+                    case "outcome" -> {
+                        if (!"approval".equals(value)) {
+                            problem(part, R4);
+                        } else {
+                            if (sawOutcome) {
+                                problem(part, R5);
+                            }
+                            sawOutcome = true;
+                            approval = true;
+                        }
+                    }
+                    case "name" -> effectWordIn(part, value);
+                    default -> throw unreadable(start);
+                }
+            }
+        }
+
+        void effectWordIn(String part, String value) {
+            String lower = value.toLowerCase(Locale.ROOT);
+            if (lower.contains("permit") || lower.contains("forbid")) {
+                problem(part, R2);
+            }
+        }
+
+        void headSeparator() {
+            ws();
+            if (peek() != ',') {
+                throw stop(partFrom(headStart), R6);
+            }
+            i++;
+            ws();
+        }
+
+        void principal() {
+            int start = i;
+            String w = word();
+            if (!keyword(w, "principal")) {
+                throw stop(partFrom(headStart), R6);
+            }
+            int afterWord = i;
+            boolean spaced = ws();
+            if (peek() == ',' || peek() == ')') {
+                i = afterWord;
+                return;
+            }
+            if (startsWith("==")) {
+                i += 2;
+                ws();
+                Entity e = entity();
+                String part = s.substring(start, i);
+                if ("Agent".equals(e.kind())) {
+                    principalType = "Agent";
+                    principalId = e.text();
+                } else if ("AgentGroup".equals(e.kind()) || "Server".equals(e.kind())) {
+                    problem(part, R8);
+                } else {
+                    problem(part, R7);
+                }
+                return;
+            }
+            String next = peekWord();
+            if (spaced && keyword(next, "is")) {
+                i += next.length();
+                requireSpace(start);
+                String kind = word();
+                String part = s.substring(start, i);
+                if ("Agent".equals(kind)) {
+                    principalType = "Agent";
+                } else if ("AgentGroup".equals(kind) || "Server".equals(kind)) {
+                    problem(part, R8);
+                } else {
+                    problem(part, R7);
+                }
+                int save = i;
+                ws();
+                if (peekWord().equalsIgnoreCase("in")) {
+                    throw stop(partFrom(start), R8);
+                }
+                i = save;
+                return;
+            }
+            if (spaced && next.equalsIgnoreCase("in")) {
+                throw stop(partFrom(start), R8);
+            }
+            throw unreadable(start);
+        }
+
+        void action() {
+            int start = i;
+            String w = word();
+            if (!keyword(w, "action")) {
+                throw stop(partFrom(headStart), R6);
+            }
+            int afterWord = i;
+            boolean spaced = ws();
+            if (peek() == ',' || peek() == ')') {
+                i = afterWord;
+                return;
+            }
+            if (startsWith("==")) {
+                i += 2;
+                ws();
+                Entity e = entity();
+                if (!"Action".equals(e.kind())) {
+                    problem(s.substring(start, i), r17(s.substring(start, i)));
+                } else if (!ACTIONS.contains(e.text().toLowerCase(Locale.ROOT))) {
+                    problem(e.text(), r9(e.text()));
+                }
+                actionId = e.text();
+                return;
+            }
+            String next = peekWord();
+            if (spaced && keyword(next, "in")) {
+                i += next.length();
+                requireSpace(start);
+                List<String> items = new ArrayList<>();
+                list(start, e -> {
+                    if (!"Action".equals(e.kind())) {
+                        problem(s.substring(start, i), R11);
+                    } else if (!ACTIONS.contains(e.text().toLowerCase(Locale.ROOT))) {
+                        problem(e.text(), r9(e.text()));
+                    }
+                    items.add(e.text());
+                });
+                actionIds = items;
+                return;
+            }
+            throw unreadable(start);
+        }
+
+        void resource() {
+            int start = i;
+            String w = word();
+            if (!keyword(w, "resource")) {
+                throw stop(partFrom(headStart), R6);
+            }
+            int afterWord = i;
+            boolean spaced = ws();
+            if (peek() == ',' || peek() == ')') {
+                i = afterWord;
+                return;
+            }
+            if (startsWith("==")) {
+                i += 2;
+                ws();
+                Entity e = entity();
+                kindCheck(s.substring(start, i), e.kind());
+                resourceType = e.kind();
+                resourceId = e.text();
+                return;
+            }
+            String next = peekWord();
+            if (spaced && keyword(next, "is")) {
+                i += next.length();
+                requireSpace(start);
+                String kind = word();
+                if (kind.isEmpty()) {
+                    throw unreadable(start);
+                }
+                kindCheck(s.substring(start, i), kind);
+                resourceType = kind;
+                return;
+            }
+            if (spaced && keyword(next, "in")) {
+                i += next.length();
+                requireSpace(start);
+                if (peek() != '[') {
+                    String kind = peekWord();
+                    if ("Server".equals(kind) || "AgentGroup".equals(kind)) {
+                        throw stop(partFrom(start), R8);
+                    }
+                    throw stop(partFrom(start), R11);
+                }
+                List<String> items = new ArrayList<>();
+                String[] first = new String[1];
+                list(start, e -> {
+                    String part = s.substring(start, i);
+                    if ("Server".equals(e.kind()) || "AgentGroup".equals(e.kind())) {
+                        problem(part, R8);
+                    } else if (!KINDS.contains(e.kind())) {
+                        problem(e.kind(), r10(e.kind()));
+                    } else if (first[0] != null && !first[0].equals(e.kind())) {
+                        problem(part, R11);
+                    }
+                    if (first[0] == null) {
+                        first[0] = e.kind();
+                    }
+                    items.add(e.text());
+                });
+                resourceType = first[0];
+                resourceIds = items;
+                return;
+            }
+            throw unreadable(start);
+        }
+
+        void kindCheck(String part, String kind) {
+            if ("Server".equals(kind) || "AgentGroup".equals(kind)) {
+                problem(part, R8);
+            } else if (!KINDS.contains(kind)) {
+                problem(kind, r10(kind));
+            }
+        }
+
+        /** [ Kind::"a", Kind::"b" ]: at least one item, commas between, nothing else. */
+        void list(int start, java.util.function.Consumer<Entity> each) {
+            if (peek() != '[') {
+                throw stop(partFrom(start), R11);
+            }
+            i++;
+            ws();
+            if (peek() == ']') {
+                i++;
+                problem(s.substring(start, i), R11);
+                return;
+            }
+            while (true) {
+                ws();
+                int itemStart = i;
+                if (!Character.isLetter(peek())) {
+                    throw stop(partFrom(start), R11);
+                }
+                Entity e;
+                try {
+                    e = entity();
+                } catch (Stop stop) {
+                    throw stop(partFrom(itemStart), R11);
+                }
+                each.accept(e);
+                ws();
+                if (peek() == ',') {
+                    i++;
+                    continue;
+                }
+                if (peek() == ']') {
+                    i++;
+                    return;
+                }
+                throw stop(partFrom(start), R11);
+            }
+        }
+
+        // ── when and unless ──
+
+        void clauses() {
+            boolean sawWhen = false;
+            boolean sawUnless = false;
+            while (true) {
+                ws();
+                if (atEnd() || peek() == ';') {
+                    return;
+                }
+                int start = i;
+                String w = peekWord();
+                if (w.equalsIgnoreCase("when")) {
+                    if (sawWhen) {
+                        throw stop(partFrom(start), R12);
+                    }
+                    i += w.length();
+                    keyword(w, "when");
+                    sawWhen = true;
+                    block(start, when, whenParts);
+                } else if (w.equalsIgnoreCase("unless")) {
+                    if (sawUnless) {
+                        throw stop(partFrom(start), R12);
+                    }
+                    i += w.length();
+                    keyword(w, "unless");
+                    sawUnless = true;
+                    block(start, unless, unlessParts);
+                    if (unless.size() > 1) {
+                        problem(s.substring(start, i), R13);
+                    }
+                } else if (peek() == '@' || w.equalsIgnoreCase("permit") || w.equalsIgnoreCase("forbid")) {
+                    throw stop(s.substring(start), R1);
+                } else {
+                    throw unreadable(start);
+                }
+            }
+        }
+
+        void block(int start, List<CedarPolicyEngine.ReadCondition> into, List<String> parts) {
+            ws();
+            if (peek() != '{') {
+                throw unreadable(start);
+            }
+            i++;
+            ws();
+            if (peek() == '}') {
+                i++;
+                problem(s.substring(start, i), R14);
+                return;
+            }
+            while (true) {
+                ws();
+                int condStart = i;
+                condition(into);
+                parts.add(s.substring(condStart, i));
+                ws();
+                if (startsWith("&&")) {
+                    i += 2;
+                    ws();
+                    if (peek() == '}' || atEnd()) {
+                        throw stop("&&", r17("&&"));
+                    }
+                    continue;
+                }
+                if (peek() == '}') {
+                    i++;
+                    return;
+                }
+                throw unreadable(i);
+            }
+        }
+
+        void condition(List<CedarPolicyEngine.ReadCondition> into) {
+            if (peek() == '(') {
+                int start = i;
+                i++;
+                ws();
+                bare(into);
+                ws();
+                if (peek() != ')') {
+                    throw unreadable(start);
+                }
+                i++;
+                return;
+            }
+            bare(into);
+        }
+
+        void bare(List<CedarPolicyEngine.ReadCondition> into) {
+            int start = i;
+            String w = word();
+            String source = w.toLowerCase(Locale.ROOT);
+            if (!source.equals("context") && !source.equals("principal") && !source.equals("resource")) {
+                throw unreadable(start);
+            }
+            keyword(w, source);
+            if (peek() == '.') {
+                named(into, start, source);
+                return;
+            }
+            boolean spaced = ws();
+            if (startsWith("==") && !source.equals("context")) {
+                i += 2;
+                ws();
+                Entity e = entity();
+                String part = s.substring(start, i);
+                if (source.equals("principal")) {
+                    if (!"Agent".equals(e.kind())) {
+                        problem(part, R7);
+                    }
+                    into.add(new CedarPolicyEngine.ReadCondition("PRINCIPAL", "EQ_ENTITY", e.text(), null, null));
+                } else {
+                    if (!KINDS.contains(e.kind())) {
+                        problem(e.kind(), r10(e.kind()));
+                    }
+                    into.add(new CedarPolicyEngine.ReadCondition("RESOURCE", "EQ_ENTITY", e.text(), null, e.kind()));
+                }
+                return;
+            }
+            String next = peekWord();
+            if (spaced && !source.equals("context") && keyword(next, "in")) {
+                i += next.length();
+                requireSpace(start);
+                Entity e = entity();
+                String expected = source.equals("principal") ? "AgentGroup" : "Server";
+                if (!expected.equals(e.kind())) {
+                    throw unreadable(start);
+                }
+                into.add(source.equals("principal")
+                        ? new CedarPolicyEngine.ReadCondition("PRINCIPAL", "IN_GROUP", e.text(), null, null)
+                        : new CedarPolicyEngine.ReadCondition("RESOURCE", "IN_SERVER", e.text(), null, null));
+                return;
+            }
+            throw unreadable(start);
+        }
+
+        /** context.N, principal.N or resource.N, then its comparison. */
+        void named(List<CedarPolicyEngine.ReadCondition> into, int start, String source) {
+            i++;
+            String name = word();
+            if (name.isEmpty()) {
+                throw unreadable(start);
+            }
+            String written = source + "." + name;
+            String op;
+            String value;
+            if (peek() == '.') {
+                int dot = i;
+                i++;
+                String call = word();
+                if (!call.equalsIgnoreCase("contains") || !startsWith("(\"")) {
+                    throw unreadable(dot);
+                }
+                keyword(call, "contains");
+                i++;
+                value = quoted();
+                if (peek() != ')') {
+                    throw unreadable(start);
+                }
+                i++;
+                op = "CONTAINS";
+            } else {
+                boolean spaced = ws();
+                if (startsWith("==") || startsWith("!=")) {
+                    op = startsWith("==") ? "EQ" : "NEQ";
+                    i += 2;
+                    ws();
+                    value = comparedValue(start);
+                } else if (startsWith(">=") || startsWith("<=")) {
+                    op = startsWith(">=") ? "GTE" : "LTE";
+                    i += 2;
+                    ws();
+                    value = numberOnly(start);
+                } else if (peek() == '>' || peek() == '<') {
+                    op = peek() == '>' ? "GT" : "LT";
+                    i++;
+                    ws();
+                    value = numberOnly(start);
+                } else {
+                    String next = peekWord();
+                    if (!spaced || !keyword(next, "like")) {
+                        throw unreadable(start);
+                    }
+                    i += next.length();
+                    requireSpace(start);
+                    if (peek() != '"') {
+                        throw unreadable(start);
+                    }
+                    value = quoted();
+                    op = "LIKE";
+                    if (source.equals("principal") && CedarPolicyEngine.LIST_DETAILS.contains(name)) {
+                        problem(written, r25(name));
+                    }
+                }
+            }
+            nameCheck(source, name, written);
+            into.add(new CedarPolicyEngine.ReadCondition(source.toUpperCase(Locale.ROOT), op, name, value, null));
+        }
+
+        String comparedValue(int start) {
+            char c = peek();
+            if (c == '"') {
+                return quoted();
+            }
+            if (c == '-' || Character.isDigit(c)) {
+                return number();
+            }
+            String w = word();
+            if (w.equalsIgnoreCase("true") || w.equalsIgnoreCase("false")) {
+                keyword(w, w.toLowerCase(Locale.ROOT));
+                return w.toLowerCase(Locale.ROOT);
+            }
+            throw unreadable(start);
+        }
+
+        String numberOnly(int start) {
+            char c = peek();
+            if (c == '-' || Character.isDigit(c)) {
+                return number();
+            }
+            if (c == '"') {
+                int at = i;
+                String v = quoted();
+                problem(s.substring(at, i), R18);
+                return v;
+            }
+            throw stop(partFrom(start), R18);
+        }
+
+        void nameCheck(String source, String name, String written) {
+            switch (source) {
+                case "context" -> {
+                    if (CedarPolicyEngine.CONTEXT_NAMES.contains(name) || names.context().contains(name)) {
+                        return;
+                    }
+                    if (names.switchedOff().contains(name)) {
+                        problem(written, r26(name));
+                        return;
+                    }
+                    problem(written, r22(name, suggestion(source, name)));
+                }
+                case "principal" -> {
+                    if (!CedarPolicyEngine.AGENT_DETAILS.contains(name)) {
+                        problem(written, r23(name, suggestion(source, name)));
+                    }
+                }
+                default -> {
+                    if (!CedarPolicyEngine.RESOURCE_DETAILS.contains(name)) {
+                        problem(written, r24(name, suggestion(source, name)));
+                    }
+                }
+            }
+        }
+
+        /**
+         * The known name with the same letters ignoring case, else the closest within two edits, else null. The same
+         * prefix wins a tie, then context, principal and resource, then the alphabet.
+         */
+        String suggestion(String source, String name) {
+            List<String> prefixes = new ArrayList<>(List.of(source));
+            for (String p : List.of("context", "principal", "resource")) {
+                if (!p.equals(source)) {
+                    prefixes.add(p);
+                }
+            }
+            String lower = name.toLowerCase(Locale.ROOT);
+            for (String p : prefixes) {
+                for (String known : sorted(namesUnder(p))) {
+                    if (known.toLowerCase(Locale.ROOT).equals(lower) && !(p.equals(source) && known.equals(name))) {
+                        return p + "." + known;
+                    }
+                }
+            }
+            String best = null;
+            int bestDistance = 3;
+            for (String p : prefixes) {
+                for (String known : sorted(namesUnder(p))) {
+                    int d = distance(lower, known.toLowerCase(Locale.ROOT));
+                    if (d < bestDistance) {
+                        bestDistance = d;
+                        best = p + "." + known;
+                    }
+                }
+            }
+            return best;
+        }
+
+        Set<String> namesUnder(String prefix) {
+            return switch (prefix) {
+                case "context" -> {
+                    Set<String> all = new LinkedHashSet<>(CedarPolicyEngine.CONTEXT_NAMES);
+                    all.addAll(names.context());
+                    yield all;
+                }
+                case "principal" -> CedarPolicyEngine.AGENT_DETAILS;
+                default -> CedarPolicyEngine.RESOURCE_DETAILS;
+            };
+        }
+
+        static List<String> sorted(Set<String> names) {
+            List<String> list = new ArrayList<>(names);
+            list.sort(null);
+            return list;
+        }
+
+        /** Edit distance (insert, delete, replace), stopping early past two. */
+        static int distance(String a, String b) {
+            if (Math.abs(a.length() - b.length()) > 2) {
+                return 3;
+            }
+            int[] prev = new int[b.length() + 1];
+            int[] cur = new int[b.length() + 1];
+            for (int j = 0; j <= b.length(); j++) {
+                prev[j] = j;
+            }
+            for (int x = 1; x <= a.length(); x++) {
+                cur[0] = x;
+                for (int y = 1; y <= b.length(); y++) {
+                    int cost = a.charAt(x - 1) == b.charAt(y - 1) ? 0 : 1;
+                    cur[y] = Math.min(Math.min(cur[y - 1] + 1, prev[y] + 1), prev[y - 1] + cost);
+                }
+                int[] t = prev;
+                prev = cur;
+                cur = t;
+            }
+            return prev[b.length()];
+        }
+
+        CedarPolicyEngine.Reading reading() {
+            return new CedarPolicyEngine.Reading(effect, approval, id, principalType, principalId, actionId,
+                    actionIds == null ? null : List.copyOf(actionIds), resourceType, resourceId,
+                    resourceIds == null ? null : List.copyOf(resourceIds), List.copyOf(when), List.copyOf(unless));
+        }
+    }
+
+    /** The first place where the engine would read the text another way, as a problem; null when they agree. */
+    private static Problem compare(Reader reader, CedarPolicyEngine.Reading engine, String clean) {
+        CedarPolicyEngine.Reading strict = reader.reading();
+        if (engine == null) {
+            return new Problem(cut(clean), r17(clean));
+        }
+        if (!Objects.equals(strict.effect(), engine.effect()) || strict.approval() != engine.approval()
+                || !Objects.equals(strict.id(), engine.id())) {
+            String head = clean.substring(0, Math.min(clean.length(), reader.headStart));
+            return new Problem(cut(head), r17(head));
+        }
+        if (!Objects.equals(strict.principalType(), engine.principalType())
+                || !Objects.equals(strict.principalId(), engine.principalId())
+                || !Objects.equals(strict.actionId(), engine.actionId())
+                || !Objects.equals(strict.actionIds(), engine.actionIds())
+                || !Objects.equals(strict.resourceType(), engine.resourceType())
+                || !Objects.equals(strict.resourceId(), engine.resourceId())
+                || !Objects.equals(strict.resourceIds(), engine.resourceIds())) {
+            String head = clean.substring(reader.headStart, reader.headEnd);
+            return new Problem(cut(head), r17(head));
+        }
+        Problem when = compareConditions(strict.when(), engine.when(), reader.whenParts);
+        return when != null ? when : compareConditions(strict.unless(), engine.unless(), reader.unlessParts);
+    }
+
+    private static Problem compareConditions(List<CedarPolicyEngine.ReadCondition> strict,
+                                             List<CedarPolicyEngine.ReadCondition> engine, List<String> parts) {
+        int n = Math.max(strict.size(), engine.size());
+        for (int k = 0; k < n; k++) {
+            CedarPolicyEngine.ReadCondition a = k < strict.size() ? strict.get(k) : null;
+            CedarPolicyEngine.ReadCondition b = k < engine.size() ? engine.get(k) : null;
+            if (!Objects.equals(a, b)) {
+                String part = k < parts.size() ? parts.get(k) : (parts.isEmpty() ? "" : parts.get(parts.size() - 1));
+                return new Problem(cut(part), r17(part));
+            }
+        }
+        return null;
+    }
+}

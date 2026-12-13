@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
 import com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine;
+import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyReadCheck;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -46,6 +47,9 @@ public class IntentRuleSet {
 
     /** Every fact name the facts service can set (the {@link IntentFacts} constants), so a misspelt one is caught. */
     private static final Set<String> FACT_NAMES = IntentFacts.names();
+
+    /** The names the rule texts may read: the intent facts besides the built-in values. */
+    private static final PolicyReadCheck.Names READ_NAMES = new PolicyReadCheck.Names(IntentFacts.names(), Set.of());
 
     private final CedarPolicyEngine engine;
     private final List<IntentRules.Rule> rules;
@@ -190,6 +194,10 @@ public class IntentRuleSet {
             String invalid = engine.validatePolicy(text);
             if (invalid != null) {
                 problems.add(r.id() + ": " + invalid);
+            }
+            // The same save check as every admin policy: each rule text reads exactly as written (M1, item 7).
+            for (PolicyReadCheck.Problem p : PolicyReadCheck.check(text, READ_NAMES)) {
+                problems.add(r.id() + ": " + p.message());
             }
             if ((r.kind() == IntentRules.Kind.ASK) != text.contains("@outcome(\"approval\")")) {
                 problems.add(r.id() + ": asks if and only if it is an ask rule");
