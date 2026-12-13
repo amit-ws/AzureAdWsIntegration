@@ -1,0 +1,246 @@
+package com.ws.wsAgenticSecurityGateway.intent.report;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Intent engine M0b step 10: every word a run report shows. Plain business language; no record, rule or column
+ * names. Policy names an admin wrote are shown as written; the gateway's own intent rules by their titles.
+ */
+final class RunTexts {
+
+    static final String NOT_SIGNED_IN = "Sign in as a gateway admin to use this page.";
+    static final String NOT_FOUND = "There is no run with that reference in this tenant.";
+    static final String BAD_LIST = "Check the time range (at most 92 days, start before end), the page size (1 to 100) "
+            + "and the front door name.";
+    static final String VIEW_NOT_RECORDED =
+            "This report can't be shown right now because the view couldn't be recorded.";
+    static final String SAVE_NOT_RECORDED =
+            "This report can't be saved right now because the save couldn't be recorded.";
+    static final String OFF_HEADING = "Intent off: request not read";
+    static final String NOT_ENFORCED = "Not enforced";
+    static final String GAP_WARNING = "Some records from this time may be missing, so this report may be incomplete.";
+    static final String CUT_SHORT = "This run has more records than one report holds, so the report stops after the "
+            + "first " + String.format(Locale.ROOT, "%,d", RunReportService.MAX_ROWS) + ".";
+    static final String NOT_READ = "Not read";
+    static final String NOT_READ_OFF = "Not read: intent checks were off";
+
+    /** The words a report uses for recorded values. The contract fixture's labels hold the same (contract test). */
+    static final Map<String, String> STATES = Map.of("on", "On", "watch", "Watch only", "off", "Off",
+            "unknown", "Not recorded");
+    static final Map<String, String> DECISIONS = Map.of("ALLOW", "Allowed", "DENY", "Stopped",
+            "REQUIRE_APPROVAL", "Asked the person");
+    static final Map<String, String> WOULD = Map.of("ALLOW", "Would have allowed", "DENY", "Would have stopped",
+            "REQUIRE_APPROVAL", "Would have asked the person", "ERROR", "The check couldn't finish");
+    static final Map<String, String> OUTCOMES = Map.of(
+            "sent", "Sent",
+            "sent, the tool reported a failure", "Sent; the tool reported a failure",
+            "sent (its tool-call record is missing)", "Sent (its tool-call record is missing)",
+            "held", "Waiting for the person",
+            "refused", "Refused",
+            "no decision recorded", "No decision recorded",
+            "not sent", "Not sent",
+            "unknown", "Unknown");
+    private static final Map<String, String> EFFECTS = Map.of("READ", "Reads information", "WRITE",
+            "Changes something", "SEND", "Sends something");
+
+    private RunTexts() {
+    }
+
+    static String state(String state) {
+        return STATES.getOrDefault(state, "Not recorded");
+    }
+
+    /** "ON", "WATCH", "OFF" as stored on a run, as a state word (on, watch, off) or "unknown". */
+    static String stateOfRun(String stored) {
+        return RunSteps.state(stored);
+    }
+
+    static String decision(String decision) {
+        return decision == null ? "No decision recorded" : DECISIONS.getOrDefault(decision, "Another decision");
+    }
+
+    static String would(String decision) {
+        return WOULD.getOrDefault(decision, "Another decision");
+    }
+
+    static String outcome(String outcome) {
+        return OUTCOMES.getOrDefault(outcome, "Unknown");
+    }
+
+    /** The outcome, saying how a held step ended when its records show it ended without an answer. */
+    static String outcome(String outcome, String holdEnd) {
+        if ("held".equals(outcome) && "expired".equals(holdEnd)) {
+            return "Not sent: nobody answered in time";
+        }
+        if ("held".equals(outcome) && "withdrawn".equals(holdEnd)) {
+            return "Not sent: the question was withdrawn";
+        }
+        return outcome(outcome);
+    }
+
+    /** How a run started: a person's message through a front door, or a call the gateway gave a run of its own (a
+     *  joined call never starts a run, but is named if one is ever stored). */
+    static String origin(String stored) {
+        if (stored == null || stored.isBlank()) {
+            return "Not recorded";
+        }
+        if (RunOrigin.GATEWAY.name().equals(stored)) {
+            return "A call the gateway gave a run of its own";
+        }
+        if (RunOrigin.CARRIED.name().equals(stored)) {
+            return "An agent's call within a run";
+        }
+        return "A person's message";
+    }
+
+    static String effect(String effect) {
+        return effect == null ? null : EFFECTS.get(effect);
+    }
+
+    /** Who decided: the gateway's intent rules by title, an admin's policy by its name. */
+    static String decidedBy(List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return null;
+        }
+        List<String> parts = new ArrayList<>();
+        for (String id : ids) {
+            parts.add(decider(id));
+        }
+        return String.join("; ", parts);
+    }
+
+    private static String decider(String id) {
+        if (RunSteps.ONCE_ONLY.equals(id)) {
+            return "An earlier answer about the same call";
+        }
+        if ("DEFAULT_DENY".equals(id)) {
+            return "No policy allows this step";
+        }
+        if ("EVAL_ERROR".equals(id)) {
+            return "The policy check couldn't finish";
+        }
+        if (RunSteps.OTHER_POLICY.equals(id)) {
+            return "A policy with an unusual name";
+        }
+        return IntentRules.find(id).map(r -> "Intent rule: " + (r.title() != null ? r.title() : r.id()))
+                .orElse("Policy " + id);
+    }
+
+    /** Why, for a decision by an intent rule: the check's own reason when it gave one, else what the rule does. */
+    static String reason(List<String> ids, String reasonFact) {
+        if (ids == null) {
+            return null;
+        }
+        for (String id : ids) {
+            var rule = IntentRules.find(id);
+            if (rule.isPresent()) {
+                if (reasonFact != null && !reasonFact.isBlank() && !"on task".equals(reasonFact)) {
+                    return capital(reasonFact);
+                }
+                return ruleText(rule.get());
+            }
+        }
+        return null;
+    }
+
+    /** What an intent rule does, without the note that it applies only while the checks are on. */
+    static String ruleText(IntentRules.Rule rule) {
+        String text = rule.description() != null ? rule.description() : "";
+        int note = text.indexOf(IntentRules.APPLIES_NOTE);
+        return (note > 0 ? text.substring(0, note) : text).strip();
+    }
+
+    /** Why an intent rule would have decided a Watch only step: what the rule does (Watch records no reasons). */
+    static String wouldReason(List<String> ids) {
+        if (ids == null) {
+            return null;
+        }
+        for (String id : ids) {
+            var rule = IntentRules.find(id);
+            if (rule.isPresent()) {
+                return ruleText(rule.get());
+            }
+        }
+        return null;
+    }
+
+    /** A hold, in a line. */
+    static String hold(RunSteps.Hold hold) {
+        if (hold == null) {
+            return null;
+        }
+        String ref = hold.ref() != null ? " (reference " + hold.ref() + ")" : "";
+        return switch (hold.event() == null ? "" : hold.event()) {
+            case "new" -> "Held for the person's answer" + ref;
+            case "same" -> "The same call was already waiting for the person" + ref;
+            case "refused" -> "Couldn't be held for the person, so it was refused" + ref;
+            default -> "Held" + ref;
+        };
+    }
+
+    /** The request's step allowance, or null. */
+    static Integer allowance(JsonNode p) {
+        return p != null && p.path("allowance").isInt() && p.get("allowance").asInt() > 0
+                ? p.get("allowance").asInt() : null;
+    }
+
+    /** A request-level record of the run, in a line; null for kinds a report doesn't list. */
+    static String event(AuditEventType type, JsonNode payload, String who) {
+        String answer = payload != null ? payload.path("answer").asText("") : "";
+        return switch (type) {
+            case INTENT_TASK_CREATED -> "The request was read";
+            case INTENT_TASK_STOPPED -> "The request was stopped";
+            case INTENT_HOLD_ANSWERED -> switch (answer) {
+                case "APPROVE" -> "The person approved a held step";
+                case "REJECT" -> "The person declined a held step";
+                case "CONTINUE" -> "The person let the request go on past its step allowance";
+                case "STOP" -> "The person stopped the request";
+                default -> "The person answered a question";
+            };
+            case INTENT_HOLD_ANSWER_REFUSED -> "An answer from the person wasn't accepted";
+            case INTENT_HOLD_RUN -> "An approved step ran once";
+            case INTENT_HOLD_EXPIRED -> "A held step expired: nobody answered in time";
+            case INTENT_HOLD_WITHDRAWN -> "A waiting question was withdrawn: the request ran a step while the checks "
+                    + "were off";
+            case INTENT_SIDE_DOOR_REFUSED -> "A direct call from the dashboard was refused";
+            case INTENT_SIDE_DOOR_WATCHED -> "A direct call from the dashboard would have been refused (Watch only)";
+            case NHI_CONNECTION_REJECTED -> "An agent's connection was refused at the door";
+            case INTENT_RUN_REPORT_VIEWED -> (who != null ? who : "An admin") + " viewed this report";
+            case INTENT_RUN_REPORT_SAVED -> (who != null ? who : "An admin") + " saved this report as a file";
+            default -> null;
+        };
+    }
+
+    /** How long, in words: milliseconds below a second, seconds with one decimal above. */
+    static String duration(long micros) {
+        if (micros < 1_000) {
+            return micros + " microseconds";
+        }
+        if (micros < 1_000_000) {
+            return String.format(Locale.ROOT, "%.1f ms", micros / 1_000.0);
+        }
+        return String.format(Locale.ROOT, "%.1f s", micros / 1_000_000.0);
+    }
+
+    /** The time Watch only added to a run, in a sentence. */
+    static String watchAdded(Integer captureMs, long checksUs) {
+        String checks = duration(checksUs) + " checking its steps";
+        if (captureMs == null) {
+            return "Watch only added " + checks + ".";
+        }
+        return "Watch only added " + duration(captureMs * 1_000L) + " to read the request and " + checks + ".";
+    }
+
+    private static String capital(String text) {
+        String t = text.strip();
+        return t.isEmpty() ? t : Character.toUpperCase(t.charAt(0)) + t.substring(1);
+    }
+}

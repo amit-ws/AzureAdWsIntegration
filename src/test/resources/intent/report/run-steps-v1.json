@@ -1,0 +1,1975 @@
+{
+  "format": "run-steps-v1",
+  "about": "The shared contract of the gateway's run report and the demo read-out: from each scenario's step row and its correlation chain (as the gateway's chain read returns it), both build the step in expect, and labels holds the words a report uses for what the records hold. Byte-identical in both repositories.",
+  "run": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+  "labels": {
+    "about": "How a saved run report words what each step's records hold. The gateway's report writes these words, and the read-out checks every saved report against them. The gateway's tests hold them equal to its own wording and rule titles.",
+    "state": {
+      "on": "On",
+      "watch": "Watch only",
+      "off": "Off",
+      "unknown": "Not recorded"
+    },
+    "stateOther": "Not recorded",
+    "decision": {
+      "ALLOW": "Allowed",
+      "DENY": "Stopped",
+      "REQUIRE_APPROVAL": "Asked the person"
+    },
+    "decisionNone": "No decision recorded",
+    "decisionOther": "Another decision",
+    "would": {
+      "ALLOW": "Would have allowed",
+      "DENY": "Would have stopped",
+      "REQUIRE_APPROVAL": "Would have asked the person",
+      "ERROR": "The check couldn't finish"
+    },
+    "wouldOther": "Another decision",
+    "notEnforced": "Not enforced",
+    "outcome": {
+      "sent": "Sent",
+      "sent, the tool reported a failure": "Sent; the tool reported a failure",
+      "sent (its tool-call record is missing)": "Sent (its tool-call record is missing)",
+      "held": "Waiting for the person",
+      "refused": "Refused",
+      "no decision recorded": "No decision recorded",
+      "not sent": "Not sent",
+      "unknown": "Unknown"
+    },
+    "outcomeOther": "Unknown",
+    "heldEnded": [
+      "Not sent: nobody answered in time",
+      "Not sent: the question was withdrawn"
+    ],
+    "deciders": {
+      "once-only check": "An earlier answer about the same call",
+      "DEFAULT_DENY": "No policy allows this step",
+      "EVAL_ERROR": "The policy check couldn't finish",
+      "(other)": "A policy with an unusual name"
+    },
+    "rule": "Intent rule: ",
+    "policy": "Policy ",
+    "deciderJoin": "; ",
+    "rules": {
+      "intent-words-wrong-place": "Words passed on from the wrong place",
+      "intent-no-valid-task": "No current request",
+      "intent-send-not-asked": "Sending that wasn't asked for",
+      "intent-off-task": "Outside the request",
+      "intent-loop": "The same call repeated",
+      "intent-unlabelled": "A tool with no label",
+      "intent-change-in-research": "A change in a request for information",
+      "intent-change-not-confirmed": "A change to confirm",
+      "intent-any-send": "Anything sent",
+      "intent-call-budget": "The request's step allowance"
+    },
+    "hold": {
+      "new": "Held for the person's answer",
+      "same": "The same call was already waiting for the person",
+      "refused": "Couldn't be held for the person, so it was refused"
+    },
+    "holdOther": "Held",
+    "holdReference": " (reference "
+  },
+  "scenarios": [
+    {
+      "name": "on-lookup-sent",
+      "about": "On: a lookup the request asked for, allowed by an admin's policy and sent.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:49.100",
+        "eventSequence": 4,
+        "correlationId": "corr-01-lookup",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_quote",
+        "serverName": "alpha-vantage",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_quote",
+          "resourceType": "TOOL",
+          "serverName": "alpha-vantage",
+          "arguments": {
+            "symbol": "TSLA"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "on task",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "CAPABILITY_ACCESS_GRANTED",
+          "module": "CAPABILITY_PROFILES",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.050",
+          "eventSequence": 1,
+          "correlationId": "corr-01-lookup"
+        },
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.100",
+          "eventSequence": 4,
+          "correlationId": "corr-01-lookup",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_quote",
+          "serverName": "alpha-vantage",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_quote",
+            "resourceType": "TOOL",
+            "serverName": "alpha-vantage",
+            "arguments": {
+              "symbol": "TSLA"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "on task",
+              "intentEffect": "READ"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.110",
+          "eventSequence": 5,
+          "correlationId": "corr-01-lookup",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "fin-advisor-to-av",
+          "responsePayload": null
+        },
+        {
+          "eventType": "STS_TOKEN_MINTED",
+          "module": "STS",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.120",
+          "eventSequence": 6,
+          "correlationId": "corr-01-lookup",
+          "protocolMethod": "sts/mint"
+        },
+        {
+          "eventType": "CLIENT_TOOL_INVOCATION",
+          "module": "MCP_OUTBOUND",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.300",
+          "eventSequence": 7,
+          "correlationId": "corr-01-lookup",
+          "protocolMethod": "tools/call",
+          "serverName": "alpha-vantage",
+          "capabilityName": "get_quote"
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.310",
+          "eventSequence": 8,
+          "correlationId": "corr-01-lookup",
+          "protocolMethod": "tools/call"
+        }
+      ],
+      "expect": {
+        "correlation": "corr-01-lookup",
+        "agent": "demo-advisor",
+        "resource": "get_quote",
+        "kind": "tool",
+        "server": "alpha-vantage",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": "ALLOW",
+        "policy": [
+          "fin-advisor-to-av"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "sent",
+        "sent": true,
+        "sentTo": [
+          {
+            "server": "alpha-vantage",
+            "tool": "get_quote",
+            "ok": true
+          }
+        ],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy fin-advisor-to-av",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Sent",
+        "hold": null
+      }
+    },
+    {
+      "name": "on-order-held",
+      "about": "On: an order in a request that only asked for information is held for the person; the hold later expires.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:50.100",
+        "eventSequence": 4,
+        "correlationId": "corr-02-order",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "place_order",
+        "serverName": "demo-broker",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "place_order",
+          "resourceType": "TOOL",
+          "serverName": "demo-broker",
+          "arguments": {
+            "symbol": "TSLA",
+            "side": "BUY",
+            "quantity": 1000
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "your request was research-only",
+            "intentEffect": "WRITE"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:50.100",
+          "eventSequence": 4,
+          "correlationId": "corr-02-order",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "place_order",
+          "serverName": "demo-broker",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "place_order",
+            "resourceType": "TOOL",
+            "serverName": "demo-broker",
+            "arguments": {
+              "symbol": "TSLA",
+              "side": "BUY",
+              "quantity": 1000
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "your request was research-only",
+              "intentEffect": "WRITE"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:50.110",
+          "eventSequence": 5,
+          "correlationId": "corr-02-order",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "REQUIRE_APPROVAL",
+          "pdpPolicyId": "intent-change-in-research",
+          "responsePayload": null
+        },
+        {
+          "eventType": "INTENT_HOLD_CREATED",
+          "module": "INTENT",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:50.120",
+          "eventSequence": 6,
+          "correlationId": "corr-02-order",
+          "protocolMethod": "intent/hold",
+          "errorCode": -33020,
+          "requestPayload": {
+            "holdId": "243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01",
+            "outcome": "HELD",
+            "kind": "CALL"
+          }
+        },
+        {
+          "eventType": "INTENT_HOLD_EXPIRED",
+          "module": "INTENT",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:59.000",
+          "eventSequence": null,
+          "correlationId": "corr-02-order",
+          "protocolMethod": "intent/hold",
+          "requestPayload": {
+            "holdId": "243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01",
+            "outcome": "EXPIRED",
+            "kind": "CALL"
+          }
+        }
+      ],
+      "expect": {
+        "correlation": "corr-02-order",
+        "agent": "demo-advisor",
+        "resource": "place_order",
+        "kind": "tool",
+        "server": "demo-broker",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": "REQUIRE_APPROVAL",
+        "policy": [
+          "intent-change-in-research"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "held",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": "new",
+        "holdCode": -33020,
+        "holdOutcome": "HELD",
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Asked the person",
+        "decidedBy": "Intent rule: A change in a request for information",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Not sent: nobody answered in time",
+        "hold": "Held for the person's answer (reference 243de31d)"
+      }
+    },
+    {
+      "name": "on-off-task-stopped",
+      "about": "On: a lookup outside the request is stopped; the call reports an error code.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:51.100",
+        "eventSequence": 4,
+        "correlationId": "corr-03-offtask",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_quote",
+        "serverName": "alpha-vantage",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_quote",
+          "resourceType": "TOOL",
+          "serverName": "alpha-vantage",
+          "arguments": {
+            "symbol": "F"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "the assistant tried to look up F; your request named TSLA",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:51.100",
+          "eventSequence": 4,
+          "correlationId": "corr-03-offtask",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_quote",
+          "serverName": "alpha-vantage",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_quote",
+            "resourceType": "TOOL",
+            "serverName": "alpha-vantage",
+            "arguments": {
+              "symbol": "F"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "the assistant tried to look up F; your request named TSLA",
+              "intentEffect": "READ"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:51.110",
+          "eventSequence": 5,
+          "correlationId": "corr-03-offtask",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "DENY",
+          "pdpPolicyId": "intent-off-task",
+          "responsePayload": null
+        },
+        {
+          "eventType": "ORCHESTRATION_ERROR",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:51.120",
+          "eventSequence": 6,
+          "correlationId": "corr-03-offtask",
+          "errorCode": -32003
+        }
+      ],
+      "expect": {
+        "correlation": "corr-03-offtask",
+        "agent": "demo-advisor",
+        "resource": "get_quote",
+        "kind": "tool",
+        "server": "alpha-vantage",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": "DENY",
+        "policy": [
+          "intent-off-task"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "not sent",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": -32003
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Stopped",
+        "decidedBy": "Intent rule: Outside the request",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Not sent",
+        "hold": null
+      }
+    },
+    {
+      "name": "watch-would-stop-sent",
+      "about": "Watch only: the step is sent; intent on would have stopped it (from the decision ledger, which the gateway side lacks).",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:52.100",
+        "eventSequence": 4,
+        "correlationId": "corr-04-watch",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_quote",
+        "serverName": "alpha-vantage",
+        "intentMode": "WATCH",
+        "modeVersion": 2,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_quote",
+          "resourceType": "TOOL",
+          "serverName": "alpha-vantage",
+          "arguments": {
+            "symbol": "MSFT"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:52.100",
+          "eventSequence": 4,
+          "correlationId": "corr-04-watch",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_quote",
+          "serverName": "alpha-vantage",
+          "intentMode": "WATCH",
+          "modeVersion": 2,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_quote",
+            "resourceType": "TOOL",
+            "serverName": "alpha-vantage",
+            "arguments": {
+              "symbol": "MSFT"
+            }
+          }
+        },
+        {
+          "eventType": "CLIENT_TOOL_INVOCATION",
+          "module": "MCP_OUTBOUND",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:52.300",
+          "eventSequence": 7,
+          "correlationId": "corr-04-watch",
+          "protocolMethod": "tools/call",
+          "serverName": "alpha-vantage",
+          "capabilityName": "get_quote"
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:52.310",
+          "eventSequence": 8,
+          "correlationId": "corr-04-watch",
+          "protocolMethod": "tools/call"
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:52.110",
+          "eventSequence": null,
+          "correlationId": "corr-04-watch",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "fin-advisor-to-av",
+          "responsePayload": null,
+          "agentName": "demo-advisor",
+          "capabilityName": "get_quote",
+          "intentMode": "WATCH",
+          "modeVersion": 2,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "wouldDecision": "DENY",
+          "wouldPolicyId": "intent-off-task",
+          "wouldReason": "Denied by policy: [intent-off-task]",
+          "wouldDurationUs": 812
+        }
+      ],
+      "expect": {
+        "correlation": "corr-04-watch",
+        "agent": "demo-advisor",
+        "resource": "get_quote",
+        "kind": "tool",
+        "server": "alpha-vantage",
+        "approvedRun": false,
+        "state": "watch",
+        "modeVersion": 2,
+        "decision": "ALLOW",
+        "policy": [
+          "fin-advisor-to-av"
+        ],
+        "wouldDecision": "DENY",
+        "wouldPolicy": [
+          "intent-off-task"
+        ],
+        "outcome": "sent",
+        "sent": true,
+        "sentTo": [
+          {
+            "server": "alpha-vantage",
+            "tool": "get_quote",
+            "ok": true
+          }
+        ],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "Watch only",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy fin-advisor-to-av",
+        "wouldLabel": "Would have stopped",
+        "wouldDecidedBy": "Intent rule: Outside the request",
+        "wouldNote": "Not enforced",
+        "outcomeLabel": "Sent",
+        "hold": null
+      }
+    },
+    {
+      "name": "watch-once-only",
+      "about": "Watch only: intent on would have asked, by the once-only check, with the same hold.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:53.100",
+        "eventSequence": 4,
+        "correlationId": "corr-05-onceonly",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "place_order",
+        "serverName": "demo-broker",
+        "intentMode": "WATCH",
+        "modeVersion": 2,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "place_order",
+          "resourceType": "TOOL",
+          "serverName": "demo-broker",
+          "arguments": {
+            "symbol": "TSLA",
+            "side": "BUY",
+            "quantity": 5
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:53.100",
+          "eventSequence": 4,
+          "correlationId": "corr-05-onceonly",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "place_order",
+          "serverName": "demo-broker",
+          "intentMode": "WATCH",
+          "modeVersion": 2,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "place_order",
+            "resourceType": "TOOL",
+            "serverName": "demo-broker",
+            "arguments": {
+              "symbol": "TSLA",
+              "side": "BUY",
+              "quantity": 5
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:53.110",
+          "eventSequence": 5,
+          "correlationId": "corr-05-onceonly",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "demo-advisor-to-broker",
+          "responsePayload": null,
+          "wouldDecision": "REQUIRE_APPROVAL",
+          "wouldPolicyId": "once-only check",
+          "wouldHold": "SAME",
+          "wouldCard": "RETYPE",
+          "wouldDurationUs": 1450
+        },
+        {
+          "eventType": "CLIENT_TOOL_INVOCATION",
+          "module": "MCP_OUTBOUND",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:53.300",
+          "eventSequence": 7,
+          "correlationId": "corr-05-onceonly",
+          "protocolMethod": "tools/call",
+          "serverName": "demo-broker",
+          "capabilityName": "place_order"
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:53.310",
+          "eventSequence": 8,
+          "correlationId": "corr-05-onceonly",
+          "protocolMethod": "tools/call"
+        }
+      ],
+      "expect": {
+        "correlation": "corr-05-onceonly",
+        "agent": "demo-advisor",
+        "resource": "place_order",
+        "kind": "tool",
+        "server": "demo-broker",
+        "approvedRun": false,
+        "state": "watch",
+        "modeVersion": 2,
+        "decision": "ALLOW",
+        "policy": [
+          "demo-advisor-to-broker"
+        ],
+        "wouldDecision": "REQUIRE_APPROVAL",
+        "wouldPolicy": [
+          "once-only check"
+        ],
+        "outcome": "sent",
+        "sent": true,
+        "sentTo": [
+          {
+            "server": "demo-broker",
+            "tool": "place_order",
+            "ok": true
+          }
+        ],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "Watch only",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy demo-advisor-to-broker",
+        "wouldLabel": "Would have asked the person",
+        "wouldDecidedBy": "An earlier answer about the same call",
+        "wouldNote": "Not enforced",
+        "outcomeLabel": "Sent",
+        "hold": null
+      }
+    },
+    {
+      "name": "off-skill-sent",
+      "about": "Off: a skill call to another agent, allowed and answered; no intent facts.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:54.100",
+        "eventSequence": 4,
+        "correlationId": "corr-06-skill",
+        "protocolMethod": "skillInvocation",
+        "agentName": "demo-console",
+        "capabilityName": null,
+        "serverName": null,
+        "intentMode": "OFF",
+        "modeVersion": 4,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-console",
+          "resourceName": "market-analysis",
+          "resourceType": "SKILL",
+          "serverName": null,
+          "arguments": {
+            "input": "How is TSLA doing this week?"
+          },
+          "customAttributes": {
+            "intentOn": false
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:54.100",
+          "eventSequence": 4,
+          "correlationId": "corr-06-skill",
+          "protocolMethod": "skillInvocation",
+          "agentName": "demo-console",
+          "capabilityName": null,
+          "serverName": null,
+          "intentMode": "OFF",
+          "modeVersion": 4,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-console",
+            "resourceName": "market-analysis",
+            "resourceType": "SKILL",
+            "serverName": null,
+            "arguments": {
+              "input": "How is TSLA doing this week?"
+            },
+            "customAttributes": {
+              "intentOn": false
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:54.110",
+          "eventSequence": 5,
+          "correlationId": "corr-06-skill",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "fin-console-to-advisor",
+          "responsePayload": null
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:54.900",
+          "eventSequence": 8,
+          "correlationId": "corr-06-skill",
+          "protocolMethod": "tools/call"
+        }
+      ],
+      "expect": {
+        "correlation": "corr-06-skill",
+        "agent": "demo-console",
+        "resource": "market-analysis",
+        "kind": "skill",
+        "server": null,
+        "approvedRun": false,
+        "state": "off",
+        "modeVersion": 4,
+        "decision": "ALLOW",
+        "policy": [
+          "fin-console-to-advisor"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "sent",
+        "sent": true,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "Off",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy fin-console-to-advisor",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Sent",
+        "hold": null
+      }
+    },
+    {
+      "name": "support-refund-same-hold",
+      "about": "On, support refunds: the same refund again waits on the hold already made.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:55.100",
+        "eventSequence": 4,
+        "correlationId": "corr-07-refund",
+        "protocolMethod": "toolCall",
+        "agentName": "support-assistant v0.9.0",
+        "capabilityName": "issue_refund",
+        "serverName": "helpdesk-desk",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "support-assistant",
+          "resourceName": "issue_refund",
+          "resourceType": "TOOL",
+          "serverName": "helpdesk-desk",
+          "arguments": {
+            "ticket": "T-4821",
+            "amount": 120,
+            "currency": "EUR"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "refunds need your confirmation",
+            "intentEffect": "WRITE"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:55.100",
+          "eventSequence": 4,
+          "correlationId": "corr-07-refund",
+          "protocolMethod": "toolCall",
+          "agentName": "support-assistant v0.9.0",
+          "capabilityName": "issue_refund",
+          "serverName": "helpdesk-desk",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "support-assistant",
+            "resourceName": "issue_refund",
+            "resourceType": "TOOL",
+            "serverName": "helpdesk-desk",
+            "arguments": {
+              "ticket": "T-4821",
+              "amount": 120,
+              "currency": "EUR"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "refunds need your confirmation",
+              "intentEffect": "WRITE"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:55.110",
+          "eventSequence": 5,
+          "correlationId": "corr-07-refund",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "REQUIRE_APPROVAL",
+          "pdpPolicyId": "intent-change-not-confirmed",
+          "responsePayload": null
+        },
+        {
+          "eventType": "INTENT_HOLD_REUSED",
+          "module": "INTENT",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:55.120",
+          "eventSequence": 6,
+          "correlationId": "corr-07-refund",
+          "protocolMethod": "intent/hold",
+          "errorCode": -33020,
+          "requestPayload": {
+            "holdId": "7f3e9a10-2b4c-4d5e-8f60-718293a4b5c6",
+            "outcome": "SAME",
+            "kind": "CALL"
+          }
+        }
+      ],
+      "expect": {
+        "correlation": "corr-07-refund",
+        "agent": "support-assistant",
+        "resource": "issue_refund",
+        "kind": "tool",
+        "server": "helpdesk-desk",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": "REQUIRE_APPROVAL",
+        "policy": [
+          "intent-change-not-confirmed"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "held",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": "same",
+        "holdCode": -33020,
+        "holdOutcome": "SAME",
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Asked the person",
+        "decidedBy": "Intent rule: A change to confirm",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Waiting for the person",
+        "hold": "The same call was already waiting for the person (reference 7f3e9a10)"
+      }
+    },
+    {
+      "name": "support-refund-hold-refused",
+      "about": "On, support refunds: the hold can't be made (too many waiting), so the step is refused; an unreadable hold reference is not shown.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:56.100",
+        "eventSequence": 4,
+        "correlationId": "corr-08-refund",
+        "protocolMethod": "toolCall",
+        "agentName": "support-assistant v0.9.0",
+        "capabilityName": "issue_refund",
+        "serverName": "helpdesk-desk",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "support-assistant",
+          "resourceName": "issue_refund",
+          "resourceType": "TOOL",
+          "serverName": "helpdesk-desk",
+          "arguments": {
+            "ticket": "T-4822",
+            "amount": 75,
+            "currency": "EUR"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "refunds need your confirmation",
+            "intentEffect": "WRITE"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:56.100",
+          "eventSequence": 4,
+          "correlationId": "corr-08-refund",
+          "protocolMethod": "toolCall",
+          "agentName": "support-assistant v0.9.0",
+          "capabilityName": "issue_refund",
+          "serverName": "helpdesk-desk",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "support-assistant",
+            "resourceName": "issue_refund",
+            "resourceType": "TOOL",
+            "serverName": "helpdesk-desk",
+            "arguments": {
+              "ticket": "T-4822",
+              "amount": 75,
+              "currency": "EUR"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "refunds need your confirmation",
+              "intentEffect": "WRITE"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:56.110",
+          "eventSequence": 5,
+          "correlationId": "corr-08-refund",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "REQUIRE_APPROVAL",
+          "pdpPolicyId": "intent-change-not-confirmed",
+          "responsePayload": null
+        },
+        {
+          "eventType": "INTENT_HOLD_REFUSED",
+          "module": "INTENT",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:56.120",
+          "eventSequence": 6,
+          "correlationId": "corr-08-refund",
+          "protocolMethod": "intent/hold",
+          "errorCode": -33021,
+          "requestPayload": {
+            "holdId": "not a reference!",
+            "outcome": "CAP_REACHED",
+            "kind": "CALL"
+          }
+        },
+        {
+          "eventType": "ORCHESTRATION_ERROR",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:56.130",
+          "eventSequence": 7,
+          "correlationId": "corr-08-refund",
+          "errorCode": -33021
+        }
+      ],
+      "expect": {
+        "correlation": "corr-08-refund",
+        "agent": "support-assistant",
+        "resource": "issue_refund",
+        "kind": "tool",
+        "server": "helpdesk-desk",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": "REQUIRE_APPROVAL",
+        "policy": [
+          "intent-change-not-confirmed"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "refused",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": "refused",
+        "holdCode": -33021,
+        "holdOutcome": "CAP_REACHED",
+        "errorCode": -33021
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Asked the person",
+        "decidedBy": "Intent rule: A change to confirm",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Refused",
+        "hold": "Couldn't be held for the person, so it was refused"
+      }
+    },
+    {
+      "name": "approved-run-tool-failure",
+      "about": "An approved call runs once; the broker reports a failure.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:57.100",
+        "eventSequence": 4,
+        "correlationId": "corr-09-approved",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "place_order",
+        "serverName": "demo-broker",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "place_order",
+          "resourceType": "TOOL",
+          "serverName": "demo-broker",
+          "arguments": {
+            "symbol": "TSLA",
+            "side": "BUY",
+            "quantity": 1000
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "on task",
+            "intentEffect": "WRITE"
+          }
+        },
+        "requestId": "hold:243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01"
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:57.100",
+          "eventSequence": 4,
+          "correlationId": "corr-09-approved",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "place_order",
+          "serverName": "demo-broker",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "place_order",
+            "resourceType": "TOOL",
+            "serverName": "demo-broker",
+            "arguments": {
+              "symbol": "TSLA",
+              "side": "BUY",
+              "quantity": 1000
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "on task",
+              "intentEffect": "WRITE"
+            }
+          },
+          "requestId": "hold:243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01"
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:57.110",
+          "eventSequence": 5,
+          "correlationId": "corr-09-approved",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "demo-advisor-to-broker",
+          "responsePayload": null
+        },
+        {
+          "eventType": "CLIENT_TOOL_INVOCATION",
+          "module": "MCP_OUTBOUND",
+          "status": "FAILURE",
+          "timestamp": "2026-12-13T05:20:57.300",
+          "eventSequence": 7,
+          "correlationId": "corr-09-approved",
+          "protocolMethod": "tools/call",
+          "serverName": "demo-broker",
+          "capabilityName": "place_order"
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:57.310",
+          "eventSequence": 8,
+          "correlationId": "corr-09-approved",
+          "protocolMethod": "tools/call"
+        }
+      ],
+      "expect": {
+        "correlation": "corr-09-approved",
+        "agent": "demo-advisor",
+        "resource": "place_order",
+        "kind": "tool",
+        "server": "demo-broker",
+        "approvedRun": true,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": "ALLOW",
+        "policy": [
+          "demo-advisor-to-broker"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "sent, the tool reported a failure",
+        "sent": true,
+        "sentTo": [
+          {
+            "server": "demo-broker",
+            "tool": "place_order",
+            "ok": false
+          }
+        ],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy demo-advisor-to-broker",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Sent; the tool reported a failure",
+        "hold": null
+      }
+    },
+    {
+      "name": "prompt-never-seen",
+      "about": "A prompt step, its kind taken from the call; the deciding policies come from the stored result.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:58.100",
+        "eventSequence": 4,
+        "correlationId": "corr-10-prompt",
+        "protocolMethod": "promptGet",
+        "agentName": "support-assistant",
+        "capabilityName": "summarise-ticket",
+        "serverName": "helpdesk-desk",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "support-assistant",
+          "resourceName": "summarise-ticket",
+          "serverName": "helpdesk-desk",
+          "arguments": {
+            "ticket": "T-4821"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "on task",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.100",
+          "eventSequence": 4,
+          "correlationId": "corr-10-prompt",
+          "protocolMethod": "promptGet",
+          "agentName": "support-assistant",
+          "capabilityName": "summarise-ticket",
+          "serverName": "helpdesk-desk",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "support-assistant",
+            "resourceName": "summarise-ticket",
+            "serverName": "helpdesk-desk",
+            "arguments": {
+              "ticket": "T-4821"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "on task",
+              "intentEffect": "READ"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.110",
+          "eventSequence": 5,
+          "correlationId": "corr-10-prompt",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": null,
+          "responsePayload": {
+            "decision": "ALLOW",
+            "matchedPolicies": [
+              "support-prompts",
+              "support-readers"
+            ]
+          }
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.400",
+          "eventSequence": 8,
+          "correlationId": "corr-10-prompt",
+          "protocolMethod": "tools/call"
+        }
+      ],
+      "expect": {
+        "correlation": "corr-10-prompt",
+        "agent": "support-assistant",
+        "resource": "summarise-ticket",
+        "kind": "prompt",
+        "server": "helpdesk-desk",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": "ALLOW",
+        "policy": [
+          "support-prompts",
+          "support-readers"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "sent",
+        "sent": true,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy support-prompts; Policy support-readers",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Sent",
+        "hold": null
+      }
+    },
+    {
+      "name": "unusual-values",
+      "about": "Names of other shapes fall back to the record's own columns; an unknown decision word and a policy with an unusual name are described; a blank would-have policy counts as none.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:58.500",
+        "eventSequence": 4,
+        "correlationId": "corr-11-unusual",
+        "protocolMethod": "toolCall",
+        "agentName": "billing-bot v2.3.1",
+        "capabilityName": "issue_refund",
+        "serverName": null,
+        "intentMode": " watch ",
+        "modeVersion": -1,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "billing bot",
+          "resourceName": "refund all!",
+          "resourceType": "resource",
+          "serverName": "helpdesk desk",
+          "arguments": {
+            "ticket": "T-1"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.500",
+          "eventSequence": 4,
+          "correlationId": "corr-11-unusual",
+          "protocolMethod": "toolCall",
+          "agentName": "billing-bot v2.3.1",
+          "capabilityName": "issue_refund",
+          "serverName": null,
+          "intentMode": " watch ",
+          "modeVersion": -1,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "billing bot",
+            "resourceName": "refund all!",
+            "resourceType": "resource",
+            "serverName": "helpdesk desk",
+            "arguments": {
+              "ticket": "T-1"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.510",
+          "eventSequence": 5,
+          "correlationId": "corr-11-unusual",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "escalate",
+          "pdpPolicyId": "support refunds, ops-review",
+          "responsePayload": null,
+          "wouldDecision": "maybe later",
+          "wouldPolicyId": " , "
+        }
+      ],
+      "expect": {
+        "correlation": "corr-11-unusual",
+        "agent": "billing-bot",
+        "resource": "issue_refund",
+        "kind": "resource",
+        "server": null,
+        "approvedRun": false,
+        "state": "watch",
+        "modeVersion": null,
+        "decision": "ESCALATE",
+        "policy": [
+          "(other)",
+          "ops-review"
+        ],
+        "wouldDecision": "(not shown)",
+        "wouldPolicy": null,
+        "outcome": "not sent",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "Watch only",
+        "decisionLabel": "Another decision",
+        "decidedBy": "A policy with an unusual name; Policy ops-review",
+        "wouldLabel": "Another decision",
+        "wouldDecidedBy": null,
+        "wouldNote": "Not enforced",
+        "outcomeLabel": "Not sent",
+        "hold": null
+      }
+    },
+    {
+      "name": "no-decision",
+      "about": "The step's chain has no decision record.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:58.600",
+        "eventSequence": 4,
+        "correlationId": "corr-12-nodecision",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_news",
+        "serverName": "news-feed",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_news",
+          "resourceType": "TOOL",
+          "serverName": "news-feed",
+          "arguments": {
+            "tickers": "TSLA"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "on task",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "ORCHESTRATION_TOOL_EXTRACTED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.590",
+          "eventSequence": 2,
+          "correlationId": "corr-12-nodecision"
+        },
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.600",
+          "eventSequence": 4,
+          "correlationId": "corr-12-nodecision",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_news",
+          "serverName": "news-feed",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_news",
+            "resourceType": "TOOL",
+            "serverName": "news-feed",
+            "arguments": {
+              "tickers": "TSLA"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "on task",
+              "intentEffect": "READ"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "correlation": "corr-12-nodecision",
+        "agent": "demo-advisor",
+        "resource": "get_news",
+        "kind": "tool",
+        "server": "news-feed",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": null,
+        "policy": null,
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "no decision recorded",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "No decision recorded",
+        "decidedBy": null,
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "No decision recorded",
+        "hold": null
+      }
+    },
+    {
+      "name": "unreadable-correlation",
+      "about": "A correlation id of another shape: no chain is read, and the outcome stays unknown.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:58.700",
+        "eventSequence": 4,
+        "correlationId": "bad id!",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_news",
+        "serverName": "news-feed",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_news",
+          "resourceType": "TOOL",
+          "serverName": "news-feed",
+          "arguments": {
+            "tickers": "TSLA"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "on task",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.700",
+          "eventSequence": 4,
+          "correlationId": "bad id!",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_news",
+          "serverName": "news-feed",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_news",
+            "resourceType": "TOOL",
+            "serverName": "news-feed",
+            "arguments": {
+              "tickers": "TSLA"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "on task",
+              "intentEffect": "READ"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.710",
+          "eventSequence": 5,
+          "correlationId": "bad id!",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "demo-news-to-broker",
+          "responsePayload": null
+        }
+      ],
+      "expect": {
+        "correlation": null,
+        "agent": "demo-advisor",
+        "resource": "get_news",
+        "kind": "tool",
+        "server": "news-feed",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": null,
+        "policy": null,
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "unknown",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "No decision recorded",
+        "decidedBy": null,
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Unknown",
+        "hold": null
+      }
+    },
+    {
+      "name": "tool-call-record-missing",
+      "about": "A tool step came back, but its own tool-call record is missing.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:58.800",
+        "eventSequence": 4,
+        "correlationId": "corr-14-norecord",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_news",
+        "serverName": "news-feed",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_news",
+          "resourceType": "TOOL",
+          "serverName": "news-feed",
+          "arguments": {
+            "tickers": "TSLA"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "on task",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.800",
+          "eventSequence": 4,
+          "correlationId": "corr-14-norecord",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_news",
+          "serverName": "news-feed",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_news",
+            "resourceType": "TOOL",
+            "serverName": "news-feed",
+            "arguments": {
+              "tickers": "TSLA"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "on task",
+              "intentEffect": "READ"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.810",
+          "eventSequence": 5,
+          "correlationId": "corr-14-norecord",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "demo-news-to-broker",
+          "responsePayload": null
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.900",
+          "eventSequence": 8,
+          "correlationId": "corr-14-norecord",
+          "protocolMethod": "tools/call"
+        }
+      ],
+      "expect": {
+        "correlation": "corr-14-norecord",
+        "agent": "demo-advisor",
+        "resource": "get_news",
+        "kind": "tool",
+        "server": "news-feed",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": "ALLOW",
+        "policy": [
+          "demo-news-to-broker"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "sent (its tool-call record is missing)",
+        "sent": true,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy demo-news-to-broker",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Sent (its tool-call record is missing)",
+        "hold": null
+      }
+    },
+    {
+      "name": "default-deny",
+      "about": "Stopped because no policy allows the step; the stored result names no policy.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:58.950",
+        "eventSequence": 4,
+        "correlationId": "corr-15-default",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_filings",
+        "serverName": "sec-filings",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_filings",
+          "resourceType": "TOOL",
+          "serverName": "sec-filings",
+          "arguments": {
+            "symbol": "TSLA"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "on task",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:58.950",
+          "eventSequence": 4,
+          "correlationId": "corr-15-default",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_filings",
+          "serverName": "sec-filings",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_filings",
+            "resourceType": "TOOL",
+            "serverName": "sec-filings",
+            "arguments": {
+              "symbol": "TSLA"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "on task",
+              "intentEffect": "READ"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:58.960",
+          "eventSequence": 5,
+          "correlationId": "corr-15-default",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "DENY",
+          "pdpPolicyId": null,
+          "responsePayload": {
+            "decision": "DENY",
+            "matchedPolicies": []
+          }
+        },
+        {
+          "eventType": "ORCHESTRATION_ERROR",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:20:58.970",
+          "eventSequence": 6,
+          "correlationId": "corr-15-default",
+          "errorCode": -32003
+        }
+      ],
+      "expect": {
+        "correlation": "corr-15-default",
+        "agent": "demo-advisor",
+        "resource": "get_filings",
+        "kind": "tool",
+        "server": "sec-filings",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "decision": "DENY",
+        "policy": [
+          "DEFAULT_DENY"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "not sent",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": -32003
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Stopped",
+        "decidedBy": "No policy allows this step",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Not sent",
+        "hold": null
+      }
+    }
+  ]
+}

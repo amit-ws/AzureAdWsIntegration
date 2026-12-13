@@ -435,9 +435,13 @@ public class AgentRegistryService {
  log.info("Agent session disconnected: {}", sessionId);
     }
 
+    /**
+     * Disconnect the identity's other active sessions with this agent (a reconnect replaces them) and return their
+     * ids, so the session door can forget exactly those and leave other people's sessions with the agent alone.
+     */
     @Transactional
-    public int disconnectExistingSessionsForIdentity(UUID agentId, UUID humanUserId, UUID nhiId,
-                                                      String authIdentity, String excludeSessionId) {
+    public List<String> disconnectExistingSessionsForIdentity(UUID agentId, UUID humanUserId, UUID nhiId,
+                                                              String authIdentity, String excludeSessionId) {
         List<GatewayAgentSessionEntity> staleSessions;
         if (humanUserId != null) {
             staleSessions = sessionRepository.findActiveSessionsForAgentAndHumanUser(
@@ -462,7 +466,7 @@ public class AgentRegistryService {
  log.info("Disconnected {} stale session(s) for identity (human={}, nhi={}, auth={}) + agent={}",
                     staleSessions.size(), humanUserId, nhiId, authIdentity, agentId);
         }
-        return staleSessions.size();
+        return staleSessions.stream().map(GatewayAgentSessionEntity::getSessionId).toList();
     }
 
     @Async("auditExecutor")

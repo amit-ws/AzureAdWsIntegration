@@ -7,7 +7,6 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
-import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
@@ -61,7 +60,7 @@ class HttpMcpAuditFilterTenantTest {
         when(issuerTenants.lookup(OTHER_KC)).thenReturn(new IssuerTenants.Lookup("tenant.b", IssuerTenants.Outcome.ONE));
         TenantResolver tenants = new TenantResolver(authConfig, issuerTenants, mock(StsJwtDecoder.class));
         filter = new HttpMcpAuditFilter(mock(AgentRegistryService.class), mock(AgentCapabilityFilterService.class),
-                audit, mock(CapabilityRegistryService.class), json, mock(TokenClassificationService.class),
+                audit, json, mock(TokenClassificationService.class),
                 mock(StsRevocationService.class), tenants, mock(AgentAssertionVerifier.class));
     }
 

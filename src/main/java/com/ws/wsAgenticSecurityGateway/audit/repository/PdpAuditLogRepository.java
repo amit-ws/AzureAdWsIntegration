@@ -407,4 +407,13 @@ public interface PdpAuditLogRepository extends JpaRepository<PdpAuditLog, UUID> 
                 AS agents_governed
             """, nativeQuery = true)
     List<Object[]> accessCoverage(@Param("tenant") String tenant);
+
+    // ── Intent engine M0b step 10: run reports (tenant-scoped reads only) ─────────────────────────────────
+
+    /** A run's decision records in one tenant, oldest first; one more than the report shows. */
+    List<PdpAuditLog> findTop5001ByWsTenantNameAndRunIdOrderByTimestampAsc(String wsTenantName, UUID runId);
+
+    /** The decision records of a run's steps, by their correlation ids, in one tenant; one more than the report shows. */
+    List<PdpAuditLog> findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(String wsTenantName,
+                                                                                    java.util.Collection<String> correlationIds);
 }

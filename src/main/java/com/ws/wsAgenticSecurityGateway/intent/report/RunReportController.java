@@ -1,0 +1,202 @@
+package com.ws.wsAgenticSecurityGateway.intent.report;
+
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity;
+import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+/**
+ * Intent engine M0b step 10: run reports for a gateway admin. Behind the admin sign-in; the tenant is always the one
+ * the admin's sign-in belongs to, and another tenant's run is simply not found.
+ * <ul>
+ *   <li>GET /api/admin/intent/runs?from&amp;to&amp;door&amp;limit&amp;before: the tenant's runs, newest first; limit 1
+ *       to 100 (25 by default), {@code before} the cursor the previous page gave;</li>
+ *   <li>GET /api/admin/intent/runs/{runId}: one run's report;</li>
+ *   <li>GET /api/admin/intent/runs/{runId}/export: the report as a file to save, headed with the run, the tenant, the
+ *       admin who saved it and the time.</li>
+ * </ul>
+ * Opening a report or saving it is recorded first, before anything is sent; when the record can't be written, nothing
+ * is sent (503).
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/admin/intent/runs")
+public class RunReportController {
+
+    static final int DEFAULT_LIMIT = 25;
+    static final int MAX_LIMIT = 100;
+    static final Duration DEFAULT_RANGE = Duration.ofDays(7);
+    static final Duration MAX_RANGE = Duration.ofDays(92);
+    private static final Pattern DOOR = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
+    private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
+
+    private final RunReportService reports;
+    private final GatewayAuditService audit;
+    private final Clock clock;
+
+    @Autowired
+    public RunReportController(RunReportService reports, GatewayAuditService audit) {
+        this(reports, audit, Clock.systemUTC());
+    }
+
+    RunReportController(RunReportService reports, GatewayAuditService audit, Clock clock) {
+        this.reports = reports;
+        this.audit = audit;
+        this.clock = clock;
+    }
+
+    @GetMapping
+    public ResponseEntity<?> list(HttpServletRequest request,
+                                  @RequestParam(value = "from", required = false) String from,
+                                  @RequestParam(value = "to", required = false) String to,
+                                  @RequestParam(value = "door", required = false) String door,
+                                  @RequestParam(value = "limit", required = false) String limit,
+                                  @RequestParam(value = "before", required = false) String before) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, RunTexts.NOT_SIGNED_IN);
+        }
+        Instant now = clock.instant();
+        Optional<Instant> end = to == null || to.isBlank() ? Optional.of(now.plusSeconds(60)) : instant(to);
+        Optional<Instant> start = from == null || from.isBlank()
+                ? end.map(e -> e.minus(DEFAULT_RANGE)) : instant(from);
+        Optional<Integer> size = limit == null || limit.isBlank() ? Optional.of(DEFAULT_LIMIT) : number(limit);
+        String doorName = door == null || door.isBlank() ? null : door.strip();
+        Optional<RunCursor.Position> cursor = before == null || before.isBlank() ? Optional.empty()
+                : RunCursor.decode(before.strip());
+        if (start.isEmpty() || end.isEmpty() || !start.get().isBefore(end.get())
+                || Duration.between(start.get(), end.get()).compareTo(MAX_RANGE) > 0
+                || size.isEmpty() || size.get() < 1 || size.get() > MAX_LIMIT
+                || (doorName != null && !DOOR.matcher(doorName).matches())
+                || (before != null && !before.isBlank() && cursor.isEmpty())) {
+            return error(HttpStatus.BAD_REQUEST, RunTexts.BAD_LIST);
+        }
+        Map<String, Object> page = reports.page(admin.tenant(), utc(start.get()), utc(end.get()), doorName,
+                size.get(), cursor.orElse(null));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(page);
+    }
+
+    @GetMapping("/{runId}")
+    public ResponseEntity<?> report(HttpServletRequest request, @PathVariable("runId") String runId,
+                                    @RequestHeader(value = "X-Request-Id", required = false) String requestId) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, RunTexts.NOT_SIGNED_IN);
+        }
+        Optional<IntentRunEntity> run = uuid(runId).flatMap(id -> reports.find(admin.tenant(), id));
+        if (run.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, RunTexts.NOT_FOUND);
+        }
+        if (!recorded(AuditEventType.INTENT_RUN_REPORT_VIEWED, admin, run.get(), requestId)) {
+            return error(HttpStatus.SERVICE_UNAVAILABLE, RunTexts.VIEW_NOT_RECORDED);
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(reports.report(run.get()));
+    }
+
+    @GetMapping("/{runId}/export")
+    public ResponseEntity<?> export(HttpServletRequest request, @PathVariable("runId") String runId,
+                                    @RequestHeader(value = "X-Request-Id", required = false) String requestId) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, RunTexts.NOT_SIGNED_IN);
+        }
+        Optional<IntentRunEntity> run = uuid(runId).flatMap(id -> reports.find(admin.tenant(), id));
+        if (run.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, RunTexts.NOT_FOUND);
+        }
+        if (!recorded(AuditEventType.INTENT_RUN_REPORT_SAVED, admin, run.get(), requestId)) {
+            return error(HttpStatus.SERVICE_UNAVAILABLE, RunTexts.SAVE_NOT_RECORDED);
+        }
+        Map<String, Object> report = reports.report(run.get());
+        Map<String, Object> file = new LinkedHashMap<>();
+        file.put("format", RunReportService.FORMAT);
+        Map<String, Object> saved = new LinkedHashMap<>();
+        saved.put("run", run.get().getId().toString());
+        saved.put("tenant", admin.tenant());
+        saved.put("savedBy", admin.recordedName());
+        saved.put("savedAt", clock.instant().toString());
+        file.put("saved", saved);
+        report.remove("format");
+        file.putAll(report);
+        String name = "run-report-" + run.get().getId().toString().substring(0, 8) + ".json";
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(name).build().toString())
+                .body(file);
+    }
+
+    /** Writes the view or save record now; false when it couldn't be written. */
+    private boolean recorded(AuditEventType type, AdminActor admin, IntentRunEntity run, String requestId) {
+        String id = requestId != null && REQUEST_ID.matcher(requestId.strip()).matches()
+                ? requestId.strip() : UUID.randomUUID().toString();
+        try {
+            audit.recordRunReportAccess(type, admin.tenant(), run.getId(), admin.sub(), admin.recordedName(), id);
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("Intent run report: couldn't record {} of run {} ({}), so nothing was sent", type, run.getId(),
+                    e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static Optional<Instant> instant(String text) {
+        try {
+            return Optional.of(Instant.parse(text.strip()));
+        } catch (DateTimeParseException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<Integer> number(String text) {
+        try {
+            return Optional.of(Integer.parseInt(text.strip()));
+        } catch (NumberFormatException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<UUID> uuid(String text) {
+        try {
+            UUID id = UUID.fromString(text);
+            return id.toString().equals(text.toLowerCase(java.util.Locale.ROOT)) ? Optional.of(id) : Optional.empty();
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static LocalDateTime utc(Instant at) {
+        return LocalDateTime.ofInstant(at, ZoneOffset.UTC);
+    }
+
+    private static ResponseEntity<Map<String, String>> error(HttpStatus status, String text) {
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(Map.of("error", text));
+    }
+}

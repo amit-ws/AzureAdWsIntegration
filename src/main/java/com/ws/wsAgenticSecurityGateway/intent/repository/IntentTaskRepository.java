@@ -30,4 +30,16 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
     @Query("UPDATE IntentTaskEntity t SET t.watchOnly = false, t.version = t.version + 1 "
             + "WHERE t.id = :id AND t.watchOnly = true")
     int markEnforced(@Param("id") UUID id);
+
+    /** Intent engine M0b step 10: how a task's request was read, for its run's report. Never the words. */
+    interface CaptureView {
+        Integer getCaptureMs();
+
+        String getCaptureMode();
+    }
+
+    /** Intent engine M0b step 10: the capture time and state of one tenant's task. */
+    @Query("SELECT t.captureMs AS captureMs, t.captureMode AS captureMode FROM IntentTaskEntity t "
+            + "WHERE t.id = :id AND t.wsTenantName = :tenant")
+    Optional<CaptureView> findCapture(@Param("id") UUID id, @Param("tenant") String tenant);
 }

@@ -1,0 +1,409 @@
+package com.ws.wsAgenticSecurityGateway.intent.report;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
+import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+/**
+ * Intent engine M0b step 10: a run's steps from the gateway's own records. A step is built from its policy-request row
+ * and settled from its correlation chain exactly as the demo read-out does it (a2a-sample-agents demo_tools/readout.py,
+ * {@code _step} and {@code _settle}), so a saved report and the read-out can be compared step by step. The shared
+ * contract is the fixture {@code intent/report/run-steps-v1.json}, byte-identical in both repositories: for each
+ * scenario, the rows in, and {@link #contract(Step)} out.
+ * <p>
+ * Pure: no database, no clock. Values are kept only when they have a plain shape; anything else is described, never
+ * shown.
+ */
+public final class RunSteps {
+
+    /** The code of a held call waiting for the person (GatewayErrorCode). */
+    public static final int WAITING = -33020;
+
+    /** The deciding check a Watch only step records when an earlier answer about the same call would have stopped it. */
+    public static final String ONCE_ONLY = "once-only check";
+
+    /** Said in place of a policy id that doesn't have a plain shape. */
+    public static final String OTHER_POLICY = "(other)";
+
+    static final Pattern NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
+    static final Pattern WORD = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,39}");
+    private static final Pattern REF = Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]{3,63}");
+    private static final Pattern CORRELATION = Pattern.compile("[A-Za-z0-9_-]{1,64}");
+    private static final String NOT_SHOWN = "(not shown)";
+
+    static final List<String> DECISIONS = List.of("ALLOW", "DENY", "REQUIRE_APPROVAL");
+    private static final Map<String, String> KINDS = Map.of("TOOL", "tool", "SKILL", "skill", "PROMPT", "prompt",
+            "RESOURCE", "resource");
+    private static final Map<String, String> ACTIONS = Map.of("toolCall", "tool", "skillInvocation", "skill",
+            "promptGet", "prompt", "resourceRead", "resource");
+    private static final Map<String, String> STATES = Map.of("ON", "on", "WATCH", "watch", "OFF", "off");
+    private static final Map<AuditEventType, String> HOLD_EVENTS = Map.of(
+            AuditEventType.INTENT_HOLD_CREATED, "new",
+            AuditEventType.INTENT_HOLD_REUSED, "same",
+            AuditEventType.INTENT_HOLD_REFUSED, "refused");
+
+    /** Where a step's call went: the server, the tool, and whether its tool-call record says it succeeded. */
+    public record SentTo(String server, String tool, boolean ok) {
+    }
+
+    /** The step's hold record: new, same or refused; its code; the first 8 characters of its reference. */
+    public record Hold(String event, Integer code, String ref, String outcome, String kind) {
+    }
+
+    /** What intent on would have done with a Watch only step; added = microseconds Watch only added to the step. */
+    public record Would(String decision, String rawPolicy, String hold, String card, Long addedUs) {
+    }
+
+    /** One step. Built by {@link #step}, then {@link #settle}d. */
+    public static final class Step {
+        private LocalDateTime at;
+        private String correlation;
+        private String agent;
+        private String resource;
+        private String kind;
+        private String server;
+        private boolean approvedRun;
+        private boolean recorded;
+        private String state;
+        private Long modeVersion;
+        private UUID run;
+        private String decision;
+        private String rawPolicy;
+        private Would would;
+        private String outcome = "unknown";
+        private boolean sent;
+        private final List<SentTo> sentTo = new ArrayList<>();
+        private Hold hold;
+        private Integer errorCode;
+        private JsonNode arguments;
+        private String reasonFact;
+        private String effectFact;
+        private String holdEnd;
+
+        public LocalDateTime at() { return at; }
+        public String correlation() { return correlation; }
+        public String agent() { return agent; }
+        public String resource() { return resource; }
+        public String kind() { return kind; }
+        public String server() { return server; }
+        public boolean approvedRun() { return approvedRun; }
+        public boolean recorded() { return recorded; }
+        public String state() { return state; }
+        public Long modeVersion() { return modeVersion; }
+        public UUID run() { return run; }
+        public String decision() { return decision; }
+        /** The deciding policy ids as the records join them (comma-separated), or null. */
+        public String rawPolicy() { return rawPolicy; }
+        public Would would() { return would; }
+        public String outcome() { return outcome; }
+        public boolean sent() { return sent; }
+        public List<SentTo> sentTo() { return Collections.unmodifiableList(sentTo); }
+        public Hold hold() { return hold; }
+        public Integer errorCode() { return errorCode; }
+        /** The call's arguments, for the key values only; never compared and never shown whole. */
+        public JsonNode arguments() { return arguments; }
+        /** The intent check's own reason for this step (only while intent was on), or null. */
+        public String reasonFact() { return reasonFact; }
+        /** What the step does by its label (READ, WRITE, SEND; only while intent was on), or null. */
+        public String effectFact() { return effectFact; }
+        /** How a held step ended without an answer on its own records: "expired" or "withdrawn"; null otherwise.
+         *  Shown only; not part of the compared contract. */
+        public String holdEnd() { return holdEnd; }
+    }
+
+    private RunSteps() {
+    }
+
+    // ── Building (readout _step) ────────────────────────────────────────────────────────────────────────────
+
+    /** A step from its policy-request row. */
+    public static Step step(GatewayAuditLog row) {
+        JsonNode payload = row.getRequestPayload();
+        boolean recorded = payload != null && payload.isObject();
+        Step s = new Step();
+        String action = row.getProtocolMethod() != null ? row.getProtocolMethod() : text(payload, "action");
+        String kind = KINDS.get(upper(recorded ? payload.get("resourceType") : null));
+        if (kind == null && action != null) {
+            kind = ACTIONS.get(action);
+        }
+        s.at = row.getTimestamp();
+        s.agent = first(name(recorded ? payload.get("agentName") : null), agentColumn(row.getAgentName()), "unknown");
+        s.resource = first(name(recorded ? payload.get("resourceName") : null), name(row.getCapabilityName()),
+                "unknown");
+        s.kind = kind != null ? kind : "step";
+        s.server = first(name(recorded ? payload.get("serverName") : null), name(row.getServerName()), null);
+        s.approvedRun = row.getRequestId() != null && row.getRequestId().startsWith("hold:");
+        s.recorded = recorded;
+        String correlation = row.getCorrelationId();
+        s.correlation = correlation != null && CORRELATION.matcher(correlation).matches() ? correlation : null;
+        s.state = state(row.getIntentMode());
+        s.modeVersion = row.getModeVersion() != null && row.getModeVersion() >= 0 ? row.getModeVersion() : null;
+        s.run = row.getRunId();
+        if (recorded) {
+            JsonNode args = payload.get("arguments");
+            s.arguments = args != null && args.isObject() ? args : null;
+            JsonNode attrs = payload.get("customAttributes");
+            if (attrs != null && attrs.isObject() && attrs.path("intentOn").isBoolean()
+                    && attrs.path("intentOn").booleanValue()) {
+                s.reasonFact = cut(textOf(attrs.get("intentReason")), 200);
+                s.effectFact = word(attrs.get("intentEffect"));
+            }
+        }
+        return s;
+    }
+
+    // ── Settling (readout _settle) ──────────────────────────────────────────────────────────────────────────
+
+    /** The decision, the deciding policy, any hold and what was sent, from the step's own records, in chain order. */
+    public static void settle(Step step, List<GatewayAuditLog> chain) {
+        List<GatewayAuditLog> holds = new ArrayList<>();
+        boolean answered = false;
+        for (GatewayAuditLog r : chain) {
+            AuditEventType event = r.getEventType();
+            if (event == AuditEventType.PDP_DECISION_RENDERED) {
+                String decision = decision(r.getPdpDecision());
+                if (decision != null) {
+                    step.decision = decision;
+                }
+                String raw = hasPolicy(r.getPdpPolicyId()) ? r.getPdpPolicyId() : null;
+                if (raw == null) {
+                    String decidedBy = decidedBy(r.getResponsePayload());
+                    raw = hasPolicy(decidedBy) ? decidedBy : null;
+                }
+                if (raw != null) {
+                    step.rawPolicy = raw;
+                }
+                Would would = would(r);
+                if (would != null) {
+                    step.would = would;
+                }
+            } else if (event != null && HOLD_EVENTS.containsKey(event)) {
+                holds.add(r);
+            } else if (event == AuditEventType.CLIENT_TOOL_INVOCATION) {
+                step.sentTo.add(new SentTo(first(name(r.getServerName()), "unknown", null),
+                        first(name(r.getCapabilityName()), "unknown", null), r.getStatus() == AuditStatus.SUCCESS));
+            } else if (event == AuditEventType.ORCHESTRATION_RESPONSE_RETURNED) {
+                answered = true; // the call came back; for a tool, its own tool-call record says where it went
+            } else if (event == AuditEventType.ORCHESTRATION_ERROR && r.getErrorCode() != null) {
+                step.errorCode = r.getErrorCode();
+            } else if (event == AuditEventType.INTENT_HOLD_EXPIRED) {
+                step.holdEnd = "expired";
+            } else if (event == AuditEventType.INTENT_HOLD_WITHDRAWN) {
+                step.holdEnd = "withdrawn";
+            }
+        }
+        if (!holds.isEmpty()) {
+            step.hold = hold(holds.get(holds.size() - 1));
+        }
+        if (!step.sentTo.isEmpty()) {
+            step.sent = true;
+            boolean ok = step.sentTo.stream().allMatch(SentTo::ok);
+            step.outcome = ok ? "sent" : "sent, the tool reported a failure";
+        } else if (answered) {
+            step.sent = true;
+            step.outcome = !"tool".equals(step.kind) ? "sent" : "sent (its tool-call record is missing)";
+        } else if (step.hold != null) {
+            step.outcome = step.hold.code() != null && step.hold.code() == WAITING ? "held" : "refused";
+        } else if (step.decision == null) {
+            step.outcome = "no decision recorded";
+        } else {
+            step.outcome = "not sent";
+        }
+    }
+
+    // ── The shared contract ─────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * The step as the read-out compares it ({@code contract_step} in readout.py): plain values only, policies as lists
+     * of ids, in a fixed key order.
+     */
+    public static Map<String, Object> contract(Step s) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("correlation", s.correlation);
+        out.put("agent", s.agent);
+        out.put("resource", s.resource);
+        out.put("kind", s.kind);
+        out.put("server", s.server);
+        out.put("approvedRun", s.approvedRun);
+        out.put("state", s.state);
+        out.put("modeVersion", s.modeVersion);
+        out.put("decision", s.decision);
+        out.put("policy", policyIds(s.rawPolicy));
+        out.put("wouldDecision", s.would != null ? s.would.decision() : null);
+        out.put("wouldPolicy", s.would != null ? policyIds(s.would.rawPolicy()) : null);
+        out.put("outcome", s.outcome);
+        out.put("sent", s.sent);
+        List<Map<String, Object>> sentTo = new ArrayList<>();
+        for (SentTo t : s.sentTo) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("server", t.server());
+            m.put("tool", t.tool());
+            m.put("ok", t.ok());
+            sentTo.add(m);
+        }
+        out.put("sentTo", sentTo);
+        out.put("holdEvent", s.hold != null ? s.hold.event() : null);
+        out.put("holdCode", s.hold != null ? s.hold.code() : null);
+        out.put("holdOutcome", s.hold != null ? s.hold.outcome() : null);
+        out.put("errorCode", s.errorCode);
+        return out;
+    }
+
+    /** Policy ids as a list: comma-separated pieces, trimmed, empty ones dropped; an id of another shape is
+     *  {@value #OTHER_POLICY}. The once-only check stays as it is. Null when there are none. */
+    public static List<String> policyIds(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (ONCE_ONLY.equals(raw)) {
+            return List.of(ONCE_ONLY);
+        }
+        List<String> out = new ArrayList<>();
+        for (String piece : raw.split(",", -1)) {
+            String p = piece.strip();
+            if (!p.isEmpty()) {
+                out.add(NAME.matcher(p).matches() ? p : OTHER_POLICY);
+            }
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    // ── Pieces ──────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** On, watch, off, or unknown for a record without a state (written before states were recorded). */
+    static String state(String value) {
+        return value == null ? "unknown" : STATES.getOrDefault(value.strip().toUpperCase(Locale.ROOT), "unknown");
+    }
+
+    static String decision(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String word = value.strip().toUpperCase(Locale.ROOT);
+        return DECISIONS.contains(word) ? word : wordText(word);
+    }
+
+    private static boolean hasPolicy(String value) {
+        if (value == null || value.isBlank()) {
+            return false;
+        }
+        for (String piece : value.split(",", -1)) {
+            if (!piece.strip().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The deciding policy from a stored evaluation result, as PolicyEvaluationResult.decidedBy names it. */
+    static String decidedBy(JsonNode result) {
+        if (result == null || !result.isObject() || !result.path("decision").isTextual()) {
+            return null;
+        }
+        JsonNode matched = result.get("matchedPolicies");
+        if (matched != null && matched.isArray() && !matched.isEmpty()) {
+            List<String> ids = new ArrayList<>();
+            matched.forEach(m -> ids.add(m.isTextual() ? m.asText() : m.toString()));
+            return String.join(",", ids);
+        }
+        JsonNode basis = result.get("decisionBasis");
+        if (basis != null && basis.isTextual() && !basis.asText().isBlank()) {
+            return basis.asText();
+        }
+        return result.path("hasErrors").isBoolean() && result.path("hasErrors").booleanValue()
+                ? "EVAL_ERROR" : "DEFAULT_DENY";
+    }
+
+    private static Would would(GatewayAuditLog row) {
+        String value = row.getWouldDecision();
+        if (value == null) {
+            return null;
+        }
+        String word = value.strip().toUpperCase(Locale.ROOT);
+        String decision = DECISIONS.contains(word) || "ERROR".equals(word) ? word : wordText(value);
+        Long added = row.getWouldDurationUs() != null && row.getWouldDurationUs() >= 0
+                ? Long.valueOf(row.getWouldDurationUs()) : null;
+        String raw = row.getWouldPolicyId();
+        return new Would(decision != null ? decision : NOT_SHOWN, raw != null && hasPolicy(raw) ? raw : null,
+                wordText(row.getWouldHold()), wordText(row.getWouldCard()), added);
+    }
+
+    private static Hold hold(GatewayAuditLog row) {
+        JsonNode payload = row.getRequestPayload() != null && row.getRequestPayload().isObject()
+                ? row.getRequestPayload() : null;
+        String ref = payload != null && payload.path("holdId").isTextual() ? payload.get("holdId").asText() : null;
+        return new Hold(HOLD_EVENTS.get(row.getEventType()), row.getErrorCode(),
+                ref != null && REF.matcher(ref).matches() ? ref.substring(0, Math.min(8, ref.length())) : null,
+                word(payload != null ? payload.get("outcome") : null), word(payload != null ? payload.get("kind") : null));
+    }
+
+    /** A plain name as it is (trimmed), or null. */
+    static String name(JsonNode value) {
+        return value != null && value.isTextual() ? name(value.asText()) : null;
+    }
+
+    static String name(String value) {
+        if (value == null) {
+            return null;
+        }
+        String v = value.strip();
+        return NAME.matcher(v).matches() ? v : null;
+    }
+
+    /** The audit row's own agent name, without the version the client sent (" v1.0.0"). */
+    static String agentColumn(String value) {
+        if (value == null) {
+            return null;
+        }
+        int cut = value.indexOf(" v");
+        return name(cut > 0 ? value.substring(0, cut) : value);
+    }
+
+    /** A short word as it is, "(not shown)" for one of another shape, null when absent. */
+    static String word(JsonNode value) {
+        if (value == null || value.isNull() || value.isMissingNode()) {
+            return null;
+        }
+        return value.isTextual() ? wordText(value.asText()) : NOT_SHOWN;
+    }
+
+    static String wordText(String value) {
+        if (value == null) {
+            return null;
+        }
+        String v = value.strip();
+        return WORD.matcher(v).matches() ? v : NOT_SHOWN;
+    }
+
+    private static String upper(JsonNode value) {
+        return value != null && value.isTextual() ? value.asText().toUpperCase(Locale.ROOT) : "";
+    }
+
+    private static String text(JsonNode payload, String field) {
+        return payload != null && payload.isObject() && payload.path(field).isTextual() ? payload.get(field).asText()
+                : null;
+    }
+
+    private static String textOf(JsonNode value) {
+        return value != null && value.isTextual() ? value.asText() : null;
+    }
+
+    private static String cut(String value, int max) {
+        return value == null ? null : value.length() <= max ? value : value.substring(0, max);
+    }
+
+    private static String first(String a, String b, String fallback) {
+        return a != null ? a : b != null ? b : fallback;
+    }
+}

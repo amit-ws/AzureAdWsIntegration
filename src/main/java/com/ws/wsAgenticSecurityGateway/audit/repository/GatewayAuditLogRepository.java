@@ -364,4 +364,30 @@ public interface GatewayAuditLogRepository
             WHERE ws_tenant_name = :tenant AND agent_name = :agent AND human_user_id IS NOT NULL
             """, nativeQuery = true)
     long countDistinctHumansForAgent(@Param("tenant") String tenant, @Param("agent") String agent);
+
+    // ── Intent engine M0b step 10: run reports (tenant-scoped reads only) ─────────────────────────────────
+
+    /** A run's records in one tenant, oldest first; one more than the report shows, so a cut is noticed. */
+    List<GatewayAuditLog> findTop5001ByWsTenantNameAndRunIdOrderByTimestampAsc(String wsTenantName, UUID runId);
+
+    /** The records of a run's steps, by their correlation ids, in one tenant: also those written without the run
+     *  (before holds carried it, and the expiry sweep's). Oldest first, one more than the report shows. */
+    List<GatewayAuditLog> findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(String wsTenantName,
+                                                                                        Collection<String> correlationIds);
+
+    /** The records of one kind for a page of one tenant's runs (the run list reads each run's request this way). */
+    List<GatewayAuditLog> findByWsTenantNameAndEventTypeAndRunIdIn(String wsTenantName, AuditEventType eventType,
+                                                                   Collection<UUID> runIds);
+
+    /** Per run of one tenant: steps, decisions to stop or ask, and what Watch only would have stopped or asked.
+     *  Columns: run id, steps, stopped, asked, would stop, would ask. */
+    @Query(value = "SELECT CAST(run_id AS varchar), "
+            + "COUNT(*) FILTER (WHERE event_type = 'PDP_EVALUATION_REQUESTED'), "
+            + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND pdp_decision = 'DENY'), "
+            + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND pdp_decision = 'REQUIRE_APPROVAL'), "
+            + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND would_decision = 'DENY'), "
+            + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND would_decision = 'REQUIRE_APPROVAL') "
+            + "FROM ws_agentic_security.gateway_audit_log WHERE ws_tenant_name = :tenant AND run_id IN (:runs) "
+            + "GROUP BY run_id", nativeQuery = true)
+    List<Object[]> countRunSteps(@Param("tenant") String tenant, @Param("runs") Collection<UUID> runs);
 }

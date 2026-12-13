@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,17 +25,20 @@ public class SessionReaperService {
     private final AgentRegistryService agentRegistryService;
     private final GatewayAuditService auditService;
     private final SessionLifecycleProperties properties;
+    private final ApplicationEventPublisher events;
 
     private volatile SessionManager sessionManager;
 
     public SessionReaperService(GatewayAgentSessionRepository sessionRepository,
                                 AgentRegistryService agentRegistryService,
                                 GatewayAuditService auditService,
-                                SessionLifecycleProperties properties) {
+                                SessionLifecycleProperties properties,
+                                ApplicationEventPublisher events) {
         this.sessionRepository = sessionRepository;
         this.agentRegistryService = agentRegistryService;
         this.auditService = auditService;
         this.properties = properties;
+        this.events = events;
     }
 
     public void setSessionManager(SessionManager sessionManager) {
@@ -90,6 +94,11 @@ public class SessionReaperService {
             }
 
             auditService.auditServerSessionIdleReaped(sessionId, agentName, idleDurationMs);
+
+            // The door forgets the session too, as on a client's own disconnect: a later request with this id is
+            // refused as ended, so the client opens a new session. Without this the id stayed usable with no agent
+            // behind it, and a tool list on it came back unfiltered.
+            events.publishEvent(new McpSessionEndedEvent(sessionId));
 
             log.info("Reaped idle session: {} (agent={}, idle for {}s)",
                     sessionId, agentName, idleDurationMs / 1000);

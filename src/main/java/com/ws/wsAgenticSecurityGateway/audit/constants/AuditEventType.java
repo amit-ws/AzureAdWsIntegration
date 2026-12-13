@@ -141,5 +141,10 @@ public enum AuditEventType {
 
     // Intent engine M0b: an admin changed a tenant's intent state (Off, Watch only or On); the state history is the
     // record that decides, this row mirrors it into the audit trail
-    INTENT_MODE_CHANGED
+    INTENT_MODE_CHANGED,
+
+    // Intent engine M0b: an admin opened a run's report, or saved it as a file; written before the report is sent, so
+    // every look at a person's request is on record
+    INTENT_RUN_REPORT_VIEWED,
+    INTENT_RUN_REPORT_SAVED
 }

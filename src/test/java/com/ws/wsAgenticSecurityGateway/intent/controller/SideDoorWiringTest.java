@@ -5,6 +5,9 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
+import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.StatelessIdentityService;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
@@ -149,13 +152,40 @@ class SideDoorWiringTest {
         @Test
         @DisplayName("intent off, in the running application: the dashboard's tool run and resource read answer as before")
         void playground_answersAsBefore() throws Exception {
-            // An unknown server: the controller's own "not found", as before (nothing is sent anywhere).
-            app.perform(post("/api/mcp/servers/p14-no-such/tools/x").header("X-WS-Tenant", "p14")
-                            .contentType(MediaType.APPLICATION_JSON).content("{}"))
-                    .andExpect(status().isNotFound()).andExpect(content().string(""));
-            app.perform(get("/api/mcp/servers/p14-no-such/resources/read").param("uri", "x")
-                            .header("X-WS-Tenant", "p14"))
-                    .andExpect(status().isNotFound()).andExpect(content().string(""));
+            // The side doors follow the strictest state any tenant is in, and this database is shared: a running
+            // gateway's tenant stored as On or Watch only would make them refuse here. So for these two calls every
+            // tenant is at this application's starting state (Off), then the running source is put back.
+            PlaygroundSideDoorGuard guard = context.getBean(PlaygroundSideDoorGuard.class);
+            IntentModeSource running = (IntentModeSource) ReflectionTestUtils.getField(guard, "modes");
+            assertThat(running).as("the guard reads the running state source").isNotNull();
+            assertThat(running.startingValue()).as("this application starts with intent off").isEqualTo(IntentMode.OFF);
+            guard.setIntentModeSource(new IntentModeSource() {
+                @Override
+                public StepMode modeFor(String tenant) {
+                    return running.modeFor(tenant);
+                }
+
+                @Override
+                public IntentMode strictest() {
+                    return running.startingValue();
+                }
+
+                @Override
+                public IntentMode startingValue() {
+                    return running.startingValue();
+                }
+            });
+            try {
+                // An unknown server: the controller's own "not found", as before (nothing is sent anywhere).
+                app.perform(post("/api/mcp/servers/p14-no-such/tools/x").header("X-WS-Tenant", "p14")
+                                .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                        .andExpect(status().isNotFound()).andExpect(content().string(""));
+                app.perform(get("/api/mcp/servers/p14-no-such/resources/read").param("uri", "x")
+                                .header("X-WS-Tenant", "p14"))
+                        .andExpect(status().isNotFound()).andExpect(content().string(""));
+            } finally {
+                guard.setIntentModeSource(running);
+            }
         }
 
         @Test

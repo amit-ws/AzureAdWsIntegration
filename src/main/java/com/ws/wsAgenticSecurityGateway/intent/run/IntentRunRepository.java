@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -50,4 +51,18 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
     @Query(value = "select count(*) from pg_constraint where conname in ('uk_intent_run_turn','uk_intent_run_task') "
             + "and conrelid = to_regclass('ws_agentic_security.intent_run')", nativeQuery = true)
     long countRunConstraints();
+
+    /**
+     * Intent engine M0b step 10: one page of a tenant's runs, newest first, started in [from, to), optionally through
+     * one front door, strictly before the cursor (started time, then id). Keyset paging on the tenant's started index.
+     */
+    @Query(value = "SELECT * FROM ws_agentic_security.intent_run WHERE ws_tenant_name = :tenant "
+            + "AND started_at >= :from AND started_at < :to "
+            + "AND (CAST(:door AS varchar) IS NULL OR front_door_azp = CAST(:door AS varchar)) "
+            + "AND (started_at, id) < (:beforeAt, :beforeId) "
+            + "ORDER BY started_at DESC, id DESC LIMIT :limit", nativeQuery = true)
+    List<IntentRunEntity> findPage(@Param("tenant") String tenant, @Param("from") LocalDateTime from,
+                                   @Param("to") LocalDateTime to, @Param("door") String door,
+                                   @Param("beforeAt") LocalDateTime beforeAt, @Param("beforeId") UUID beforeId,
+                                   @Param("limit") int limit);
 }

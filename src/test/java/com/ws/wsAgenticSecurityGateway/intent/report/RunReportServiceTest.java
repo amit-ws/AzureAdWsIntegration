@@ -1,0 +1,439 @@
+package com.ws.wsAgenticSecurityGateway.intent.report;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
+import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
+import com.ws.wsAgenticSecurityGateway.audit.entity.PdpAuditLog;
+import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
+import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
+import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity;
+import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * Intent engine M0b step 10: a run's report from its records, with every read scoped to the tenant. Steps come out as
+ * the shared contract says (decision records only in the ledger, and hold records found by the step's correlation id
+ * though written without the run); Off runs are headed as such; Watch only shows what intent on would have done and
+ * the time it added (the Watch capture plus the summed checks); gaps warn; a run too large is cut short; the request
+ * is the gateway's reading, never the person's words; key values hide secrets and addresses; the run list pages.
+ */
+class RunReportServiceTest {
+
+    private static final String TENANT = "tenant-a";
+    private static final UUID RUN = UUID.fromString("5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40");
+    private static final UUID TASK = UUID.fromString("11111111-2222-4333-8444-555555555555");
+    private static final ZoneId GATEWAY_ZONE = ZoneId.of("Asia/Kolkata");
+    private static final ObjectMapper JSON = new ObjectMapper().registerModule(new JavaTimeModule())
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+    private IntentRunRepository runs;
+    private GatewayAuditLogRepository gateway;
+    private PdpAuditLogRepository pdp;
+    private IntentTaskRepository tasks;
+    private AuditGapTracker gaps;
+    private RunReportService service;
+
+    @BeforeEach
+    void setUp() {
+        runs = mock(IntentRunRepository.class);
+        gateway = mock(GatewayAuditLogRepository.class);
+        pdp = mock(PdpAuditLogRepository.class);
+        tasks = mock(IntentTaskRepository.class);
+        gaps = mock(AuditGapTracker.class);
+        service = new RunReportService(runs, gateway, pdp, tasks, gaps, GATEWAY_ZONE);
+        when(gaps.gapsBetween(any(), any(), any())).thenReturn(List.of());
+    }
+
+    private static IntentRunEntity run(String mode) {
+        return IntentRunEntity.builder().id(RUN).wsTenantName(TENANT).origin("CONSOLE").ownerSub("person-sub")
+                .ownerUsername("person").frontDoorAzp("agent-console").turnId("turn-1")
+                .startedAt(LocalDateTime.parse("2026-12-12T23:50:00")) // UTC: 05:20 on the gateway's clock
+                .lastActivityAt(LocalDateTime.parse("2026-12-12T23:51:00")).modeAtStart(mode)
+                .taskId("OFF".equals(mode) ? null : TASK).build();
+    }
+
+    private static JsonNode fixture() throws IOException {
+        return JSON.readTree(RunStepsContractTest.fixtureBytes());
+    }
+
+    private static JsonNode scenario(String name) throws IOException {
+        for (JsonNode s : fixture().get("scenarios")) {
+            if (s.get("name").asText().equals(name)) {
+                return s;
+            }
+        }
+        throw new IllegalArgumentException(name);
+    }
+
+    private static GatewayAuditLog row(JsonNode node) throws IOException {
+        GatewayAuditLog r = JSON.treeToValue(node, GatewayAuditLog.class);
+        r.setId(UUID.randomUUID());
+        r.setWsTenantName(TENANT);
+        return r;
+    }
+
+    /** A scenario's records as stored: the gateway's (run-stamped, except holds and expiries, as before the fix) and
+     *  the decision ledger's. Every decision is in the ledger; the gateway's own decision record, when there is one,
+     *  has no Watch only time (that column is the ledger's alone), so the report must take it from the ledger. */
+    private record Stored(List<GatewayAuditLog> byRun, List<GatewayAuditLog> byCorrelation, List<PdpAuditLog> ledger) {
+    }
+
+    private static Stored stored(String... names) throws IOException {
+        List<GatewayAuditLog> byRun = new ArrayList<>();
+        List<GatewayAuditLog> byCorrelation = new ArrayList<>();
+        List<PdpAuditLog> ledger = new ArrayList<>();
+        for (String name : names) {
+            JsonNode s = scenario(name);
+            for (JsonNode node : s.get("chain")) {
+                GatewayAuditLog r = row(node);
+                boolean fromLedger = r.getModule() == AuditModule.PDP && r.getEventSequence() == null;
+                if (r.getEventType() == AuditEventType.PDP_DECISION_RENDERED) {
+                    ledger.add(PdpAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                            .eventType(r.getEventType()).status(r.getStatus()).correlationId(r.getCorrelationId())
+                            .pdpSubject(r.getAgentName()).pdpResource(r.getCapabilityName())
+                            .pdpAction(r.getProtocolMethod()).pdpDecision(r.getPdpDecision())
+                            .pdpPolicyId(r.getPdpPolicyId()).intentMode(r.getIntentMode())
+                            .modeVersion(r.getModeVersion()).runId(r.getRunId()).wouldDecision(r.getWouldDecision())
+                            .wouldPolicyId(r.getWouldPolicyId()).wouldReason(r.getWouldReason())
+                            .wouldDurationUs(r.getWouldDurationUs()).timestamp(r.getTimestamp()).build());
+                    if (fromLedger) {
+                        continue;
+                    }
+                    r.setWouldDurationUs(null);
+                }
+                boolean holdLike = r.getModule() == AuditModule.INTENT;
+                if (!holdLike) {
+                    r.setRunId(RUN);
+                    byRun.add(r);
+                }
+                byCorrelation.add(r);
+            }
+        }
+        return new Stored(byRun, byCorrelation, ledger);
+    }
+
+    private void given(IntentRunEntity run, Stored s, GatewayAuditLog... more) {
+        List<GatewayAuditLog> byRun = new ArrayList<>(s.byRun());
+        byRun.addAll(List.of(more));
+        when(runs.findByIdAndWsTenantName(RUN, TENANT)).thenReturn(Optional.of(run));
+        when(gateway.findTop5001ByWsTenantNameAndRunIdOrderByTimestampAsc(TENANT, RUN)).thenReturn(byRun);
+        when(gateway.findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(eq(TENANT), anyCollection()))
+                .thenReturn(s.byCorrelation());
+        when(pdp.findTop5001ByWsTenantNameAndRunIdOrderByTimestampAsc(TENANT, RUN)).thenReturn(s.ledger());
+        when(pdp.findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(eq(TENANT), anyCollection()))
+                .thenReturn(s.ledger());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> steps(Map<String, Object> report) {
+        return (List<Map<String, Object>>) report.get("steps");
+    }
+
+    private static Map<String, Object> step(Map<String, Object> report, String correlation) {
+        return steps(report).stream()
+                .filter(s -> correlation.equals(((Map<?, ?>) s.get("records")).get("correlation"))).findFirst()
+                .orElseThrow();
+    }
+
+    private static JsonNode records(Map<String, Object> step) throws IOException {
+        return JSON.readTree(JSON.writeValueAsString(step.get("records")));
+    }
+
+    private static GatewayAuditLog taskCreated(String json) throws IOException {
+        GatewayAuditLog r = GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_TASK_CREATED).module(AuditModule.INTENT).runId(RUN)
+                .requestPayload(JSON.readTree(json)).timestamp(LocalDateTime.parse("2026-12-13T05:20:40")).build();
+        return r;
+    }
+
+    @Test
+    @DisplayName("steps come out as the contract says, through the tenant's records: a decision only in the ledger, and "
+            + "holds written without the run, found by the step's correlation id")
+    void stepsAsTheContractSays() throws IOException {
+        String[] names = {"on-lookup-sent", "on-order-held", "watch-would-stop-sent", "support-refund-same-hold"};
+        given(run("WATCH"), stored(names));
+        Map<String, Object> report = service.report(run("WATCH"));
+        assertThat(steps(report)).hasSize(names.length);
+        for (String name : names) {
+            JsonNode s = scenario(name);
+            assertThat(records(step(report, s.get("expect").get("correlation").asText())))
+                    .as(name).isEqualTo(s.get("expect"));
+        }
+        // the held order expired without an answer, and says so
+        Map<String, Object> held = step(report, "corr-02-order");
+        assertThat(held.get("outcomeLabel")).isEqualTo("Not sent: nobody answered in time");
+        assertThat(held.get("hold")).isEqualTo("Held for the person's answer (reference 243de31d)");
+        assertThat(held.get("decidedBy")).isEqualTo("Intent rule: A change in a request for information");
+        assertThat(held.get("reason")).isEqualTo("Your request was research-only");
+    }
+
+    @Test
+    @DisplayName("the run's last activity is its last recorded step when that is later than the stored time (which "
+            + "moves forward at most every 30 seconds), and the stored time when that is later")
+    void lastActivity() throws IOException {
+        IntentRunEntity shortRun = run("ON");
+        shortRun.setLastActivityAt(shortRun.getStartedAt());
+        given(shortRun, stored("on-order-held"));
+        assertThat(((Map<?, ?>) service.report(shortRun).get("run")).get("lastActivityAt"))
+                .as("the step at 05:20:50.1 on the gateway's clock").isEqualTo("2026-12-12T23:50:50.100Z");
+
+        given(run("ON"), stored("on-order-held"));
+        assertThat(((Map<?, ?>) service.report(run("ON")).get("run")).get("lastActivityAt"))
+                .isEqualTo("2026-12-12T23:51:00Z");
+    }
+
+    @Test
+    @DisplayName("only the tenant-scoped reads are used")
+    void onlyTenantScopedReads() throws IOException {
+        given(run("ON"), stored("on-lookup-sent"));
+        service.report(run("ON"));
+        verify(gateway).findTop5001ByWsTenantNameAndRunIdOrderByTimestampAsc(TENANT, RUN);
+        verify(gateway).findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(eq(TENANT), anyCollection());
+        verify(pdp).findTop5001ByWsTenantNameAndRunIdOrderByTimestampAsc(TENANT, RUN);
+        verify(pdp).findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(eq(TENANT), anyCollection());
+        verify(tasks).findCapture(TASK, TENANT);
+        verifyNoMoreInteractions(gateway, pdp, tasks);
+    }
+
+    @Test
+    @DisplayName("an Off run is headed \"Intent off: request not read\" and still lists its steps and decisions")
+    void offRun() throws IOException {
+        given(run("OFF"), stored("off-skill-sent"));
+        Map<String, Object> report = service.report(run("OFF"));
+        assertThat(report.get("heading")).isEqualTo("Intent off: request not read");
+        assertThat(((Map<?, ?>) report.get("request")).get("text")).isEqualTo("Not read: intent checks were off");
+        assertThat(((Map<?, ?>) report.get("request")).get("read")).isEqualTo(false);
+        assertThat(report.get("watch")).isNull();
+        Map<String, Object> s = steps(report).get(0);
+        assertThat(s.get("decisionLabel")).isEqualTo("Allowed");
+        assertThat(s.get("decidedBy")).isEqualTo("Policy fin-console-to-advisor");
+        assertThat(s.get("stateLabel")).isEqualTo("Off");
+    }
+
+    @Test
+    @DisplayName("Watch only: what intent on would have done, marked not enforced; the time added is the Watch capture "
+            + "plus the summed checks")
+    void watchRun() throws IOException {
+        given(run("WATCH"), stored("watch-would-stop-sent", "watch-once-only"),
+                taskCreated("{\"kind\":\"research\",\"companies\":[\"MSFT\"],\"moreCompanies\":0,\"open\":false,"
+                        + "\"fallback\":false,\"allowance\":30}"));
+        IntentTaskRepository.CaptureView capture = mock(IntentTaskRepository.CaptureView.class);
+        when(capture.getCaptureMs()).thenReturn(1604);
+        when(capture.getCaptureMode()).thenReturn("WATCH");
+        when(tasks.findCapture(TASK, TENANT)).thenReturn(Optional.of(capture));
+        Map<String, Object> report = service.report(run("WATCH"));
+        Map<?, ?> watch = (Map<?, ?>) report.get("watch");
+        assertThat(watch.get("captureMs")).isEqualTo(1604);
+        assertThat(watch.get("checksUs")).isEqualTo(812L + 1450L);
+        assertThat(watch.get("text"))
+                .isEqualTo("Watch only added 1.6 s to read the request and 2.3 ms checking its steps.");
+        Map<?, ?> would = (Map<?, ?>) step(report, "corr-04-watch").get("would");
+        assertThat(would.get("label")).isEqualTo("Would have stopped");
+        assertThat(would.get("note")).isEqualTo("Not enforced");
+        assertThat(would.get("decidedBy")).isEqualTo("Intent rule: Outside the request");
+        assertThat((String) would.get("reason")).startsWith("Blocks a step outside what the person asked for");
+        assertThat(((Map<?, ?>) step(report, "corr-05-onceonly").get("would")).get("decidedBy"))
+                .isEqualTo("An earlier answer about the same call");
+        Map<?, ?> request = (Map<?, ?>) report.get("request");
+        assertThat(request.get("read")).isEqualTo(true);
+        assertThat(request.get("text")).isNull();
+        assertThat(JSON.valueToTree(request.get("summary")).toString())
+                .isEqualTo("{\"kind\":\"research\",\"companies\":[\"MSFT\"],\"moreCompanies\":0,\"open\":false,"
+                        + "\"fallback\":false,\"allowance\":30}");
+        assertThat(request.get("allowance")).isEqualTo(30);
+        assertThat((Map<String, Object>) report.get("counts")).containsEntry("wouldStop", 1L)
+                .containsEntry("wouldAsk", 1L).containsEntry("sent", 2L);
+    }
+
+    @Test
+    @DisplayName("a capture made while intent was on doesn't count as time Watch only added")
+    void captureInOnIsNotWatchTime() throws IOException {
+        given(run("WATCH"), stored("watch-would-stop-sent"));
+        IntentTaskRepository.CaptureView capture = mock(IntentTaskRepository.CaptureView.class);
+        when(capture.getCaptureMs()).thenReturn(1700);
+        when(capture.getCaptureMode()).thenReturn("ON");
+        when(tasks.findCapture(TASK, TENANT)).thenReturn(Optional.of(capture));
+        Map<?, ?> watch = (Map<?, ?>) service.report(run("WATCH")).get("watch");
+        assertThat(watch.get("captureMs")).isNull();
+        assertThat(watch.get("text")).isEqualTo("Watch only added 812 microseconds checking its steps.");
+    }
+
+    @Test
+    @DisplayName("a run overlapping lost records warns that the report may be incomplete")
+    void gapsWarn() throws IOException {
+        given(run("ON"), stored("on-lookup-sent"));
+        when(gaps.gapsBetween(eq(TENANT), any(), any())).thenReturn(List.of(new AuditGapTracker.Gap(
+                AuditGapTracker.Reason.QUEUE_FULL, TENANT, Instant.parse("2026-12-12T23:50:30Z"),
+                Instant.parse("2026-12-12T23:50:31Z"), 3)));
+        assertThat(service.report(run("ON")).get("warning"))
+                .isEqualTo("Some records from this time may be missing, so this report may be incomplete.");
+    }
+
+    @Test
+    @DisplayName("past 5,000 records the report says it was cut short")
+    void cutShort() throws IOException {
+        Stored s = stored("on-lookup-sent");
+        List<GatewayAuditLog> many = new ArrayList<>(s.byRun());
+        while (many.size() <= RunReportService.MAX_ROWS) {
+            many.add(GatewayAuditLog.builder().id(UUID.randomUUID()).eventType(AuditEventType.STS_TOKEN_MINTED)
+                    .module(AuditModule.STS).runId(RUN).timestamp(LocalDateTime.parse("2026-12-13T05:21:00")).build());
+        }
+        given(run("ON"), new Stored(many, s.byCorrelation(), s.ledger()));
+        @SuppressWarnings("unchecked")
+        List<String> notes = (List<String>) service.report(run("ON")).get("notes");
+        assertThat(notes).containsExactly(RunTexts.CUT_SHORT);
+    }
+
+    @Test
+    @DisplayName("the request is the summary the gateway recorded when it read it, with short single-token values only: "
+            + "words, the task's id, nested lists and long values stay out")
+    void requestAsRead() throws IOException {
+        given(run("ON"), stored("on-order-held"), taskCreated("{\"taskId\":\"" + TASK + "\",\"kind\":\"order\","
+                + "\"companies\":[\"TSLA\",\"not a code\"],\"moreCompanies\":0,\"side\":\"BUY\","
+                + "\"quantity\":\"1000\",\"send\":{\"to\":\"you\",\"deep\":{\"x\":\"y\"},\"list\":[\"a\"]},"
+                + "\"words\":\"please buy me 1000 tesla\",\"long\":\"" + "x".repeat(41) + "\",\"ratio\":0.5,"
+                + "\"createdAt\":\"2026-12-12T23:50:40Z\",\"allowance\":30}"));
+        Map<String, Object> report = service.report(run("ON"));
+        assertThat(JSON.valueToTree(((Map<?, ?>) report.get("request")).get("summary")).toString())
+                .isEqualTo("{\"kind\":\"order\",\"companies\":[\"TSLA\"],\"moreCompanies\":0,\"side\":\"BUY\","
+                        + "\"quantity\":\"1000\",\"send\":{\"to\":\"you\"},\"createdAt\":\"2026-12-12T23:50:40Z\","
+                        + "\"allowance\":30}");
+        assertThat(JSON.writeValueAsString(report)).doesNotContain("please buy me").doesNotContain(TASK.toString());
+    }
+
+    @Test
+    @DisplayName("a request that wasn't read says why; an unreadable summary counts as not read")
+    void requestNotRead() throws IOException {
+        given(run("OFF"), stored("off-skill-sent"), taskCreated("[\"not\", \"an object\"]"));
+        Map<?, ?> request = (Map<?, ?>) service.report(run("OFF")).get("request");
+        assertThat(request.get("read")).isEqualTo(false);
+        assertThat(request.get("summary")).isNull();
+        assertThat(request.get("text")).isEqualTo("Not read: intent checks were off");
+    }
+
+    @Test
+    @DisplayName("key values: argument names with short values, secrets hidden by name, addresses and tokens replaced; "
+            + "a skill shows an excerpt of its message")
+    void keyValues() throws IOException {
+        ObjectNode args = JSON.createObjectNode();
+        args.put("symbol", "TSLA");
+        args.put("api_key", "abc123");
+        args.put("note", "to someone@example.org, eyJhbGciOi.eyJzdWIi.sig");
+        args.put("quantity", 1000);
+        args.putArray("tickers").add("A").add("B");
+        StepKeyValues.View tool = StepKeyValues.of("tool", args);
+        assertThat(tool.values()).extracting(StepKeyValues.KeyValue::name)
+                .containsExactly("symbol", "api_key", "note", "quantity", "tickers");
+        assertThat(tool.values()).extracting(StepKeyValues.KeyValue::value)
+                .containsExactly("TSLA", "(hidden)", "to (an address), (a token)", "1000", "(a list of 2)");
+        ObjectNode skill = JSON.createObjectNode();
+        skill.put("input", "reach me at someone@example.org about " + "TSLA news ".repeat(30));
+        StepKeyValues.View view = StepKeyValues.of("skill", skill);
+        assertThat(view.values()).isEmpty();
+        assertThat(view.excerpt()).startsWith("reach me at (an address) about TSLA news").endsWith("...")
+                .hasSizeLessThanOrEqualTo(StepKeyValues.EXCERPT + 3).doesNotContain("@");
+        ObjectNode longCode = JSON.createObjectNode();
+        longCode.put("ref", "x".repeat(300));
+        assertThat(StepKeyValues.of("tool", longCode).values().get(0).value()).isEqualTo("(a long code)");
+    }
+
+    @Test
+    @DisplayName("who opened or saved the report is listed with the run's events")
+    void reportAccessListed() throws IOException {
+        GatewayAuditLog viewed = GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_RUN_REPORT_VIEWED).module(AuditModule.INTENT).runId(RUN)
+                .userIdentity("gw-admin").timestamp(LocalDateTime.parse("2026-12-13T06:00:00")).build();
+        given(run("ON"), stored("on-lookup-sent"), viewed);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> events = (List<Map<String, Object>>) service.report(run("ON")).get("events");
+        assertThat(events).extracting(e -> e.get("text")).containsExactly("gw-admin viewed this report");
+        assertThat(events.get(0).get("at")).isEqualTo("2026-12-13T00:30:00Z"); // the gateway's 06:00, as an instant
+    }
+
+    @Test
+    @DisplayName("the run list: newest first, a cursor to the next page when there is one, counts and the request per "
+            + "run")
+    @SuppressWarnings("unchecked")
+    void runList() throws IOException {
+        IntentRunEntity a = run("ON");
+        IntentRunEntity b = run("OFF");
+        b.setId(UUID.fromString("00000000-0000-4000-8000-000000000002"));
+        b.setStartedAt(LocalDateTime.parse("2026-12-12T23:40:00"));
+        IntentRunEntity c = run("ON");
+        c.setId(UUID.fromString("00000000-0000-4000-8000-000000000003"));
+        c.setStartedAt(LocalDateTime.parse("2026-12-12T23:30:00"));
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b, c));
+        when(gateway.countRunSteps(eq(TENANT), any())).thenReturn(List.<Object[]>of(
+                new Object[]{RUN.toString(), 5L, 1L, 2L, 0L, 0L}));
+        when(gateway.findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_CREATED),
+                any())).thenReturn(List.of(taskCreated("{\"kind\":\"research\",\"companies\":[\"TSLA\",\"MSFT\"],"
+                + "\"moreCompanies\":2,\"open\":false}")));
+        Map<String, Object> page = service.page(TENANT, LocalDateTime.parse("2026-12-06T00:00:00"),
+                LocalDateTime.parse("2026-12-13T00:00:00"), null, 2, null);
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) page.get("runs");
+        assertThat(rows).hasSize(2);
+        assertThat(JSON.valueToTree(((Map<?, ?>) rows.get(0).get("request")).get("summary")).toString())
+                .isEqualTo("{\"kind\":\"research\",\"companies\":[\"TSLA\",\"MSFT\"],\"moreCompanies\":2,"
+                        + "\"open\":false}");
+        assertThat((Map<String, Object>) rows.get(0).get("counts")).containsEntry("steps", 5L)
+                .containsEntry("stopped", 1L).containsEntry("asked", 2L);
+        assertThat(((Map<?, ?>) rows.get(1).get("request")).get("text")).isEqualTo("Not read: intent checks were off");
+        assertThat(rows.get(1).get("stateAtStartLabel")).isEqualTo("Off");
+        RunCursor.Position next = RunCursor.decode((String) page.get("next")).orElseThrow();
+        assertThat(next.id()).isEqualTo(b.getId());
+        assertThat(next.startedAt()).isEqualTo(b.getStartedAt());
+    }
+
+    @Test
+    @DisplayName("the cursor: what it encodes comes back; anything else is refused")
+    void cursor() {
+        UUID id = UUID.randomUUID();
+        LocalDateTime at = LocalDateTime.parse("2026-12-13T05:20:49.123456");
+        assertThat(RunCursor.decode(RunCursor.encode(at, id))).contains(new RunCursor.Position(at, id));
+        for (String bad : new String[]{"", "not-a-cursor", "%%%", "a".repeat(300),
+                java.util.Base64.getUrlEncoder().encodeToString("2026-12-13T05:20|x|y".getBytes())}) {
+            assertThat(RunCursor.decode(bad)).as(bad).isEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("an empty list has no next page and reads nothing more")
+    void emptyList() {
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), anyInt())).thenReturn(List.of());
+        Map<String, Object> page = service.page(TENANT, LocalDateTime.parse("2026-12-06T00:00:00"),
+                LocalDateTime.parse("2026-12-13T00:00:00"), "agent-console", 25, null);
+        assertThat((Collection<?>) page.get("runs")).isEmpty();
+        assertThat(page.get("next")).isNull();
+        verifyNoMoreInteractions(gateway);
+    }
+}

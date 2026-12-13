@@ -18,7 +18,6 @@ import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
-import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import jakarta.servlet.*;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
@@ -44,7 +43,6 @@ public class HttpMcpAuditFilter implements Filter {
     private final AgentRegistryService agentRegistryService;
     private final AgentCapabilityFilterService capabilityFilterService;
     private final GatewayAuditService auditService;
-    private final CapabilityRegistryService registryService;
     private final ObjectMapper objectMapper;
     private final TokenClassificationService tokenClassificationService;
     private final StsRevocationService revocationService;
@@ -73,10 +71,29 @@ public class HttpMcpAuditFilter implements Filter {
     private static final Set<String> EXECUTION_METHODS = Set.of(
             "tools/call", "prompts/get", "resources/read", "resources/templates/read");
 
+    /** What a list reply on a session showed the agent (set before the list is recorded). */
+    static final String ATTR_LIST_OUTCOME = HttpMcpAuditFilter.class.getName() + ".listOutcome";
+
+    /** The JSON-RPC error a list reply is replaced with when the gateway can't check it against the agent's profile. */
+    static final String LIST_REFUSED_MESSAGE = "The gateway couldn't prepare this list. Please try again.";
+
+    /**
+     * What a list reply showed the agent: how many entries, or, when it showed none because the list failed or was
+     * refused, why. The record of the list is written from this, never from the size of the whole catalogue.
+     */
+    record ListOutcome(int shown, String failure) {
+        static ListOutcome shown(int n) {
+            return new ListOutcome(n, null);
+        }
+
+        static ListOutcome failed(String why) {
+            return new ListOutcome(0, why);
+        }
+    }
+
     public HttpMcpAuditFilter(AgentRegistryService agentRegistryService,
             AgentCapabilityFilterService capabilityFilterService,
             GatewayAuditService auditService,
-            CapabilityRegistryService registryService,
             ObjectMapper objectMapper,
             TokenClassificationService tokenClassificationService,
             StsRevocationService revocationService,
@@ -85,7 +102,6 @@ public class HttpMcpAuditFilter implements Filter {
         this.agentRegistryService = agentRegistryService;
         this.capabilityFilterService = capabilityFilterService;
         this.auditService = auditService;
-        this.registryService = registryService;
         this.objectMapper = objectMapper;
         this.tokenClassificationService = tokenClassificationService;
         this.revocationService = revocationService;
@@ -128,13 +144,15 @@ public class HttpMcpAuditFilter implements Filter {
 
         String existingSessionId = httpRequest.getHeader("Mcp-Session-Id");
         if (existingSessionId != null && !knownSessionIds.contains(existingSessionId)) {
-            // A stale session (client still using a pre-restart id) is expected and is often retried ~1/sec.
-            // Log + audit it ONCE, then silently reject the retries so the terminal and audit trail don't flood.
+            // An ended session (a pre-restart id, or one the gateway closed after a period of inactivity) is expected
+            // and is often retried ~1/sec. Log + audit it ONCE, then silently reject the retries so the terminal and
+            // audit trail don't flood. The client opens a new session on the refusal.
             if (staleSessionsReported.size() > 4096) staleSessionsReported.clear();   // bound the dedup set
             boolean firstReport = staleSessionsReported.add(existingSessionId);
             if (firstReport) {
-                log.warn("Rejecting request(s) with stale session ID: {} — gateway was restarted, agent must "
-                        + "reconnect (subsequent retries for this session are suppressed)", existingSessionId);
+                log.warn("Rejecting request(s) on an ended session: {} (gateway restart or closed after inactivity);"
+                        + " the agent must reconnect (subsequent retries for this session are suppressed)",
+                        existingSessionId);
             }
             rejectStaleSession(httpRequest, httpResponse, existingSessionId, firstReport);
             return;
@@ -404,21 +422,29 @@ public class HttpMcpAuditFilter implements Filter {
 
         long startTime = System.currentTimeMillis();
 
+        // A list on a session always goes through the agent's own allow-list. A session the gateway can't tie to an
+        // agent is shown nothing, never the whole catalogue: listing must not be a way around an agent's profile.
         boolean shouldFilterResponse = LIST_METHODS.contains(protocolMethod) && sessionId != null;
-        UUID filterAgentId = null;
-        if (shouldFilterResponse) {
-            filterAgentId = capabilityFilterService.resolveAgentId(sessionId);
-            shouldFilterResponse = (filterAgentId != null);
-        }
 
         if (shouldFilterResponse) {
+            UUID filterAgentId = capabilityFilterService.resolveAgentId(sessionId);
+            if (filterAgentId == null) {
+                log.warn("{} on session {} that no agent is tied to: answering with an empty list",
+                        protocolMethod, sessionId);
+            }
             ContentCachingResponseWrapper responseWrapper = new ContentCachingResponseWrapper(httpResponse);
 
             chain.doFilter(wrappedRequest, responseWrapper);
 
             long durationMs = System.currentTimeMillis() - startTime;
 
-            filterListResponse(responseWrapper, httpResponse, filterAgentId, protocolMethod);
+            ListOutcome outcome = filterListResponse(responseWrapper, httpResponse, filterAgentId, protocolMethod,
+                    requestIdRaw);
+            wrappedRequest.setAttribute(ATTR_LIST_OUTCOME, outcome);
+            if (outcome.failure() != null) {
+                log.warn("{} on session {} showed the agent nothing: {}", protocolMethod, sessionId,
+                        outcome.failure());
+            }
 
             afterSdkProcessing(wrappedRequest, httpResponse, durationMs);
         } else {
@@ -451,9 +477,10 @@ public class HttpMcpAuditFilter implements Filter {
 
             switch (protocolMethod) {
                 case "initialize" -> handleInitialize(json, sessionId, requestId, wrappedRequest);
-                case "tools/list" -> handleToolsList(sessionId, requestId, durationMs);
-                case "prompts/list" -> handlePromptsList(sessionId, requestId, durationMs);
-                case "resources/list" -> handleResourcesList(sessionId, requestId, durationMs);
+                case "tools/list" -> handleToolsList(sessionId, requestId, durationMs, outcome(wrappedRequest));
+                case "prompts/list" -> handlePromptsList(sessionId, requestId, durationMs, outcome(wrappedRequest));
+                case "resources/list" -> handleResourcesList(sessionId, requestId, durationMs,
+                        outcome(wrappedRequest));
                 case "notifications/initialized" -> {
                 }
                 default -> {
@@ -462,9 +489,20 @@ public class HttpMcpAuditFilter implements Filter {
                     }
                 }
             }
+            if (LIST_METHODS.contains(protocolMethod) || "ping".equals(protocolMethod)) {
+                // Listing or pinging is use of the session, so it isn't closed as idle while the client works with
+                // it. (A tool call is counted where the call itself is handled.)
+                agentRegistryService.updateLastActivity(sessionId);
+            }
         } catch (Exception e) {
             log.error("Error in HTTP MCP audit post-processing: {}", e.getMessage(), e);
         }
+    }
+
+    /** What the list reply showed the agent. Every list on a session is checked, so a missing outcome is a fault. */
+    private static ListOutcome outcome(HttpServletRequest request) {
+        return request.getAttribute(ATTR_LIST_OUTCOME) instanceof ListOutcome o
+                ? o : ListOutcome.failed("The list wasn't checked against the agent's profile");
     }
 
     /**
@@ -648,20 +686,19 @@ public class HttpMcpAuditFilter implements Filter {
                 sessionIdentityCache.put(sessionId, jwtSubject);
             }
 
-            int replaced = agentRegistryService.disconnectExistingSessionsForIdentity(
+            List<String> replaced = agentRegistryService.disconnectExistingSessionsForIdentity(
                     agent.getId(), humanUserId, nhiId, jwtSubject, sessionId);
-            if (replaced > 0) {
+            if (!replaced.isEmpty()) {
                 log.info("Replaced {} stale session(s) for identity (human={}, nhi={}) + agent {} on reconnect",
-                        replaced, humanUserId, nhiId, resolvedAgentName);
-                final String currentAgentName = resolvedAgentName;
-                registeredSessions.entrySet().removeIf(entry -> !entry.getKey().equals(sessionId) &&
-                        currentAgentName.equals(sessionAgentNames.get(entry.getKey())));
-                knownSessionIds.removeIf(id -> !id.equals(sessionId) &&
-                        currentAgentName.equals(sessionAgentNames.get(id)));
-                sessionIdentityCache.entrySet().removeIf(entry -> !entry.getKey().equals(sessionId) &&
-                        currentAgentName.equals(sessionAgentNames.get(entry.getKey())));
-                sessionAgentNames.entrySet().removeIf(entry -> !entry.getKey().equals(sessionId) &&
-                        currentAgentName.equals(entry.getValue()));
+                        replaced.size(), humanUserId, nhiId, resolvedAgentName);
+                // The door forgets exactly the sessions this reconnect replaced (the same person's or service's with
+                // this agent). Forgetting every session with the agent's name made one person's reconnect end every
+                // other person's session with the same agent, and each of their reconnects ended the next one's.
+                for (String old : replaced) {
+                    if (!old.equals(sessionId)) {
+                        forgetSession(old);
+                    }
+                }
             }
 
             auditService.auditServerSessionInitialized(
@@ -676,8 +713,8 @@ public class HttpMcpAuditFilter implements Filter {
             log.info("TokenType:  {}", tokenType != null ? tokenType : "(none)");
             log.info("Human:      {}", preferredUsername != null ? preferredUsername : "(automated)");
             log.info("Protocol:   {}", protocolVersion);
-            if (replaced > 0) {
-                log.info("Replaced:   {} stale session(s)", replaced);
+            if (!replaced.isEmpty()) {
+                log.info("Replaced:   {} stale session(s)", replaced.size());
             }
 
         } catch (AgentBlockedException blocked) {
@@ -712,15 +749,30 @@ public class HttpMcpAuditFilter implements Filter {
         return false;
     }
 
-    private void filterListResponse(ContentCachingResponseWrapper responseWrapper,
-                                      HttpServletResponse originalResponse,
-                                      UUID agentId,
-                                      String protocolMethod) {
+    /**
+     * Keep only the entries the agent's profiles allow (none when no agent is tied to the session) and say what the
+     * agent was shown. An error reply carries no entries and goes out as it was, so the client can recover. Anything
+     * else that can't be checked (no list in the reply, an unreadable or batched reply, a failure while checking) is
+     * refused with an error instead of being passed on: an agent is never shown entries the gateway didn't check.
+     */
+    private ListOutcome filterListResponse(ContentCachingResponseWrapper responseWrapper,
+                                           HttpServletResponse originalResponse,
+                                           UUID agentId,
+                                           String protocolMethod,
+                                           String requestIdRaw) {
+        byte[] responseBody = responseWrapper.getContentAsByteArray();
+        String trimmed = new String(responseBody, StandardCharsets.UTF_8).trim();
+        boolean sse = !trimmed.isEmpty() && !trimmed.startsWith("{") && !trimmed.startsWith("[");
         try {
-            byte[] responseBody = responseWrapper.getContentAsByteArray();
+            if (originalResponse.getStatus() == HttpServletResponse.SC_NOT_FOUND) {
+                // The gateway's MCP server no longer has the session (it drops one whose event stream it can't write
+                // to, such as a connection the client let go quiet). The client opens a new session on a 404.
+                return refuseList(originalResponse, sse, requestIdRaw,
+                        "The session had already ended (HTTP 404), so the client opens a new one");
+            }
             if (responseBody.length == 0) {
                 responseWrapper.copyBodyToResponse();
-                return;
+                return ListOutcome.failed("The list request got an empty reply" + httpStatus(originalResponse));
             }
 
             String capabilityType;
@@ -735,19 +787,13 @@ public class HttpMcpAuditFilter implements Filter {
                     }
                 }
                 default -> {
-                    responseWrapper.copyBodyToResponse();
-                    return;
+                    return refuseList(originalResponse, sse, requestIdRaw, "Not a list request: " + protocolMethod);
                 }
             }
 
-            Set<String> allowedNames = capabilityFilterService.getAllowedCapabilities(agentId, capabilityType);
-
-            String bodyStr = new String(responseBody, StandardCharsets.UTF_8);
-            String trimmed = bodyStr.trim();
             String jsonPayload;
             String sseIdLine = null;
-
-            if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+            if (sse) {
                 String dataPayload = null;
                 for (String line : trimmed.split("\n")) {
                     String l = line.trim();
@@ -758,8 +804,8 @@ public class HttpMcpAuditFilter implements Filter {
                     }
                 }
                 if (dataPayload == null) {
-                    responseWrapper.copyBodyToResponse();
-                    return;
+                    return refuseList(originalResponse, true, requestIdRaw,
+                            "The reply to the list request had no content" + httpStatus(originalResponse));
                 }
                 jsonPayload = dataPayload;
             } else {
@@ -767,16 +813,26 @@ public class HttpMcpAuditFilter implements Filter {
             }
 
             JsonNode responseJson = objectMapper.readTree(jsonPayload);
-
+            if (responseJson == null || !responseJson.isObject()) {
+                return refuseList(originalResponse, sse, requestIdRaw,
+                        "The reply to the list request wasn't a single answer" + httpStatus(originalResponse));
+            }
             JsonNode resultNode = responseJson.path("result");
-            if (resultNode.isMissingNode() || !resultNode.has(resultArrayField)) {
+            JsonNode errorNode = responseJson.get("error");
+            if (resultNode.isMissingNode() && errorNode != null) {
                 responseWrapper.copyBodyToResponse();
-                return;
+                return ListOutcome.failed("The list request failed: " + describeError(errorNode)
+                        + httpStatus(originalResponse));
+            }
+            if (!(resultNode.get(resultArrayField) instanceof ArrayNode itemsArray)) {
+                return refuseList(originalResponse, sse, requestIdRaw,
+                        "The reply to the list request had no list" + httpStatus(originalResponse));
             }
 
-            ArrayNode itemsArray = (ArrayNode) resultNode.get(resultArrayField);
+            Set<String> allowedNames = agentId != null
+                    ? capabilityFilterService.getAllowedCapabilities(agentId, capabilityType)
+                    : Set.of();
             ArrayNode filteredArray = objectMapper.createArrayNode();
-
             for (JsonNode item : itemsArray) {
                 String itemName = item.path("name").asText("");
                 if (allowedNames.contains(itemName)) {
@@ -790,6 +846,9 @@ public class HttpMcpAuditFilter implements Filter {
             if (sseIdLine != null) {
                 String sseOutput = sseIdLine + "\ndata:" + objectMapper.writeValueAsString(responseJson) + "\n\n";
                 filteredBody = sseOutput.getBytes(StandardCharsets.UTF_8);
+            } else if (sse) {
+                filteredBody = ("data:" + objectMapper.writeValueAsString(responseJson) + "\n\n")
+                        .getBytes(StandardCharsets.UTF_8);
             } else {
                 filteredBody = objectMapper.writeValueAsBytes(responseJson);
             }
@@ -799,35 +858,87 @@ public class HttpMcpAuditFilter implements Filter {
 
             log.debug("Filtered {}: {} -> {} items for agent {}",
                     protocolMethod, itemsArray.size(), filteredArray.size(), agentId);
+            return ListOutcome.shown(filteredArray.size());
 
         } catch (Exception e) {
             log.error("Error filtering {} response for agent {}: {}",
                     protocolMethod, agentId, e.getMessage(), e);
-            try {
-                responseWrapper.copyBodyToResponse();
-            } catch (IOException ioe) {
-                log.error("Failed to copy original response body: {}", ioe.getMessage());
+            if (originalResponse.isCommitted()) {
+                // Part of the checked reply is already out: nothing unchecked is added to it.
+                return ListOutcome.failed("The list reply couldn't be finished ("
+                        + e.getClass().getSimpleName() + ")");
             }
+            return refuseList(originalResponse, sse, requestIdRaw,
+                    "The gateway couldn't check the list against the agent's profile ("
+                            + e.getClass().getSimpleName() + ")");
         }
     }
 
-    private void handleToolsList(String sessionId, String requestId, long durationMs) {
+    /**
+     * Answer a list request with an error in place of a reply the gateway couldn't check, so nothing unchecked reaches
+     * the agent. The status the tool server set is kept; only the body is replaced.
+     */
+    private ListOutcome refuseList(HttpServletResponse response, boolean sse, String requestIdRaw, String why) {
+        String error = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32603,\"message\":\"" + LIST_REFUSED_MESSAGE
+                + "\"},\"id\":" + (requestIdRaw != null ? requestIdRaw : "null") + "}";
+        byte[] body = (sse ? "data:" + error + "\n\n" : error).getBytes(StandardCharsets.UTF_8);
+        try {
+            response.resetBuffer();
+            response.setContentLength(body.length);
+            response.getOutputStream().write(body);
+            response.getOutputStream().flush();
+        } catch (IOException | IllegalStateException e) {
+            log.error("Couldn't send the refusal of a list reply: {}", e.getMessage());
+        }
+        return ListOutcome.failed(why);
+    }
+
+    /** A JSON-RPC error as "code n: message" for the record (the message cut to 200 characters). */
+    private static String describeError(JsonNode error) {
+        String message = error.path("message").asText("");
+        if (message.length() > 200) {
+            message = message.substring(0, 200) + "...";
+        }
+        return "code " + error.path("code").asText("?") + (message.isEmpty() ? "" : ": " + message);
+    }
+
+    private static String httpStatus(HttpServletResponse response) {
+        int status = response.getStatus();
+        return status == 200 ? "" : " (HTTP " + status + ")";
+    }
+
+    private void handleToolsList(String sessionId, String requestId, long durationMs, ListOutcome outcome) {
         String agentName = resolveAgentName(sessionId);
-        int toolCount = registryService.getToolDescriptors().size();
+        if (outcome.failure() != null) {
+            auditService.auditServerListFailed(sessionId, "tools/list", durationMs, requestId, agentName,
+                    outcome.failure());
+            return;
+        }
+        int toolCount = outcome.shown();
         auditService.auditServerToolsListRequested(sessionId, toolCount, durationMs, requestId, agentName);
         log.debug("Audited HTTP tools/list: session={}, count={}, duration={}ms", sessionId, toolCount, durationMs);
     }
 
-    private void handlePromptsList(String sessionId, String requestId, long durationMs) {
+    private void handlePromptsList(String sessionId, String requestId, long durationMs, ListOutcome outcome) {
         String agentName = resolveAgentName(sessionId);
-        int promptCount = registryService.getPromptDescriptors().size();
+        if (outcome.failure() != null) {
+            auditService.auditServerListFailed(sessionId, "prompts/list", durationMs, requestId, agentName,
+                    outcome.failure());
+            return;
+        }
+        int promptCount = outcome.shown();
         auditService.auditServerPromptsListRequested(sessionId, promptCount, durationMs, requestId, agentName);
         log.debug("Audited HTTP prompts/list: session={}, count={}, duration={}ms", sessionId, promptCount, durationMs);
     }
 
-    private void handleResourcesList(String sessionId, String requestId, long durationMs) {
+    private void handleResourcesList(String sessionId, String requestId, long durationMs, ListOutcome outcome) {
         String agentName = resolveAgentName(sessionId);
-        int resourceCount = registryService.getResourceDescriptors().size();
+        if (outcome.failure() != null) {
+            auditService.auditServerListFailed(sessionId, "resources/list", durationMs, requestId, agentName,
+                    outcome.failure());
+            return;
+        }
+        int resourceCount = outcome.shown();
         auditService.auditServerResourcesListRequested(sessionId, resourceCount, durationMs, requestId, agentName);
         log.debug("Audited HTTP resources/list: session={}, count={}, duration={}ms", sessionId, resourceCount,
                 durationMs);
@@ -841,7 +952,7 @@ public class HttpMcpAuditFilter implements Filter {
 
     private void rejectStaleSession(HttpServletRequest request, HttpServletResponse response,
             String existingSessionId, boolean audit) throws IOException {
-        String errorMessage = "Session expired. Gateway was restarted. Please reconnect the AI agent.";
+        String errorMessage = "This session has ended. Please reconnect the AI agent.";
         String requestId = null;
         JsonNode requestJson = null;
         try {
@@ -993,19 +1104,33 @@ public class HttpMcpAuditFilter implements Filter {
 
                 auditService.evictSessionIdentity(sessionId);
 
-                registeredSessions.remove(sessionId);
-                knownSessionIds.remove(sessionId);
-                blockedSessionIds.remove(sessionId);
-                sessionAgentNames.remove(sessionId);
-                sessionIdentityCache.remove(sessionId);
-                sessionToTenant.remove(sessionId);
-                tokenClassificationService.evictSession(sessionId);
+                forgetSession(sessionId);
 
                 log.info("HTTP session disconnected: {} (agent={})", sessionId, agentName);
             } catch (Exception e) {
                 log.error("Failed to audit HTTP session disconnect {}: {}", sessionId, e.getMessage());
             }
         }
+    }
+
+    /**
+     * Forget a session at the door, as on a client's own disconnect: a later request carrying its id is refused as
+     * ended (the client then opens a new session) instead of going through with no agent behind it. Used for a
+     * client's disconnect and when the gateway ends a session itself (closed after a period of inactivity). The audit
+     * identity is left to the caller: the gateway's own close is recorded in the background and still needs the
+     * session's person and tenant.
+     */
+    public void forgetSession(String sessionId) {
+        if (sessionId == null) {
+            return;
+        }
+        registeredSessions.remove(sessionId);
+        knownSessionIds.remove(sessionId);
+        blockedSessionIds.remove(sessionId);
+        sessionAgentNames.remove(sessionId);
+        sessionIdentityCache.remove(sessionId);
+        sessionToTenant.remove(sessionId);
+        tokenClassificationService.evictSession(sessionId);
     }
 
     private String resolveAgentName(String sessionId) {

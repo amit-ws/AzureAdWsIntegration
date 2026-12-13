@@ -558,6 +558,50 @@ public class GatewayAuditService {
                                 .build());
         }
 
+        /**
+         * A list request on a session whose reply showed the agent nothing: the list failed (the reply was an error,
+         * passed on as it was), or the gateway refused a reply it couldn't check against the agent's profile. The
+         * record counts what the agent was shown (none) and says why, instead of reporting the list as answered.
+         */
+        @Async("auditExecutor")
+        public void auditServerListFailed(String sessionId,
+                        String protocolMethod,
+                        long durationMs,
+                        String requestId,
+                        String agentName,
+                        String why) {
+                AuditEventType eventType;
+                String countKey;
+                switch (protocolMethod) {
+                        case "prompts/list" -> {
+                                eventType = AuditEventType.SERVER_PROMPTS_LIST_REQUESTED;
+                                countKey = "promptCount";
+                        }
+                        case "resources/list", "resources/templates/list" -> {
+                                eventType = AuditEventType.SERVER_RESOURCES_LIST_REQUESTED;
+                                countKey = "resourceCount";
+                        }
+                        default -> {
+                                eventType = AuditEventType.SERVER_TOOLS_LIST_REQUESTED;
+                                countKey = "toolCount";
+                        }
+                }
+                persist(GatewayAuditLog.builder()
+                                .eventType(eventType)
+                                .module(AuditModule.MCP_INBOUND)
+                                .status(AuditStatus.FAILURE)
+                                .severity(AuditSeverity.WARN)
+                                .sessionId(sessionId)
+                                .agentName(agentName)
+                                .requestId(requestId)
+                                .protocolMethod(protocolMethod)
+                                .correlationId(generateCorrelationId())
+                                .responsePayload(toJson(Map.of(countKey, 0)))
+                                .errorMessage(why)
+                                .durationMs(durationMs)
+                                .build());
+        }
+
         @Async("auditExecutor")
         public void auditServerNotificationReceived(String sessionId,
                         String method,
@@ -2297,6 +2341,38 @@ public class GatewayAuditService {
                                                 + stateName(toState) + " (version " + version + "): "
                                                 + (reason != null ? reason : ""), 1000))
                                 .build(), RunStamp.NONE);
+        }
+
+        /**
+         * Intent engine M0b step 10: an admin opened a run's report ({@code INTENT_RUN_REPORT_VIEWED}) or saved it as a
+         * file ({@code INTENT_RUN_REPORT_SAVED}). Written now, on the caller's thread, and flushed, so the report is
+         * sent only once its record is in the database; throws when it can't be written, and the caller then refuses.
+         * Filed under the run, so the run's own records show who looked at it.
+         */
+        public void recordRunReportAccess(AuditEventType type, String tenant, java.util.UUID runId, String adminSubject,
+                        String adminName, String requestId) {
+                if (type != AuditEventType.INTENT_RUN_REPORT_VIEWED && type != AuditEventType.INTENT_RUN_REPORT_SAVED) {
+                        throw new IllegalArgumentException("Not a run report record: " + type);
+                }
+                boolean saved = type == AuditEventType.INTENT_RUN_REPORT_SAVED;
+                GatewayAuditLog row = GatewayAuditLog.builder()
+                                .eventType(type)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(AuditSeverity.INFO)
+                                .wsTenantName(cut(tenant, 255))
+                                .correlationId(generateCorrelationId())
+                                .requestId(cut(requestId, 64))
+                                .protocol("HTTP")
+                                .protocolMethod("admin")
+                                .userIdentity(cut(adminName != null && !adminName.isBlank() ? adminName : adminSubject,
+                                                255))
+                                .authIdentity(cut(adminSubject, 255))
+                                .runId(runId)
+                                .comment(saved ? "Run report saved as a file" : "Run report viewed")
+                                .timestamp(LocalDateTime.now())
+                                .build();
+                repository.saveAndFlush(row);
         }
 
         /** Off, Watch only, On: the order of strictness, for telling a step down from a step up. */

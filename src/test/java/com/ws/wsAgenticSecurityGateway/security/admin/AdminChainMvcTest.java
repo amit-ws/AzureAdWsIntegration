@@ -50,6 +50,8 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -87,7 +89,7 @@ class AdminChainMvcTest {
     @EnableWebMvc
     @EnableWebSecurity
     @Import({AdminSecurityConfig.class, CorsConfig.class, TenantInterceptor.class, IntentModeController.class,
-            Probe.class})
+            com.ws.wsAgenticSecurityGateway.intent.report.RunReportController.class, Probe.class})
     static class Chain {
         @Bean
         AdminProperties adminProperties() {
@@ -147,6 +149,11 @@ class AdminChainMvcTest {
             when(modes.modeFor(TestTokens.TENANT)).thenReturn(new StepMode(TestTokens.TENANT, IntentMode.WATCH, 3L,
                     StepMode.Source.STORED));
             return modes;
+        }
+
+        @Bean
+        com.ws.wsAgenticSecurityGateway.intent.report.RunReportService runReportService() {
+            return mock(com.ws.wsAgenticSecurityGateway.intent.report.RunReportService.class);
         }
 
         @Bean
@@ -647,5 +654,149 @@ class AdminChainMvcTest {
                 eq(TestTokens.TENANT));
         verify(audit).auditAdminCallRefused(eq("NOT_ADMIN"), anyString(), eq("127.0.0.1"), any(), eq(1),
                 eq(TestTokens.TENANT));
+    }
+
+    // ---- run reports (step 10)
+
+    private static final String RUNS = "/api/admin/intent/runs";
+    private static final java.util.UUID RUN_ID = java.util.UUID.fromString("5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40");
+
+    private static com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity run() {
+        return com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity.builder().id(RUN_ID)
+                .wsTenantName(TestTokens.TENANT).origin("CONSOLE").ownerSub("person-sub").ownerUsername("person")
+                .frontDoorAzp("agent-console").turnId("turn-1")
+                .startedAt(java.time.LocalDateTime.parse("2026-12-13T00:00:00"))
+                .lastActivityAt(java.time.LocalDateTime.parse("2026-12-13T00:01:00")).modeAtStart("ON").build();
+    }
+
+    private com.ws.wsAgenticSecurityGateway.intent.report.RunReportService reports() {
+        return bean(com.ws.wsAgenticSecurityGateway.intent.report.RunReportService.class);
+    }
+
+    @Test
+    @DisplayName("run reports need a gateway admin: without a sign-in nothing is read and nothing is recorded")
+    void runReportsNeedTheAdmin() throws Exception {
+        MockMvc mvc = mvc();
+        for (String path : new String[]{RUNS, RUNS + "/" + RUN_ID, RUNS + "/" + RUN_ID + "/export"}) {
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        }
+        org.mockito.Mockito.verifyNoInteractions(reports());
+        verify(bean(GatewayAuditService.class), never()).recordRunReportAccess(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("opening a report records the view first, as the signed-in admin of the token's tenant, then answers, "
+            + "not to be stored; a tenant header naming another tenant is refused before anything is read or recorded")
+    void reportViewRecordedFirst() throws Exception {
+        MockMvc mvc = mvc();
+        when(reports().find(TestTokens.TENANT, RUN_ID)).thenReturn(java.util.Optional.of(run()));
+        when(reports().report(any())).thenReturn(new java.util.LinkedHashMap<>(Map.of("steps", List.of())));
+        mvc.perform(bearer(get(RUNS + "/" + RUN_ID), admin()).header("X-WS-Tenant", "another-tenant"))
+                .andExpect(status().isForbidden());
+        org.mockito.Mockito.verifyNoInteractions(reports());
+        verify(bean(GatewayAuditService.class), never()).recordRunReportAccess(any(), any(), any(), any(), any(), any());
+        mvc.perform(bearer(get(RUNS + "/" + RUN_ID), admin()).header("X-Request-Id", "req-view-1"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.steps").isArray());
+        org.mockito.InOrder order = inOrder(bean(GatewayAuditService.class), reports());
+        order.verify(bean(GatewayAuditService.class)).recordRunReportAccess(
+                com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType.INTENT_RUN_REPORT_VIEWED,
+                TestTokens.TENANT, RUN_ID, TestTokens.SUB, "gw-admin", "req-view-1");
+        order.verify(reports()).report(any());
+    }
+
+    @Test
+    @DisplayName("when the view can't be recorded, the report isn't shown (503)")
+    void reportViewNotRecorded() throws Exception {
+        MockMvc mvc = mvc();
+        when(reports().find(TestTokens.TENANT, RUN_ID)).thenReturn(java.util.Optional.of(run()));
+        doThrow(new IllegalStateException("database down")).when(bean(GatewayAuditService.class))
+                .recordRunReportAccess(any(), any(), any(), any(), any(), any());
+        mvc.perform(bearer(get(RUNS + "/" + RUN_ID), admin()))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error").value(
+                        "This report can't be shown right now because the view couldn't be recorded."));
+        verify(reports(), never()).report(any());
+    }
+
+    @Test
+    @DisplayName("another tenant's run, or a reference of another shape, is not found, and nothing is recorded")
+    void reportNotFound() throws Exception {
+        MockMvc mvc = mvc();
+        when(reports().find(TestTokens.TENANT, RUN_ID)).thenReturn(java.util.Optional.empty());
+        for (String ref : new String[]{RUN_ID.toString(), "not-a-run", "5F0C2A64-9D1E-4B7A-8C3F-2E6D1A9B7C40"}) {
+            mvc.perform(bearer(get(RUNS + "/" + ref), admin()))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error").value("There is no run with that reference in this tenant."));
+        }
+        verify(bean(GatewayAuditService.class), never()).recordRunReportAccess(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("saving a report records the save first, then sends a file headed with the run, the tenant, the "
+            + "admin and the time; the dashboard can read the file's name")
+    void reportSavedAsFile() throws Exception {
+        MockMvc mvc = mvc();
+        when(reports().find(TestTokens.TENANT, RUN_ID)).thenReturn(java.util.Optional.of(run()));
+        when(reports().report(any())).thenReturn(new java.util.LinkedHashMap<>(Map.of("format", "ws-run-report-v1",
+                "steps", List.of())));
+        mvc.perform(bearer(get(RUNS + "/" + RUN_ID + "/export"), admin()).header("Origin", DASHBOARD))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Disposition", "attachment; filename=\"run-report-5f0c2a64.json\""))
+                .andExpect(header().string("Access-Control-Expose-Headers", containsString("Content-Disposition")))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.format").value("ws-run-report-v1"))
+                .andExpect(jsonPath("$.saved.run").value(RUN_ID.toString()))
+                .andExpect(jsonPath("$.saved.tenant").value(TestTokens.TENANT))
+                .andExpect(jsonPath("$.saved.savedBy").value("gw-admin"))
+                .andExpect(jsonPath("$.saved.savedAt").isString());
+        org.mockito.InOrder order = inOrder(bean(GatewayAuditService.class), reports());
+        order.verify(bean(GatewayAuditService.class)).recordRunReportAccess(
+                eq(com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType.INTENT_RUN_REPORT_SAVED),
+                eq(TestTokens.TENANT), eq(RUN_ID), eq(TestTokens.SUB), eq("gw-admin"), anyString());
+        order.verify(reports()).report(any());
+    }
+
+    @Test
+    @DisplayName("when the save can't be recorded, no file is sent (503)")
+    void reportSaveNotRecorded() throws Exception {
+        MockMvc mvc = mvc();
+        when(reports().find(TestTokens.TENANT, RUN_ID)).thenReturn(java.util.Optional.of(run()));
+        doThrow(new IllegalStateException("database down")).when(bean(GatewayAuditService.class))
+                .recordRunReportAccess(any(), any(), any(), any(), any(), any());
+        mvc.perform(bearer(get(RUNS + "/" + RUN_ID + "/export"), admin()))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(header().doesNotExist("Content-Disposition"))
+                .andExpect(jsonPath("$.error").value(
+                        "This report can't be saved right now because the save couldn't be recorded."));
+        verify(reports(), never()).report(any());
+    }
+
+    @Test
+    @DisplayName("the run list is read in the token's tenant, a page at a time; another tenant's header, bad ranges, page "
+            + "sizes, door names and cursors are refused before anything is read")
+    void runList() throws Exception {
+        MockMvc mvc = mvc();
+        when(reports().page(eq(TestTokens.TENANT), any(), any(), any(), anyInt(), any()))
+                .thenReturn(Map.of("runs", List.of(), "next", "x"));
+        mvc.perform(bearer(get(RUNS), admin()).header("X-WS-Tenant", "another-tenant"))
+                .andExpect(status().isForbidden());
+        mvc.perform(bearer(get(RUNS), admin()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.runs").isArray());
+        verify(reports()).page(eq(TestTokens.TENANT), any(), any(), eq(null), eq(25), eq(null));
+        String[][] bad = {{"limit", "0"}, {"limit", "101"}, {"limit", "ten"}, {"from", "yesterday"},
+                {"before", "not-a-cursor"}, {"door", "a door"}};
+        for (String[] q : bad) {
+            mvc.perform(bearer(get(RUNS).param(q[0], q[1]), admin()))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(bearer(get(RUNS).param("from", "2026-12-13T00:00:00Z").param("to", "2026-12-12T00:00:00Z"),
+                admin())).andExpect(status().isBadRequest());
+        mvc.perform(bearer(get(RUNS).param("from", "2026-01-01T00:00:00Z").param("to", "2026-12-12T00:00:00Z"),
+                admin())).andExpect(status().isBadRequest());
+        verify(reports(), times(1)).page(any(), any(), any(), any(), anyInt(), any());
     }
 }

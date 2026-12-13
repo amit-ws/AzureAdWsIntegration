@@ -36,7 +36,7 @@ public class CorsConfig implements WebMvcConfigurer {
                     .allowedMethods("GET", "PUT", "POST", "DELETE", "OPTIONS")
                     .allowedHeaders("Authorization", "Content-Type", "If-Match", "X-Request-Id",
                             TenantInterceptor.TENANT_HEADER)
-                    .exposedHeaders("ETag", "WWW-Authenticate")
+                    .exposedHeaders("ETag", "WWW-Authenticate", "Content-Disposition")
                     .allowCredentials(false)
                     .maxAge(600);
         }

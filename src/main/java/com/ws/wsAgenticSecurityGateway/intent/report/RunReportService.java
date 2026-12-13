@@ -1,0 +1,534 @@
+package com.ws.wsAgenticSecurityGateway.intent.report;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
+import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
+import com.ws.wsAgenticSecurityGateway.audit.entity.PdpAuditLog;
+import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
+import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
+import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity;
+import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Intent engine M0b step 10: run reports for a gateway admin, from the gateway's own records. Every read here is scoped
+ * to the admin's tenant: the run list (keyset pages on the tenant's started index), the run's records by its id, and
+ * the records of its steps by their correlation ids, so steps whose records were written without the run (holds before
+ * they carried it, the expiry sweep) still settle. A step is built and settled by {@link RunSteps}, the same way the
+ * demo read-out does it. The person's words are never read: the request is shown as the gateway read it.
+ * <p>
+ * Times: the audit records hold the gateway's local time, the run and task tables UTC; a report gives instants.
+ */
+@Service
+public class RunReportService {
+
+    /** The most records one report reads per source; past it the report says it was cut short. */
+    public static final int MAX_ROWS = 5000;
+
+    /** The saved file's format name. */
+    public static final String FORMAT = "ws-run-report-v1";
+
+    private static final int CHUNK = 500;
+    private static final int SUMMARY_FIELDS = 20;
+    private static final java.util.regex.Pattern SUMMARY_KEY = java.util.regex.Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,40}");
+    private static final java.util.regex.Pattern SUMMARY_TOKEN = java.util.regex.Pattern.compile("[A-Za-z0-9._:+-]{1,40}");
+    private static final LocalDateTime END_OF_TIME = LocalDateTime.of(9999, 12, 31, 0, 0);
+    private static final UUID LAST_ID = new UUID(-1L, -1L);
+
+    /** The request-level records a report lists as events. */
+    static final Set<AuditEventType> EVENTS = EnumSet.of(AuditEventType.INTENT_TASK_CREATED,
+            AuditEventType.INTENT_TASK_STOPPED, AuditEventType.INTENT_HOLD_ANSWERED,
+            AuditEventType.INTENT_HOLD_ANSWER_REFUSED, AuditEventType.INTENT_HOLD_RUN,
+            AuditEventType.INTENT_HOLD_EXPIRED, AuditEventType.INTENT_HOLD_WITHDRAWN,
+            AuditEventType.INTENT_SIDE_DOOR_REFUSED, AuditEventType.INTENT_SIDE_DOOR_WATCHED,
+            AuditEventType.NHI_CONNECTION_REJECTED, AuditEventType.INTENT_RUN_REPORT_VIEWED,
+            AuditEventType.INTENT_RUN_REPORT_SAVED);
+
+    private final IntentRunRepository runs;
+    private final GatewayAuditLogRepository gatewayRows;
+    private final PdpAuditLogRepository pdpRows;
+    private final IntentTaskRepository tasks;
+    private final AuditGapTracker gaps;
+    private final ZoneId auditZone;
+
+    @Autowired
+    public RunReportService(IntentRunRepository runs, GatewayAuditLogRepository gatewayRows,
+                            PdpAuditLogRepository pdpRows, IntentTaskRepository tasks, AuditGapTracker gaps) {
+        this(runs, gatewayRows, pdpRows, tasks, gaps, ZoneId.systemDefault());
+    }
+
+    RunReportService(IntentRunRepository runs, GatewayAuditLogRepository gatewayRows, PdpAuditLogRepository pdpRows,
+                     IntentTaskRepository tasks, AuditGapTracker gaps, ZoneId auditZone) {
+        this.runs = runs;
+        this.gatewayRows = gatewayRows;
+        this.pdpRows = pdpRows;
+        this.tasks = tasks;
+        this.gaps = gaps;
+        this.auditZone = auditZone;
+    }
+
+    /** One of the tenant's runs, or empty: another tenant's run is not found. */
+    @Transactional(readOnly = true, timeout = 5)
+    public Optional<IntentRunEntity> find(String tenant, UUID runId) {
+        if (tenant == null || runId == null) {
+            return Optional.empty();
+        }
+        return runs.findByIdAndWsTenantName(runId, tenant);
+    }
+
+    // ── The run list ────────────────────────────────────────────────────────────────────────────────────────
+
+    /** One page of the tenant's runs started in [from, to) (UTC), newest first, strictly before the cursor. */
+    @Transactional(readOnly = true, timeout = 10)
+    public Map<String, Object> page(String tenant, LocalDateTime fromUtc, LocalDateTime toUtc, String door, int limit,
+                                    RunCursor.Position before) {
+        List<IntentRunEntity> found = runs.findPage(tenant, fromUtc, toUtc, door,
+                before != null ? before.startedAt() : END_OF_TIME, before != null ? before.id() : LAST_ID, limit + 1);
+        boolean more = found.size() > limit;
+        List<IntentRunEntity> shown = more ? found.subList(0, limit) : found;
+        List<UUID> ids = shown.stream().map(IntentRunEntity::getId).toList();
+
+        Map<UUID, long[]> counts = new HashMap<>();
+        Map<UUID, JsonNode> requests = new HashMap<>();
+        if (!ids.isEmpty()) {
+            for (Object[] row : gatewayRows.countRunSteps(tenant, ids)) {
+                long[] c = new long[5];
+                for (int i = 0; i < 5; i++) {
+                    c[i] = row[i + 1] instanceof Number n ? n.longValue() : 0L;
+                }
+                counts.put(UUID.fromString(String.valueOf(row[0])), c);
+            }
+            for (GatewayAuditLog r : gatewayRows.findByWsTenantNameAndEventTypeAndRunIdIn(tenant,
+                    AuditEventType.INTENT_TASK_CREATED, ids)) {
+                requests.putIfAbsent(r.getRunId(), r.getRequestPayload());
+            }
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (IntentRunEntity run : shown) {
+            Map<String, Object> m = runHeader(run, null);
+            m.put("request", requestView(run, requests.get(run.getId())));
+            long[] c = counts.getOrDefault(run.getId(), new long[5]);
+            Map<String, Object> n = new LinkedHashMap<>();
+            n.put("steps", c[0]);
+            n.put("stopped", c[1]);
+            n.put("asked", c[2]);
+            n.put("wouldStop", c[3]);
+            n.put("wouldAsk", c[4]);
+            m.put("counts", n);
+            rows.add(m);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("runs", rows);
+        IntentRunEntity last = shown.isEmpty() ? null : shown.get(shown.size() - 1);
+        out.put("next", more && last != null ? RunCursor.encode(last.getStartedAt(), last.getId()) : null);
+        return out;
+    }
+
+    // ── One report ──────────────────────────────────────────────────────────────────────────────────────────
+
+    /** The report of one of the tenant's runs (found with {@link #find}). */
+    @Transactional(readOnly = true, timeout = 20)
+    public Map<String, Object> report(IntentRunEntity run) {
+        String tenant = run.getWsTenantName();
+        List<String> notes = new ArrayList<>();
+        boolean cut = false;
+
+        // The run's records, then every record on its steps' correlation ids (also those written without the run).
+        List<GatewayAuditLog> byRun = gatewayRows.findTop5001ByWsTenantNameAndRunIdOrderByTimestampAsc(tenant,
+                run.getId());
+        if (byRun.size() > MAX_ROWS) {
+            cut = true;
+            byRun = byRun.subList(0, MAX_ROWS);
+        }
+        List<GatewayAuditLog> stepRows = byRun.stream()
+                .filter(r -> r.getEventType() == AuditEventType.PDP_EVALUATION_REQUESTED).toList();
+        Set<String> correlations = new LinkedHashSet<>();
+        stepRows.forEach(r -> {
+            if (r.getCorrelationId() != null) {
+                correlations.add(r.getCorrelationId());
+            }
+        });
+
+        Map<UUID, GatewayAuditLog> gateway = new LinkedHashMap<>();
+        byRun.forEach(r -> gateway.putIfAbsent(r.getId(), r));
+        Map<UUID, PdpAuditLog> pdp = new LinkedHashMap<>();
+        List<PdpAuditLog> pdpByRun = pdpRows.findTop5001ByWsTenantNameAndRunIdOrderByTimestampAsc(tenant, run.getId());
+        if (pdpByRun.size() > MAX_ROWS) {
+            cut = true;
+            pdpByRun = pdpByRun.subList(0, MAX_ROWS);
+        }
+        pdpByRun.forEach(r -> pdp.putIfAbsent(r.getId(), r));
+        List<String> ids = new ArrayList<>(correlations);
+        for (int i = 0; i < ids.size(); i += CHUNK) {
+            List<String> chunk = ids.subList(i, Math.min(ids.size(), i + CHUNK));
+            List<GatewayAuditLog> g = gatewayRows.findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(
+                    tenant, chunk);
+            List<PdpAuditLog> p = pdpRows.findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(tenant,
+                    chunk);
+            cut |= g.size() > MAX_ROWS || p.size() > MAX_ROWS;
+            g.stream().limit(MAX_ROWS).forEach(r -> gateway.putIfAbsent(r.getId(), r));
+            p.stream().limit(MAX_ROWS).forEach(r -> pdp.putIfAbsent(r.getId(), r));
+        }
+        if (cut) {
+            notes.add(RunTexts.CUT_SHORT);
+        }
+
+        Map<String, List<GatewayAuditLog>> gatewayByCorrelation = new HashMap<>();
+        gateway.values().forEach(r -> {
+            if (r.getCorrelationId() != null) {
+                gatewayByCorrelation.computeIfAbsent(r.getCorrelationId(), k -> new ArrayList<>()).add(r);
+            }
+        });
+        Map<String, List<PdpAuditLog>> pdpByCorrelation = new HashMap<>();
+        pdp.values().forEach(r -> {
+            if (r.getCorrelationId() != null) {
+                pdpByCorrelation.computeIfAbsent(r.getCorrelationId(), k -> new ArrayList<>()).add(r);
+            }
+        });
+
+        List<RunSteps.Step> steps = new ArrayList<>();
+        for (GatewayAuditLog row : stepRows) {
+            RunSteps.Step step = RunSteps.step(row);
+            if (step.correlation() != null) {
+                RunSteps.settle(step, chain(gatewayByCorrelation.getOrDefault(step.correlation(), List.of()),
+                        pdpByCorrelation.getOrDefault(step.correlation(), List.of())));
+            }
+            steps.add(step);
+        }
+        steps.sort(Comparator.comparing((RunSteps.Step s) -> s.at(), Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(s -> s.correlation() != null ? s.correlation() : ""));
+
+        // The request as read, from the record written when it was read; the capture time from the task.
+        JsonNode request = byRun.stream().filter(r -> r.getEventType() == AuditEventType.INTENT_TASK_CREATED)
+                .map(GatewayAuditLog::getRequestPayload).findFirst().orElse(null);
+        Optional<IntentTaskRepository.CaptureView> capture = run.getTaskId() == null ? Optional.empty()
+                : tasks.findCapture(run.getTaskId(), tenant);
+
+        Instant lastStep = steps.stream().map(RunSteps.Step::at).filter(t -> t != null).map(this::instant)
+                .max(Comparator.naturalOrder()).orElse(null);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("format", FORMAT);
+        out.put("run", runHeader(run, lastStep));
+        String state = RunTexts.stateOfRun(run.getModeAtStart());
+        out.put("heading", "off".equals(state) ? RunTexts.OFF_HEADING : null);
+        out.put("request", requestView(run, request));
+
+        boolean watched = "watch".equals(state) || steps.stream().anyMatch(s -> "watch".equals(s.state()));
+        if (watched) {
+            long checksUs = steps.stream().map(RunSteps.Step::would)
+                    .filter(w -> w != null && w.addedUs() != null).mapToLong(RunSteps.Would::addedUs).sum();
+            Integer captureMs = capture.filter(c -> "WATCH".equals(c.getCaptureMode()))
+                    .map(IntentTaskRepository.CaptureView::getCaptureMs).orElse(null);
+            Map<String, Object> w = new LinkedHashMap<>();
+            w.put("captureMs", captureMs);
+            w.put("checksUs", checksUs);
+            w.put("text", RunTexts.watchAdded(captureMs, checksUs));
+            out.put("watch", w);
+        } else {
+            out.put("watch", null);
+        }
+
+        Instant from = run.getStartedAt().toInstant(ZoneOffset.UTC);
+        Instant to = run.getLastActivityAt() != null ? run.getLastActivityAt().toInstant(ZoneOffset.UTC).plusSeconds(60)
+                : from.plusSeconds(60);
+        if (lastStep != null && lastStep.isAfter(to)) {
+            to = lastStep.plusSeconds(60);
+        }
+        out.put("warning", gaps.gapsBetween(tenant, from, to).isEmpty() ? null : RunTexts.GAP_WARNING);
+        out.put("notes", notes);
+        out.put("counts", counts(steps));
+
+        List<Map<String, Object>> shownSteps = new ArrayList<>();
+        for (RunSteps.Step s : steps) {
+            shownSteps.add(stepView(s));
+        }
+        out.put("steps", shownSteps);
+        out.put("events", events(gateway.values()));
+        return out;
+    }
+
+    // ── Pieces ──────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** @param lastStep the time of the run's last recorded step, or null: the stored last activity moves forward at
+     *                  most every 30 seconds, so a report shows the later of the two */
+    private Map<String, Object> runHeader(IntentRunEntity run, Instant lastStep) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", run.getId().toString());
+        m.put("startedAt", run.getStartedAt().toInstant(ZoneOffset.UTC).toString());
+        Instant last = run.getLastActivityAt() != null ? run.getLastActivityAt().toInstant(ZoneOffset.UTC) : null;
+        if (lastStep != null && (last == null || lastStep.isAfter(last))) {
+            last = lastStep;
+        }
+        m.put("lastActivityAt", last != null ? last.toString() : null);
+        m.put("person", run.getOwnerUsername() != null && !run.getOwnerUsername().isBlank()
+                ? run.getOwnerUsername() : "Unknown person");
+        m.put("door", run.getFrontDoorAzp());
+        m.put("origin", RunTexts.origin(run.getOrigin()));
+        String state = RunTexts.stateOfRun(run.getModeAtStart());
+        m.put("stateAtStart", state);
+        m.put("stateAtStartLabel", RunTexts.state(state));
+        m.put("offSeen", run.getOffSeenAt() != null);
+        return m;
+    }
+
+    /** The request as the gateway read it: the safe summary recorded when it was read (the dashboard words it), its
+     *  step allowance, or, when it wasn't read, why. */
+    private static Map<String, Object> requestView(IntentRunEntity run, JsonNode recorded) {
+        ObjectNode summary = safeSummary(recorded);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("read", summary != null);
+        m.put("summary", summary);
+        m.put("allowance", RunTexts.allowance(recorded));
+        m.put("text", summary != null ? null
+                : "off".equals(RunTexts.stateOfRun(run.getModeAtStart())) ? RunTexts.NOT_READ_OFF : RunTexts.NOT_READ);
+        return m;
+    }
+
+    /** A copy of the recorded summary holding only short single-token values (numbers, true or false, codes, times),
+     *  lists of them and one level of such fields: the summary never holds the person's words, and a value shaped like
+     *  words could never reach a report even if one were recorded. The task's own id stays out. */
+    static ObjectNode safeSummary(JsonNode recorded) {
+        if (recorded == null || !recorded.isObject() || recorded.size() > SUMMARY_FIELDS) {
+            return null;
+        }
+        ObjectNode out = JsonNodeFactory.instance.objectNode();
+        recorded.fields().forEachRemaining(f -> {
+            if (!"taskId".equals(f.getKey()) && SUMMARY_KEY.matcher(f.getKey()).matches()) {
+                JsonNode v = summaryValue(f.getValue(), true);
+                if (v != null) {
+                    out.set(f.getKey(), v);
+                }
+            }
+        });
+        return out.isEmpty() ? null : out;
+    }
+
+    private static JsonNode summaryValue(JsonNode v, boolean nest) {
+        if (v == null || v.isNull() || v.isBoolean() || v.isIntegralNumber()) {
+            return v == null ? null : v.deepCopy();
+        }
+        if (v.isTextual()) {
+            return SUMMARY_TOKEN.matcher(v.asText()).matches() ? v.deepCopy() : null;
+        }
+        if (v.isArray() && v.size() <= SUMMARY_FIELDS) {
+            ArrayNode list = JsonNodeFactory.instance.arrayNode();
+            for (JsonNode item : v) {
+                if (item.isTextual() && SUMMARY_TOKEN.matcher(item.asText()).matches()) {
+                    list.add(item.asText());
+                }
+            }
+            return list;
+        }
+        if (nest && v.isObject() && v.size() <= SUMMARY_FIELDS) {
+            ObjectNode inner = JsonNodeFactory.instance.objectNode();
+            v.fields().forEachRemaining(f -> {
+                JsonNode x = SUMMARY_KEY.matcher(f.getKey()).matches() ? summaryValue(f.getValue(), false) : null;
+                if (x != null && !x.isArray()) {
+                    inner.set(f.getKey(), x);
+                }
+            });
+            return inner;
+        }
+        return null;
+    }
+
+    /** A step's chain, as the correlation chain read builds it: its gateway records, plus decision records the
+     *  gateway side lacks, with the decision detail copied onto the gateway's decision markers; in sequence order.
+     *  Works on copies, so no record read here is ever changed. */
+    static List<GatewayAuditLog> chain(List<GatewayAuditLog> gateway, List<PdpAuditLog> pdp) {
+        List<GatewayAuditLog> records = new ArrayList<>();
+        Set<AuditEventType> present = new HashSet<>();
+        for (GatewayAuditLog r : gateway) {
+            records.add(copy(r));
+            if (r.getModule() == AuditModule.PDP && (r.getEventType() == AuditEventType.PDP_EVALUATION_REQUESTED
+                    || r.getEventType() == AuditEventType.PDP_DECISION_RENDERED)) {
+                present.add(r.getEventType());
+            }
+        }
+        Map<AuditEventType, PdpAuditLog> byType = new HashMap<>();
+        for (PdpAuditLog p : pdp) {
+            byType.putIfAbsent(p.getEventType(), p);
+            if (!present.contains(p.getEventType())) {
+                records.add(fromLedger(p));
+            }
+        }
+        for (GatewayAuditLog r : records) {
+            if (r.getModule() != AuditModule.PDP) {
+                continue;
+            }
+            PdpAuditLog p = byType.get(r.getEventType());
+            if (p != null) {
+                if (r.getPdpPolicyId() == null) r.setPdpPolicyId(p.getPdpPolicyId());
+                if (r.getPdpReason() == null) r.setPdpReason(p.getPdpReason());
+                if (r.getPdpDecision() == null) r.setPdpDecision(p.getPdpDecision());
+                if (r.getWouldDecision() == null) r.setWouldDecision(p.getWouldDecision());
+                if (r.getWouldPolicyId() == null) r.setWouldPolicyId(p.getWouldPolicyId());
+                if (r.getWouldReason() == null) r.setWouldReason(p.getWouldReason());
+                if (r.getWouldDurationUs() == null) r.setWouldDurationUs(p.getWouldDurationUs());
+                if (r.getWouldHold() == null) r.setWouldHold(p.getWouldHold());
+                if (r.getWouldCard() == null) r.setWouldCard(p.getWouldCard());
+            }
+        }
+        records.sort(Comparator.comparing(GatewayAuditLog::getEventSequence,
+                        Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(GatewayAuditLog::getTimestamp, Comparator.nullsLast(Comparator.naturalOrder())));
+        return records;
+    }
+
+    /** The fields a step is settled from, on a new object. */
+    private static GatewayAuditLog copy(GatewayAuditLog r) {
+        return GatewayAuditLog.builder()
+                .id(r.getId()).eventType(r.getEventType()).module(r.getModule()).status(r.getStatus())
+                .severity(r.getSeverity()).correlationId(r.getCorrelationId()).requestId(r.getRequestId())
+                .protocolMethod(r.getProtocolMethod()).agentName(r.getAgentName())
+                .capabilityName(r.getCapabilityName()).serverName(r.getServerName()).errorCode(r.getErrorCode())
+                .intentMode(r.getIntentMode()).modeVersion(r.getModeVersion()).modeSource(r.getModeSource())
+                .runId(r.getRunId()).pdpDecision(r.getPdpDecision()).pdpPolicyId(r.getPdpPolicyId())
+                .pdpReason(r.getPdpReason()).requestPayload(r.getRequestPayload())
+                .responsePayload(r.getResponsePayload()).wouldDecision(r.getWouldDecision())
+                .wouldPolicyId(r.getWouldPolicyId()).wouldReason(r.getWouldReason())
+                .wouldDurationUs(r.getWouldDurationUs()).wouldHold(r.getWouldHold()).wouldCard(r.getWouldCard())
+                .timestamp(r.getTimestamp()).eventSequence(r.getEventSequence())
+                .build();
+    }
+
+    /** A decision record the gateway side lacks, shaped as the correlation chain read shapes it. */
+    private static GatewayAuditLog fromLedger(PdpAuditLog p) {
+        return GatewayAuditLog.builder()
+                .id(p.getId()).eventType(p.getEventType()).module(AuditModule.PDP).status(p.getStatus())
+                .severity(p.getSeverity()).correlationId(p.getCorrelationId()).agentName(p.getPdpSubject())
+                .capabilityName(p.getPdpResource()).protocolMethod(p.getPdpAction())
+                .pdpDecision(p.getPdpDecision()).pdpReason(p.getPdpReason()).pdpPolicyId(p.getPdpPolicyId())
+                .durationMs(p.getDurationMs()).requestPayload(p.getPdpContext()).timestamp(p.getTimestamp())
+                .intentMode(p.getIntentMode()).modeVersion(p.getModeVersion()).modeSource(p.getModeSource())
+                .runId(p.getRunId()).wouldDecision(p.getWouldDecision()).wouldPolicyId(p.getWouldPolicyId())
+                .wouldReason(p.getWouldReason()).wouldDurationUs(p.getWouldDurationUs()).wouldHold(p.getWouldHold())
+                .wouldCard(p.getWouldCard())
+                .build();
+    }
+
+    private Map<String, Object> stepView(RunSteps.Step s) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("at", s.at() != null ? instant(s.at()).toString() : null);
+        m.put("agent", s.agent());
+        m.put("kind", s.kind());
+        m.put("resource", s.resource());
+        m.put("server", s.server());
+        StepKeyValues.View values = StepKeyValues.of(s.kind(), s.arguments());
+        List<Map<String, String>> kv = new ArrayList<>();
+        values.values().forEach(v -> kv.add(Map.of("name", v.name(), "value", v.value())));
+        m.put("keyValues", kv);
+        m.put("moreValues", values.more());
+        m.put("excerpt", values.excerpt());
+        m.put("effect", RunTexts.effect(s.effectFact()));
+        Map<String, Object> words = shownWords(s);
+        m.put("state", s.state());
+        m.put("stateLabel", words.get("stateLabel"));
+        m.put("approvedRun", s.approvedRun());
+        List<String> policies = RunSteps.policyIds(s.rawPolicy());
+        m.put("decision", s.decision());
+        m.put("decisionLabel", words.get("decisionLabel"));
+        m.put("decidedBy", words.get("decidedBy"));
+        m.put("reason", RunTexts.reason(policies, s.reasonFact()));
+        if (s.would() != null) {
+            Map<String, Object> w = new LinkedHashMap<>();
+            w.put("decision", s.would().decision());
+            w.put("label", words.get("wouldLabel"));
+            w.put("decidedBy", words.get("wouldDecidedBy"));
+            w.put("reason", RunTexts.wouldReason(RunSteps.policyIds(s.would().rawPolicy())));
+            w.put("note", words.get("wouldNote"));
+            w.put("addedUs", s.would().addedUs());
+            m.put("would", w);
+        } else {
+            m.put("would", null);
+        }
+        m.put("outcome", s.outcome());
+        m.put("outcomeLabel", words.get("outcomeLabel"));
+        m.put("hold", words.get("hold"));
+        m.put("records", RunSteps.contract(s));
+        return m;
+    }
+
+    /**
+     * The words a report shows for what a step's records hold: its state, decision, who decided, what Watch only
+     * would have done, its outcome and its hold. The contract fixture holds each scenario's words (its shown entry),
+     * so the read-out checks a saved report's words against its records exactly as they are written here.
+     */
+    static Map<String, Object> shownWords(RunSteps.Step s) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("stateLabel", RunTexts.state(s.state()));
+        m.put("decisionLabel", RunTexts.decision(s.decision()));
+        m.put("decidedBy", RunTexts.decidedBy(RunSteps.policyIds(s.rawPolicy())));
+        m.put("wouldLabel", s.would() != null ? RunTexts.would(s.would().decision()) : null);
+        m.put("wouldDecidedBy", s.would() != null
+                ? RunTexts.decidedBy(RunSteps.policyIds(s.would().rawPolicy())) : null);
+        m.put("wouldNote", s.would() != null ? RunTexts.NOT_ENFORCED : null);
+        m.put("outcomeLabel", RunTexts.outcome(s.outcome(), s.holdEnd()));
+        m.put("hold", RunTexts.hold(s.hold()));
+        return m;
+    }
+
+    private static Map<String, Object> counts(List<RunSteps.Step> steps) {
+        Map<String, Object> n = new LinkedHashMap<>();
+        n.put("steps", steps.size());
+        n.put("sent", steps.stream().filter(RunSteps.Step::sent).count());
+        n.put("stopped", steps.stream().filter(s -> "DENY".equals(s.decision())).count());
+        n.put("asked", steps.stream().filter(s -> "REQUIRE_APPROVAL".equals(s.decision())).count());
+        n.put("held", steps.stream().filter(s -> "held".equals(s.outcome())).count());
+        n.put("wouldStop", steps.stream().filter(s -> s.would() != null && "DENY".equals(s.would().decision()))
+                .count());
+        n.put("wouldAsk", steps.stream()
+                .filter(s -> s.would() != null && "REQUIRE_APPROVAL".equals(s.would().decision())).count());
+        return n;
+    }
+
+    private List<Map<String, Object>> events(java.util.Collection<GatewayAuditLog> rows) {
+        List<GatewayAuditLog> kept = rows.stream().filter(r -> r.getEventType() != null && EVENTS.contains(r.getEventType()))
+                .sorted(Comparator.comparing(GatewayAuditLog::getTimestamp, Comparator.nullsFirst(Comparator.naturalOrder())))
+                .toList();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (GatewayAuditLog r : kept) {
+            boolean admin = r.getEventType() == AuditEventType.INTENT_RUN_REPORT_VIEWED
+                    || r.getEventType() == AuditEventType.INTENT_RUN_REPORT_SAVED;
+            String text = RunTexts.event(r.getEventType(), r.getRequestPayload(),
+                    admin ? RunSteps.name(r.getUserIdentity()) : null);
+            if (text != null) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("at", r.getTimestamp() != null ? instant(r.getTimestamp()).toString() : null);
+                m.put("text", text);
+                out.add(m);
+            }
+        }
+        return out;
+    }
+
+    private Instant instant(LocalDateTime auditTime) {
+        return auditTime.atZone(auditZone).toInstant();
+    }
+}

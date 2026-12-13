@@ -1072,7 +1072,7 @@ public class HoldService {
             }
             audit.auditIntentHold(AuditEventType.INTENT_HOLD_EXPIRED, h.tenant(), traceId, corr, null, null,
                     h.publicName(), null, null, null, null, payload, "Nobody approved this in time",
-                    LocalDateTime.now(), null, RunStamp.NONE); // noticed by the sweep: no step, no run yet
+                    LocalDateTime.now(), null, new RunStamp(runOf(h), null)); // not a step: the card's run, no state
         } catch (RuntimeException e) {
             log.warn("Intent hold: couldn't record the expiry of hold {} ({})", h.id(), e.getClass().getSimpleName());
         }
@@ -1116,7 +1116,8 @@ public class HoldService {
                     hop != null && hop.capabilityType() != null ? hop.capabilityType().name() : null,
                     hop != null ? hop.serverName() : null, q != null ? q.protocol() : null, code, payload,
                     o.detail(), LocalDateTime.now(), q != null ? q.seq() : null,
-                    RunStamp.inState(hop != null ? hop.stepMode().mode().name() : null));
+                    new RunStamp(hop != null ? hop.runId() : null,
+                            hop != null ? hop.stepMode().mode().name() : null)); // the step's run, so its report shows the hold
         } catch (RuntimeException e) {
             log.warn("Intent hold: couldn't record the outcome ({})", e.getClass().getSimpleName());
         }

@@ -411,6 +411,33 @@ class HoldServiceTest {
     }
 
     @Test
+    @DisplayName("M0b step 10: a held step's record carries the step's run, so the run's report shows the hold")
+    void heldRecordCarriesTheRun() {
+        UUID run = UUID.randomUUID();
+        Hop h = hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 5));
+        h.setRun(run, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
+        HoldOutcome o = service.hold(request(h, facts(IntentFacts.CHANGE_IN_RESEARCH)));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+        verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_CREATED), eq(TENANT), any(), any(), any(), any(),
+                eq(ORDER), any(), any(), any(), eq(-33020), any(), any(), any(), any(), eq(new RunStamp(run, "ON")));
+    }
+
+    @Test
+    @DisplayName("M0b step 10: an expired card's record carries its request's run (no state: it isn't a step)")
+    void expiredRecordCarriesTheRun() {
+        UUID run = UUID.randomUUID();
+        com.ws.wsAgenticSecurityGateway.intent.run.RunStore runs =
+                mock(com.ws.wsAgenticSecurityGateway.intent.run.RunStore.class);
+        when(runs.runIdForTask(TENANT, taskId)).thenReturn(java.util.Optional.of(run));
+        service.setRunStore(runs);
+        HoldOutcome first = holdTool(QUOTE, args("symbol", "TSLA"));
+        store.set(first.holdId(), HoldStatus.PENDING, Instant.now().minusSeconds(1));
+        assertThat(holdTool(QUOTE, args("symbol", "TSLA")).result()).isEqualTo(HoldOutcome.Result.EXPIRED);
+        verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_EXPIRED), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(new RunStamp(run, null)));
+    }
+
+    @Test
     @DisplayName("at most 3 held calls wait per request; holds past their expiry don't count; the 4th live one is refused")
     void cap() {
         List<UUID> ids = new ArrayList<>();

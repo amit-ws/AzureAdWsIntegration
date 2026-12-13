@@ -12,7 +12,6 @@ import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
-import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport;
 import io.modelcontextprotocol.server.transport.HttpServletStreamableServerTransportProvider;
 import lombok.extern.slf4j.Slf4j;
@@ -135,7 +134,6 @@ public class HttpTransportConfig {
             AgentRegistryService agentRegistryService,
             AgentCapabilityFilterService capabilityFilterService,
             GatewayAuditService auditService,
-            CapabilityRegistryService registryService,
             ObjectMapper objectMapper,
             TokenClassificationService tokenClassificationService,
             StsRevocationService revocationService,
@@ -144,7 +142,7 @@ public class HttpTransportConfig {
 
         FilterRegistrationBean<HttpMcpAuditFilter> registration = new FilterRegistrationBean<>();
         registration.setFilter(new HttpMcpAuditFilter(
-                agentRegistryService, capabilityFilterService, auditService, registryService,
+                agentRegistryService, capabilityFilterService, auditService,
                 objectMapper, tokenClassificationService, revocationService, tenantResolver, assertionVerifier));
         registration.addUrlPatterns("/mcp/*");
         registration.setOrder(3); // after the token (1) and the run tag (2, M0b)
@@ -152,5 +150,12 @@ public class HttpTransportConfig {
 
         log.info("MCP audit filter registered for /mcp/*");
         return registration;
+    }
+
+    /** The session door forgets a session the gateway ended on its own (see {@link HttpSessionEndListener}). */
+    @Bean
+    public HttpSessionEndListener httpSessionEndListener(
+            FilterRegistrationBean<HttpMcpAuditFilter> mcpAuditFilterRegistration) {
+        return new HttpSessionEndListener(mcpAuditFilterRegistration.getFilter());
     }
 }
