@@ -398,32 +398,117 @@ class IntentFactsServiceTest {
         assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.OFF_TASK, false);
     }
 
+    private static final String ROOM_REASON =
+            "a request can look up at most 3 companies you didn't name, and this step would go past that";
+
     @Test
-    @DisplayName("open task: up to 10 unnamed companies, the 11th is off; a refused call holds no room")
+    @DisplayName("open task: up to 3 unnamed companies, the 4th is off; a refused call holds no room")
     void openTaskLimit() {
         givenTask(research()); // no company named: open
-        for (int i = 0; i < 10; i++) {
-            assertThat(sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor")).as("company %d", i)
+        for (int i = 0; i < 3; i++) {
+            assertThat(sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor")).as("company %%d", i)
                     .containsEntry(IntentFacts.OFF_TASK, false);
         }
-        Map<String, Object> eleventh = facts(tool(QUOTE, args("symbol", "CO10")));
-        assertThat(eleventh).containsEntry(IntentFacts.OFF_TASK, true)
-                .containsEntry(IntentFacts.REASON, "the request already looked up 10 companies you didn't name");
-        assertThat(facts(tool(QUOTE, args("symbol", "CO3")))).as("one already looked up")
+        Map<String, Object> fourth = facts(tool(QUOTE, args("symbol", "CO3")));
+        assertThat(fourth).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON, ROOM_REASON);
+        assertThat(facts(tool(QUOTE, args("symbol", "CO1")))).as("one already looked up")
                 .containsEntry(IntentFacts.OFF_TASK, false);
-        assertThat(state().targetsInUse()).isEqualTo(10);
+        assertThat(state().targetsInUse()).isEqualTo(3);
     }
 
     @Test
-    @DisplayName("open task: a call adding two new companies with one slot left is refused whole")
+    @DisplayName("the open-limit reason reads right for every allowed limit")
+    void openLimitReasonWording() {
+        assertThat(IntentFactsService.openLimitReason(1))
+                .isEqualTo("a request can look up at most one of the companies you didn't name, and this step would go "
+                        + "past that");
+        assertThat(IntentFactsService.openLimitReason(2))
+                .isEqualTo("a request can look up at most 2 companies you didn't name, and this step would go past "
+                        + "that");
+        assertThat(IntentFactsService.openLimitReason(3)).isEqualTo(ROOM_REASON);
+        props.setOpenTargetLimit(1);
+        givenTask(research());
+        sent(tool(QUOTE, args("symbol", "GM")), "advisor");
+        assertThat(facts(tool(QUOTE, args("symbol", "F")))).containsEntry(IntentFacts.REASON,
+                "a request can look up at most one of the companies you didn't name, and this step would go past "
+                        + "that");
+    }
+
+    @Test
+    @DisplayName("open task: the limit is 3 whatever opened it (the model's flag, a fallback, a named company and "
+            + "its rivals)")
+    void openLimitWhateverOpenedIt() {
+        List<TaskSpec> opened = List.of(
+                spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL),
+                spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK),
+                spec(TaskMode.READ, false, null, null, false, null, CaptureMethod.FALLBACK),
+                spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL, "TSLA"));
+        for (TaskSpec spec : opened) {
+            taskId = UUID.randomUUID();
+            givenTask(spec);
+            for (int i = 0; i < 3; i++) {
+                assertThat(sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor")).as("%%s: company %%d", spec, i)
+                        .containsEntry(IntentFacts.OFF_TASK, false);
+            }
+            assertThat(facts(tool(QUOTE, args("symbol", "CO3")))).as("%%s", spec)
+                    .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON, ROOM_REASON);
+        }
+    }
+
+    @Test
+    @DisplayName("open task: a call adding two new companies with one slot left is refused whole, and says why")
     void openTaskAllOrNothing() {
         givenTask(research());
-        for (int i = 0; i < 9; i++) {
+        for (int i = 0; i < 2; i++) {
             sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor");
         }
         Map<String, Object> f = facts(tool(NEWS, args("tickers", "NEWA,NEWB")));
-        assertThat(f).containsEntry(IntentFacts.OFF_TASK, true);
-        assertThat(state().targetsInUse()).isEqualTo(9);
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON, ROOM_REASON);
+        assertThat(state().targetsInUse()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("open task: one call naming more unnamed companies than the room is refused whole, with a true "
+            + "reason, and holds nothing")
+    void oneCallOverTheRoom() {
+        givenTask(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL, "TSLA"));
+        Map<String, Object> f = facts(tool(NEWS, args("tickers", "TSLA,GM,F,TM,HMC")));
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON, ROOM_REASON)
+                .containsEntry(IntentFacts.OPEN_TARGETS_USED, 0L);
+        assertThat(state().targetsInUse()).isZero();
+        assertThat(sent(tool(NEWS, args("tickers", "TSLA,GM,F,TM")), "advisor"))
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.OPEN_TARGETS_USED, 3L);
+    }
+
+    @Test
+    @DisplayName("open task: each unnamed value must look like one company; anything else is off and holds nothing")
+    void openValueMustBeOneCompany() {
+        givenTask(research());
+        for (Object value : List.<Object>of("GM,F,TM", "GM;F", List.of(List.of("GM", "F")), Map.of("symbol", "GM"),
+                "gm f", "")) {
+            assertThat(facts(tool(QUOTE, args("symbol", value)))).as("%%s", value)
+                    .containsEntry(IntentFacts.OFF_TASK, !"".equals(value));
+        }
+        assertThat(state().targetsInUse()).isZero();
+        assertThat(sent(tool(QUOTE, args("symbol", "BRK.B")), "advisor")).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(sent(tool(NEWS, args("tickers", "GM, F")), "advisor")).as("a list input reads each code")
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(state().targetsInUse()).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("open task past its room: a hand-off to another agent names no company, so it isn't off task and "
+            + "uses one step")
+    void skillHandOffPastTheLimitUsesAStep() {
+        givenTask(research());
+        for (int i = 0; i < 3; i++) {
+            sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor");
+        }
+        long before = state().stepsUsed();
+        Map<String, Object> f = sent(hop(CapabilityType.SKILL, SKILL, args("message", "news for GM, F and TM")),
+                "advisor");
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.OPEN_TARGETS_USED, 3L);
+        assertThat(state().stepsUsed()).isEqualTo(before + 1);
     }
 
     @Test
@@ -456,15 +541,54 @@ class IntentFactsServiceTest {
         assertThat(state().targetsInUse()).isEqualTo(1);
     }
 
+    private static final String FALLBACK_REASON = "your request couldn't be read with confidence, so nothing can be "
+            + "changed or sent for it; please send your message again";
+
     @Test
-    @DisplayName("fallback task: an order isn't off task (the change rules ask); a send is 'send not asked'")
+    @DisplayName("fallback task: an order is off task and a send isn't asked, both with the read-again reason; reads "
+            + "still work, within one company's allowance")
     void fallbackTask() {
         givenTask(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK));
         Map<String, Object> order = facts(tool(ORDER, args("symbol", "NVDA", "side", "BUY", "quantity", 5)));
-        assertThat(order).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.CHANGE_IN_RESEARCH, true)
-                .containsEntry(IntentFacts.FALLBACK, true).containsEntry(IntentFacts.STEP_ALLOWANCE, 100L);
-        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.SEND_NOT_ASKED, true);
-        assertThat(facts(tool(QUOTE, args("symbol", "NVDA")))).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(order).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.FALLBACK, true)
+                .containsEntry(IntentFacts.REASON, FALLBACK_REASON).containsEntry(IntentFacts.STEP_ALLOWANCE, 30L);
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.SEND_NOT_ASKED, true)
+                .containsEntry(IntentFacts.REASON, FALLBACK_REASON);
+        assertThat(facts(tool(QUOTE, args("symbol", "NVDA")))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.REASON, IntentFacts.Values.ON_TASK);
+    }
+
+    @Test
+    @DisplayName("fallback task: an order naming no company is off task with the read-again reason too")
+    void fallbackOrderNamingNoCompany() {
+        givenTask(spec(TaskMode.WRITE, false, null, null, false, null, CaptureMethod.FALLBACK));
+        assertThat(facts(tool(ORDER, args("side", "BUY", "quantity", 5)))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, FALLBACK_REASON);
+        assertThat(facts(hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "NVDA", "side", "BUY",
+                "quantity", 5)))).as("a change handed to another agent is still a handover")
+                .containsEntry(IntentFacts.HANDOVER, true);
+    }
+
+    @Test
+    @DisplayName("a side, quantity or recipient given as a list or object is off task, and the reason says so")
+    void listSideQuantityRecipient() {
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "MSFT"));
+        assertThat(facts(tool(ORDER, args("symbol", "MSFT", "side", List.of("BUY"), "quantity", 10))))
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON,
+                        "this step didn't give one plain value where your request named BUY");
+        assertThat(facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", Map.of("n", 10)))))
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON,
+                        "this step didn't give one plain value where your request named 10");
+        assertThat(facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 10))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        taskId = UUID.randomUUID();
+        givenTask(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"));
+        assertThat(facts(tool(SEND, args("to", List.of("me")))))
+                .containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "the send's recipient isn't one plain address");
+        assertThat(facts(tool(SEND, args("to", Map.of("address", "me")))))
+                .containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.OFF_TASK, false);
     }
 
     @Test
@@ -998,19 +1122,28 @@ class IntentFactsServiceTest {
     // ── Budget ────────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("allowance: 30 per named company, at most 100; open and fallback tasks get 100")
+    @DisplayName("allowance: 30 per named company, at least one, at most 100; open and fallback tasks get no more")
     void allowance() {
         Map<TaskSpec, Long> cases = new HashMap<>();
         cases.put(research("TSLA"), 30L);
-        cases.put(research("TSLA", "F"), 60L);
+        cases.put(research(), 30L);
+        cases.put(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK), 30L);
+        cases.put(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL, "TSLA", "F"), 60L);
         cases.put(research("TSLA", "F", "GM", "RIVN"), 100L);
-        cases.put(research(), 100L);
-        cases.put(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK), 100L);
         cases.forEach((spec, expected) -> {
+            taskId = UUID.randomUUID();
             givenTask(spec);
             assertThat(facts(tool(MOVERS, args()))).as("%s", spec.targets())
                     .containsEntry(IntentFacts.STEP_ALLOWANCE, expected);
         });
+        taskId = UUID.randomUUID();
+        givenTask(research());
+        TaskState s = state();
+        for (int i = 0; i < 30; i++) {
+            s.reserveStep();
+        }
+        assertThat(facts(tool(MOVERS, args()))).as("an open request's budget is reached at step 31")
+                .containsEntry(IntentFacts.STEPS_USED, 31L).containsEntry(IntentFacts.BUDGET_REACHED, true);
     }
 
     @Test
@@ -1087,15 +1220,18 @@ class IntentFactsServiceTest {
     // ── Settings ──────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("a count setting below 1 stops startup, whatever state the gateway starts in")
+    @DisplayName("a count setting below 1, or an open limit above 3, stops startup, whatever state the gateway "
+            + "starts in")
     void settingsValidation() {
-        for (String setting : List.of("loop", "open", "per", "max", "refusals", "refusals-not-above-loop")) {
+        for (String setting : List.of("loop", "open", "open-above-3", "per", "max", "refusals",
+                "refusals-not-above-loop")) {
             for (boolean startsOn : new boolean[]{true, false}) {
                 IntentProperties p = new IntentProperties();
                 p.setEnabled(startsOn);
                 switch (setting) {
                     case "loop" -> p.setLoopCap(0);
                     case "open" -> p.setOpenTargetLimit(0);
+                    case "open-above-3" -> p.setOpenTargetLimit(4);
                     case "per" -> p.setPerTargetCalls(0);
                     case "refusals" -> p.setRefusalCap(0);
                     case "refusals-not-above-loop" -> p.setRefusalCap(p.getLoopCap());
@@ -1109,6 +1245,19 @@ class IntentFactsServiceTest {
         IntentProperties above = new IntentProperties();
         above.setRefusalCap(above.getLoopCap() + 1);
         new IntentFactsService(above, store, registry, mock(ToolLabelCatalog.class)).validateSettings();
+        for (boolean startsOn : new boolean[]{true, false}) {
+            IntentProperties four = new IntentProperties();
+            four.setEnabled(startsOn);
+            four.setOpenTargetLimit(4);
+            IntentFactsService tooOpen = new IntentFactsService(four, store, registry, mock(ToolLabelCatalog.class));
+            assertThatThrownBy(tooOpen::validateSettings)
+                    .hasMessage("The ws.gateway.intent setting open-target-limit must be from 1 to 3.");
+            IntentProperties three = new IntentProperties();
+            three.setEnabled(startsOn);
+            three.setOpenTargetLimit(3);
+            new IntentFactsService(three, store, registry, mock(ToolLabelCatalog.class)).validateSettings();
+        }
+        assertThat(new IntentProperties().getOpenTargetLimit()).as("the shipped default").isEqualTo(3);
         IntentProperties equal = new IntentProperties();
         equal.setRefusalCap(equal.getLoopCap());
         IntentFactsService equalCaps = new IntentFactsService(equal, store, registry, mock(ToolLabelCatalog.class));

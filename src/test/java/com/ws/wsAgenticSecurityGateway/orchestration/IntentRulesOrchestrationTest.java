@@ -13,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
@@ -422,6 +423,33 @@ class IntentRulesOrchestrationTest {
         assertThat(HopOrchestrator.agentDenyReason(none)).isEqualTo(none.getReason());
         PolicyEvaluationResult ask = PolicyEvaluationResult.requireApproval(Set.of(IntentRules.CALL_BUDGET), 1L);
         assertThat(HopOrchestrator.agentDenyReason(ask)).isEqualTo(ask.getReason());
+    }
+
+    @Test
+    @DisplayName("agentDenyReason: a change or a send refused because the request couldn't be read tells the agent "
+            + "so, not the rule's own sentence, which may be untrue then")
+    void agentDenyReasonWhenTheRequestCouldNotBeRead() {
+        for (String rule : List.of(IntentRules.OFF_TASK, IntentRules.SEND_NOT_ASKED)) {
+            Hop step = new Hop(CapabilityType.TOOL, "broker_send_report", Map.of(), null, RequestContext.empty());
+            step.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.FALLBACK_REASON),
+                    Instant.now());
+            assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(rule), 1L), step)).as(rule)
+                    .isEqualTo(HopOrchestrator.FALLBACK_STEP_TEXT)
+                    .isEqualTo("This request couldn't be read with confidence, so nothing can be changed or sent for "
+                            + "it. Send your message again to continue.");
+        }
+        Hop limit = new Hop(CapabilityType.TOOL, "broker_market_data", Map.of(), null, RequestContext.empty());
+        limit.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON,
+                "a request can look up at most 3 companies you didn't name, and this step would go past that"),
+                Instant.now());
+        assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.OFF_TASK), 1L),
+                limit)).as("any other off-task refusal keeps the rule's sentence")
+                .isEqualTo("This step is outside what the person asked for, so it was not run.");
+        Hop other = new Hop(CapabilityType.TOOL, "broker_send_report", Map.of(), null, RequestContext.empty());
+        other.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.FALLBACK_REASON),
+                Instant.now());
+        assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.ANY_SEND), 1L),
+                other)).as("only the two rules that refuse it").isNotEqualTo(HopOrchestrator.FALLBACK_STEP_TEXT);
     }
 
     // ── Refused tries, the refusal limit and outside content whatever came back (engine plan M1) ────────────

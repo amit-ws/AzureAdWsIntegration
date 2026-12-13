@@ -1001,7 +1001,7 @@ class ApprovalServiceTest {
         ownTurn(odd, "STOPPED", now - 60, now + 240);
         task = (Map<String, Object>) view().forTurn(person, "turn-1", Instant.now()).body().get("task");
         assertThat(task).containsEntry("quantity", null).containsEntry("status", "stopped")
-                .containsEntry("fallback", true).containsEntry("open", true).containsEntry("openLimit", 10);
+                .containsEntry("fallback", true).containsEntry("open", true).containsEntry("openLimit", 3);
 
         ownTurn(order, "ACTIVE", now - 1000, now - 1);
         assertThat(((Map<String, Object>) view().forTurn(person, "turn-1", Instant.now()).body().get("task")))

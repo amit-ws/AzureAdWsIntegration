@@ -362,6 +362,13 @@ public class HopOrchestrator {
             + "continue.";
 
     /**
+     * A change or a send refused because the request couldn't be read with confidence (M1): the rule's own sentence
+     * ("the person didn't ask for anything to be sent") may be untrue then, so the agent is told what happened.
+     */
+    static final String FALLBACK_STEP_TEXT = "This request couldn't be read with confidence, so nothing can be "
+            + "changed or sent for it. Send your message again to continue.";
+
+    /**
      * The check's answer when it couldn't be completed: a refusal, decided by the failure (the engine's own marker).
      */
     static PolicyEvaluationResult failClosedResult() {
@@ -500,7 +507,8 @@ public class HopOrchestrator {
     /**
      * As {@link #agentDenyReason(PolicyEvaluationResult)}, for a step: when the request already ran a step while task
      * checks were off (M0b), the "no current request" rule's sentence says so, and how to go on. When an On step
-     * reached the repeat limit (M1), the loop rule's sentence, whatever rule decided: the step ends the request.
+     * reached the repeat limit (M1), the loop rule's sentence, whatever rule decided: the step ends the request. When
+     * a change or a send was refused because the request couldn't be read (M1), a sentence that says so.
      */
     static String agentDenyReason(PolicyEvaluationResult result, Hop hop) {
         if ("EVAL_ERROR".equals(result.decidedBy())) {
@@ -517,6 +525,9 @@ public class HopOrchestrator {
             String id = ids.iterator().next();
             if (IntentRules.NO_VALID_TASK.equals(id) && ranWithChecksOff(hop)) {
                 return OFF_STEP_TEXT;
+            }
+            if ((IntentRules.OFF_TASK.equals(id) || IntentRules.SEND_NOT_ASKED.equals(id)) && couldNotBeRead(hop)) {
+                return FALLBACK_STEP_TEXT;
             }
             Optional<IntentRules.Rule> rule = IntentRules.find(id);
             if (rule.isPresent() && rule.get().agentReason() != null) {
@@ -536,6 +547,12 @@ public class HopOrchestrator {
         }
         Map<String, Object> facts = hop.intentFacts();
         return facts != null && Boolean.TRUE.equals(facts.get(IntentFacts.LOOP));
+    }
+
+    /** Whether the step was refused because its request couldn't be read with confidence (M1). */
+    private static boolean couldNotBeRead(Hop hop) {
+        Map<String, Object> facts = hop == null ? null : hop.intentFacts();
+        return facts != null && IntentFacts.Values.FALLBACK_REASON.equals(facts.get(IntentFacts.REASON));
     }
 
     /** Whether the step's request already ran a step while task checks were off (M0b). */

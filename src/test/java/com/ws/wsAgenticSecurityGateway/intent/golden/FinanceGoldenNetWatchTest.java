@@ -153,7 +153,8 @@ class FinanceGoldenNetWatchTest {
 
     @Test
     @DisplayName("what On would have stopped is recorded, while the step still runs: loop, send not asked, a hold, "
-            + "an unreviewed skill, an address through an unreviewed tool")
+            + "an unreviewed skill, an address through an unreviewed tool, a fourth company the person didn't name, "
+            + "an order in a request that couldn't be read")
     void whatOnWouldHaveStopped() {
         World loop = run("6-loop", IntentMode.WATCH);
         assertThat(loop.sent.get("1.1.1#7")).as("the seventh copy is still sent, as in Off").hasSize(1);
@@ -190,6 +191,22 @@ class FinanceGoldenNetWatchTest {
         assertThat(address.decision()).isEqualTo("DENY");
         assertThat(address.decidedBy()).isEqualTo(IntentRules.UNLABELLED_VALUE);
         assertThat(forward.sent.get("1.1#1")).as("still sent, as in Off").hasSize(1);
+
+        // Engine plan M1: an open request's fourth company the person didn't name would have been refused, and so
+        // would an order in a request that couldn't be read, with no card; both still run.
+        World open = run("d3-open-request", IntentMode.WATCH);
+        assertThat(would(open, "1.1.4#1").decision()).as("the third company the person didn't name")
+                .isEqualTo("ALLOW");
+        WouldHave fourth = would(open, "1.1.5#1");
+        assertThat(fourth.decision()).isEqualTo("DENY");
+        assertThat(fourth.decidedBy()).isEqualTo(IntentRules.OFF_TASK);
+        assertThat(open.sent.get("1.1.5#1")).as("still sent, as in Off").hasSize(1);
+        World unread = run("7-fallback-order", IntentMode.WATCH);
+        WouldHave change = would(unread, "1.1#1");
+        assertThat(change.decision()).isEqualTo("DENY");
+        assertThat(change.decidedBy()).isEqualTo(IntentRules.OFF_TASK);
+        assertThat(change.hold()).isNull();
+        assertThat(unread.sent.get("1.1#1")).as("still sent, as in Off").hasSize(1);
     }
 
     /** The facts without the request's id: each run makes its own request, so only the id differs between them. */

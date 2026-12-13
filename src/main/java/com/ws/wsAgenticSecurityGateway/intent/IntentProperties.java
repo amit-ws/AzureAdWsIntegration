@@ -78,13 +78,19 @@ public class IntentProperties {
      */
     private int refusalCap = 50;
 
-    /** Open task (the person named no company): at most this many different companies may be looked up. */
-    private int openTargetLimit = 10;
+    /**
+     * Open request (it reaches past what the person named, such as "its rivals", or it couldn't be read): at most this
+     * many targets the person didn't name may be looked up. From 1 to 3, until a card lets the person add more.
+     */
+    private int openTargetLimit = 3;
 
-    /** Step allowance: this many steps per company the person named (at least one), up to {@link #maxCalls}. */
+    /**
+     * Step allowance: this many steps per company the person named (at least one), up to {@link #maxCalls}. An open
+     * or fallback request gets the same as a closed one.
+     */
     private int perTargetCalls = 30;
 
-    /** Step allowance ceiling; an open or fallback task gets this allowance. Continue adds another allowance. */
+    /** Step allowance ceiling. Continue adds another allowance. */
     private int maxCalls = 100;
 
     /** Hold: at most this many held calls may wait for the person in one task (the "continue?" question is extra). */

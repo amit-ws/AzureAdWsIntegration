@@ -88,6 +88,9 @@ public class IntentFactsService {
     /** A step of a request that already ran a step while task checks were off (M0b). */
     public static final String OFF_STEP_REASON = IntentFacts.Values.OFF_STEP_REASON;
     private static final String NO_COMPANY = "a company not in your request";
+    static final String FALLBACK_REASON = IntentFacts.Values.FALLBACK_REASON;
+    /** The most targets an open request may look up that the person didn't name, until a card can add more. */
+    static final int OPEN_LIMIT_MAX = 3;
     private static final Set<String> SELF = Set.of("me", "myself");
     private static final Pattern PLAIN_NUMBER = Pattern.compile("[+-]?\\d{1,30}(\\.\\d{1,30})?");
     private static final ObjectMapper SCHEMA_READER = new ObjectMapper();
@@ -127,9 +130,9 @@ public class IntentFactsService {
     }
 
     /**
-     * Every count setting must be at least 1, and the refusal limit must be greater than the repeat limit, or the
-     * gateway doesn't start (like a bad labels file). Checked in every state: a step may run in On whatever state the
-     * gateway started in.
+     * Every count setting must be at least 1, the open limit from 1 to 3 (until a card lets the person add more), and
+     * the refusal limit greater than the repeat limit, or the gateway doesn't start (like a bad labels file). Checked
+     * in every state: a step may run in On whatever state the gateway started in.
      */
     @PostConstruct
     void validateSettings() {
@@ -140,9 +143,6 @@ public class IntentFactsService {
         if (properties.getRefusalCap() < 1) {
             bad.add("refusal-cap");
         }
-        if (properties.getOpenTargetLimit() < 1) {
-            bad.add("open-target-limit");
-        }
         if (properties.getPerTargetCalls() < 1) {
             bad.add("per-target-calls");
         }
@@ -151,6 +151,10 @@ public class IntentFactsService {
         }
         if (!bad.isEmpty()) {
             throw new IllegalStateException("These ws.gateway.intent settings must be at least 1: " + bad);
+        }
+        if (properties.getOpenTargetLimit() < 1 || properties.getOpenTargetLimit() > OPEN_LIMIT_MAX) {
+            throw new IllegalStateException("The ws.gateway.intent setting open-target-limit must be from 1 to "
+                    + OPEN_LIMIT_MAX + ".");
         }
         if (properties.getRefusalCap() <= properties.getLoopCap()) {
             throw new IllegalStateException("The ws.gateway.intent setting refusal-cap must be greater than loop-cap.");
@@ -405,13 +409,13 @@ public class IntentFactsService {
 
     /**
      * The step allowance of a task as the facts work it out (piece 13, for the person's screens): per company the
-     * person named, or the ceiling for an open or fallback task, times one plus the person's Continues.
+     * person named (at least one), up to the ceiling, times one plus the person's Continues. An open or fallback task
+     * gets no more than a closed one (M1).
      */
     public long allowanceFor(TaskSpec spec, TaskState state) {
-        boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
         Set<String> named = upper(spec.targets() == null ? List.of()
                 : spec.targets().stream().map(TaskTarget::value).toList());
-        return allowance(named.size(), spec.open() || fallback, state != null ? state.allowanceGrants() : 0);
+        return allowance(named.size(), state != null ? state.allowanceGrants() : 0);
     }
 
     /** Whether a value has the shape of a company code, so it may be shown on a screen (piece 13). */
@@ -530,11 +534,9 @@ public class IntentFactsService {
 
         try {
             boolean offTask = off.off() || openRefused;
-            String offWhy = openRefused
-                    ? "the request already looked up " + properties.getOpenTargetLimit()
-                    + " companies you didn't name"
-                    : off.why();
-            long allowance = allowance(named.size(), open, state.allowanceGrants());
+            // The room is all or nothing per call, so the reason holds whether it was used up or this call is too big.
+            String offWhy = openRefused ? openLimitReason(properties.getOpenTargetLimit()) : off.why();
+            long allowance = allowance(named.size(), state.allowanceGrants());
             boolean budgetReached = step > allowance;
 
             Map<String, Object> facts = always(hop, TaskCheck.Result.VALID.name(), ref.id());
@@ -559,9 +561,9 @@ public class IntentFactsService {
             facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.targetsInUse());
             facts.put(IntentFacts.HANDOVER, handover);
             facts.put(IntentFacts.UNLABELLED_VALUE, unlabelledValue);
-            facts.put(IntentFacts.REASON, cap(firstReason(hop, new Why(sendNotAsked, offTask, offWhy, loop, unlabelled,
-                    broken, unknownTool, handover, unlabelledValue, scan, changeInResearch, changeNotConfirmed, anySend,
-                    budgetReached))));
+            facts.put(IntentFacts.REASON, cap(firstReason(hop, new Why(fallback, sendNotAsked, offTask, offWhy, loop,
+                    unlabelled, broken, unknownTool, handover, unlabelledValue, scan, changeInResearch,
+                    changeNotConfirmed, anySend, budgetReached))));
             // Last: only now has every fact been worked out.
             facts.put(IntentFacts.TASK_VALID, true);
             hop.setIntentReservation(reservation);
@@ -590,11 +592,15 @@ public class IntentFactsService {
                 if (unnamed.isEmpty()) {
                     return OffTask.ON;
                 }
-                return open ? new OffTask(false, null, unnamed) : OffTask.off(unnamedReason(effect, unnamed, named));
+                if (!open || !unnamed.stream().allMatch(v -> targetShape.matcher(v).matches())) {
+                    // An open request holds room for one target per value, so each must look like one (M1)
+                    return OffTask.off(unnamedReason(effect, unnamed, named));
+                }
+                return new OffTask(false, null, unnamed);
             }
             case WRITE -> {
                 if (fallback) {
-                    return OffTask.ON; // the person may have named it; the change rules ask instead
+                    return OffTask.off(FALLBACK_REASON); // nothing the person asked for can be read: never widened
                 }
                 if (called.isEmpty()) {
                     return OffTask.off("the order names no company from your request");
@@ -603,13 +609,20 @@ public class IntentFactsService {
                     return OffTask.off(unnamedReason(effect, unnamed, named));
                 }
                 if (spec.side() != null && label.sideArg() != null) {
+                    String want = spec.side().value();
+                    if (notOnePlainValue(args, label.sideArg())) {
+                        return OffTask.off(NOT_ONE_VALUE + want);
+                    }
                     Optional<String> side = label.side(args);
-                    if (side.isEmpty() || !side.get().equalsIgnoreCase(spec.side().value())) {
+                    if (side.isEmpty() || !side.get().equalsIgnoreCase(want)) {
                         return OffTask.off("the order's side (" + sideText(side) + ") differs from your request ("
-                                + spec.side().value() + ")");
+                                + want + ")");
                     }
                 }
                 if (spec.quantity() != null && label.quantityArg() != null) {
+                    if (notOnePlainValue(args, label.quantityArg())) {
+                        return OffTask.off(NOT_ONE_VALUE + spec.quantity().value());
+                    }
                     Optional<String> quantity = label.quantity(args);
                     if (!sameNumber(quantity.orElse(null), spec.quantity().value())) {
                         return OffTask.off("the order's quantity (" + numberText(quantity) + ") differs from your"
@@ -619,6 +632,9 @@ public class IntentFactsService {
                 return OffTask.ON;
             }
             case SEND -> {
+                if (notOnePlainValue(args, label.recipientArg())) {
+                    return OffTask.off("the send's recipient isn't one plain address");
+                }
                 String asked = resolveRecipient(spec.recipient(), envelope);
                 String to = resolveRecipient(label.recipient(args).orElse(null), envelope);
                 if (!sameRecipient(asked, to)) {
@@ -635,9 +651,22 @@ public class IntentFactsService {
         }
     }
 
-    private long allowance(int namedCount, boolean open, int grants) {
-        long max = properties.getMaxCalls();
-        long base = open ? max : Math.min(max, (long) properties.getPerTargetCalls() * Math.max(1, namedCount));
+    /** Why a step past an open request's room is refused (M1): the room is all or nothing for each call. */
+    static String openLimitReason(int limit) {
+        return "a request can look up at most " + (limit == 1 ? "one of the" : String.valueOf(limit))
+                + " companies you didn't name, and this step would go past that";
+    }
+
+    private static final String NOT_ONE_VALUE = "this step didn't give one plain value where your request named ";
+
+    /** A list or an object where one value belongs: read as text it could never match, but say so truly (M1). */
+    private static boolean notOnePlainValue(Map<String, Object> args, String argument) {
+        Object raw = argument != null && args != null ? args.get(argument) : null;
+        return raw instanceof Collection<?> || raw instanceof Map<?, ?> || raw instanceof Object[];
+    }
+
+    private long allowance(int namedCount, int grants) {
+        long base = Math.min(properties.getMaxCalls(), (long) properties.getPerTargetCalls() * Math.max(1, namedCount));
         return base * (1L + Math.max(0, grants));
     }
 
@@ -676,10 +705,10 @@ public class IntentFactsService {
     // ── Reasons, in rule order; tickers, sides and numbers only, never the person's words ───────────────────
 
     /** What a valid step's facts found, for its reason. */
-    private record Why(boolean sendNotAsked, boolean offTask, String offWhy, boolean loop, boolean unlabelled,
-                       boolean broken, boolean unknownTool, boolean handover, boolean unlabelledValue,
-                       ValueScan.Result scan, boolean changeInResearch, boolean changeNotConfirmed, boolean anySend,
-                       boolean budgetReached) {
+    private record Why(boolean fallback, boolean sendNotAsked, boolean offTask, String offWhy, boolean loop,
+                       boolean unlabelled, boolean broken, boolean unknownTool, boolean handover,
+                       boolean unlabelledValue, ValueScan.Result scan, boolean changeInResearch,
+                       boolean changeNotConfirmed, boolean anySend, boolean budgetReached) {
     }
 
     /** The reason, in rule order: wrong place, send not asked, off task, loop, handover, unlabelled value, the asks. */
@@ -689,6 +718,9 @@ public class IntentFactsService {
         }
         String unreviewed = w.broken() ? "this tool's review doesn't match the tool" : "this tool hasn't been reviewed";
         if (w.sendNotAsked()) {
+            if (w.fallback()) {
+                return FALLBACK_REASON; // "didn't ask to send" may be untrue when the request couldn't be read
+            }
             return w.unknownTool() ? unreviewed + ", and your request didn't ask to send anything"
                     : "your request didn't ask to send anything";
         }

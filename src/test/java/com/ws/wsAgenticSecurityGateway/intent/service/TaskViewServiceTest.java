@@ -238,15 +238,15 @@ class TaskViewServiceTest {
         }
 
         @Test
-        @DisplayName("capped at 100, and an open or fallback request gets the full 100")
+        @DisplayName("capped at 100; an open or fallback request gets one company's 30, no more than a closed one")
         void capped() {
             given(research("TSLA", "F", "GM", "NVDA").build());
             known();
             assertThat(map(task(DURING).get("steps")).get("allowance")).isEqualTo(100L);
             given(fallback("timeout"));
-            assertThat(map(task(DURING).get("steps")).get("allowance")).isEqualTo(100L);
+            assertThat(map(task(DURING).get("steps")).get("allowance")).isEqualTo(30L);
             given(research().open().build());
-            assertThat(map(task(DURING).get("steps")).get("allowance")).isEqualTo(100L);
+            assertThat(map(task(DURING).get("steps")).get("allowance")).isEqualTo(30L);
         }
 
         @Test

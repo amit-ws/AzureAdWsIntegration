@@ -160,9 +160,9 @@ ws:
       front-door-azp: ${WS_INTENT_FRONT_DOOR_AZP:agent-console}  # The console client whose sign-in may carry the person's words
       loop-cap: ${WS_INTENT_LOOP_CAP:5}  # The same agent may try the exact same call this many times per request (refused tries count; tries waiting for the person don't); the next try ends the request
       refusal-cap: ${WS_INTENT_REFUSAL_CAP:50}  # A request is stopped when this many of its steps were refused, whatever they were (waits and faults don't count); must be greater than loop-cap
-      open-target-limit: ${WS_INTENT_OPEN_TARGET_LIMIT:10}  # Open task (no company named): at most this many different companies
+      open-target-limit: ${WS_INTENT_OPEN_TARGET_LIMIT:3}  # Open request: at most this many companies the person didn't name (1 to 3)
       per-target-calls: ${WS_INTENT_PER_TARGET_CALLS:30}  # Step allowance per company named (at least one)
-      max-calls: ${WS_INTENT_MAX_CALLS:100}  # Step allowance ceiling; open and fallback tasks get this. Continue adds another allowance
+      max-calls: ${WS_INTENT_MAX_CALLS:100}  # Step allowance ceiling. Continue adds another allowance
       approval-ttl: ${WS_INTENT_APPROVAL_TTL:10m}  # How long a held step waits for the person; then it expires and never runs
       max-pending-holds-per-task: ${WS_INTENT_MAX_PENDING_HOLDS:3}  # Held calls that may wait at once per request (plus one 'continue?')
       max-holds-per-task: ${WS_INTENT_MAX_HOLDS_PER_TASK:20}  # Holds per request in all, any status (a declined one doesn't free a place)

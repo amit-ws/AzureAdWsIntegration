@@ -119,6 +119,13 @@ public final class IntentFacts {
         public static final String OFF_STEP_REASON =
                 "this request ran while task checks were off; send your message again";
 
+        /**
+         * {@link IntentFacts#REASON} for a change or a send in a request the gateway couldn't read with confidence
+         * (M1): it is never widened and never put on a card, since nobody knows what the person asked for.
+         */
+        public static final String FALLBACK_REASON = "your request couldn't be read with confidence, so nothing can "
+                + "be changed or sent for it; please send your message again";
+
         private Values() {
         }
     }
