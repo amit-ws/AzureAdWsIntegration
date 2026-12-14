@@ -72,8 +72,7 @@ public class TaskViewService {
         TaskEnvelope env = t.envelope();
         Optional<TaskState> state = states.find(t.id()); // never created here
 
-        Map<String, Object> task = TaskSummary.of(env.task(), env.owner().email(), env.iat(), env.exp(),
-                facts::isTickerShaped, TaskSummary.LISTED_MOST, properties.getOpenTargetLimit());
+        Map<String, Object> task = summary(env);
         task.put("status", !TaskStore.ACTIVE.equals(t.status()) ? "stopped"
                 : now.getEpochSecond() >= env.exp() ? "ended" : "active");
         Map<String, Object> counts = new LinkedHashMap<>();
@@ -106,6 +105,15 @@ public class TaskViewService {
         body.put("stepsDropped", state.map(TaskState::stepRowsDropped).orElse(0));
         body.put("approvals", approvals(p, t, now));
         return new ApprovalService.Reply(200, body, null);
+    }
+
+    /**
+     * A verified request in the safe, plain pieces every screen words the same way (build order step 8): this view's
+     * box, and the approval cards of its waiting actions (engine plan step 16). A new map each time.
+     */
+    Map<String, Object> summary(TaskEnvelope env) {
+        return TaskSummary.of(env.task(), env.owner().email(), env.iat(), env.exp(),
+                facts::isTickerShaped, TaskSummary.LISTED_MOST, properties.getOpenTargetLimit());
     }
 
     private static Map<String, Object> stepRow(TaskStep s) {

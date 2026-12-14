@@ -89,8 +89,11 @@ public record ToolLabel(
         return List.copyOf(out);
     }
 
-    /** The buy/sell direction this call carries, trimmed; empty if the label names none or the call has none. */
-    public Optional<String> side(Map<String, Object> arguments) {
+    /**
+     * The value of the label's action input (which way the change goes), trimmed; empty if the label names none or
+     * the call has none. Named for its role, as the plan's labels v2 names roles.
+     */
+    public Optional<String> action(Map<String, Object> arguments) {
         return text(arguments, sideArg);
     }
 

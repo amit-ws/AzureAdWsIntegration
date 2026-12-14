@@ -1690,6 +1690,8 @@ A waiting action is noticed even with the chat in the background, and the person
 
 *Built: screens. Size M. Needs: Step 8. Basis: Show inputs to the user before running (MCP specification); amount and payee shown at approval (PSD2 dynamic linking, as a model).*
 
+**Status (2026-12-14): built and shown live.** Each card carries the values its label names, read from the exact inputs that would run, the effect its hold recorded, the asking assistant's registered name (from its own organization's records only), and the request's summary when the request checks out, with the time of the person's message. The approvals page leads with "Buy 10 MSFT", "Asked by advisor, from your message at 10:30", then the card's title, its reason and "Your request: An order: buy 10 MSFT"; the service, tool and exact inputs fold under "Details". Every value sits in its own marked box, and only a plain buy or sell is worded as one. The request wording is now one copy shared by the chat and the approvals page. The label's buy or sell reader is named for its role ("action"), as labels v2 names roles. Shown live for an order and a send.
+
 A card says in plain words what will happen, which assistant asked and from which message, before the raw inputs.
 
 - **Gateway:** Each card carries the request summary the box uses (Step 8), the time of the message it came from, the asking agent's display name, and the values its label names (the target, side, quantity or recipient).

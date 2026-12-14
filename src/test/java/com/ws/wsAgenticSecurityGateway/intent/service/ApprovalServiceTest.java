@@ -5,6 +5,8 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayAgentRepository;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
@@ -25,6 +27,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
@@ -93,12 +96,18 @@ class ApprovalServiceTest {
     private static final String ORDER = "broker_place_order";
     private static final String QUOTE_SCHEMA = "{\"properties\":{\"symbol\":{}}}";
     private static final String ORDER_SCHEMA = "{\"properties\":{\"symbol\":{},\"side\":{},\"quantity\":{}}}";
+    private static final String SEND_TOOL = "broker_send_report";
+    private static final String SEND_SCHEMA = "{\"properties\":{\"to\":{},\"body\":{}}}";
+    private static final String BATCH = "alphavantage_BATCH_QUOTES";
+    private static final String BATCH_SCHEMA = "{\"properties\":{\"symbols\":{}}}";
     private static final String SECRET_VALUE = "TSLA-value-that-must-not-leak";
     private static final String RESULT_TEXT = "Global Quote result text that must not leak";
     private static final UUID AGENT_ID = UUID.randomUUID();
 
     private final Map<UUID, IntentHoldEntity> rows = new LinkedHashMap<>();
     private IntentProperties props;
+    private ToolLabelCatalog labels;
+    private GatewayAgentRepository agentRepo;
     private HoldStore store;
     private HoldService holds;
     private TaskStore tasks;
@@ -120,12 +129,16 @@ class ApprovalServiceTest {
         HoldKeys keys = new HoldKeys(crypto, props);
         store = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props);
         registry = new TaskStateRegistry(props);
-        ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
+        labels = mock(ToolLabelCatalog.class);
         when(labels.find(any(), anyString())).thenReturn(Optional.empty());
         when(labels.find(CapabilityType.TOOL, QUOTE)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, QUOTE,
                 ToolEffect.READ, "symbol", false, null, null, null, false, "n")));
         when(labels.find(CapabilityType.TOOL, ORDER)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, ORDER,
                 ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n")));
+        when(labels.find(CapabilityType.TOOL, SEND_TOOL)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL,
+                SEND_TOOL, ToolEffect.SEND, null, false, null, null, "to", false, "n")));
+        when(labels.find(CapabilityType.TOOL, BATCH)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, BATCH,
+                ToolEffect.READ, "symbols", true, null, null, null, false, "n")));
         holds = new HoldService(props, store, keys, registry, labels, mock(GatewayAuditService.class));
         tasks = mock(TaskStore.class);
         orchestrator = mock(HopOrchestrator.class);
@@ -797,6 +810,10 @@ class ApprovalServiceTest {
                 .containsEntry("canRun", true)
                 .containsEntry("note", null);
         assertThat(card.get("tool")).isEqualTo(Map.of("name", QUOTE, "service", "alphavantage", "action", QUOTE));
+        // Engine plan step 16: without the card's word sources (as here), only the recorded effect; the page then
+        // words the card from the rest.
+        assertThat(card).containsEntry("effect", "READ").containsEntry("roles", null).containsEntry("agent", null)
+                .containsEntry("request", null);
         assertThat(cards.get(1)).containsEntry("kind", "continue").containsEntry("values", null)
                 .containsEntry("answers", List.of("continue", "stop"));
         @SuppressWarnings("unchecked")
@@ -839,6 +856,191 @@ class ApprovalServiceTest {
         assertThat(card).containsEntry("title", "Confirm this order")
                 .containsEntry("retype", Map.of("field", "quantity", "what", "quantity"));
         assertThat((List<?>) card.get("warnings")).anySatisfy(w -> assertThat((String) w).contains("outside content"));
+    }
+
+    // ── What a card says first (engine plan step 16) ───────────────────────────────────────────────────────
+
+    /** The card's word sources on, with the asking assistant registered under this name, in this tenant. */
+    private void cardWords(String agentName, String agentTenant) {
+        agentRepo = mock(GatewayAgentRepository.class);
+        GatewayAgentEntity agent = new GatewayAgentEntity();
+        agent.setId(AGENT_ID);
+        agent.setAgentName(agentName);
+        agent.setWsTenantName(agentTenant);
+        when(agentRepo.findById(AGENT_ID)).thenReturn(Optional.of(agent));
+        service.setCardWords(view(), labels, agentRepo);
+    }
+
+    /** The request is an order: buy 10 MSFT, sent to the person themselves. */
+    private void orderRequest() {
+        envelope = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "agent-console",
+                EMAIL), "turn-1", "w", new TaskSpec(TaskMode.WRITE, false, List.of(target("MSFT")),
+                new TaskSlot("BUY", 0, 3), new TaskSlot("10", 4, 6), false, null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")), envelope.iat(), envelope.exp());
+        taskIs(TaskCheck.Result.VALID);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> listed() {
+        return (List<Map<String, Object>>) service.list(person, Instant.now()).body().get("approvals");
+    }
+
+    private Map<String, Object> onlyCard() {
+        List<Map<String, Object>> cards = listed();
+        assertThat(cards).hasSize(1);
+        return cards.get(0);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> roles(Map<String, Object> card) {
+        return (Map<String, Object>) card.get("roles");
+    }
+
+    @Test
+    @DisplayName("step 16: a card says what will happen from the exact call (not from the request), which assistant "
+            + "asked, and the request it belongs to with the time of the person's message; never internal ids")
+    @SuppressWarnings("unchecked")
+    void cardSaysWhatHappens() throws Exception {
+        cardWords("advisor", TENANT);
+        orderRequest();
+        hold(ORDER, new HashMap<>(Map.of("symbol", "MSFT", "side", "BUY", "quantity", 100)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+
+        Map<String, Object> card = onlyCard();
+        assertThat(card).containsEntry("effect", "WRITE").containsEntry("agent", "advisor")
+                .containsEntry("values", Map.of("symbol", "MSFT", "side", "BUY", "quantity", 100));
+        assertThat(roles(card)).as("the call's own values: it asks for 100, whatever the request said")
+                .containsEntry("targets", List.of("MSFT")).containsEntry("moreTargets", 0)
+                .containsEntry("action", "BUY").containsEntry("quantity", "100")
+                .containsEntry("recipient", null).containsEntry("toYou", null);
+        Map<String, Object> request = (Map<String, Object>) card.get("request");
+        assertThat(request).as("the request, as the request box words it, to compare with")
+                .containsEntry("kind", "order").containsEntry("companies", List.of("MSFT"))
+                .containsEntry("side", "BUY").containsEntry("quantity", "10")
+                .containsEntry("createdAt", Instant.ofEpochSecond(envelope.iat()).toString());
+        assertThat(new ObjectMapper().writeValueAsString(card)).doesNotContain(AGENT_ID.toString())
+                .doesNotContain("id-advisor").doesNotContain(EMAIL).doesNotContain("intent-confirm-order")
+                .doesNotContain(taskId.toString());
+    }
+
+    @Test
+    @DisplayName("step 16: a send's card names its recipient exactly, and says it's the person who asked only for "
+            + "'me' or their own email (any case); with the request unverified, only 'me' is known to be them")
+    void cardSendRecipient() {
+        cardWords("advisor", TENANT);
+        Map<String, Boolean> cases = new LinkedHashMap<>();
+        cases.put("me", true);
+        cases.put("  Person@Example.COM ", true);
+        cases.put("boss@corp.example", false);
+        int n = 0; // a different body each time: "me" and the owner's email are the same send otherwise
+        for (Map.Entry<String, Boolean> c : cases.entrySet()) {
+            UUID id = hold(SEND_TOOL, new HashMap<>(Map.of("to", c.getKey(), "body", "x" + n++)), SEND_SCHEMA,
+                    facts("SEND", IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID,
+                    "intent-confirm-send");
+            Map<String, Object> card = onlyCard();
+            assertThat(card).containsEntry("effect", "SEND");
+            assertThat(roles(card)).as(c.getKey()).containsEntry("recipient", c.getKey().trim())
+                    .containsEntry("toYou", c.getValue()).containsEntry("targets", List.of())
+                    .containsEntry("action", null).containsEntry("quantity", null);
+            rows.get(id).setStatus("REJECTED");
+        }
+
+        taskIs(TaskCheck.Result.EDITED);
+        UUID own = hold(SEND_TOOL, new HashMap<>(Map.of("to", EMAIL, "body", "y")), SEND_SCHEMA,
+                facts("SEND", IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID, "intent-confirm-send");
+        Map<String, Object> card = onlyCard();
+        assertThat(card).containsEntry("request", null);
+        assertThat(roles(card)).as("the owner's email isn't known: not claimed either way")
+                .containsEntry("recipient", EMAIL).containsEntry("toYou", null);
+        rows.get(own).setStatus("REJECTED");
+        hold(SEND_TOOL, new HashMap<>(Map.of("to", "Myself", "body", "z")), SEND_SCHEMA,
+                facts("SEND", IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID, "intent-confirm-send");
+        assertThat(roles(onlyCard())).containsEntry("toYou", true);
+    }
+
+    @Test
+    @DisplayName("step 16: no role words for a tool nobody reviewed, a label that didn't match the tool when held, or "
+            + "a label whose effect changed since; the card still has every exact value")
+    void cardNoRoleWords() {
+        cardWords("advisor", TENANT);
+        UUID unreviewed = hold("mystery_tool", new HashMap<>(Map.of("x", "1")), "{\"properties\":{\"x\":{}}}",
+                facts("UNKNOWN", IntentFacts.UNLABELLED), chain("advisor", true), false, AGENT_ID,
+                "intent-unlabelled");
+        Map<String, Object> card = onlyCard();
+        assertThat(card).containsEntry("effect", null).containsEntry("roles", null)
+                .containsEntry("values", Map.of("x", "1")).containsEntry("agent", "advisor");
+        rows.get(unreviewed).setStatus("REJECTED");
+
+        Map<String, Object> broken = facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED);
+        broken.put(IntentFacts.LABEL_BROKEN, true);
+        UUID id = hold(ORDER, new HashMap<>(Map.of("symbol", "MSFT", "side", "BUY", "quantity", 1)), ORDER_SCHEMA,
+                broken, chain("advisor", true), false, AGENT_ID, "intent-confirm-order");
+        card = onlyCard();
+        assertThat(card).containsEntry("effect", "WRITE").containsEntry("roles", null);
+        assertThat(card.get("values")).isEqualTo(Map.of("symbol", "MSFT", "side", "BUY", "quantity", 1));
+        rows.get(id).setStatus("REJECTED");
+
+        hold(ORDER, new HashMap<>(Map.of("symbol", "MSFT", "side", "SELL", "quantity", 2)), ORDER_SCHEMA,
+                facts("READ"), chain("advisor", true), false, AGENT_ID, "admin-quotes");
+        assertThat(onlyCard()).as("held as a read, labelled a write today").containsEntry("effect", "READ")
+                .containsEntry("roles", null);
+    }
+
+    @Test
+    @DisplayName("step 16: a long list of targets names the summary's number and counts the rest")
+    void cardManyTargets() {
+        cardWords("advisor", TENANT);
+        hold(BATCH, new HashMap<>(Map.of("symbols", "A1,A2,A3,A4,A5,A6,A7,A8,A9,A10,A11,A12")), BATCH_SCHEMA,
+                facts("READ"), chain("advisor", true), false, AGENT_ID, "admin-quotes");
+        Map<String, Object> roles = roles(onlyCard());
+        assertThat(roles.get("targets")).isEqualTo(List.of("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9",
+                "A10"));
+        assertThat(roles).containsEntry("moreTargets", 2).containsEntry("action", null);
+    }
+
+    @Test
+    @DisplayName("step 16: the assistant is named from the registry in the hold's own tenant, looked up once per list; "
+            + "another tenant's, a blank name, an unknown one or a failed read names none, never an internal key")
+    void cardAgentName() {
+        cardWords("  advisor ", TENANT);
+        quoteHold();
+        hold(QUOTE, new HashMap<>(Map.of("symbol", "OTHER")), QUOTE_SCHEMA, facts("READ"), chain("advisor", true),
+                false, AGENT_ID, "admin-quotes");
+        assertThat(listed()).extracting(c -> c.get("agent")).containsExactly("advisor", "advisor");
+        verify(agentRepo, times(1)).findById(AGENT_ID);
+
+        cardWords("advisor", "other-tenant");
+        assertThat(listed()).extracting(c -> c.get("agent")).containsExactly(null, null);
+        cardWords("   ", TENANT);
+        assertThat(listed()).extracting(c -> c.get("agent")).containsExactly(null, null);
+        cardWords("advisor", TENANT);
+        when(agentRepo.findById(AGENT_ID)).thenReturn(Optional.empty());
+        assertThat(listed()).extracting(c -> c.get("agent")).containsExactly(null, null);
+        when(agentRepo.findById(AGENT_ID)).thenThrow(new IllegalStateException("database down"));
+        assertThat(listed()).extracting(c -> c.get("agent")).containsExactly(null, null);
+    }
+
+    @Test
+    @DisplayName("step 16: the request is shown only when it verifies as the person's own (also once it has ended or "
+            + "was stopped); an edited request, another version, someone else's or a failed read shows none")
+    void cardRequestVerified() {
+        cardWords("advisor", TENANT);
+        quoteHold();
+        for (TaskCheck.Result shown : List.of(TaskCheck.Result.VALID, TaskCheck.Result.STOPPED,
+                TaskCheck.Result.REVOKED, TaskCheck.Result.EXPIRED)) {
+            taskIs(shown);
+            assertThat(onlyCard().get("request")).as(shown.name()).isNotNull();
+        }
+        for (TaskCheck.Result hidden : List.of(TaskCheck.Result.EDITED, TaskCheck.Result.TOKEN_MISMATCH,
+                TaskCheck.Result.WRONG_OWNER, TaskCheck.Result.WRONG_TENANT, TaskCheck.Result.NONE)) {
+            taskIs(hidden);
+            assertThat(onlyCard()).as(hidden.name()).containsEntry("request", null);
+        }
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
+                .thenThrow(new IllegalStateException("database down"));
+        assertThat(onlyCard()).as("a failed read: the card is still listed").containsEntry("request", null)
+                .containsEntry("canRun", true);
     }
 
     @Test

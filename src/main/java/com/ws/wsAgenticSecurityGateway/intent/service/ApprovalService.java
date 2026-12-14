@@ -2,6 +2,8 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayAgentRepository;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
@@ -19,6 +21,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.orchestration.HopOrchestrator;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedCall;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedRun;
@@ -39,6 +42,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -125,6 +129,10 @@ public class ApprovalService {
     record Ran(HoldService.Claim claim, ApprovedRun run, HoldStatus finished) {
     }
 
+    /** Where a card's plain words come from (engine plan step 16). */
+    private record CardWords(TaskViewService views, ToolLabelCatalog labels, GatewayAgentRepository agents) {
+    }
+
     public ApprovalService(HoldStore store, HoldService holds, TaskStore tasks, TaskStateRegistry states,
                            HopOrchestrator orchestrator, GatewayAuditService audit, IntentProperties properties) {
         this.store = store;
@@ -142,6 +150,17 @@ public class ApprovalService {
     @Autowired(required = false)
     public void setIntentModeSource(IntentModeSource modes) {
         this.modes = modes;
+    }
+
+    private volatile CardWords words;
+
+    /**
+     * Where a card's plain words come from (engine plan step 16): the request the action belongs to, the label that
+     * names its values, and the assistant that asked. Absent in unit tests, whose cards then carry none of them.
+     */
+    @Autowired(required = false)
+    public void setCardWords(TaskViewService views, ToolLabelCatalog labels, GatewayAgentRepository agents) {
+        this.words = new CardWords(views, labels, agents);
     }
 
     /** Where runs are kept (M0b): a card's records name its request's run. Absent in unit tests. */
@@ -188,13 +207,14 @@ public class ApprovalService {
     /** The person's waiting actions, oldest first (at most 50), and how long their sign-in still allows answers. */
     public Reply list(ApprovalGuard.Person p, Instant now) {
         List<Map<String, Object>> cards = new ArrayList<>();
+        Map<String, String> agentNames = new HashMap<>(); // each assistant looked up once per list
         for (StoredHold row : store.pendingForOwner(p.tenant(), p.sub(), now)) {
             if (cards.size() >= MAX_LIST) {
                 break;
             }
             Owned o = owned(p, store.verify(row.id()));
             if (o != null && o.hold().pendingAt(now)) {
-                cards.add(card(o));
+                cards.add(card(o, now, agentNames));
             }
         }
         Map<String, Object> signIn = new LinkedHashMap<>();
@@ -834,7 +854,7 @@ public class ApprovalService {
     // ── Cards ────────────────────────────────────────────────────────────────────────────────────────────
 
     /** A waiting action as the approvals page shows it: plain words, every exact value, never internals. */
-    private Map<String, Object> card(Owned o) {
+    private Map<String, Object> card(Owned o, Instant now, Map<String, String> agentNames) {
         StoredHold h = o.hold();
         HoldEnvelope env = o.env();
         boolean question = h.kind() == HoldKind.BUDGET;
@@ -853,7 +873,18 @@ public class ApprovalService {
         card.put("title", title(h.card()));
         card.put("reason", sentence(env.reason()));
         card.put("tool", tool);
-        card.put("values", r != null && r.args() != null ? r.args() : shownValues(o));
+        Map<String, Object> values = r != null && r.args() != null ? r.args() : shownValues(o);
+        card.put("values", values);
+        // What the card says first (engine plan step 16): what will happen, read from the exact values above by the
+        // label the step was held under, so the words and the values can't disagree; which assistant asked; and the
+        // request it belongs to, whose summary carries the time of the person's message. Each is null when it can't
+        // be read or verified, and the page then words the card from the rest.
+        CardWords w = words;
+        TaskEnvelope task = w != null ? requestOf(o, now) : null;
+        card.put("effect", effect(env));
+        card.put("roles", w != null ? roles(w.labels(), env, values, task) : null);
+        card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
+        card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
         card.put("warnings", warnings(env, question));
         Map<String, Object> retype = null;
         if (needsRetype(env) && r != null && r.args() != null && r.args().get(env.retypeArg()) != null) {
@@ -869,6 +900,108 @@ public class ApprovalService {
         card.put("heldAt", Instant.ofEpochSecond(env.iat()).toString());
         card.put("expiresAt", Instant.ofEpochSecond(env.exp()).toString());
         return card;
+    }
+
+    /**
+     * The request this action belongs to, verified as the person's own (its stored bytes, its version, its owner and
+     * tenant), also once it has ended or was stopped; null otherwise.
+     */
+    private TaskEnvelope requestOf(Owned o, Instant now) {
+        HoldEnvelope env = o.env();
+        if (o.hold().taskId() == null || env.task() == null || env.owner() == null) {
+            return null;
+        }
+        try {
+            TaskCheck t = tasks.check(o.hold().taskId(), env.task().s256(), env.owner().sub(), env.owner().idp(),
+                    env.tenant(), now, true);
+            return switch (t.result()) {
+                case VALID, STOPPED, REVOKED, EXPIRED -> t.task() != null ? t.task().envelope() : null;
+                default -> null;
+            };
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: a card's request couldn't be read ({})", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** The held step's effect as its hold recorded it (READ, WRITE or SEND); null when it wasn't known. */
+    static String effect(HoldEnvelope env) {
+        String e = env.flags() != null ? env.flags().effect() : null;
+        for (ToolEffect known : ToolEffect.values()) {
+            if (known.name().equals(e)) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The values the step's label gives a role (engine plan step 16): its targets (at most the summary's number by
+     * value, the rest counted), its action, its quantity and its recipient, each exactly as the card's values hold it,
+     * and whether that recipient is the person who asked (null when that can't be known). Only under the label the
+     * step was held with: none for a tool nobody reviewed, a label that didn't match the tool, or a label whose effect
+     * has changed since.
+     */
+    static Map<String, Object> roles(ToolLabelCatalog catalog, HoldEnvelope env, Map<String, Object> values,
+                                     TaskEnvelope task) {
+        String effect = effect(env);
+        if (catalog == null || values == null || effect == null || env.flags().labelBroken()
+                || env.capability() == null) {
+            return null;
+        }
+        ToolLabel label;
+        try {
+            label = catalog.find(CapabilityType.valueOf(env.capability().type()), env.capability().publicName())
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (label == null || label.effect() == null || !label.effect().name().equals(effect)) {
+            return null;
+        }
+        List<String> targets = label.targets(values);
+        int listed = Math.min(targets.size(), TaskSummary.LISTED_MOST);
+        String to = label.recipient(values).orElse(null);
+        String ownerEmail = task != null && task.owner() != null ? task.owner().email() : null;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("targets", List.copyOf(targets.subList(0, listed)));
+        out.put("moreTargets", targets.size() - listed);
+        out.put("action", label.action(values).orElse(null));
+        out.put("quantity", label.quantity(values).orElse(null));
+        out.put("recipient", to);
+        // Whether the recipient is the person who asked: "me" always is; an address only when the request's owner
+        // is known, so an unverified request claims neither.
+        out.put("toYou", to == null ? null : TaskSummary.isOwner(to, ownerEmail) ? Boolean.TRUE
+                : ownerEmail != null && !ownerEmail.isBlank() ? Boolean.FALSE : null);
+        return out;
+    }
+
+    /**
+     * The asking assistant's registered name in this hold's tenant, or null: never an internal key. Each assistant is
+     * looked up once per list.
+     */
+    private static String agentName(GatewayAgentRepository repo, HoldEnvelope env, Map<String, String> seen) {
+        UUID id = env.actor() != null ? parse(env.actor().agentId()) : null;
+        if (repo == null || id == null || env.tenant() == null) {
+            return null;
+        }
+        String key = id + "|" + env.tenant();
+        if (seen.containsKey(key)) {
+            return seen.get(key);
+        }
+        String name = null;
+        try {
+            name = repo.findById(id)
+                    .filter(a -> env.tenant().equals(a.getWsTenantName()))
+                    .map(GatewayAgentEntity::getAgentName)
+                    .map(String::trim)
+                    .filter(n -> !n.isEmpty())
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: a card's assistant couldn't be read ({})", e.getClass().getSimpleName());
+        }
+        seen.put(key, name);
+        return name;
     }
 
     /** The held call's exact inputs for the card, read on their own (also for an action that can't run here). */

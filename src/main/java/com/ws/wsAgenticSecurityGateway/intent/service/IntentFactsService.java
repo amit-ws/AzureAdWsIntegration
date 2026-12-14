@@ -613,7 +613,7 @@ public class IntentFactsService {
                     if (notOnePlainValue(args, label.sideArg())) {
                         return OffTask.off(NOT_ONE_VALUE + want);
                     }
-                    Optional<String> side = label.side(args);
+                    Optional<String> side = label.action(args);
                     if (side.isEmpty() || !side.get().equalsIgnoreCase(want)) {
                         return OffTask.off("the order's side (" + sideText(side) + ") differs from your request ("
                                 + want + ")");
@@ -1000,7 +1000,7 @@ public class IntentFactsService {
             out.put(label.targetArg(), targets);
         }
         if (label.sideArg() != null && out.containsKey(label.sideArg())) {
-            label.side(source).ifPresent(side -> out.put(label.sideArg(), side.toUpperCase(Locale.ROOT)));
+            label.action(source).ifPresent(side -> out.put(label.sideArg(), side.toUpperCase(Locale.ROOT)));
         }
         if (label.quantityArg() != null && out.containsKey(label.quantityArg())) {
             label.quantity(source).ifPresent(q -> {

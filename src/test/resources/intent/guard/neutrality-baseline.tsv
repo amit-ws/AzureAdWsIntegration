@@ -1,7 +1,7 @@
 # NeutralityRatchetTest baseline: finance words left in engine code. Rows may only be lowered or deleted.
 # format	1
 # tokens	sha256:a0d5f56cdcd400db1beccf64f90bb29e17b047f1cd37a29d9cf7863c9fc3da4c
-# totals	id=92	str=91	shape=1	com=101	res=0
+# totals	id=89	str=91	shape=1	com=99	res=0
 intent/IntentProperties.java	str	console	1
 intent/IntentProperties.java	com	company	1
 intent/capture/CaptureOutput.java	id	side	3
@@ -71,10 +71,10 @@ intent/model/TaskSpec.java	com	sell	1
 intent/model/TaskSpec.java	com	stocks	1
 intent/model/TaskTarget.java	com	company	3
 intent/model/TaskTarget.java	com	ticker	2
-intent/model/ToolLabel.java	id	side	4
-intent/model/ToolLabel.java	com	buy	3
+intent/model/ToolLabel.java	id	side	3
+intent/model/ToolLabel.java	com	buy	2
 intent/model/ToolLabel.java	com	company	1
-intent/model/ToolLabel.java	com	sell	3
+intent/model/ToolLabel.java	com	sell	2
 intent/model/ToolLabel.java	com	trade	1
 intent/service/ApprovalGuard.java	str	console	4
 intent/service/ApprovalService.java	id	research	1
@@ -93,7 +93,7 @@ intent/service/HoldService.java	com	company	1
 intent/service/HoldService.java	com	research	1
 intent/service/IntentFactsService.java	id	company	2
 intent/service/IntentFactsService.java	id	research	6
-intent/service/IntentFactsService.java	id	side	19
+intent/service/IntentFactsService.java	id	side	17
 intent/service/IntentFactsService.java	id	ticker	1
 intent/service/IntentFactsService.java	str	buy	1
 intent/service/IntentFactsService.java	str	companies	1

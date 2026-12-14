@@ -101,10 +101,16 @@ final class TaskSummary {
         if (v.isEmpty()) {
             return "unnamed";
         }
-        if (SELF.contains(v.toLowerCase(Locale.ROOT))
-                || (ownerEmail != null && !ownerEmail.isBlank() && v.equalsIgnoreCase(ownerEmail.trim()))) {
-            return "you";
-        }
-        return "named";
+        return isOwner(v, ownerEmail) ? "you" : "named";
+    }
+
+    /**
+     * Whether a recipient is the person who asked: "me" or "myself", or their own email (ignoring case and spaces).
+     * One rule for every screen, so the request box and an approval card say "you" for the same recipients.
+     */
+    static boolean isOwner(String recipient, String ownerEmail) {
+        String v = recipient != null ? recipient.trim() : "";
+        return !v.isEmpty() && (SELF.contains(v.toLowerCase(Locale.ROOT))
+                || (ownerEmail != null && !ownerEmail.isBlank() && v.equalsIgnoreCase(ownerEmail.trim())));
     }
 }

@@ -118,13 +118,13 @@ class ToolLabelTest {
     void sideQuantityRecipient() {
         ToolLabel order = order();
         Map<String, Object> call = args("symbol", "AAA", "side", " BUY ", "qty", 10);
-        assertThat(order.side(call)).contains("BUY");
+        assertThat(order.action(call)).contains("BUY");
         assertThat(order.quantity(call)).contains("10");
         assertThat(order.recipient(call)).isEmpty();
 
-        assertThat(order.side(args("side", "  "))).isEmpty();
+        assertThat(order.action(args("side", "  "))).isEmpty();
         assertThat(order.quantity(args())).isEmpty();
-        assertThat(order.side(null)).isEmpty();
+        assertThat(order.action(null)).isEmpty();
 
         assertThat(send().recipient(args("recipient", " me "))).contains("me");
         assertThat(send().recipient(args("recipient", ""))).isEmpty();
@@ -135,7 +135,7 @@ class ToolLabelTest {
     void undeclaredRoles_neverRead() {
         Map<String, Object> call = args("symbol", "AAA", "side", "SELL", "qty", 500, "recipient", "x@example.com");
         ToolLabel read = singleTarget();
-        assertThat(read.side(call)).isEmpty();
+        assertThat(read.action(call)).isEmpty();
         assertThat(read.quantity(call)).isEmpty();
         assertThat(read.recipient(call)).isEmpty();
     }

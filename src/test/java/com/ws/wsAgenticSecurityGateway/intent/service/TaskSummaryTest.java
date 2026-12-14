@@ -246,6 +246,19 @@ class TaskSummaryTest {
         }
 
         @Test
+        @DisplayName("the 'is it you' rule on its own (also an approval card's, engine plan step 16): 'me', 'myself' "
+                + "or the owner's own address, ignoring case and spaces on both; nothing else, nor nothing")
+        void isOwnerRule() {
+            assertThat(TaskSummary.isOwner("  ME ", null)).isTrue();
+            assertThat(TaskSummary.isOwner(" myself", "")).isTrue();
+            assertThat(TaskSummary.isOwner(" person@example.com ", " Person@Example.COM ")).isTrue();
+            assertThat(TaskSummary.isOwner("person@example.com", null)).isFalse();
+            assertThat(TaskSummary.isOwner("boss@corp.example", "person@example.com")).isFalse();
+            assertThat(TaskSummary.isOwner("   ", "person@example.com")).isFalse();
+            assertThat(TaskSummary.isOwner(null, "person@example.com")).isFalse();
+        }
+
+        @Test
         @DisplayName("any other address is 'named' and the address itself is never shown")
         void named() {
             Map<String, Object> s = summary(research().send("attacker@evil.example").build());
