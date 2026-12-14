@@ -77,6 +77,13 @@ class TaskStoreTest {
                         && r.getFrontDoorAzp().equals(inv.getArgument(2))
                         && r.getTurnId().equals(inv.getArgument(3)))
                 .findFirst());
+        when(repository.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnIdIn(anyString(), anyString(), anyString(),
+                any())).thenAnswer(inv -> rows.values().stream()
+                .filter(r -> r.getWsTenantName().equals(inv.getArgument(0))
+                        && r.getOwnerSub().equals(inv.getArgument(1))
+                        && r.getFrontDoorAzp().equals(inv.getArgument(2))
+                        && ((java.util.Collection<?>) inv.getArgument(3)).contains(r.getTurnId()))
+                .toList());
         when(repository.markStopped(any(), any(), any())).thenAnswer(inv -> {
             IntentTaskEntity e = rows.get((UUID) inv.getArgument(0));
             if (e == null || !"ACTIVE".equals(e.getStatus())) {
@@ -581,6 +588,47 @@ class TaskStoreTest {
             row.setTaskS256(CanonicalJson.s256(row.getTaskJson()));
             assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "turn-1"))
                     .as("the owner is read from the bytes, not the column").isEmpty();
+        }
+
+        @Test
+        @DisplayName("step 24, findOwnTurns: the person's own requests for several turns at once, by turn, each checked "
+                + "as findOwnTurn checks one; a changed one is left out")
+        void ownTurns() {
+            TaskRef one = store.create(newTask("turn-1"), NOW);
+            TaskRef two = store.create(newTask("turn-2"), NOW);
+            TaskRef three = store.create(newTask("turn-3"), NOW);
+            IntentTaskEntity changed = rows.get(three.id());
+            changed.setTaskJson(changed.getTaskJson().replace("AAA", "BBB"));
+
+            Map<String, com.ws.wsAgenticSecurityGateway.intent.model.StoredTask> found = store.findOwnTurns("tenant-a",
+                    "sub-1", IDP, "agent-console", List.of("turn-1", "turn-2", "turn-3", "turn-4", "turn-1"));
+
+            assertThat(found).containsOnlyKeys("turn-1", "turn-2");
+            assertThat(found.get("turn-1").id()).isEqualTo(one.id());
+            assertThat(found.get("turn-2").id()).isEqualTo(two.id());
+            assertThat(found.get("turn-2").status()).isEqualTo("ACTIVE");
+        }
+
+        @Test
+        @DisplayName("step 24, findOwnTurns: nothing for another person, provider, tenant or front door; bad turn ids are "
+                + "never looked up; nothing asked, nothing read")
+        void notOwnTurns() {
+            store.create(newTask("turn-1"), NOW);
+            List<String> turns = List.of("turn-1");
+            assertThat(store.findOwnTurns("tenant-a", "sub-2", IDP, "agent-console", turns)).isEmpty();
+            assertThat(store.findOwnTurns("tenant-a", "sub-1", "https://other/realms/r", "agent-console", turns))
+                    .as("the provider is read from the bytes").isEmpty();
+            assertThat(store.findOwnTurns("tenant-b", "sub-1", IDP, "agent-console", turns)).isEmpty();
+            assertThat(store.findOwnTurns("tenant-a", "sub-1", IDP, "other-console", turns)).isEmpty();
+            assertThat(store.findOwnTurns(null, "sub-1", IDP, "agent-console", turns)).isEmpty();
+            assertThat(store.findOwnTurns("tenant-a", "sub-1", IDP, "agent-console", null)).isEmpty();
+
+            org.mockito.Mockito.clearInvocations(repository);
+            assertThat(store.findOwnTurns("tenant-a", "sub-1", IDP, "agent-console",
+                    java.util.Arrays.asList("turn 1", "t".repeat(65), null, ""))).isEmpty();
+            assertThat(store.findOwnTurns("tenant-a", "sub-1", IDP, "agent-console", List.of())).isEmpty();
+            org.mockito.Mockito.verify(repository, org.mockito.Mockito.never())
+                    .findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnIdIn(any(), any(), any(), any());
         }
     }
     // ── Watch only (M0b step 7) ──────────────────────────────────────────────────────────────────────

@@ -2,11 +2,13 @@ package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
+import com.ws.wsAgenticSecurityGateway.intent.service.MyRequestsService;
 import com.ws.wsAgenticSecurityGateway.intent.service.PersonTrailService;
 import com.ws.wsAgenticSecurityGateway.intent.service.RequestStopService;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -16,6 +18,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
@@ -31,6 +34,10 @@ import java.util.Map;
  *
  * <p>{@code GET /api/tasks/trace/{traceId}} returns the person's own records under a chat turn's trace for the
  * console's governance trail ({@link PersonTrailService}), with the same sign-in checks.
+ *
+ * <p>{@code GET /api/tasks/mine?before=} lists the person's own requests of the last seven days, newest first, a page at a
+ * time (build order step 24, {@link MyRequestsService}); {@code before} is the {@code next} an earlier page gave. Never
+ * cached. Same sign-in checks.
  *
  * <p>{@code POST /api/tasks/turn/{turnId}/stop} stops the person's own request for a turn (M1,
  * {@link RequestStopService}), in every state, with the same sign-in checks as reading it: a Stop only takes authority
@@ -48,13 +55,27 @@ public class TaskController {
     private final TaskViewService view;
     private final PersonTrailService trail;
     private final RequestStopService stops;
+    private final MyRequestsService mine;
 
     public TaskController(ApprovalGuard guard, TaskViewService view, PersonTrailService trail,
-                          RequestStopService stops) {
+                          RequestStopService stops, MyRequestsService mine) {
         this.guard = guard;
         this.view = view;
         this.trail = trail;
         this.stops = stops;
+        this.mine = mine;
+    }
+
+    @GetMapping("/mine")
+    public ResponseEntity<Map<String, Object>> mine(@RequestParam(value = "before", required = false) String before,
+                                                    HttpServletRequest request) {
+        Instant now = Instant.now();
+        ApprovalGuard.Result who = guard.check(request, false, now);
+        if (!who.ok()) {
+            return refusal(who.refusal());
+        }
+        ApprovalService.Reply r = mine.page(who.person(), before, now);
+        return ResponseEntity.status(r.status()).cacheControl(CacheControl.noStore()).body(r.body());
     }
 
     @GetMapping("/turn/{turnId}")

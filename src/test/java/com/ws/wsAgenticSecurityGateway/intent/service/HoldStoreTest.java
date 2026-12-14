@@ -578,6 +578,60 @@ class HoldStoreTest {
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.VALID);
     }
 
+    // ── Build order step 24: the cards of several requests at once (My requests) ───────────────────────────
+
+    @Test
+    @DisplayName("step 24: the cards of several of one person's requests at once, by request, each checked as a list "
+            + "checks it; a changed card is still returned as changed (the caller leaves it out), never as valid")
+    void checksForTasks() {
+        UUID first = taskId;
+        UUID a1 = store.create(call("{\"symbol\":\"A1\"}"), NOW).hold().id();
+        UUID a2 = store.create(call("{\"symbol\":\"A2\"}"), NOW).hold().id();
+        taskId = UUID.randomUUID();
+        UUID second = taskId;
+        UUID b1 = store.create(call("{\"symbol\":\"B1\"}"), NOW).hold().id();
+        taskId = UUID.randomUUID();
+        store.create(call("{\"symbol\":\"C1\"}"), NOW); // a request not asked about
+        row(a2).setHoldJson(row(a2).getHoldJson().replace("broker_place_order", "broker_cancel_order"));
+        when(repository.findTop1000ByWsTenantNameAndOwnerSubAndTaskIdInOrderByCreatedAtDesc(any(), any(), any()))
+                .thenAnswer(inv -> rows.values().stream()
+                        .filter(r -> r.getWsTenantName().equals(inv.getArgument(0))
+                                && r.getOwnerSub().equals(inv.getArgument(1)))
+                        .toList()); // returns more than asked: the store keeps only the requests it asked about
+
+        Map<UUID, List<HoldCheck>> found = store.checksForTasks("tenant-a", "sub-1", List.of(first, second));
+
+        assertThat(found).containsOnlyKeys(first, second);
+        assertThat(found.get(first)).extracting(c -> c.result())
+                .containsExactlyInAnyOrder(HoldCheck.Result.VALID, HoldCheck.Result.EDITED);
+        assertThat(found.get(first)).filteredOn(HoldCheck::isValid).extracting(c -> c.hold().id()).containsExactly(a1);
+        assertThat(found.get(second)).extracting(c -> c.hold().id()).containsExactly(b1);
+        verify(repository).findTop1000ByWsTenantNameAndOwnerSubAndTaskIdInOrderByCreatedAtDesc("tenant-a", "sub-1",
+                List.of(first, second));
+    }
+
+    @Test
+    @DisplayName("step 24: at most 50 cards a request (as the turn view reads), and nothing read for no requests, no "
+            + "tenant or no person")
+    void checksForTasksBounded() {
+        for (int i = 0; i < HoldStore.CARDS_A_TASK + 3; i++) {
+            store.create(call("{\"symbol\":\"S" + i + "\"}"), NOW);
+        }
+        when(repository.findTop1000ByWsTenantNameAndOwnerSubAndTaskIdInOrderByCreatedAtDesc(any(), any(), any()))
+                .thenAnswer(inv -> List.copyOf(rows.values()));
+
+        assertThat(store.checksForTasks("tenant-a", "sub-1", List.of(taskId)).get(taskId))
+                .hasSize(HoldStore.CARDS_A_TASK);
+
+        org.mockito.Mockito.clearInvocations(repository);
+        assertThat(store.checksForTasks("tenant-a", "sub-1", List.of())).isEmpty();
+        assertThat(store.checksForTasks("tenant-a", "sub-1", null)).isEmpty();
+        assertThat(store.checksForTasks(null, "sub-1", List.of(taskId))).isEmpty();
+        assertThat(store.checksForTasks("tenant-a", null, List.of(taskId))).isEmpty();
+        verify(repository, never()).findTop1000ByWsTenantNameAndOwnerSubAndTaskIdInOrderByCreatedAtDesc(any(), any(),
+                any());
+    }
+
     // ── A NewHold with one field changed (records have no withers) ─────────────────────────────────────────
 
     private static NewHold with(NewHold h, String field, Object v) {

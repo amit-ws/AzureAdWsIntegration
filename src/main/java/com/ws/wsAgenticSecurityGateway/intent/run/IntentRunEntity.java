@@ -31,7 +31,11 @@ import java.util.UUID;
                 @UniqueConstraint(name = "uk_intent_run_turn",
                         columnNames = {"ws_tenant_name", "owner_sub", "front_door_azp", "turn_id"}),
                 @UniqueConstraint(name = "uk_intent_run_task", columnNames = {"task_id"})},
-        indexes = @Index(name = "idx_intent_run_tenant_started", columnList = "ws_tenant_name, started_at, id"))
+        indexes = {
+                @Index(name = "idx_intent_run_tenant_started", columnList = "ws_tenant_name, started_at, id"),
+                // Build order step 24: one person's own runs over a window, newest first (My requests).
+                @Index(name = "idx_intent_run_owner_started",
+                        columnList = "ws_tenant_name, owner_sub, started_at, id")})
 @Data
 @NoArgsConstructor
 @AllArgsConstructor

@@ -9,7 +9,8 @@ import java.util.UUID;
 
 /**
  * Intent engine M0b step 10: where the next page of runs starts, as an opaque text for the page to send back: the
- * started time and id of the last run shown, base64url-encoded. Anything else is refused, never guessed at.
+ * started time and id of the last run shown, base64url-encoded. Anything else is refused, never guessed at. The admin's
+ * Runs list and the person's own My requests (build order step 24) page the same way.
  */
 public final class RunCursor {
 
@@ -21,12 +22,12 @@ public final class RunCursor {
     private RunCursor() {
     }
 
-    static String encode(LocalDateTime startedAt, UUID id) {
+    public static String encode(LocalDateTime startedAt, UUID id) {
         String raw = startedAt + "|" + id;
         return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
     }
 
-    static Optional<Position> decode(String cursor) {
+    public static Optional<Position> decode(String cursor) {
         if (cursor == null || cursor.isEmpty() || cursor.length() > MAX_LENGTH) {
             return Optional.empty();
         }

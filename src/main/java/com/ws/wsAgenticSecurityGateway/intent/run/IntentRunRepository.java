@@ -78,4 +78,19 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
                                    @Param("to") LocalDateTime to, @Param("door") String door,
                                    @Param("beforeAt") LocalDateTime beforeAt, @Param("beforeId") UUID beforeId,
                                    @Param("limit") int limit);
+
+    /**
+     * Build order step 24: one page of one person's own runs through one front door, newest first, started in
+     * [from, to), strictly before the cursor (started time, then id). Keyset paging on the person's started index; the
+     * tenant, the person and the door are always named, so nobody else's run is ever read.
+     */
+    @Query(value = "SELECT * FROM ws_agentic_security.intent_run WHERE ws_tenant_name = :tenant "
+            + "AND owner_sub = :sub AND front_door_azp = :azp "
+            + "AND started_at >= :from AND started_at < :to "
+            + "AND (started_at, id) < (:beforeAt, :beforeId) "
+            + "ORDER BY started_at DESC, id DESC LIMIT :limit", nativeQuery = true)
+    List<IntentRunEntity> findPersonPage(@Param("tenant") String tenant, @Param("sub") String sub,
+                                         @Param("azp") String azp, @Param("from") LocalDateTime from,
+                                         @Param("to") LocalDateTime to, @Param("beforeAt") LocalDateTime beforeAt,
+                                         @Param("beforeId") UUID beforeId, @Param("limit") int limit);
 }

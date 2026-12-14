@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
+import com.ws.wsAgenticSecurityGateway.intent.service.MyRequestsService;
 import com.ws.wsAgenticSecurityGateway.intent.service.PersonTrailService;
 import com.ws.wsAgenticSecurityGateway.intent.service.RequestStopService;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService;
@@ -39,7 +40,7 @@ class TaskControllerStopTest {
     @BeforeEach
     void setUp() {
         mvc = MockMvcBuilders.standaloneSetup(new TaskController(guard, mock(TaskViewService.class),
-                mock(PersonTrailService.class), stops)).build();
+                mock(PersonTrailService.class), stops, mock(MyRequestsService.class))).build();
     }
 
     private static Map<String, Object> body(String key, Object value) {

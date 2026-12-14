@@ -8,6 +8,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -17,6 +18,10 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
     /** The task for one console turn, if any (unique per tenant, person, front door and turn). */
     Optional<IntentTaskEntity> findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(
             String wsTenantName, String ownerSub, String frontDoorAzp, String turnId);
+
+    /** Build order step 24: one person's tasks for several console turns at once (My requests reads a page this way). */
+    List<IntentTaskEntity> findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnIdIn(
+            String wsTenantName, String ownerSub, String frontDoorAzp, Collection<String> turnIds);
 
     /** Stops an active task. Returns 1 if it was active and is now stopped, 0 otherwise. */
     @Modifying

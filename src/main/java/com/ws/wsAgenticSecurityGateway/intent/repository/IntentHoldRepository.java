@@ -8,6 +8,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -41,6 +42,11 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
 
     /** A task's holds, newest first, at most 50 (piece 13: the person's own step screens). */
     List<IntentHoldEntity> findTop50ByTaskIdOrderByCreatedAtDesc(UUID taskId);
+
+    /** Build order step 24: the cards of several of one person's tasks at once (My requests), newest first. */
+    List<IntentHoldEntity> findTop1000ByWsTenantNameAndOwnerSubAndTaskIdInOrderByCreatedAtDesc(String wsTenantName,
+                                                                                               String ownerSub,
+                                                                                               Collection<UUID> taskIds);
 
     /** A person's holds whose status changed after a time, newest change first, at most 20 (piece 13: "Recent"). */
     List<IntentHoldEntity> findTop20ByWsTenantNameAndOwnerSubAndStatusChangedAtAfterOrderByStatusChangedAtDesc(

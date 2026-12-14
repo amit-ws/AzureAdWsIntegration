@@ -13,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
+import com.ws.wsAgenticSecurityGateway.intent.service.MyRequestsService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
@@ -107,7 +108,7 @@ class PersonRoutesStateTest {
                 new PendingTurnStops(), mock(GatewayAuditService.class), props);
         stops.setIntentModeSource(source);
         mvc = MockMvcBuilders.standaloneSetup(new ApprovalController(guard, approvals),
-                new TaskController(guard, view, trail, stops)).build();
+                new TaskController(guard, view, trail, stops, mock(MyRequestsService.class))).build();
         when(audit.getTraceChain(TRACE)).thenReturn(rows);
     }
 

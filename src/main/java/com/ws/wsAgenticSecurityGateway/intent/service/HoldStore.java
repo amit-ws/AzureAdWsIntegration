@@ -24,7 +24,10 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -55,6 +58,8 @@ public class HoldStore {
     static final int MAX_POLICY_ID = 256;
     /** How much longer than the approval time a sealed lifetime may be (a setting lowered after the hold was made). */
     static final long MAX_TTL_SKEW_SECONDS = 60;
+    /** Build order step 24: the most cards My requests reads for one request (as the turn view reads). */
+    static final int CARDS_A_TASK = 50;
 
     private static final Pattern FINGERPRINT = Pattern.compile("[A-Za-z0-9_-]{43}");
 
@@ -231,6 +236,30 @@ public class HoldStore {
                 out.add(view(row));
             } catch (RuntimeException e) {
                 log.warn("Hold {} has a stored value the gateway doesn't know; not showing it", row.getId());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Build order step 24: the cards of several of one person's tasks at once (My requests), each checked as a list
+     * checks it ({@link #check(IntentHoldEntity)}; verify each check's owner before showing it), by task, newest first,
+     * at most {@value #CARDS_A_TASK} a task and 1,000 in all. The tenant and the person are named, so nobody else's card
+     * is read.
+     */
+    public Map<UUID, List<HoldCheck>> checksForTasks(String tenant, String ownerSub, Collection<UUID> taskIds) {
+        Map<UUID, List<HoldCheck>> out = new HashMap<>();
+        if (tenant == null || ownerSub == null || taskIds == null || taskIds.isEmpty()) {
+            return out;
+        }
+        for (IntentHoldEntity row : repository.findTop1000ByWsTenantNameAndOwnerSubAndTaskIdInOrderByCreatedAtDesc(
+                tenant, ownerSub, taskIds)) {
+            if (row.getTaskId() == null || !taskIds.contains(row.getTaskId())) {
+                continue;
+            }
+            List<HoldCheck> cards = out.computeIfAbsent(row.getTaskId(), k -> new ArrayList<>());
+            if (cards.size() < CARDS_A_TASK) {
+                cards.add(check(row));
             }
         }
         return out;

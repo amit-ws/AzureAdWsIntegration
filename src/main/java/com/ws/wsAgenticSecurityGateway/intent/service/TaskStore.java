@@ -30,6 +30,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -342,28 +346,55 @@ public class TaskStore {
             return Optional.empty();
         }
         return repository.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(tenant, ownerSub, frontDoorAzp, turnId)
-                .flatMap(row -> {
-                    String json = row.getTaskJson();
-                    if (json == null || row.getTaskS256() == null
-                            || !CanonicalJson.s256(json).equals(row.getTaskS256())) {
-                        return Optional.empty();
-                    }
-                    TaskEnvelope env;
-                    try {
-                        env = READER.readValue(json, TaskEnvelope.class);
-                    } catch (Exception e) {
-                        return Optional.empty();
-                    }
-                    if (env.v() != FORMAT_VERSION || row.getId() == null || !row.getId().toString().equals(env.id())
-                            || env.owner() == null || env.task() == null
-                            || !tenant.equals(env.tenant()) || !turnId.equals(env.turnId())
-                            || !ownerSub.equals(env.owner().sub()) || !ownerIdp.equals(env.owner().idp())
-                            || !frontDoorAzp.equals(env.owner().azp())) {
-                        return Optional.empty();
-                    }
-                    return Optional.of(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint(),
-                            row.getStatusReason(), row.isWatchOnly()));
-                });
+                .flatMap(row -> verifiedOwn(row, tenant, ownerSub, ownerIdp, frontDoorAzp, turnId));
+    }
+
+    /**
+     * Build order step 24: the person's own tasks for several console turns at once, by turn id, each checked exactly as
+     * {@link #findOwnTurn} checks one. A turn whose row is missing, someone else's or changed is simply left out.
+     */
+    public Map<String, StoredTask> findOwnTurns(String tenant, String ownerSub, String ownerIdp, String frontDoorAzp,
+                                                Collection<String> turnIds) {
+        if (isBlank(tenant) || isBlank(ownerSub) || isBlank(ownerIdp) || isBlank(frontDoorAzp) || turnIds == null) {
+            return Map.of();
+        }
+        List<String> plain = turnIds.stream().filter(TaskStore::plainTurnId).distinct().toList();
+        if (plain.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, StoredTask> out = new HashMap<>();
+        for (IntentTaskEntity row : repository.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnIdIn(tenant, ownerSub,
+                frontDoorAzp, plain)) {
+            String turnId = row.getTurnId();
+            if (turnId != null && plain.contains(turnId)) {
+                verifiedOwn(row, tenant, ownerSub, ownerIdp, frontDoorAzp, turnId).ifPresent(t -> out.put(turnId, t));
+            }
+        }
+        return out;
+    }
+
+    /** The row's task when its bytes are intact and it is this person's, through this door, for this turn. */
+    private static Optional<StoredTask> verifiedOwn(IntentTaskEntity row, String tenant, String ownerSub,
+                                                    String ownerIdp, String frontDoorAzp, String turnId) {
+        String json = row.getTaskJson();
+        if (json == null || row.getTaskS256() == null || !CanonicalJson.s256(json).equals(row.getTaskS256())) {
+            return Optional.empty();
+        }
+        TaskEnvelope env;
+        try {
+            env = READER.readValue(json, TaskEnvelope.class);
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+        if (env.v() != FORMAT_VERSION || row.getId() == null || !row.getId().toString().equals(env.id())
+                || env.owner() == null || env.task() == null
+                || !tenant.equals(env.tenant()) || !turnId.equals(env.turnId())
+                || !ownerSub.equals(env.owner().sub()) || !ownerIdp.equals(env.owner().idp())
+                || !frontDoorAzp.equals(env.owner().azp())) {
+            return Optional.empty();
+        }
+        return Optional.of(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint(),
+                row.getStatusReason(), row.isWatchOnly()));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
