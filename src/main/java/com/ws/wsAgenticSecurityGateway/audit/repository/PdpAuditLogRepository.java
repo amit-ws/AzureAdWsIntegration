@@ -66,25 +66,48 @@ public interface PdpAuditLogRepository extends JpaRepository<PdpAuditLog, UUID> 
     long countByPdpDecisionAndTimestampBetweenAndWsTenantName(String pdpDecision, LocalDateTime from, LocalDateTime to, String wsTenantName);
 
     /**
+     * Whether a decision record (aliased {@code p}) is the run of a step the person approved, and it went ahead (its
+     * check wasn't a block). Since the intent setting was recorded with each decision, the record says it was answered
+     * by an approved card; before that, the gateway's record of the same decision carries the approval's reference
+     * (its request id starts with "hold:"). The counts below use it to tell four outcomes apart: allowed (ALLOW, not
+     * an approved run), blocked (DENY), held for the person (REQUIRE_APPROVAL, not an approved run) and approved runs.
+     */
+    String APPROVED_RUN = """
+            (p.pdp_decision IS DISTINCT FROM 'DENY'
+             AND (COALESCE(p.mode_source, '') = 'APPROVED_CARD'
+                  OR (p.mode_source IS NULL
+                      AND EXISTS (SELECT 1 FROM ws_agentic_security.gateway_audit_log g
+                                  WHERE g.correlation_id = p.correlation_id
+                                    AND g.event_type = 'PDP_DECISION_RENDERED'
+                                    AND g.request_id LIKE 'hold:%'))))""";
+
+    /**
      * Per-policy decision activity for the CISO Policy-Activity view, aggregated DB-side.
      * {@code pdp_policy_id} can hold a comma-separated list when several policies co-decide, so it is split
      * ({@code unnest}) and each real policy id counted independently — a naive {@code GROUP BY pdp_policy_id}
      * would create bogus combined buckets. Synthetic markers (e.g. {@code DEFAULT_DENY}) fall away via the join
-     * to real {@code cedar_policy_id}s. Only {@code PDP_DECISION_RENDERED} rows carry a decision (ALLOW/DENY).
-     * Row shape: {@code [policy_id (String), evaluations (Long), allows (Long), denies (Long), last_fired (Timestamp)]}.
+     * to real {@code cedar_policy_id}s. Only {@code PDP_DECISION_RENDERED} rows carry a decision; the outcomes are
+     * told apart as in {@link #APPROVED_RUN}, so a step held for the person is never counted as denied.
+     * Row shape: {@code [policy_id (String), evaluations (Long), allows (Long), denies (Long), last_fired (Timestamp),
+     * held (Long), approved_runs (Long)]}.
      */
     @Query(value = """
             SELECT trim(raw.pid) AS policy_id,
                    COUNT(*) AS evaluations,
-                   COUNT(*) FILTER (WHERE a.pdp_decision = 'ALLOW') AS allows,
-                   COUNT(*) FILTER (WHERE a.pdp_decision = 'DENY') AS denies,
-                   MAX(a.timestamp) AS last_fired
-            FROM pdp_audit_log a
+                   COUNT(*) FILTER (WHERE a.decision = 'ALLOW' AND NOT a.approved) AS allows,
+                   COUNT(*) FILTER (WHERE a.decision = 'DENY') AS denies,
+                   MAX(a.timestamp) AS last_fired,
+                   COUNT(*) FILTER (WHERE a.decision = 'REQUIRE_APPROVAL' AND NOT a.approved) AS held,
+                   COUNT(*) FILTER (WHERE a.approved) AS approved_runs
+            FROM (SELECT p.pdp_policy_id, p.pdp_decision AS decision, p.timestamp,
+                         """ + APPROVED_RUN + """
+                          AS approved
+                  FROM ws_agentic_security.pdp_audit_log p
+                  WHERE p.event_type = 'PDP_DECISION_RENDERED' AND p.ws_tenant_name = :tenant
+                    AND p.pdp_policy_id IS NOT NULL) a
             CROSS JOIN LATERAL unnest(string_to_array(a.pdp_policy_id, ',')) AS raw(pid)
-            WHERE a.event_type = 'PDP_DECISION_RENDERED'
-              AND a.ws_tenant_name = :tenant
-              AND a.pdp_policy_id IS NOT NULL
-              AND trim(raw.pid) IN (SELECT cedar_policy_id FROM gateway_policy WHERE ws_tenant_name = :tenant)
+            WHERE trim(raw.pid) IN (SELECT cedar_policy_id FROM ws_agentic_security.gateway_policy
+                                    WHERE ws_tenant_name = :tenant)
             GROUP BY trim(raw.pid)
             """, nativeQuery = true)
     List<Object[]> aggregatePolicyActivity(@Param("tenant") String tenant);
@@ -106,19 +129,57 @@ public interface PdpAuditLogRepository extends JpaRepository<PdpAuditLog, UUID> 
     List<Object[]> policyDecisionCoverage(@Param("tenant") String tenant);
 
     /**
-     * The resources an agent has ACTUALLY reached (allowed calls) — the ground-truth "used" side of the CISO
-     * Blast-Radius, complete and clean (100% of decision rows carry a subject/resource). Row shape:
+     * The policy report's roll-up of one tenant's decisions: the four outcomes (see {@link #APPROVED_RUN}) and what
+     * decided each one. A decision counts once, for the first that applies of: one of the tenant's own policies
+     * now, one of the gateway's intent rules (their ids passed comma-separated in {@code :rules}), a policy since
+     * removed, or no policy (no id, or only the markers for no match, no policies and a failed check). Single row
+     * (all Long): {@code [total, allowed, denied, held, approved_runs, by_your_policies, by_intent_rules,
+     * by_removed_policies, no_policy]}.
+     */
+    @Query(value = """
+            WITH d AS (
+              SELECT p.id, p.pdp_decision AS decision,
+                     """ + APPROVED_RUN + """
+                      AS approved,
+                     ARRAY(SELECT btrim(x.pid) FROM unnest(string_to_array(COALESCE(p.pdp_policy_id, ''), ',')) AS x(pid)
+                           WHERE btrim(x.pid) NOT IN ('', 'DEFAULT_DENY', 'NO_POLICIES', 'EVAL_ERROR')) AS ids
+              FROM ws_agentic_security.pdp_audit_log p
+              WHERE p.event_type = 'PDP_DECISION_RENDERED' AND p.ws_tenant_name = :tenant),
+            own AS (SELECT COALESCE(array_agg(CAST(cedar_policy_id AS text)), ARRAY[]::text[]) AS ids
+                    FROM ws_agentic_security.gateway_policy
+                    WHERE ws_tenant_name = :tenant AND cedar_policy_id IS NOT NULL),
+            rules AS (SELECT COALESCE(string_to_array(CAST(:rules AS text), ','), ARRAY[]::text[]) AS ids)
+            SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE d.decision = 'ALLOW' AND NOT d.approved) AS allowed,
+                   COUNT(*) FILTER (WHERE d.decision = 'DENY') AS denied,
+                   COUNT(*) FILTER (WHERE d.decision = 'REQUIRE_APPROVAL' AND NOT d.approved) AS held,
+                   COUNT(*) FILTER (WHERE d.approved) AS approved_runs,
+                   COUNT(*) FILTER (WHERE (d.ids && own.ids)) AS by_your_policies,
+                   COUNT(*) FILTER (WHERE NOT (d.ids && own.ids) AND (d.ids && rules.ids)) AS by_intent_rules,
+                   COUNT(*) FILTER (WHERE NOT (d.ids && own.ids) AND NOT (d.ids && rules.ids)
+                                      AND cardinality(d.ids) > 0) AS by_removed_policies,
+                   COUNT(*) FILTER (WHERE cardinality(d.ids) = 0) AS no_policy
+            FROM d CROSS JOIN own CROSS JOIN rules
+            """, nativeQuery = true)
+    List<Object[]> policyReportCoverage(@Param("tenant") String tenant, @Param("rules") String rules);
+
+    /**
+     * The resources an agent has ACTUALLY reached (allowed calls, and the runs of steps the person approved) — the
+     * ground-truth "used" side of the CISO Blast-Radius, complete and clean (100% of decision rows carry a
+     * subject/resource). Row shape:
      * {@code [resource_id (String), action (String: toolCall|skillInvocation), uses (Long), last_used (Timestamp)]}.
      */
     @Query(value = """
-            SELECT pdp_resource AS resource_id,
-                   MAX(pdp_action) AS action,
+            SELECT p.pdp_resource AS resource_id,
+                   MAX(p.pdp_action) AS action,
                    COUNT(*) AS uses,
-                   MAX(timestamp) AS last_used
-            FROM pdp_audit_log
-            WHERE event_type = 'PDP_DECISION_RENDERED' AND pdp_decision = 'ALLOW'
-              AND ws_tenant_name = :tenant AND pdp_subject = :subject
-            GROUP BY pdp_resource
+                   MAX(p.timestamp) AS last_used
+            FROM ws_agentic_security.pdp_audit_log p
+            WHERE p.event_type = 'PDP_DECISION_RENDERED'
+              AND p.ws_tenant_name = :tenant AND p.pdp_subject = :subject
+              AND (p.pdp_decision = 'ALLOW' OR """ + APPROVED_RUN + """
+            )
+            GROUP BY p.pdp_resource
             """, nativeQuery = true)
     List<Object[]> actualReachBySubject(@Param("tenant") String tenant, @Param("subject") String subject);
 
@@ -220,28 +281,42 @@ public interface PdpAuditLogRepository extends JpaRepository<PdpAuditLog, UUID> 
             nativeQuery = true)
     List<Object[]> ledgerSpan(@Param("tenant") String tenant);
 
-    /** Enforcement outcomes within the window. Row: {@code [pdp_decision, decisionBasis, count]}. */
+    /**
+     * Enforcement outcomes within the window. Row: {@code [pdp_decision, decisionBasis, count, approved run (Boolean)]}
+     * (see {@link #APPROVED_RUN}).
+     */
     @Query(value = """
-            SELECT pdp_decision, COALESCE(pdp_context ->> 'decisionBasis', '') AS basis, COUNT(*)
-            FROM pdp_audit_log
-            WHERE event_type = 'PDP_DECISION_RENDERED' AND ws_tenant_name = :tenant
-              AND timestamp >= :from AND timestamp < :to
-            GROUP BY pdp_decision, COALESCE(pdp_context ->> 'decisionBasis', '')
+            SELECT x.decision, x.basis, COUNT(*), x.approved
+            FROM (SELECT p.pdp_decision AS decision, COALESCE(p.pdp_context ->> 'decisionBasis', '') AS basis,
+                         """ + APPROVED_RUN + """
+                          AS approved
+                  FROM ws_agentic_security.pdp_audit_log p
+                  WHERE p.event_type = 'PDP_DECISION_RENDERED' AND p.ws_tenant_name = :tenant
+                    AND p.timestamp >= :from AND p.timestamp < :to) x
+            GROUP BY x.decision, x.basis, x.approved
             """, nativeQuery = true)
     List<Object[]> windowEnforcement(@Param("tenant") String tenant,
                                      @Param("from") java.time.LocalDateTime from,
                                      @Param("to") java.time.LocalDateTime to);
 
-    /** Per-agent activity within the window. Row: {@code [pdp_subject, total, allowed, denied, distinctResources]}. */
+    /**
+     * Per-agent activity within the window, the outcomes told apart as in {@link #APPROVED_RUN}. Row:
+     * {@code [pdp_subject, total, allowed, denied, distinctResources, held, approvedRuns]}.
+     */
     @Query(value = """
-            SELECT pdp_subject, COUNT(*) AS total,
-                   COUNT(*) FILTER (WHERE pdp_decision = 'ALLOW') AS allowed,
-                   COUNT(*) FILTER (WHERE pdp_decision = 'DENY') AS denied,
-                   COUNT(DISTINCT pdp_resource) AS distinct_resources
-            FROM pdp_audit_log
-            WHERE event_type = 'PDP_DECISION_RENDERED' AND ws_tenant_name = :tenant
-              AND timestamp >= :from AND timestamp < :to
-            GROUP BY pdp_subject
+            SELECT x.subject, COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE x.decision = 'ALLOW' AND NOT x.approved) AS allowed,
+                   COUNT(*) FILTER (WHERE x.decision = 'DENY') AS denied,
+                   COUNT(DISTINCT x.resource) AS distinct_resources,
+                   COUNT(*) FILTER (WHERE x.decision = 'REQUIRE_APPROVAL' AND NOT x.approved) AS held,
+                   COUNT(*) FILTER (WHERE x.approved) AS approved_runs
+            FROM (SELECT p.pdp_subject AS subject, p.pdp_decision AS decision, p.pdp_resource AS resource,
+                         """ + APPROVED_RUN + """
+                          AS approved
+                  FROM ws_agentic_security.pdp_audit_log p
+                  WHERE p.event_type = 'PDP_DECISION_RENDERED' AND p.ws_tenant_name = :tenant
+                    AND p.timestamp >= :from AND p.timestamp < :to) x
+            GROUP BY x.subject
             ORDER BY total DESC
             """, nativeQuery = true)
     List<Object[]> windowAgentActivity(@Param("tenant") String tenant,
@@ -253,16 +328,25 @@ public interface PdpAuditLogRepository extends JpaRepository<PdpAuditLog, UUID> 
      * {@code [policyId, count]}. Deliberately does NOT restrict to current {@code cedar_policy_id}s (unlike
      * {@link #aggregatePolicyActivity}) — point-in-time must surface a policy that was deciding <em>then</em> even
      * if it has since been deleted (the caller flags it {@code stillPresent=false}). The {@code DEFAULT_DENY}
-     * sentinel and blank split-tokens are excluded; genuine deleted policies are kept.
+     * sentinel and blank split-tokens are excluded; genuine deleted policies are kept. Each policy's decisions are
+     * told apart as in {@link #APPROVED_RUN}. Row: {@code [policyId, count, allowed, denied, held, approvedRuns]}.
      */
     @Query(value = """
-            SELECT trim(pid) AS policy_id, COUNT(*)
-            FROM pdp_audit_log, unnest(string_to_array(pdp_policy_id, ',')) AS pid
-            WHERE event_type = 'PDP_DECISION_RENDERED' AND ws_tenant_name = :tenant
-              AND timestamp >= :from AND timestamp < :to
-              AND pdp_policy_id IS NOT NULL AND pdp_policy_id <> ''
-              AND trim(pid) <> 'DEFAULT_DENY' AND trim(pid) <> ''
-            GROUP BY trim(pid)
+            SELECT trim(x.pid) AS policy_id, COUNT(*),
+                   COUNT(*) FILTER (WHERE d.decision = 'ALLOW' AND NOT d.approved) AS allowed,
+                   COUNT(*) FILTER (WHERE d.decision = 'DENY') AS denied,
+                   COUNT(*) FILTER (WHERE d.decision = 'REQUIRE_APPROVAL' AND NOT d.approved) AS held,
+                   COUNT(*) FILTER (WHERE d.approved) AS approved_runs
+            FROM (SELECT p.pdp_policy_id, p.pdp_decision AS decision,
+                         """ + APPROVED_RUN + """
+                          AS approved
+                  FROM ws_agentic_security.pdp_audit_log p
+                  WHERE p.event_type = 'PDP_DECISION_RENDERED' AND p.ws_tenant_name = :tenant
+                    AND p.timestamp >= :from AND p.timestamp < :to
+                    AND p.pdp_policy_id IS NOT NULL AND p.pdp_policy_id <> '') d
+            CROSS JOIN LATERAL unnest(string_to_array(d.pdp_policy_id, ',')) AS x(pid)
+            WHERE trim(x.pid) <> 'DEFAULT_DENY' AND trim(x.pid) <> ''
+            GROUP BY trim(x.pid)
             ORDER BY 2 DESC
             """, nativeQuery = true)
     List<Object[]> windowPolicyActivity(@Param("tenant") String tenant,
@@ -293,11 +377,14 @@ public interface PdpAuditLogRepository extends JpaRepository<PdpAuditLog, UUID> 
      * filtered by acting agent and/or outcome. The on-behalf-of human is recovered by correlating each decision to
      * its evaluation's delegation chain (null when the caller was anonymous/system). Pass {@code ""} for a filter to
      * disable it. Row shape:
-     * {@code [timestamp, agent, human, action, resource, decision, policy, correlation_id]}.
+     * {@code [timestamp, agent, human, action, resource, decision, policy, correlation_id, approved run (Boolean)]}
+     * (see {@link #APPROVED_RUN}).
      */
     @Query(value = """
             SELECT r.timestamp, r.pdp_subject, ev.username, r.pdp_action, r.pdp_resource,
-                   r.pdp_decision, r.pdp_policy_id, r.correlation_id
+                   r.pdp_decision, r.pdp_policy_id, r.correlation_id,
+                   (SELECT """ + APPROVED_RUN + """
+                    FROM ws_agentic_security.pdp_audit_log p WHERE p.id = r.id) AS approved
             FROM pdp_audit_log r
             LEFT JOIN (
                 SELECT correlation_id, MIN(pdp_context -> 'actChain' -> 0 ->> 'username') AS username
@@ -337,15 +424,23 @@ public interface PdpAuditLogRepository extends JpaRepository<PdpAuditLog, UUID> 
                            @Param("decision") String decision);
 
     /**
-     * Time-bucketed decision traffic for the CISO Dashboard traffic chart (#70). {@code unit} is a date_trunc
-     * granularity ("hour" / "day"). Row shape (oldest first): {@code [bucket(Timestamp), allow(Long), deny(Long)]}.
+     * Time-bucketed decision traffic for the CISO Dashboard traffic chart (#70), in the four outcomes of
+     * {@link #APPROVED_RUN}: a step that waited for the person is held, never denied, and the run of a step the
+     * person approved counts once, as an approved run. {@code unit} is a date_trunc granularity ("hour" / "day").
+     * Row shape (oldest first):
+     * {@code [bucket(Timestamp), allow(Long), deny(Long), held(Long), approved_runs(Long)]}.
      */
     @Query(value = """
-            SELECT date_trunc(cast(:unit as text), timestamp) AS bucket,
-                   COUNT(*) FILTER (WHERE pdp_decision = 'ALLOW') AS allow,
-                   COUNT(*) FILTER (WHERE pdp_decision = 'DENY') AS deny
-            FROM pdp_audit_log
-            WHERE event_type = 'PDP_DECISION_RENDERED' AND ws_tenant_name = :tenant AND timestamp >= :from
+            SELECT date_trunc(cast(:unit as text), x.ts) AS bucket,
+                   COUNT(*) FILTER (WHERE x.decision = 'ALLOW' AND NOT x.approved) AS allow,
+                   COUNT(*) FILTER (WHERE x.decision = 'DENY') AS deny,
+                   COUNT(*) FILTER (WHERE x.decision = 'REQUIRE_APPROVAL' AND NOT x.approved) AS held,
+                   COUNT(*) FILTER (WHERE x.approved) AS approved_runs
+            FROM (SELECT p.timestamp AS ts, p.pdp_decision AS decision, """ + APPROVED_RUN + """
+                         AS approved
+                  FROM ws_agentic_security.pdp_audit_log p
+                  WHERE p.event_type = 'PDP_DECISION_RENDERED' AND p.ws_tenant_name = :tenant
+                    AND p.timestamp >= :from) x
             GROUP BY 1
             ORDER BY 1
             """, nativeQuery = true)

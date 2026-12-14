@@ -1,8 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.accessgraph.service;
 
 import com.ws.wsAgenticSecurityGateway.accessgraph.dto.AccessGraph;
-import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
-import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.ciso.dto.AgentBlastRadius;
 import com.ws.wsAgenticSecurityGateway.ciso.dto.AgentBlastRadius.ReachSummary;
@@ -46,19 +44,27 @@ class AccessGraphServiceTest {
         when(auditRepo.aggregateActorAgentEdges(eq(TENANT), any())).thenReturn(List.<Object[]>of(
                 new Object[]{"priya", "uid-1", null, "advisor", null, 3L},      // human-rooted
                 new Object[]{"svc-bot", null, "nhi-9", "advisor", null, 1L}));  // machine-rooted (NHI)
-        when(auditRepo.aggregateAgentToolEdges(eq(AuditEventType.PDP_DECISION_RENDERED), eq(TENANT), any()))
+        // Outcomes per edge: the place-order steps waited for the person twice and ran once on the person's approval;
+        // the report step waited once and was never approved.
+        when(auditRepo.agentToolEdgeOutcomes(eq(TENANT), any()))
                 .thenReturn(List.<Object[]>of(
-                        new Object[]{"advisor", null, "market-data.quote", "market-data", AuditStatus.SUCCESS, 2L},
-                        new Object[]{"advisor", null, "secret.op", "vault", AuditStatus.DENIED, 1L}));
+                        new Object[]{"advisor", null, "market-data.quote", "market-data", "ALLOWED", 2L},
+                        new Object[]{"advisor", null, "secret.op", "vault", "DENIED", 1L},
+                        new Object[]{"advisor", null, "broker.place_order", "broker", "HELD", 2L},
+                        new Object[]{"advisor", null, "broker.place_order", "broker", "APPROVED", 1L},
+                        new Object[]{"advisor", null, "broker.send_report", "broker", "HELD", 1L}));
 
-        // Entitled: advisor is granted market-data.quote (used) AND news.sentiment (never used → over-privilege).
+        // Entitled: advisor is granted market-data.quote (used) AND news.sentiment (never used → over-privilege), and
+        // may place orders when the person approves.
         ResourceReach used = new ResourceReach("TOOL", "market-data.quote", "ACTIVE",
                 List.of("allow-market"), true, 2L, LocalDateTime.now());
         ResourceReach unused = new ResourceReach("TOOL", "news.sentiment", "ACTIVE",
                 List.of("allow-news"), false, 0L, null);
+        ResourceReach orders = new ResourceReach("TOOL", "broker.place_order", "ACTIVE",
+                List.of("allow-orders"), true, 1L, LocalDateTime.now());
         when(blastRadius.getAgentBlastRadius("advisor")).thenReturn(
-                new AgentBlastRadius("advisor", false, List.of(used, unused),
-                        new ReachSummary(2, 0, 0, 0, 1), List.of()));
+                new AgentBlastRadius("advisor", false, List.of(used, unused, orders),
+                        new ReachSummary(3, 0, 0, 0, 1), List.of()));
 
         // DLP: market-data.quote returns RESTRICTED data. Row: [producer, capabilityName, type, protocol, sensitivity, count, lastSeen].
         when(classificationRepo.capabilityProfileRows(TENANT)).thenReturn(List.<Object[]>of(
@@ -123,6 +129,31 @@ class AccessGraphServiceTest {
         // reading LOW off its benign acts-through edge.
         AccessGraph.Node human = g.nodes().stream().filter(n -> n.id().equals("human:priya")).findFirst().orElseThrow();
         assertThat(human.riskBand()).isEqualTo("HIGH");
+    }
+
+    @Test
+    void aStepThatWaitedForThePerson_isHeld_neverDenied_andItsApprovedRunWentAhead() {
+        AccessGraph g = service.build(null);
+
+        AccessGraph.Edge orders = edge(g, "agent:advisor", "invoked", "tool:broker.place_order");
+        assertThat(orders.held()).isEqualTo(2);
+        assertThat(orders.denied()).isZero();
+        assertThat(orders.allowed()).isEqualTo(1);           // the approved run went ahead
+        assertThat(orders.count()).isEqualTo(3);
+        assertThat(orders.gap()).isNull();                   // granted and used: in balance
+        assertThat(orders.riskBand()).isEqualTo("LOW");      // asking the person is not a block
+
+        // A step that only waited (never approved) is neither probing nor ungoverned use.
+        AccessGraph.Edge report = edge(g, "agent:advisor", "invoked", "tool:broker.send_report");
+        assertThat(report.held()).isEqualTo(1);
+        assertThat(report.allowed()).isZero();
+        assertThat(report.denied()).isZero();
+        assertThat(report.gap()).isNull();
+        assertThat(report.riskBand()).isEqualTo("LOW");
+
+        assertThat(g.summary().held()).isEqualTo(3);
+        assertThat(g.summary().denied()).isEqualTo(1);
+        assertThat(g.summary().allowed()).isEqualTo(3);
     }
 
     private static AccessGraph.Edge edge(AccessGraph g, String source, String relation, String target) {

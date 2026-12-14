@@ -16,4 +16,5 @@ public record DecisionEvent(
         String resource,
         String decision,
         String policy,
-        String correlationId) {}
+        String correlationId,
+        boolean approvedRun) {}

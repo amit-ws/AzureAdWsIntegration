@@ -8,6 +8,9 @@ import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot.AgentSnapsho
 import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot.PolicyInForce;
 import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot.Summary;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
 import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
 import com.ws.wsAgenticSecurityGateway.pdp.repository.GatewayPolicyRepository;
@@ -18,6 +21,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -47,9 +51,17 @@ public class PointInTimeService {
         this.policyRepo = policyRepo;
     }
 
+    /** The tenant's intent state now: an intent rule is shown with its state in it (Off shows the rules as not in use). */
+    private IntentModeSource intentModes;
+
     @Autowired(required = false)
     public void setIntentRuleSet(IntentRuleSet intentRules) {
         this.intentRules = intentRules;
+    }
+
+    @Autowired(required = false)
+    public void setIntentModeSource(IntentModeSource intentModes) {
+        this.intentModes = intentModes;
     }
 
     // ── Overview ─────────────────────────────────────────────────────────────────
@@ -62,43 +74,50 @@ public class PointInTimeService {
         String tenant = TenantContext.get();
         Window w = resolveWindow(tenant, fromReq, toReq);
 
-        // Enforcement outcomes.
-        long decisions = 0, allowed = 0, denied = 0, defaultDeny = 0, forbidDeny = 0;
+        // Enforcement outcomes: a step held for the person is held (never denied); the run of one the person
+        // approved is an approved run, counted once.
+        long decisions = 0, allowed = 0, denied = 0, held = 0, approvedRuns = 0, defaultDeny = 0, forbidDeny = 0;
         for (Object[] r : pdpRepo.windowEnforcement(tenant, w.fromTs, w.toTs)) {
             String decision = (String) r[0];
             String basis = r[1] == null ? "" : (String) r[1];
             long c = num(r[2]);
+            boolean approved = Boolean.TRUE.equals(r[3]);
             decisions += c;
-            if ("ALLOW".equalsIgnoreCase(decision)) {
-                allowed += c;
-            } else if ("DENY".equalsIgnoreCase(decision)) {
+            if ("DENY".equalsIgnoreCase(decision)) {
                 denied += c;
                 if ("DEFAULT_DENY".equals(basis)) defaultDeny += c;
                 else if ("POLICY_MATCH".equals(basis)) forbidDeny += c;
+            } else if (approved) {
+                approvedRuns += c;
+            } else if ("ALLOW".equalsIgnoreCase(decision)) {
+                allowed += c;
+            } else if ("REQUIRE_APPROVAL".equalsIgnoreCase(decision)) {
+                held += c;
             }
         }
 
         // Per-agent footprint.
         List<AgentSnapshot> agents = pdpRepo.windowAgentActivity(tenant, w.fromTs, w.toTs).stream()
-                .map(r -> new AgentSnapshot((String) r[0], num(r[1]), num(r[2]), num(r[3]), (int) num(r[4])))
+                .map(r -> new AgentSnapshot((String) r[0], num(r[1]), num(r[2]), num(r[3]), num(r[5]), num(r[6]),
+                        (int) num(r[4])))
                 .toList();
 
-        // Effective policies (observed deciding), compared to their current state.
+        // Effective policies (observed deciding), compared to their current state. An intent rule is never stored:
+        // it keeps its title in every state (a past decision by it still names it), and its state is the tenant's
+        // intent state now.
         Map<String, GatewayPolicyEntity> byCedarId = new LinkedHashMap<>();
         for (GatewayPolicyEntity p : policyRepo.findAllByWsTenantName(tenant)) {
             if (p.getCedarPolicyId() != null) byCedarId.putIfAbsent(p.getCedarPolicyId(), p);
         }
+        IntentMode intentNow = intentModes == null ? IntentMode.ON : intentModes.modeFor(tenant).mode();
+        Map<String, IntentRuleSet.ListedRule> rulesById = new HashMap<>();
         if (intentRules != null) {
-            for (GatewayPolicyEntity p : intentRules.compiledRows(tenant)) { // in every state: a past decision keeps its name
-                byCedarId.putIfAbsent(p.getCedarPolicyId(), p);
+            for (IntentRuleSet.ListedRule rule : intentRules.listedRows(tenant, intentNow)) {
+                rulesById.put(rule.id(), rule);
             }
         }
         List<PolicyInForce> effectivePolicies = pdpRepo.windowPolicyActivity(tenant, w.fromTs, w.toTs).stream()
-                .map(r -> {
-                    String pid = (String) r[0];
-                    GatewayPolicyEntity p = byCedarId.get(pid);
-                    return new PolicyInForce(pid, num(r[1]), p != null, p != null && Boolean.TRUE.equals(p.getEnabled()));
-                })
+                .map(r -> policyInForce(r, rulesById.get((String) r[0]), byCedarId.get((String) r[0]), intentNow))
                 .toList();
 
         // Accountability roll-up.
@@ -117,11 +136,36 @@ public class PointInTimeService {
         List<DecisionEvent> recentEvents = pdpRepo.windowEvents(tenant, w.fromTs, w.toTs, "", "", SAMPLE_SIZE, 0)
                 .stream().map(PointInTimeService::toEvent).toList();
 
-        Summary summary = new Summary(decisions, allowed, denied, defaultDeny, forbidDeny, agents.size(),
-                govEvals, distinctHumans, accountable, unrooted, effectivePolicies.size());
+        Summary summary = new Summary(decisions, allowed, denied, held, approvedRuns, defaultDeny, forbidDeny,
+                agents.size(), govEvals, distinctHumans, accountable, unrooted, effectivePolicies.size());
 
         return new PointInTimeSnapshot(tenant, LocalDateTime.now(), w.from, w.to, w.ledgerStart, w.ledgerEnd,
                 summary, effectivePolicies, agents, recentEvents, snapshotNotes(w, decisions));
+    }
+
+    static final String KIND_POLICY = "Policy";
+    static final String KIND_INTENT_RULE = "Intent rule";
+    static final String STATE_ENABLED = "Enabled";
+    static final String STATE_DISABLED = "Disabled";
+    static final String STATE_REMOVED = "Removed";
+
+    /** One policy-activity row ({@code [policyId, count, allowed, denied, held, approvedRuns]}) with its name and state now. */
+    private static PolicyInForce policyInForce(Object[] r, IntentRuleSet.ListedRule rule, GatewayPolicyEntity stored,
+                                               IntentMode intentNow) {
+        String pid = (String) r[0];
+        long count = num(r[1]), allowed = num(r[2]), denied = num(r[3]), held = num(r[4]), approvedRuns = num(r[5]);
+        if (rule != null) {
+            return new PolicyInForce(pid, rule.title(), KIND_INTENT_RULE, rule.state(), count, allowed, denied, held,
+                    approvedRuns, true, intentNow == IntentMode.ON);
+        }
+        boolean present = stored != null;
+        boolean enabled = present && Boolean.TRUE.equals(stored.getEnabled());
+        String title = present && stored.getPolicyName() != null && !stored.getPolicyName().isBlank()
+                ? stored.getPolicyName() : pid;
+        String kind = !present && IntentRules.isIntentRule(pid == null ? null : pid.trim().toLowerCase(Locale.ROOT))
+                ? KIND_INTENT_RULE : KIND_POLICY;
+        String state = !present ? STATE_REMOVED : enabled ? STATE_ENABLED : STATE_DISABLED;
+        return new PolicyInForce(pid, title, kind, state, count, allowed, denied, held, approvedRuns, present, enabled);
     }
 
     // ── Evidence drill-down ──────────────────────────────────────────────────────
@@ -189,13 +233,16 @@ public class PointInTimeService {
         }
         if (decisions == 0) {
             notes.add("No authorization decisions were recorded during the selected window.");
+        } else {
+            notes.add("A step that waited for a person's approval is counted as held, not denied. When the person "
+                    + "approved it, the step's run is counted once, as an approved run.");
         }
         return notes;
     }
 
     private static DecisionEvent toEvent(Object[] r) {
         return new DecisionEvent(toDateTime(r[0]), (String) r[1], (String) r[2], (String) r[3],
-                (String) r[4], (String) r[5], (String) r[6], (String) r[7]);
+                (String) r[4], (String) r[5], (String) r[6], (String) r[7], Boolean.TRUE.equals(r[8]));
     }
 
     private static long num(Object o) {

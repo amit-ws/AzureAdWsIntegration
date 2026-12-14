@@ -1,8 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.accessgraph.service;
 
 import com.ws.wsAgenticSecurityGateway.accessgraph.dto.AccessGraph;
-import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
-import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.ciso.dto.AgentBlastRadius;
 import com.ws.wsAgenticSecurityGateway.ciso.dto.AgentBlastRadius.ResourceReach;
@@ -80,16 +78,17 @@ public class AccessGraphService {
             node(nodes, actorId, nhi ? "NHI" : "HUMAN", actorLabel, nhi ? "workload" : "human");
             node(nodes, agentId, "AGENT", agentName, agentClientId);
             agentSubject.put(agentId, agentName);
-            observedEdge(edges, actorId, "acts-through", agentId, count, 0, 0, null);
+            observedEdge(edges, actorId, "acts-through", agentId, count, 0, 0, 0, null);
         }
 
-        // ── OBSERVED: agent → tool (invoked, with allow/deny) ──
-        for (Object[] r : auditRepo.aggregateAgentToolEdges(AuditEventType.PDP_DECISION_RENDERED, tenant, since)) {
+        // ── OBSERVED: agent → tool (invoked, with allow/deny/held). A step that went ahead (allowed, or run on the
+        // person's approval) counts as allowed; a step that waited for the person is held, never denied. ──
+        for (Object[] r : auditRepo.agentToolEdgeOutcomes(tenant, since)) {
             String agentName = (String) r[0];
             String agentClientId = (String) r[1];
             String capability = (String) r[2];
             String serverName = (String) r[3];
-            AuditStatus status = (AuditStatus) r[4];
+            String outcome = r[4] == null ? null : r[4].toString();
             long count = ((Number) r[5]).longValue();
             if (agentName == null || capability == null) continue;
 
@@ -99,9 +98,10 @@ public class AccessGraphService {
             node(nodes, agentId, "AGENT", agentName, agentClientId);
             node(nodes, toolId, "TOOL", capability, serverName);
             agentSubject.put(agentId, agentName);
-            long allowed = status == AuditStatus.SUCCESS ? count : 0;
-            long denied = status == AuditStatus.DENIED ? count : 0;
-            observedEdge(edges, agentId, "invoked", toolId, count, allowed, denied, null);
+            long allowed = "ALLOWED".equals(outcome) || "APPROVED".equals(outcome) ? count : 0;
+            long denied = "DENIED".equals(outcome) ? count : 0;
+            long held = "HELD".equals(outcome) ? count : 0;
+            observedEdge(edges, agentId, "invoked", toolId, count, allowed, denied, held, null);
         }
 
         // ── ENTITLED overlay: per agent, the policy-derived reach (+ used) from the blast-radius engine ──
@@ -178,7 +178,7 @@ public class AccessGraphService {
         Map<String, Long> weight = new LinkedHashMap<>();
         List<AccessGraph.Edge> edgeList = new ArrayList<>(edges.size());
         int overPriv = 0, ungoverned = 0, blocked = 0;
-        long allowedTotal = 0, deniedTotal = 0;
+        long allowedTotal = 0, deniedTotal = 0, heldTotal = 0;
 
         for (EdgeAcc e : edges.values()) {
             String gap = gapOf(e);
@@ -190,9 +190,10 @@ public class AccessGraphService {
             if ("BLOCKED".equals(e.grantStatus)) blocked++;
             allowedTotal += e.allowed;
             deniedTotal += e.denied;
+            heldTotal += e.held;
 
             edgeList.add(new AccessGraph.Edge(e.source, e.target, e.relation,
-                    e.observed, e.count, e.allowed, e.denied, e.lastUsed,
+                    e.observed, e.count, e.allowed, e.denied, e.held, e.lastUsed,
                     e.entitled, e.grantStatus, e.viaPolicies == null ? List.of() : e.viaPolicies,
                     gap, risk));
 
@@ -252,7 +253,7 @@ public class AccessGraphService {
         }
 
         AccessGraph.Summary summary = new AccessGraph.Summary(humans, nhis, agents, tools, skills, servers,
-                overPriv, ungoverned, blocked, allowedTotal, deniedTotal);
+                overPriv, ungoverned, blocked, allowedTotal, deniedTotal, heldTotal);
         return new AccessGraph(nodeList, edgeList, summary);
     }
 
@@ -307,13 +308,14 @@ public class AccessGraphService {
     }
 
     private static void observedEdge(Map<String, EdgeAcc> edges, String source, String relation, String target,
-                                     long count, long allowed, long denied, LocalDateTime lastUsed) {
+                                     long count, long allowed, long denied, long held, LocalDateTime lastUsed) {
         EdgeAcc e = edges.computeIfAbsent(edgeKey(source, relation, target),
                 k -> new EdgeAcc(source, relation, target));
         e.observed = true;
         e.count += count;
         e.allowed += allowed;
         e.denied += denied;
+        e.held += held;
         if (lastUsed != null && (e.lastUsed == null || lastUsed.isAfter(e.lastUsed))) e.lastUsed = lastUsed;
     }
 
@@ -351,7 +353,7 @@ public class AccessGraphService {
         final String relation;
         final String target;
         boolean observed;
-        long count, allowed, denied;
+        long count, allowed, denied, held;
         LocalDateTime lastUsed;
         boolean entitled;
         String grantStatus;

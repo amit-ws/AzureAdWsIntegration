@@ -52,6 +52,9 @@ class CisoDashboardServiceTest {
                 .thenReturn(90L);
         when(pdpRepo.countByPdpDecisionAndTimestampBetweenAndWsTenantName(eq("DENY"), any(), any(), anyString()))
                 .thenReturn(10L);
+        // ...and 5 steps waited for a person's approval (held, or the run of an approved step).
+        when(pdpRepo.countByPdpDecisionAndTimestampBetweenAndWsTenantName(eq("REQUIRE_APPROVAL"), any(), any(), anyString()))
+                .thenReturn(5L);
         // Decision coverage: 100 total, 60 attributed → 60%.
         when(pdpRepo.policyDecisionCoverage(anyString()))
                 .thenReturn(List.<Object[]>of(new Object[]{ 100L, 90L, 10L, 60L, 40L }));
@@ -106,8 +109,9 @@ class CisoDashboardServiceTest {
         // KPI strip
         assertThat(o.kpis()).extracting(Kpi::id)
                 .containsExactly("requests", "sensitive", "gaps", "denied", "agents", "risky");
-        assertThat(kpi(o, "requests").value()).isEqualTo(100L);   // 90 allow + 10 deny
-        assertThat(kpi(o, "requests").previous()).isEqualTo(100L);
+        assertThat(kpi(o, "requests").value()).isEqualTo(105L);   // 90 allow + 10 deny + 5 held for approval
+        assertThat(kpi(o, "requests").previous()).isEqualTo(105L);
+        assertThat(kpi(o, "denied").value()).isEqualTo(10L);      // a held step is never a denial
         assertThat(kpi(o, "sensitive").value()).isEqualTo(4L);
         assertThat(kpi(o, "sensitive").previous()).isEqualTo(2L);
         assertThat(kpi(o, "denied").value()).isEqualTo(10L);
@@ -215,7 +219,7 @@ class CisoDashboardServiceTest {
         when(classRepo.trafficBuckets(anyString(), any(), any())).thenReturn(List.<Object[]>of(
                 new Object[]{ Timestamp.valueOf(bucket), 10L, 4L, 6L, 4L }));         // total, sensitive, mcp, a2a
         when(pdpRepo.decisionBuckets(anyString(), any(), any())).thenReturn(List.<Object[]>of(
-                new Object[]{ Timestamp.valueOf(bucket), 8L, 2L }));                  // allow, deny
+                new Object[]{ Timestamp.valueOf(bucket), 8L, 2L, 3L, 1L }));          // allow, deny, held, approved runs
 
         var series = service.traffic("24h");
 
@@ -228,6 +232,11 @@ class CisoDashboardServiceTest {
         assertThat(p.sensitive()).isEqualTo(4L);
         assertThat(p.allowed()).isEqualTo(8L);
         assertThat(p.denied()).isEqualTo(2L);
+        assertThat(p.held()).isEqualTo(3L);                                           // waited: never denied
+        assertThat(p.approvedRuns()).isEqualTo(1L);
+        // A bucket with no decisions reads zero in every outcome.
+        var empty = series.points().get(0);
+        assertThat(empty.held() + empty.approvedRuns() + empty.denied() + empty.allowed()).isZero();
     }
 
     @Test

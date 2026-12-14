@@ -216,36 +216,69 @@ public class AuditQueryService {
      * MCP), which capabilities, how many calls, allowed vs denied, last seen.
      */
     public AgentActivitySummary getAgentActivitySummary(String agentKey) {
-        List<AgentActivitySummary.Edge> outbound =
-                mapActivityEdges(auditRepo.aggregateAgentOutbound(AuditEventType.PDP_DECISION_RENDERED, agentKey));
-        List<AgentActivitySummary.Edge> inbound =
-                mapActivityEdges(auditRepo.aggregateAgentInbound(AuditEventType.PDP_DECISION_RENDERED, agentKey));
+        String tenant = TenantContext.get();
+        List<AgentActivitySummary.Edge> outbound = mapActivityEdges(auditRepo.agentOutboundOutcomes(tenant, agentKey));
+        List<AgentActivitySummary.Edge> inbound = mapActivityEdges(auditRepo.agentInboundOutcomes(tenant, agentKey));
         long calls = outbound.stream().mapToLong(AgentActivitySummary.Edge::calls).sum();
         long allowed = outbound.stream().mapToLong(AgentActivitySummary.Edge::allowed).sum();
         long denied = outbound.stream().mapToLong(AgentActivitySummary.Edge::denied).sum();
+        long held = outbound.stream().mapToLong(AgentActivitySummary.Edge::held).sum();
+        long approvedRuns = outbound.stream().mapToLong(AgentActivitySummary.Edge::approvedRuns).sum();
         int peers = (int) outbound.stream().map(AgentActivitySummary.Edge::peer).distinct().count();
         return new AgentActivitySummary(agentKey, outbound, inbound,
-                new AgentActivitySummary.Totals(calls, allowed, denied, peers));
+                new AgentActivitySummary.Totals(calls, allowed, denied, held, approvedRuns, peers));
     }
 
-    /** Merge raw [protocolMethod, peer, capability, decision, calls, lastAt] rows into rolled-up Edges,
-     *  summing allowed/denied per (protocol, peer, capability). */
+    /** What a decision record's outcome (see {@link GatewayAuditLogRepository#OUTCOME}) counts as. */
+    static final String OUTCOME_ALLOWED = "ALLOWED";
+    static final String OUTCOME_DENIED = "DENIED";
+    static final String OUTCOME_HELD = "HELD";
+    static final String OUTCOME_APPROVED = "APPROVED";
+    static final String OUTCOME_OTHER = "OTHER";
+
+    /**
+     * What a decision record says happened to its step, as {@link GatewayAuditLogRepository#OUTCOME} works it out in
+     * the database: the decision decides (the status only when the decision is missing); a step held for the person
+     * is HELD, though its record's status reads DENIED; and the run of a step the person approved (its request id
+     * starts with "hold:") is APPROVED unless its check blocked it.
+     */
+    static String decisionOutcome(String requestId, String pdpDecision, AuditStatus status) {
+        String decision = pdpDecision != null ? pdpDecision.trim().toUpperCase(Locale.ROOT)
+                : status == AuditStatus.SUCCESS ? "ALLOW" : status == AuditStatus.DENIED ? "DENY" : null;
+        if (requestId != null && requestId.startsWith("hold:") && !"DENY".equals(decision)) {
+            return OUTCOME_APPROVED;
+        }
+        if ("ALLOW".equals(decision)) {
+            return OUTCOME_ALLOWED;
+        }
+        if ("DENY".equals(decision)) {
+            return OUTCOME_DENIED;
+        }
+        if ("REQUIRE_APPROVAL".equals(decision)) {
+            return OUTCOME_HELD;
+        }
+        return OUTCOME_OTHER;
+    }
+
+    /** Merge raw [protocolMethod, peer, capability, outcome, calls, lastAt] rows into rolled-up Edges,
+     *  summing the calls by outcome per (protocol, peer, capability). */
     private List<AgentActivitySummary.Edge> mapActivityEdges(List<Object[]> rows) {
-        Map<String, long[]> counts = new LinkedHashMap<>();   // key -> [calls, allowed, denied]
+        Map<String, long[]> counts = new LinkedHashMap<>();   // key -> [calls, allowed, denied, held, approved runs]
         Map<String, Object[]> meta = new HashMap<>();         // key -> [protocol, peer, capability, lastAt]
         for (Object[] r : rows) {
             String protocol = protocolLabel(asStr(r[0]));
             String peer = asStr(r[1]);
             String capability = asStr(r[2]);
-            String decision = asStr(r[3]);
+            String outcome = asStr(r[3]);
             long count = r[4] == null ? 0L : ((Number) r[4]).longValue();
-            LocalDateTime lastAt = (r[5] instanceof LocalDateTime lt) ? lt : null;
-            boolean allowed = decision == null
-                    || "ALLOW".equalsIgnoreCase(decision) || "SUCCESS".equalsIgnoreCase(decision);
+            LocalDateTime lastAt = asDateTime(r[5]);
             String key = protocol + " " + peer + " " + capability;
-            long[] c = counts.computeIfAbsent(key, k -> new long[3]);
+            long[] c = counts.computeIfAbsent(key, k -> new long[5]);
             c[0] += count;
-            if (allowed) c[1] += count; else c[2] += count;
+            if (OUTCOME_ALLOWED.equals(outcome)) c[1] += count;
+            else if (OUTCOME_DENIED.equals(outcome)) c[2] += count;
+            else if (OUTCOME_HELD.equals(outcome)) c[3] += count;
+            else if (OUTCOME_APPROVED.equals(outcome)) c[4] += count;
             Object[] m = meta.get(key);
             if (m == null || (lastAt != null && (m[3] == null || lastAt.isAfter((LocalDateTime) m[3])))) {
                 meta.put(key, new Object[]{protocol, peer, capability, lastAt});
@@ -256,7 +289,7 @@ public class AuditQueryService {
             Object[] m = meta.get(e.getKey());
             long[] c = e.getValue();
             edges.add(new AgentActivitySummary.Edge(
-                    (String) m[0], (String) m[1], (String) m[2], c[0], c[1], c[2], (LocalDateTime) m[3]));
+                    (String) m[0], (String) m[1], (String) m[2], c[0], c[1], c[2], c[3], c[4], (LocalDateTime) m[3]));
         }
         edges.sort((a, b) -> Long.compare(b.calls(), a.calls()));
         return edges;
@@ -273,12 +306,19 @@ public class AuditQueryService {
         return o == null ? null : o.toString();
     }
 
+    /** A native query's timestamp arrives as {@link java.sql.Timestamp} (or {@link LocalDateTime}): accept either. */
+    private static LocalDateTime asDateTime(Object o) {
+        if (o instanceof LocalDateTime ldt) return ldt;
+        if (o instanceof java.sql.Timestamp ts) return ts.toLocalDateTime();
+        return null;
+    }
+
     public List<AgentActivity> getAgentActivities(String agentKey, int page, int size) {
         if (agentKey == null || agentKey.isBlank()) {
             return List.of();
         }
         List<String> traceIds = auditRepo.findDistinctTraceIdsByAgentKey(
-                agentKey, PageRequest.of(Math.max(0, page), Math.max(1, size)));
+                agentKey, TenantContext.get(), PageRequest.of(Math.max(0, page), Math.max(1, size)));
         if (traceIds.isEmpty()) {
             return List.of();
         }
@@ -315,6 +355,7 @@ public class AuditQueryService {
         Set<String> skillCaps = new LinkedHashSet<>();
         Set<String> mcpCaps = new LinkedHashSet<>();
         boolean denied = false, errored = false, allowed = false;
+        int held = 0, approvedRuns = 0;
         for (GatewayAuditLog ev : events) {
             String cap = ev.getCapabilityName();
             if (cap != null && !cap.isBlank()) {
@@ -322,10 +363,12 @@ public class AuditQueryService {
             }
             AuditEventType et = ev.getEventType();
             if (et == AuditEventType.PDP_DECISION_RENDERED) {
-                if (ev.getStatus() == AuditStatus.DENIED) {
-                    denied = true;
-                } else if (ev.getStatus() == AuditStatus.SUCCESS) {
-                    allowed = true;
+                switch (decisionOutcome(ev.getRequestId(), ev.getPdpDecision(), ev.getStatus())) {
+                    case OUTCOME_DENIED -> denied = true;
+                    case OUTCOME_HELD -> held++;
+                    case OUTCOME_APPROVED -> approvedRuns++;
+                    case OUTCOME_ALLOWED -> allowed = true;
+                    default -> { }
                 }
             } else if (et == AuditEventType.CAPABILITY_ACCESS_DENIED) {
                 denied = true;
@@ -335,7 +378,10 @@ public class AuditQueryService {
                 allowed = true; // token minted ⇒ policy was passed
             }
         }
-        String outcome = denied ? "DENIED" : errored ? "ERROR" : allowed ? "ALLOWED" : "UNKNOWN";
+        // A held step the person hasn't approved (still waiting, declined or expired) leaves the request held; when
+        // every held step was approved and ran, the request went ahead on the person's approval.
+        String outcome = denied ? "DENIED" : errored ? "ERROR" : held > approvedRuns ? "HELD"
+                : approvedRuns > 0 ? "APPROVED" : allowed ? "ALLOWED" : "UNKNOWN";
 
         return new AgentActivity(
                 traceId,
@@ -421,7 +467,7 @@ public class AuditQueryService {
         LocalDateTime since = LocalDateTime.now().minusHours(windowHours);
 
         Map<String, String[]> nodeMeta = new LinkedHashMap<>();   // id -> [type, label, sublabel]
-        Map<List<String>, long[]> linkAcc = new LinkedHashMap<>(); // [source, type, target] -> [count, allowed, denied]
+        Map<List<String>, long[]> linkAcc = new LinkedHashMap<>(); // [source, type, target] -> [count, allowed, denied, held]
 
         // human → agent
         for (Object[] r : auditRepo.aggregateHumanAgentEdges(tenant, since)) {
@@ -438,16 +484,17 @@ public class AuditQueryService {
 
             nodeMeta.putIfAbsent(humanId, new String[]{"HUMAN", humanLabel, "human"});
             nodeMeta.putIfAbsent(agentId, new String[]{"AGENT", agentName != null ? agentName : agentKey, agentClientId});
-            accumulateLink(linkAcc, humanId, "acts-through", agentId, count, 0, 0);
+            accumulateLink(linkAcc, humanId, "acts-through", agentId, count, 0, 0, 0);
         }
 
-        // agent → tool
-        for (Object[] r : auditRepo.aggregateAgentToolEdges(AuditEventType.PDP_DECISION_RENDERED, tenant, since)) {
+        // agent → tool: a step that went ahead (allowed, or run on the person's approval) counts as allowed; a step that
+        // waited for the person is held, never denied.
+        for (Object[] r : auditRepo.agentToolEdgeOutcomes(tenant, since)) {
             String agentName = (String) r[0];
             String agentClientId = (String) r[1];
             String capability = (String) r[2];
             String serverName = (String) r[3];
-            AuditStatus status = (AuditStatus) r[4];
+            String outcome = asStr(r[4]);
             long count = ((Number) r[5]).longValue();
 
             String agentKey = agentClientId != null ? agentClientId : agentName;
@@ -456,9 +503,10 @@ public class AuditQueryService {
 
             nodeMeta.putIfAbsent(agentId, new String[]{"AGENT", agentName != null ? agentName : agentKey, agentClientId});
             nodeMeta.putIfAbsent(toolId, new String[]{"TOOL", capability, serverName});
-            long allowed = status == AuditStatus.SUCCESS ? count : 0;
-            long denied = status == AuditStatus.DENIED ? count : 0;
-            accumulateLink(linkAcc, agentId, "invoked", toolId, count, allowed, denied);
+            long allowed = OUTCOME_ALLOWED.equals(outcome) || OUTCOME_APPROVED.equals(outcome) ? count : 0;
+            long denied = OUTCOME_DENIED.equals(outcome) ? count : 0;
+            long held = OUTCOME_HELD.equals(outcome) ? count : 0;
+            accumulateLink(linkAcc, agentId, "invoked", toolId, count, allowed, denied, held);
         }
 
         // Node weight = number of requests the node actually owns. Weight each node by the leg it owns,
@@ -471,7 +519,7 @@ public class AuditQueryService {
             List<String> k = e.getKey();
             String source = k.get(0), type = k.get(1), target = k.get(2);
             long[] v = e.getValue();
-            links.add(new IdentityGraph.Link(source, target, type, v[0], v[1], v[2]));
+            links.add(new IdentityGraph.Link(source, target, type, v[0], v[1], v[2], v[3]));
             if ("invoked".equals(type)) {
                 weight.merge(source, v[0], Long::sum); // agent — the request it made
                 weight.merge(target, v[0], Long::sum); // tool — the request that hit it
@@ -489,11 +537,12 @@ public class AuditQueryService {
     }
 
     private static void accumulateLink(Map<List<String>, long[]> acc, String source, String type, String target,
-                                       long count, long allowed, long denied) {
-        long[] v = acc.computeIfAbsent(List.of(source, type, target), k -> new long[3]);
+                                       long count, long allowed, long denied, long held) {
+        long[] v = acc.computeIfAbsent(List.of(source, type, target), k -> new long[4]);
         v[0] += count;
         v[1] += allowed;
         v[2] += denied;
+        v[3] += held;
     }
 
     /**

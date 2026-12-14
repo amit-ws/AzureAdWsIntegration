@@ -20,6 +20,8 @@ public record TrafficSeries(
             long mcp,
             long a2a,
             long sensitive,     // Confidential + Restricted
-            long allowed,       // PDP allow
-            long denied) {}     // PDP deny
+            long allowed,       // PDP allow (not an approved run)
+            long denied,        // PDP deny
+            long held,          // waited for the person's approval (never counted as denied)
+            long approvedRuns) {} // ran after the person approved, counted once
 }

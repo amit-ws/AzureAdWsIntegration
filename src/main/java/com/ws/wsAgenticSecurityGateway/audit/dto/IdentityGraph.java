@@ -30,6 +30,6 @@ public record IdentityGraph(List<Node> nodes, List<Link> links) {
      * @param allowed allowed count (invoked edges)
      * @param denied  denied count (invoked edges)
      */
-    public record Link(String source, String target, String type, long count, long allowed, long denied) {
+    public record Link(String source, String target, String type, long count, long allowed, long denied, long held) {
     }
 }

@@ -121,7 +121,7 @@ public class CisoDashboardService {
 
         List<Kpi> kpis = List.of(
                 new Kpi("requests", "Governed requests", reqNow, reqPrev,
-                        "PDP decisions (allow + deny) this window"),
+                        "Decisions this window, including steps held for a person's approval"),
                 new Kpi("sensitive", "Sensitive events", sensNow, sensPrev,
                         "Responses classified Confidential or Restricted"),
                 new Kpi("gaps", "Policy gaps", gaps, null,
@@ -258,7 +258,7 @@ public class CisoDashboardService {
         for (Object[] r : pdpRepo.decisionBuckets(tenant, unit, from)) {
             LocalDateTime b = asDateTime(r[0]);
             if (b != null) {
-                dec.put(b, new long[]{ asLong(r[1]), asLong(r[2]) }); // allow, deny
+                dec.put(b, new long[]{ asLong(r[1]), asLong(r[2]), asLong(r[3]), asLong(r[4]) }); // allow, deny, held, approved runs
             }
         }
 
@@ -267,8 +267,8 @@ public class CisoDashboardService {
         int guard = 0;
         while (!cursor.isAfter(now) && guard++ < 800) {
             long[] c = cls.getOrDefault(cursor, new long[4]);
-            long[] d = dec.getOrDefault(cursor, new long[2]);
-            points.add(new TrafficPoint(cursor, c[0], c[2], c[3], c[1], d[0], d[1]));
+            long[] d = dec.getOrDefault(cursor, new long[4]);
+            points.add(new TrafficPoint(cursor, c[0], c[2], c[3], c[1], d[0], d[1], d[2], d[3]));
             cursor = "day".equals(unit) ? cursor.plusDays(1) : cursor.plusHours(1);
         }
         return new TrafficSeries(window, unit, points);
@@ -601,9 +601,14 @@ public class CisoDashboardService {
         return s == null || s.isBlank() ? fallback : s;
     }
 
+    /**
+     * The governed decisions in a window: allowed, denied and held for a person's approval. A held step is a governed
+     * request too, and the run of a step the person approved is a decision of its own.
+     */
     private long decisions(String tenant, LocalDateTime from, LocalDateTime to) {
         return pdpRepo.countByPdpDecisionAndTimestampBetweenAndWsTenantName("ALLOW", from, to, tenant)
-                + pdpRepo.countByPdpDecisionAndTimestampBetweenAndWsTenantName("DENY", from, to, tenant);
+                + pdpRepo.countByPdpDecisionAndTimestampBetweenAndWsTenantName("DENY", from, to, tenant)
+                + pdpRepo.countByPdpDecisionAndTimestampBetweenAndWsTenantName("REQUIRE_APPROVAL", from, to, tenant);
     }
 
     /** Distinct principals (humans + NHIs) whose classified-data footprint peaks at Restricted. */

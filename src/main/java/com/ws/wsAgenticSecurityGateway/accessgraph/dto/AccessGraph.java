@@ -58,12 +58,12 @@ public record AccessGraph(List<Node> nodes, List<Edge> edges, Summary summary) {
      * @param riskBand    {@code CRITICAL} / {@code HIGH} / {@code MEDIUM} / {@code LOW} / {@code NONE}
      */
     public record Edge(String source, String target, String relation,
-                       boolean observed, long count, long allowed, long denied, LocalDateTime lastUsed,
+                       boolean observed, long count, long allowed, long denied, long held, LocalDateTime lastUsed,
                        boolean entitled, String grantStatus, List<String> viaPolicies,
                        String gap, String riskBand) {}
 
     /** Headline counts for the overlay chips / KPIs. */
     public record Summary(int humans, int nhis, int agents, int tools, int skills, int servers,
                           int overPrivilegeEdges, int ungovernedUseEdges, int blockedEdges,
-                          long allowed, long denied) {}
+                          long allowed, long denied, long held) {}
 }
