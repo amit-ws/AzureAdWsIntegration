@@ -416,4 +416,78 @@ public interface PdpAuditLogRepository extends JpaRepository<PdpAuditLog, UUID> 
     /** The decision records of a run's steps, by their correlation ids, in one tenant; one more than the report shows. */
     List<PdpAuditLog> findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(String wsTenantName,
                                                                                     java.util.Collection<String> correlationIds);
+
+    // ── Intent engine build order step 17: activity totals (tenant-scoped reads only) ─────────────────────────
+
+    /**
+     * One tenant's decisions made with an intent state, between two times on the gateway's clock, counted five ways:
+     * by quarter hour of the gateway's clock (to be folded into the admin's days), and by agent, tool, person and what
+     * the step does, each within its intent state. An approved card's run is recorded as answered by the approval: it
+     * counts as an approved run, never as asked or allowed again; a refusal at its check counts as blocked.
+     * Columns: dimension ("day", "agent", "tool", "person", "effect"), quarter hour (epoch seconds of the gateway's
+     * clock / 900), state, agent, tool, person, effect, checked, allowed, blocked, asked, approved runs, would block,
+     * would ask, would fail, would allow, would block what ran, would ask about what ran.
+     */
+    @Query(value = """
+            SELECT CASE WHEN GROUPING(x.slot) = 0 THEN 'day' WHEN GROUPING(x.agent) = 0 THEN 'agent'
+                        WHEN GROUPING(x.tool) = 0 THEN 'tool' WHEN GROUPING(x.person) = 0 THEN 'person'
+                        ELSE 'effect' END AS dim,
+                   x.slot, x.mode, x.agent, x.tool, x.person, x.effect,
+                   COUNT(*) AS checked,
+                   COUNT(*) FILTER (WHERE x.decision = 'ALLOW' AND NOT x.approved) AS allowed,
+                   COUNT(*) FILTER (WHERE x.decision = 'DENY') AS blocked,
+                   COUNT(*) FILTER (WHERE x.decision = 'REQUIRE_APPROVAL' AND NOT x.approved) AS asked,
+                   COUNT(*) FILTER (WHERE x.approved AND x.decision IS DISTINCT FROM 'DENY') AS approved_runs,
+                   COUNT(*) FILTER (WHERE x.would = 'DENY') AS would_block,
+                   COUNT(*) FILTER (WHERE x.would = 'REQUIRE_APPROVAL') AS would_ask,
+                   COUNT(*) FILTER (WHERE x.would = 'ERROR') AS would_fail,
+                   COUNT(*) FILTER (WHERE x.would = 'ALLOW') AS would_allow,
+                   COUNT(*) FILTER (WHERE x.would = 'DENY' AND x.decision = 'ALLOW') AS would_block_ran,
+                   COUNT(*) FILTER (WHERE x.would = 'REQUIRE_APPROVAL' AND x.decision = 'ALLOW') AS would_ask_ran
+            FROM (SELECT CAST(floor(extract(epoch FROM p.timestamp) / 900) AS bigint) AS slot,
+                         upper(p.intent_mode) AS mode, p.pdp_subject AS agent, p.pdp_resource AS tool,
+                         COALESCE(r.owner_username, r.owner_sub) AS person, upper(p.step_effect) AS effect,
+                         upper(p.pdp_decision) AS decision, upper(p.would_decision) AS would,
+                         COALESCE(p.mode_source, '') = 'APPROVED_CARD' AS approved
+                  FROM ws_agentic_security.pdp_audit_log p
+                  LEFT JOIN ws_agentic_security.intent_run r
+                         ON r.id = p.run_id AND r.ws_tenant_name = p.ws_tenant_name
+                  WHERE p.ws_tenant_name = :tenant AND p.event_type = 'PDP_DECISION_RENDERED'
+                    AND p.intent_mode IS NOT NULL AND p.timestamp >= :from AND p.timestamp < :to) x
+            GROUP BY GROUPING SETS ((x.slot, x.mode), (x.mode, x.agent), (x.mode, x.tool), (x.mode, x.person),
+                                    (x.mode, x.effect))
+            """, nativeQuery = true)
+    List<Object[]> intentActivity(@Param("tenant") String tenant, @Param("from") LocalDateTime from,
+                                  @Param("to") LocalDateTime to);
+
+    /**
+     * How often each of the given rules blocked or asked in On, and would have in Watch only, in one tenant between two
+     * times on the gateway's clock; a decision naming two of them counts once for each. An approved card's run is
+     * answered by its approval, so its ask isn't counted again. The rows with no rule ({@code null}) count the
+     * decisions that named at least one of the rules, so the rest were decided by something else.
+     * Columns: state ("ON", "WATCH"), decision, rule id (null on the count of decisions with a rule), decisions.
+     */
+    @Query(value = """
+            WITH d AS (
+              SELECT p.id, upper(p.intent_mode) AS mode, upper(p.pdp_decision) AS decision,
+                     upper(p.would_decision) AS would, p.pdp_policy_id, p.would_policy_id,
+                     COALESCE(p.mode_source, '') = 'APPROVED_CARD' AS approved
+              FROM ws_agentic_security.pdp_audit_log p
+              WHERE p.ws_tenant_name = :tenant AND p.event_type = 'PDP_DECISION_RENDERED'
+                AND p.intent_mode IS NOT NULL AND p.timestamp >= :from AND p.timestamp < :to),
+            fires AS (
+              SELECT d.id, 'ON' AS mode_name, d.decision AS decision, btrim(x.pid) AS pid
+              FROM d CROSS JOIN LATERAL unnest(string_to_array(d.pdp_policy_id, ',')) AS x(pid)
+              WHERE d.mode = 'ON' AND (d.decision = 'DENY' OR (d.decision = 'REQUIRE_APPROVAL' AND NOT d.approved))
+              UNION ALL
+              SELECT d.id, 'WATCH', d.would, btrim(x.pid)
+              FROM d CROSS JOIN LATERAL unnest(string_to_array(d.would_policy_id, ',')) AS x(pid)
+              WHERE d.mode = 'WATCH' AND d.would IN ('DENY', 'REQUIRE_APPROVAL')),
+            mine AS (SELECT * FROM fires WHERE pid = ANY(string_to_array(:rules, ',')))
+            SELECT mode_name, decision, pid, COUNT(DISTINCT id) FROM mine GROUP BY mode_name, decision, pid
+            UNION ALL
+            SELECT mode_name, decision, NULL, COUNT(DISTINCT id) FROM mine GROUP BY mode_name, decision
+            """, nativeQuery = true)
+    List<Object[]> intentRuleFires(@Param("tenant") String tenant, @Param("from") LocalDateTime from,
+                                   @Param("to") LocalDateTime to, @Param("rules") String rules);
 }

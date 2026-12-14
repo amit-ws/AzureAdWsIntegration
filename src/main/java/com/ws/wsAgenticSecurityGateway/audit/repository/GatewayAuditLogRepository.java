@@ -380,11 +380,14 @@ public interface GatewayAuditLogRepository
                                                                    Collection<UUID> runIds);
 
     /** Per run of one tenant: steps, decisions to stop or ask, and what Watch only would have stopped or asked.
+     *  An approved card's run (request id "hold:...") is recorded as answered by that approval; its ask was counted
+     *  when the step was held, so it isn't counted again (build order step 17).
      *  Columns: run id, steps, stopped, asked, would stop, would ask. */
     @Query(value = "SELECT CAST(run_id AS varchar), "
             + "COUNT(*) FILTER (WHERE event_type = 'PDP_EVALUATION_REQUESTED'), "
             + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND pdp_decision = 'DENY'), "
-            + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND pdp_decision = 'REQUIRE_APPROVAL'), "
+            + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND pdp_decision = 'REQUIRE_APPROVAL' "
+            + "AND COALESCE(request_id, '') NOT LIKE 'hold:%'), "
             + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND would_decision = 'DENY'), "
             + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND would_decision = 'REQUIRE_APPROVAL') "
             + "FROM ws_agentic_security.gateway_audit_log WHERE ws_tenant_name = :tenant AND run_id IN (:runs) "

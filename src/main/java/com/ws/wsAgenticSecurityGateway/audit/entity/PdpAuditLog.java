@@ -26,7 +26,9 @@ import java.util.UUID;
                 @Index(name = "idx_pdp_policy", columnList = "pdp_policy_id"),
                 @Index(name = "idx_pdp_timestamp", columnList = "timestamp"),
                 @Index(name = "idx_pdp_status", columnList = "status"),
-                @Index(name = "idx_pdp_audit_run", columnList = "run_id")
+                @Index(name = "idx_pdp_audit_run", columnList = "run_id"),
+                // build order step 17: an admin's activity totals read one tenant's decisions between two times
+                @Index(name = "idx_pdp_tenant_time", columnList = "ws_tenant_name, timestamp")
         })
 @Data
 @NoArgsConstructor
@@ -113,6 +115,15 @@ public class PdpAuditLog {
     /** The person's request (run) this row belongs to, when the gateway knows it. */
     @Column(name = "run_id")
     private UUID runId;
+
+    /**
+     * What the step does, by its label (build order step 17): READ, WRITE (changes something), SEND, or UNKNOWN for a
+     * tool or skill nobody reviewed. Set on every row a step writes, in every intent state, so Off and Watch only
+     * record it too; null on rows outside a step and on rows written before the gateway recorded it. Recorded only:
+     * no decision reads it.
+     */
+    @Column(name = "step_effect", length = 8)
+    private String stepEffect;
 
     // Watch only (M0b): what On would have done with this step. Never enforced and never shown to the person; set only
     // on the decision row of a step that ran in Watch only, null on every other row.

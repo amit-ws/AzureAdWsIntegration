@@ -348,12 +348,29 @@ public class HopOrchestrator {
         MDC.remove(MDC_INTENT_MODE);
         MDC.remove(MDC_MODE_VERSION);
         MDC.remove(MDC_MODE_SOURCE);
+        MDC.remove(MDC_STEP_EFFECT);
+    }
+
+    /**
+     * Puts what the step does (READ, WRITE, SEND or UNKNOWN, by its label) in the log context, so every record the step
+     * writes says it, in every state (build order step 17). Never throws; with no answer the records say nothing.
+     */
+    private void putEffectMdc(Hop hop) {
+        IntentFactsService facts = intentFactsService;
+        String effect = facts != null ? facts.stepEffect(hop) : null;
+        if (effect != null) {
+            MDC.put(MDC_STEP_EFFECT, effect);
+        } else {
+            MDC.remove(MDC_STEP_EFFECT);
+        }
     }
 
     /** The log-context keys of a step's intent state. */
     static final String MDC_INTENT_MODE = "wsIntentMode";
     static final String MDC_MODE_VERSION = "wsModeVersion";
     static final String MDC_MODE_SOURCE = "wsModeSource";
+    /** What the step does in the log context (build order step 17), as the audit writer reads it. */
+    static final String MDC_STEP_EFFECT = "wsStepEffect";
     /** The step's run in the log context (M0b), as the audit writer reads it. */
     static final String MDC_RUN_ID = "wsRunId";
 
@@ -700,6 +717,7 @@ public class HopOrchestrator {
         // The step's tenant and intent state, worked out once: every decision about the step reads this stamp.
         hop.stampMode(modeFor(stepTenant));
         putModeMdc(hop.stepMode());
+        putEffectMdc(hop);
         // The step's run (M0b): the person's request it belongs to, in every state. Every record the step writes says it.
         String outerRun = MDC.get(MDC_RUN_ID);
         resolveRun(hop);
@@ -1229,6 +1247,7 @@ public class HopOrchestrator {
         MDC.put("correlationId", correlationId);
         MDC.put("wsTenant", call.tenant());
         putModeMdc(hop.stepMode()); // after the copy above, so the restore below removes them from this thread
+        putEffectMdc(hop);
         TenantContext.set(call.tenant()); // the agent's session may be gone; the run is in the hold's tenant
         hop.setTraceId(traceId);
         hop.setTaskRef(call.taskRef());

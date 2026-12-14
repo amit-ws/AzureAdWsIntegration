@@ -69,6 +69,7 @@ final class AuditColumns {
         row.setIntentMode(fit("intent_mode", row.getIntentMode(), 8, cut));
         row.setModeSource(fit("mode_source", row.getModeSource(), 16, cut));
         row.setWouldDecision(fit("would_decision", row.getWouldDecision(), 20, cut));
+        row.setStepEffect(fit("step_effect", row.getStepEffect(), 8, cut));
         row.setSchemaVersion(fit("schema_version", row.getSchemaVersion(), 10, cut));
         row.setComment(clean(row.getComment()));
         row.setErrorMessage(clean(row.getErrorMessage()));
@@ -96,6 +97,7 @@ final class AuditColumns {
         row.setWouldReason(fit("would_reason", row.getWouldReason(), 1024, cut));
         row.setWouldHold(fit("would_hold", row.getWouldHold(), 20, cut));
         row.setWouldCard(fit("would_card", row.getWouldCard(), 32, cut));
+        row.setStepEffect(fit("step_effect", row.getStepEffect(), 8, cut));
         row.setSchemaVersion(fit("schema_version", row.getSchemaVersion(), 10, cut));
         row.setErrorMessage(clean(row.getErrorMessage()));
         row.setPdpContext(keeping(clean(row.getPdpContext()), cut));

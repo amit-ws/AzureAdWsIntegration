@@ -276,6 +276,35 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("an approved run checked again as an ask isn't counted as asked twice: its ask was counted when the "
+            + "step was held")
+    void approvedRunAskIsNotCountedTwice() throws IOException {
+        given(run("ON"), stored("on-order-held", "approved-run-asked-again-sent"));
+        Map<String, Object> report = service.report(run("ON"));
+        assertThat((Map<String, Object>) report.get("counts")).containsEntry("steps", 2)
+                .containsEntry("asked", 1L).containsEntry("sent", 1L).containsEntry("held", 1L);
+        Map<String, Object> approved = step(report, "corr-18-approved-send");
+        assertThat(approved.get("approvedRun")).isEqualTo(true);
+        assertThat(approved.get("decision")).isEqualTo("REQUIRE_APPROVAL");
+        assertThat(approved.get("effect")).isEqualTo("Sends something");
+    }
+
+    @Test
+    @DisplayName("each step says what it does in every state: its own record in Off and Watch only, On's fact on "
+            + "older records, nothing when neither says")
+    void effectInEveryState() throws IOException {
+        given(run("OFF"), stored("off-send-effect-recorded", "off-skill-sent", "watch-would-stop-sent",
+                "watch-once-only", "effect-column-of-another-shape"));
+        Map<String, Object> report = service.report(run("OFF"));
+        assertThat(step(report, "corr-16-off-send").get("effect")).isEqualTo("Sends something");
+        assertThat(step(report, "corr-06-skill").get("effect"))
+                .isEqualTo("Not reviewed: treated as a change and a send");
+        assertThat(step(report, "corr-04-watch").get("effect")).isEqualTo("Reads information");
+        assertThat(step(report, "corr-05-onceonly").get("effect")).isNull();
+        assertThat(step(report, "corr-17-odd-effect").get("effect")).isEqualTo("Changes something");
+    }
+
+    @Test
     @DisplayName("a capture made while intent was on doesn't count as time Watch only added")
     void captureInOnIsNotWatchTime() throws IOException {
         given(run("WATCH"), stored("watch-would-stop-sent"));

@@ -70,7 +70,13 @@
       "refused": "Couldn't be held for the person, so it was refused"
     },
     "holdOther": "Held",
-    "holdReference": " (reference "
+    "holdReference": " (reference ",
+    "effect": {
+      "READ": "Reads information",
+      "WRITE": "Changes something",
+      "SEND": "Sends something",
+      "UNKNOWN": "Not reviewed: treated as a change and a send"
+    }
   },
   "scenarios": [
     {
@@ -196,6 +202,7 @@
         "approvedRun": false,
         "state": "on",
         "modeVersion": 3,
+        "effect": "READ",
         "decision": "ALLOW",
         "policy": [
           "fin-advisor-to-av"
@@ -224,7 +231,8 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Sent",
-        "hold": null
+        "hold": null,
+        "effect": "Reads information"
       }
     },
     {
@@ -346,6 +354,7 @@
         "approvedRun": false,
         "state": "on",
         "modeVersion": 3,
+        "effect": "WRITE",
         "decision": "REQUIRE_APPROVAL",
         "policy": [
           "intent-change-in-research"
@@ -368,7 +377,8 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Not sent: nobody answered in time",
-        "hold": "Held for the person's answer (reference 243de31d)"
+        "hold": "Held for the person's answer (reference 243de31d)",
+        "effect": "Changes something"
       }
     },
     {
@@ -466,6 +476,7 @@
         "approvedRun": false,
         "state": "on",
         "modeVersion": 3,
+        "effect": "READ",
         "decision": "DENY",
         "policy": [
           "intent-off-task"
@@ -488,12 +499,13 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Not sent",
-        "hold": null
+        "hold": null,
+        "effect": "Reads information"
       }
     },
     {
       "name": "watch-would-stop-sent",
-      "about": "Watch only: the step is sent; intent on would have stopped it (from the decision ledger, which the gateway side lacks).",
+      "about": "Watch only: the step is sent; intent on would have stopped it (from the decision ledger, which the gateway side lacks). Its records say what it does (a read), as every step's do in every state.",
       "step": {
         "eventType": "PDP_EVALUATION_REQUESTED",
         "module": "PDP",
@@ -516,7 +528,8 @@
           "arguments": {
             "symbol": "MSFT"
           }
-        }
+        },
+        "stepEffect": "READ"
       },
       "chain": [
         {
@@ -541,7 +554,8 @@
             "arguments": {
               "symbol": "MSFT"
             }
-          }
+          },
+          "stepEffect": "READ"
         },
         {
           "eventType": "CLIENT_TOOL_INVOCATION",
@@ -582,7 +596,8 @@
           "wouldDecision": "DENY",
           "wouldPolicyId": "intent-off-task",
           "wouldReason": "Denied by policy: [intent-off-task]",
-          "wouldDurationUs": 812
+          "wouldDurationUs": 812,
+          "stepEffect": "READ"
         }
       ],
       "expect": {
@@ -594,6 +609,7 @@
         "approvedRun": false,
         "state": "watch",
         "modeVersion": 2,
+        "effect": "READ",
         "decision": "ALLOW",
         "policy": [
           "fin-advisor-to-av"
@@ -624,7 +640,8 @@
         "wouldDecidedBy": "Intent rule: Outside the request",
         "wouldNote": "Not enforced",
         "outcomeLabel": "Sent",
-        "hold": null
+        "hold": null,
+        "effect": "Reads information"
       }
     },
     {
@@ -730,6 +747,7 @@
         "approvedRun": false,
         "state": "watch",
         "modeVersion": 2,
+        "effect": null,
         "decision": "ALLOW",
         "policy": [
           "demo-advisor-to-broker"
@@ -760,12 +778,13 @@
         "wouldDecidedBy": "An earlier answer about the same call",
         "wouldNote": "Not enforced",
         "outcomeLabel": "Sent",
-        "hold": null
+        "hold": null,
+        "effect": null
       }
     },
     {
       "name": "off-skill-sent",
-      "about": "Off: a skill call to another agent, allowed and answered; no intent facts.",
+      "about": "Off: a skill call to another agent, allowed and answered; no intent facts. Its records say what it does: a skill nobody reviewed.",
       "step": {
         "eventType": "PDP_EVALUATION_REQUESTED",
         "module": "PDP",
@@ -791,7 +810,8 @@
           "customAttributes": {
             "intentOn": false
           }
-        }
+        },
+        "stepEffect": "UNKNOWN"
       },
       "chain": [
         {
@@ -819,7 +839,8 @@
             "customAttributes": {
               "intentOn": false
             }
-          }
+          },
+          "stepEffect": "UNKNOWN"
         },
         {
           "eventType": "PDP_DECISION_RENDERED",
@@ -831,7 +852,8 @@
           "protocolMethod": "toolCall",
           "pdpDecision": "ALLOW",
           "pdpPolicyId": "fin-console-to-advisor",
-          "responsePayload": null
+          "responsePayload": null,
+          "stepEffect": "UNKNOWN"
         },
         {
           "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
@@ -852,6 +874,7 @@
         "approvedRun": false,
         "state": "off",
         "modeVersion": 4,
+        "effect": "UNKNOWN",
         "decision": "ALLOW",
         "policy": [
           "fin-console-to-advisor"
@@ -874,7 +897,8 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Sent",
-        "hold": null
+        "hold": null,
+        "effect": "Not reviewed: treated as a change and a send"
       }
     },
     {
@@ -982,6 +1006,7 @@
         "approvedRun": false,
         "state": "on",
         "modeVersion": 3,
+        "effect": "WRITE",
         "decision": "REQUIRE_APPROVAL",
         "policy": [
           "intent-change-not-confirmed"
@@ -1004,7 +1029,8 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Waiting for the person",
-        "hold": "The same call was already waiting for the person (reference 7f3e9a10)"
+        "hold": "The same call was already waiting for the person (reference 7f3e9a10)",
+        "effect": "Changes something"
       }
     },
     {
@@ -1121,6 +1147,7 @@
         "approvedRun": false,
         "state": "on",
         "modeVersion": 3,
+        "effect": "WRITE",
         "decision": "REQUIRE_APPROVAL",
         "policy": [
           "intent-change-not-confirmed"
@@ -1143,12 +1170,13 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Refused",
-        "hold": "Couldn't be held for the person, so it was refused"
+        "hold": "Couldn't be held for the person, so it was refused",
+        "effect": "Changes something"
       }
     },
     {
       "name": "approved-run-tool-failure",
-      "about": "An approved call runs once; the broker reports a failure.",
+      "about": "An approved call runs once; the broker reports a failure. Its records say what it does, as an approved run's do too.",
       "step": {
         "eventType": "PDP_EVALUATION_REQUESTED",
         "module": "PDP",
@@ -1180,7 +1208,8 @@
             "intentEffect": "WRITE"
           }
         },
-        "requestId": "hold:243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01"
+        "requestId": "hold:243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01",
+        "stepEffect": "WRITE"
       },
       "chain": [
         {
@@ -1214,7 +1243,8 @@
               "intentEffect": "WRITE"
             }
           },
-          "requestId": "hold:243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01"
+          "requestId": "hold:243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01",
+          "stepEffect": "WRITE"
         },
         {
           "eventType": "PDP_DECISION_RENDERED",
@@ -1226,7 +1256,8 @@
           "protocolMethod": "toolCall",
           "pdpDecision": "ALLOW",
           "pdpPolicyId": "demo-advisor-to-broker",
-          "responsePayload": null
+          "responsePayload": null,
+          "stepEffect": "WRITE"
         },
         {
           "eventType": "CLIENT_TOOL_INVOCATION",
@@ -1258,6 +1289,7 @@
         "approvedRun": true,
         "state": "on",
         "modeVersion": 3,
+        "effect": "WRITE",
         "decision": "ALLOW",
         "policy": [
           "demo-advisor-to-broker"
@@ -1286,7 +1318,8 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Sent; the tool reported a failure",
-        "hold": null
+        "hold": null,
+        "effect": "Changes something"
       }
     },
     {
@@ -1388,6 +1421,7 @@
         "approvedRun": false,
         "state": "on",
         "modeVersion": 3,
+        "effect": "READ",
         "decision": "ALLOW",
         "policy": [
           "support-prompts",
@@ -1411,7 +1445,8 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Sent",
-        "hold": null
+        "hold": null,
+        "effect": "Reads information"
       }
     },
     {
@@ -1439,7 +1474,8 @@
           "arguments": {
             "ticket": "T-1"
           }
-        }
+        },
+        "stepEffect": " Write "
       },
       "chain": [
         {
@@ -1464,7 +1500,8 @@
             "arguments": {
               "ticket": "T-1"
             }
-          }
+          },
+          "stepEffect": " Write "
         },
         {
           "eventType": "PDP_DECISION_RENDERED",
@@ -1478,7 +1515,8 @@
           "pdpPolicyId": "support refunds, ops-review",
           "responsePayload": null,
           "wouldDecision": "maybe later",
-          "wouldPolicyId": " , "
+          "wouldPolicyId": " , ",
+          "stepEffect": " Write "
         }
       ],
       "expect": {
@@ -1490,6 +1528,7 @@
         "approvedRun": false,
         "state": "watch",
         "modeVersion": null,
+        "effect": "WRITE",
         "decision": "ESCALATE",
         "policy": [
           "(other)",
@@ -1513,7 +1552,8 @@
         "wouldDecidedBy": null,
         "wouldNote": "Not enforced",
         "outcomeLabel": "Not sent",
-        "hold": null
+        "hold": null,
+        "effect": "Changes something"
       }
     },
     {
@@ -1598,6 +1638,7 @@
         "approvedRun": false,
         "state": "on",
         "modeVersion": 3,
+        "effect": "READ",
         "decision": null,
         "policy": null,
         "wouldDecision": null,
@@ -1618,7 +1659,8 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "No decision recorded",
-        "hold": null
+        "hold": null,
+        "effect": "Reads information"
       }
     },
     {
@@ -1707,6 +1749,7 @@
         "approvedRun": false,
         "state": "on",
         "modeVersion": 3,
+        "effect": "READ",
         "decision": null,
         "policy": null,
         "wouldDecision": null,
@@ -1727,7 +1770,8 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Unknown",
-        "hold": null
+        "hold": null,
+        "effect": "Reads information"
       }
     },
     {
@@ -1825,6 +1869,7 @@
         "approvedRun": false,
         "state": "on",
         "modeVersion": 3,
+        "effect": "READ",
         "decision": "ALLOW",
         "policy": [
           "demo-news-to-broker"
@@ -1847,7 +1892,8 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Sent (its tool-call record is missing)",
-        "hold": null
+        "hold": null,
+        "effect": "Reads information"
       }
     },
     {
@@ -1948,6 +1994,7 @@
         "approvedRun": false,
         "state": "on",
         "modeVersion": 3,
+        "effect": "READ",
         "decision": "DENY",
         "policy": [
           "DEFAULT_DENY"
@@ -1970,7 +2017,499 @@
         "wouldDecidedBy": null,
         "wouldNote": null,
         "outcomeLabel": "Not sent",
-        "hold": null
+        "hold": null,
+        "effect": "Reads information"
+      }
+    },
+    {
+      "name": "off-send-effect-recorded",
+      "about": "Off: a send, allowed by an admin's policy and sent. Off adds no intent facts, yet its records say what the step does (build order step 17).",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:59.100",
+        "eventSequence": 4,
+        "correlationId": "corr-16-off-send",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "send_report",
+        "serverName": "mail-relay",
+        "intentMode": "OFF",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "send_report",
+          "resourceType": "TOOL",
+          "serverName": "mail-relay",
+          "arguments": {
+            "to": "me",
+            "body": "Weekly summary"
+          }
+        },
+        "stepEffect": "SEND"
+      },
+      "chain": [
+        {
+          "eventType": "CAPABILITY_ACCESS_GRANTED",
+          "module": "CAPABILITY_PROFILES",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:59.050",
+          "eventSequence": 1,
+          "correlationId": "corr-16-off-send"
+        },
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:59.100",
+          "eventSequence": 4,
+          "correlationId": "corr-16-off-send",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "send_report",
+          "serverName": "mail-relay",
+          "intentMode": "OFF",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "send_report",
+            "resourceType": "TOOL",
+            "serverName": "mail-relay",
+            "arguments": {
+              "to": "me",
+              "body": "Weekly summary"
+            }
+          },
+          "stepEffect": "SEND"
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:59.110",
+          "eventSequence": 5,
+          "correlationId": "corr-16-off-send",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "advisor-may-send-reports",
+          "responsePayload": null,
+          "stepEffect": "SEND"
+        },
+        {
+          "eventType": "STS_TOKEN_MINTED",
+          "module": "STS",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:59.120",
+          "eventSequence": 6,
+          "correlationId": "corr-16-off-send",
+          "protocolMethod": "sts/mint"
+        },
+        {
+          "eventType": "CLIENT_TOOL_INVOCATION",
+          "module": "MCP_OUTBOUND",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:59.300",
+          "eventSequence": 7,
+          "correlationId": "corr-16-off-send",
+          "protocolMethod": "tools/call",
+          "serverName": "mail-relay",
+          "capabilityName": "send_report"
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:59.310",
+          "eventSequence": 8,
+          "correlationId": "corr-16-off-send",
+          "protocolMethod": "tools/call"
+        }
+      ],
+      "expect": {
+        "correlation": "corr-16-off-send",
+        "agent": "demo-advisor",
+        "resource": "send_report",
+        "kind": "tool",
+        "server": "mail-relay",
+        "approvedRun": false,
+        "state": "off",
+        "modeVersion": 3,
+        "effect": "SEND",
+        "decision": "ALLOW",
+        "policy": [
+          "advisor-may-send-reports"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "sent",
+        "sent": true,
+        "sentTo": [
+          {
+            "server": "mail-relay",
+            "tool": "send_report",
+            "ok": true
+          }
+        ],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "Off",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy advisor-may-send-reports",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Sent",
+        "hold": null,
+        "effect": "Sends something"
+      }
+    },
+    {
+      "name": "effect-column-of-another-shape",
+      "about": "On: an order held for the person, whose effect column holds a word the gateway never writes. The column is ignored and the step's own effect fact says what it does.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:21:00.100",
+        "eventSequence": 4,
+        "correlationId": "corr-17-odd-effect",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "place_order",
+        "serverName": "demo-broker",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "place_order",
+          "resourceType": "TOOL",
+          "serverName": "demo-broker",
+          "arguments": {
+            "symbol": "TSLA",
+            "side": "BUY",
+            "quantity": 1000
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "your request was research-only",
+            "intentEffect": "WRITE"
+          }
+        },
+        "stepEffect": "DELETE"
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:00.100",
+          "eventSequence": 4,
+          "correlationId": "corr-17-odd-effect",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "place_order",
+          "serverName": "demo-broker",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "place_order",
+            "resourceType": "TOOL",
+            "serverName": "demo-broker",
+            "arguments": {
+              "symbol": "TSLA",
+              "side": "BUY",
+              "quantity": 1000
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "your request was research-only",
+              "intentEffect": "WRITE"
+            }
+          },
+          "stepEffect": "DELETE"
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:21:00.110",
+          "eventSequence": 5,
+          "correlationId": "corr-17-odd-effect",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "REQUIRE_APPROVAL",
+          "pdpPolicyId": "intent-change-in-research",
+          "responsePayload": null,
+          "stepEffect": "DELETE"
+        },
+        {
+          "eventType": "INTENT_HOLD_CREATED",
+          "module": "INTENT",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:21:00.120",
+          "eventSequence": 6,
+          "correlationId": "corr-17-odd-effect",
+          "protocolMethod": "intent/hold",
+          "errorCode": -33020,
+          "requestPayload": {
+            "holdId": "243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01",
+            "outcome": "HELD",
+            "kind": "CALL"
+          }
+        },
+        {
+          "eventType": "INTENT_HOLD_EXPIRED",
+          "module": "INTENT",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:21:09.000",
+          "eventSequence": null,
+          "correlationId": "corr-17-odd-effect",
+          "protocolMethod": "intent/hold",
+          "requestPayload": {
+            "holdId": "243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01",
+            "outcome": "EXPIRED",
+            "kind": "CALL"
+          }
+        }
+      ],
+      "expect": {
+        "correlation": "corr-17-odd-effect",
+        "agent": "demo-advisor",
+        "resource": "place_order",
+        "kind": "tool",
+        "server": "demo-broker",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "effect": "WRITE",
+        "decision": "REQUIRE_APPROVAL",
+        "policy": [
+          "intent-change-in-research"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "held",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": "new",
+        "holdCode": -33020,
+        "holdOutcome": "HELD",
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Asked the person",
+        "decidedBy": "Intent rule: A change in a request for information",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Not sent: nobody answered in time",
+        "hold": "Held for the person's answer (reference 243de31d)",
+        "effect": "Changes something"
+      }
+    },
+    {
+      "name": "approved-run-asked-again-sent",
+      "about": "On: the approved run of a held reply. Checked again, the rule still asks, and the person's approval answers it, so the reply is sent. Its ask was counted when the step was held, so the run's counts don't count it twice (build order step 17).",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:21:01.100",
+        "eventSequence": 4,
+        "correlationId": "corr-18-approved-send",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-support v1.0.0",
+        "capabilityName": "send_reply",
+        "serverName": "support-desk",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-support",
+          "resourceName": "send_reply",
+          "resourceType": "TOOL",
+          "serverName": "support-desk",
+          "arguments": {
+            "ticket": "T-1042",
+            "body": "Your refund is on its way."
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "sends need your confirmation",
+            "intentEffect": "SEND"
+          }
+        },
+        "requestId": "hold:5a1c9e7b-3d2f-4b8a-9c6e-1f0a2b3c4d18",
+        "stepEffect": "SEND"
+      },
+      "chain": [
+        {
+          "eventType": "CAPABILITY_ACCESS_GRANTED",
+          "module": "CAPABILITY_PROFILES",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:01.050",
+          "eventSequence": 1,
+          "correlationId": "corr-18-approved-send",
+          "protocolMethod": "toolCall"
+        },
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:01.100",
+          "eventSequence": 4,
+          "correlationId": "corr-18-approved-send",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-support v1.0.0",
+          "capabilityName": "send_reply",
+          "serverName": "support-desk",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-support",
+            "resourceName": "send_reply",
+            "resourceType": "TOOL",
+            "serverName": "support-desk",
+            "arguments": {
+              "ticket": "T-1042",
+              "body": "Your refund is on its way."
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "sends need your confirmation",
+              "intentEffect": "SEND"
+            }
+          },
+          "requestId": "hold:5a1c9e7b-3d2f-4b8a-9c6e-1f0a2b3c4d18",
+          "stepEffect": "SEND"
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:21:01.110",
+          "eventSequence": 5,
+          "correlationId": "corr-18-approved-send",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "REQUIRE_APPROVAL",
+          "pdpPolicyId": "intent-any-send",
+          "responsePayload": null,
+          "requestId": "hold:5a1c9e7b-3d2f-4b8a-9c6e-1f0a2b3c4d18",
+          "stepEffect": "SEND"
+        },
+        {
+          "eventType": "INTENT_HOLD_ANSWERED",
+          "module": "INTENT",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:01.112",
+          "eventSequence": null,
+          "correlationId": "corr-18-approved-send",
+          "protocolMethod": "intent/hold",
+          "requestPayload": {
+            "holdId": "5a1c9e7b-3d2f-4b8a-9c6e-1f0a2b3c4d18",
+            "outcome": "APPROVED",
+            "kind": "CALL"
+          }
+        },
+        {
+          "eventType": "STS_TOKEN_MINTED",
+          "module": "STS",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:01.120",
+          "eventSequence": 6,
+          "correlationId": "corr-18-approved-send",
+          "protocolMethod": "toolCall"
+        },
+        {
+          "eventType": "CLIENT_TOOL_INVOCATION",
+          "module": "MCP_OUTBOUND",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:01.300",
+          "eventSequence": 7,
+          "correlationId": "corr-18-approved-send",
+          "protocolMethod": "toolCall",
+          "capabilityName": "send_reply",
+          "serverName": "support-desk"
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:01.310",
+          "eventSequence": 8,
+          "correlationId": "corr-18-approved-send",
+          "protocolMethod": "toolCall"
+        },
+        {
+          "eventType": "INTENT_HOLD_RUN",
+          "module": "INTENT",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:01.320",
+          "eventSequence": null,
+          "correlationId": "corr-18-approved-send",
+          "protocolMethod": "intent/hold",
+          "requestPayload": {
+            "holdId": "5a1c9e7b-3d2f-4b8a-9c6e-1f0a2b3c4d18",
+            "outcome": "RUN",
+            "kind": "CALL"
+          }
+        }
+      ],
+      "expect": {
+        "correlation": "corr-18-approved-send",
+        "agent": "demo-support",
+        "resource": "send_reply",
+        "kind": "tool",
+        "server": "support-desk",
+        "approvedRun": true,
+        "state": "on",
+        "modeVersion": 3,
+        "effect": "SEND",
+        "decision": "REQUIRE_APPROVAL",
+        "policy": [
+          "intent-any-send"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "sent",
+        "sent": true,
+        "sentTo": [
+          {
+            "server": "support-desk",
+            "tool": "send_reply",
+            "ok": true
+          }
+        ],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Asked the person",
+        "decidedBy": "Intent rule: Anything sent",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Sent",
+        "hold": null,
+        "effect": "Sends something"
       }
     }
   ]

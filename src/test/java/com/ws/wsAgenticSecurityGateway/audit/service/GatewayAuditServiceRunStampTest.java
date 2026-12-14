@@ -94,6 +94,33 @@ class GatewayAuditServiceRunStampTest {
     }
 
     @Test
+    @DisplayName("build order step 17: what the step does reaches both the ledger and the gateway's record, in "
+            + "every state; a value that isn't an effect is stored as none; a record outside a step never borrows it")
+    void stepEffect() {
+        for (String mode : new String[]{"OFF", "WATCH", "ON"}) {
+            org.mockito.Mockito.clearInvocations(ledger, repository);
+            inStep(mode, "4", "STORED", RUN.toString());
+            MDC.put(GatewayAuditService.MDC_STEP_EFFECT, "SEND");
+            decide();
+            assertThat(ledgerRow().getStepEffect()).as(mode).isEqualTo("SEND");
+            assertThat(gatewayRow().getStepEffect()).as(mode).isEqualTo("SEND");
+        }
+        for (String bad : new String[]{"send", "DELETE", "", " READ", "READ;DROP TABLE"}) {
+            org.mockito.Mockito.clearInvocations(ledger, repository);
+            MDC.put(GatewayAuditService.MDC_STEP_EFFECT, bad);
+            decide();
+            assertThat(ledgerRow().getStepEffect()).as(bad).isNull();
+            assertThat(gatewayRow().getStepEffect()).as(bad).isNull();
+        }
+        org.mockito.Mockito.clearInvocations(repository);
+        MDC.put(GatewayAuditService.MDC_STEP_EFFECT, "WRITE");
+        audit.auditIntentApproval(AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, "acme", "trace", "corr",
+                "amit", "sub", "alphavantage_GLOBAL_QUOTE", "alphavantage", Map.of("answer", "APPROVE"),
+                "The person approved this action", LocalDateTime.now(), RunStamp.NONE);
+        assertThat(gatewayRow().getStepEffect()).as("an answer outside the step").isNull();
+    }
+
+    @Test
     @DisplayName("no step: nothing is stamped")
     void noStep() {
         decide();
@@ -102,6 +129,7 @@ class GatewayAuditServiceRunStampTest {
         assertThat(p.getModeVersion()).isNull();
         assertThat(p.getModeSource()).isNull();
         assertThat(p.getRunId()).isNull();
+        assertThat(p.getStepEffect()).isNull();
         assertThat(gatewayRow().getIntentMode()).isNull();
     }
 

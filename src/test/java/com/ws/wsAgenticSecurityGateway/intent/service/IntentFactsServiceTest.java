@@ -1746,4 +1746,42 @@ class IntentFactsServiceTest {
         assertThat(facts(on(tool(QUOTE, args("symbol", "TSLA")))))
                 .containsEntry(IntentFacts.REASON, IntentFactsService.OFF_STEP_REASON);
     }
+
+    // ── What a step does, for its records in every state (build order step 17) ──────────────────────────
+
+    @Test
+    @DisplayName("build order step 17: what a step does comes from its label alone, with no task, in any state: a "
+            + "read, a change, a send; a prompt or a resource reads")
+    void stepEffectFromTheLabel() {
+        Hop noTask = new Hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA"), null, RequestContext.empty());
+        assertThat(service.stepEffect(noTask)).isEqualTo("WRITE");
+        assertThat(service.stepEffect(tool(QUOTE, args()))).isEqualTo("READ");
+        assertThat(service.stepEffect(tool(SEND, args()))).isEqualTo("SEND");
+        assertThat(service.stepEffect(hop(CapabilityType.SKILL, SEND_SKILL, args()))).isEqualTo("SEND");
+        assertThat(service.stepEffect(hop(CapabilityType.SKILL, CHANGE_SKILL, args()))).isEqualTo("WRITE");
+        assertThat(service.stepEffect(hop(CapabilityType.PROMPT, "github_summary", args()))).isEqualTo("READ");
+        assertThat(service.stepEffect(hop(CapabilityType.RESOURCE, "readme", args()))).isEqualTo("READ");
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    @DisplayName("build order step 17: a tool or skill nobody reviewed is UNKNOWN; a label kept for another kind "
+            + "doesn't count; a step with no kind, or a label store that fails, says nothing and is logged")
+    void stepEffectNotReviewed() {
+        assertThat(service.stepEffect(tool("github_delete_repo", args()))).isEqualTo(IntentFacts.Values.UNKNOWN);
+        assertThat(service.stepEffect(hop(CapabilityType.SKILL, ORDER, args()))).as("a tool's label, not a skill's")
+                .isEqualTo(IntentFacts.Values.UNKNOWN);
+        assertThat(service.stepEffect(null)).isNull();
+        assertThat(service.stepEffect(new Hop(null, ORDER, args(), null, RequestContext.empty()))).isNull();
+
+        ToolLabelCatalog failing = mock(ToolLabelCatalog.class);
+        when(failing.find(any(), anyString())).thenThrow(new IllegalStateException("labels unreadable"));
+        IntentFactsService broken = new IntentFactsService(props, store, registry, failing);
+        assertThat(broken.stepEffect(tool(ORDER, args()))).isNull();
+        assertThat(logs.list).anySatisfy(e -> {
+            assertThat(e.getLevel().toString()).isEqualTo("WARN");
+            assertThat(e.getFormattedMessage()).contains(ORDER).contains("IllegalStateException")
+                    .doesNotContain("labels unreadable");
+        });
+    }
 }

@@ -418,6 +418,31 @@ public class IntentFactsService {
         return allowance(named.size(), state != null ? state.allowanceGrants() : 0);
     }
 
+    /**
+     * What a step does, by its label, for the records of every state (build order step 17): READ for a prompt or a
+     * resource, the label's effect for a tool or skill that has one (as the effect fact reports it, also when the label
+     * names an input the tool doesn't have), and UNKNOWN for one nobody reviewed. Read from the labels only: no task is
+     * read, nothing is reserved and no decision uses it, so a step in Off is decided exactly as before. Null when it
+     * can't be worked out. Never throws.
+     */
+    public String stepEffect(Hop hop) {
+        if (hop == null || hop.capabilityType() == null) {
+            return null;
+        }
+        try {
+            CapabilityType type = hop.capabilityType();
+            if (type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE) {
+                return ToolEffect.READ.name();
+            }
+            ToolEffect effect = labels.find(type, hop.publicName()).map(ToolLabel::effect).orElse(null);
+            return effect != null ? effect.name() : IntentFacts.Values.UNKNOWN;
+        } catch (RuntimeException e) {
+            log.warn("Intent: what '{}' does couldn't be read from its label ({}); its records won't say",
+                    hop.publicName(), e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
     /** Whether a value has the shape of a company code, so it may be shown on a screen (piece 13). */
     public boolean isTickerShaped(String value) {
         return value != null && targetShape.matcher(value).matches();

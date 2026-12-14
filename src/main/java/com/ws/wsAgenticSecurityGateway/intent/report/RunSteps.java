@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -88,7 +89,7 @@ public final class RunSteps {
         private Integer errorCode;
         private JsonNode arguments;
         private String reasonFact;
-        private String effectFact;
+        private String effect;
         private String holdEnd;
 
         public LocalDateTime at() { return at; }
@@ -116,7 +117,8 @@ public final class RunSteps {
         /** The intent check's own reason for this step (only while intent was on), or null. */
         public String reasonFact() { return reasonFact; }
         /** What the step does by its label (READ, WRITE, SEND; only while intent was on), or null. */
-        public String effectFact() { return effectFact; }
+        /** What the step does: READ, WRITE, SEND or UNKNOWN (not reviewed), or null when its records don't say. */
+        public String effect() { return effect; }
         /** How a held step ended without an answer on its own records: "expired" or "withdrawn"; null otherwise.
          *  Shown only; not part of the compared contract. */
         public String holdEnd() { return holdEnd; }
@@ -150,6 +152,7 @@ public final class RunSteps {
         s.state = state(row.getIntentMode());
         s.modeVersion = row.getModeVersion() != null && row.getModeVersion() >= 0 ? row.getModeVersion() : null;
         s.run = row.getRunId();
+        s.effect = effect(row.getStepEffect());
         if (recorded) {
             JsonNode args = payload.get("arguments");
             s.arguments = args != null && args.isObject() ? args : null;
@@ -157,7 +160,9 @@ public final class RunSteps {
             if (attrs != null && attrs.isObject() && attrs.path("intentOn").isBoolean()
                     && attrs.path("intentOn").booleanValue()) {
                 s.reasonFact = cut(textOf(attrs.get("intentReason")), 200);
-                s.effectFact = word(attrs.get("intentEffect"));
+                if (s.effect == null) {
+                    s.effect = effect(textOf(attrs.get("intentEffect"))); // On's fact, on records from before the column
+                }
             }
         }
         return s;
@@ -238,6 +243,7 @@ public final class RunSteps {
         out.put("approvedRun", s.approvedRun);
         out.put("state", s.state);
         out.put("modeVersion", s.modeVersion);
+        out.put("effect", s.effect);
         out.put("decision", s.decision);
         out.put("policy", policyIds(s.rawPolicy));
         out.put("wouldDecision", s.would != null ? s.would.decision() : null);
@@ -369,6 +375,22 @@ public final class RunSteps {
         int cut = value.indexOf(" v");
         return name(cut > 0 ? value.substring(0, cut) : value);
     }
+
+    /**
+     * What a step does as its records say it (build order step 17): its own column, written in every state, or else
+     * On's effect fact on records from before the column. Only READ, WRITE, SEND or UNKNOWN, ignoring case and spaces;
+     * anything else says nothing.
+     */
+    static String effect(String value) {
+        if (value == null) {
+            return null;
+        }
+        String v = value.strip().toUpperCase(Locale.ROOT);
+        return EFFECTS.contains(v) ? v : null;
+    }
+
+    /** What a step may be recorded as doing. */
+    static final Set<String> EFFECTS = Set.of("READ", "WRITE", "SEND", "UNKNOWN");
 
     /** A short word as it is, "(not shown)" for one of another shape, null when absent. */
     static String word(JsonNode value) {

@@ -95,7 +95,8 @@ class RunStepsContractTest {
 
     @Test
     @DisplayName("the fixture is v1, has at least 11 scenarios with distinct names, and covers every state, every "
-            + "hold event, a non-finance case and every outcome the read-out names")
+            + "hold event, a non-finance case, every outcome the read-out names and every effect, recorded in its own "
+            + "column, taken from On's fact on older records, and not known")
     void coverage() throws IOException {
         JsonNode doc = fixture();
         assertThat(doc.get("format").asText()).isEqualTo("run-steps-v1");
@@ -104,6 +105,8 @@ class RunStepsContractTest {
         Set<String> holds = new HashSet<>();
         Set<String> outcomes = new HashSet<>();
         Set<String> servers = new HashSet<>();
+        Set<String> effects = new HashSet<>();
+        Set<String> columnStates = new HashSet<>();
         for (JsonNode s : doc.get("scenarios")) {
             assertThat(names.add(s.get("name").asText())).as("distinct name " + s.get("name")).isTrue();
             JsonNode want = s.get("expect");
@@ -111,11 +114,17 @@ class RunStepsContractTest {
             holds.add(want.get("holdEvent").asText());
             outcomes.add(want.get("outcome").asText());
             servers.add(want.get("server").asText());
+            effects.add(want.get("effect").isNull() ? "none" : want.get("effect").asText());
+            if (s.get("step").has("stepEffect")) {
+                columnStates.add(want.get("state").asText());
+            }
         }
         assertThat(names).hasSizeGreaterThanOrEqualTo(11);
         assertThat(states).contains("on", "watch", "off");
         assertThat(holds).contains("new", "same", "refused");
         assertThat(servers).as("a non-finance case").contains("helpdesk-desk");
+        assertThat(effects).contains("READ", "WRITE", "SEND", "UNKNOWN", "none");
+        assertThat(columnStates).as("the effect recorded in Off, Watch only and On").contains("off", "watch", "on");
         assertThat(outcomes).contains("sent", "sent, the tool reported a failure",
                 "sent (its tool-call record is missing)", "held", "refused", "no decision recorded", "not sent",
                 "unknown");
@@ -133,8 +142,8 @@ class RunStepsContractTest {
 
     @Test
     @DisplayName("the fixture's labels are the report's own words: every state, decision, outcome and hold word, who "
-            + "decided (each of the ten intent rules by its title, the special checks, any other policy by name) and "
-            + "the hold reference, so the read-out can check what a saved report shows")
+            + "decided (each of the twelve intent rules by its title, the special checks, any other policy by name), "
+            + "the hold reference and what a step does, so the read-out can check what a saved report shows")
     void labels() throws IOException {
         JsonNode l = fixture().get("labels");
         assertThat(JSON.convertValue(l.get("state"), Map.class)).isEqualTo(RunTexts.STATES);
@@ -146,6 +155,9 @@ class RunStepsContractTest {
         assertThat(l.get("wouldOther").asText()).isEqualTo(RunTexts.would("ANOTHER"));
         assertThat(l.get("notEnforced").asText()).isEqualTo(RunTexts.NOT_ENFORCED);
         assertThat(JSON.convertValue(l.get("outcome"), Map.class)).isEqualTo(RunTexts.OUTCOMES);
+        assertThat(JSON.convertValue(l.get("effect"), Map.class)).isEqualTo(RunTexts.EFFECTS);
+        assertThat(RunTexts.effect("ANOTHER")).isNull();
+        assertThat(RunTexts.effect(null)).isNull();
         assertThat(l.get("outcomeOther").asText()).isEqualTo(RunTexts.outcome("anything else"));
         assertThat(List.of(l.get("heldEnded").get(0).asText(), l.get("heldEnded").get(1).asText()))
                 .containsExactly(RunTexts.outcome("held", "expired"), RunTexts.outcome("held", "withdrawn"));

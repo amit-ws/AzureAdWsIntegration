@@ -92,7 +92,7 @@ class StepStampTest {
 
     private void remember() {
         for (String k : new String[]{"wsTenant", HopOrchestrator.MDC_INTENT_MODE, HopOrchestrator.MDC_MODE_VERSION,
-                HopOrchestrator.MDC_MODE_SOURCE, HopOrchestrator.MDC_RUN_ID}) {
+                HopOrchestrator.MDC_MODE_SOURCE, HopOrchestrator.MDC_RUN_ID, HopOrchestrator.MDC_STEP_EFFECT}) {
             duringStep.put(k, MDC.get(k));
         }
     }
@@ -105,6 +105,7 @@ class StepStampTest {
         assertThat(MDC.get(HopOrchestrator.MDC_INTENT_MODE)).isNull();
         assertThat(MDC.get(HopOrchestrator.MDC_MODE_VERSION)).isNull();
         assertThat(MDC.get(HopOrchestrator.MDC_MODE_SOURCE)).isNull();
+        assertThat(MDC.get(HopOrchestrator.MDC_STEP_EFFECT)).isNull();
     }
 
     // ── The hop itself ───────────────────────────────────────────────────────────────────────────────
@@ -157,6 +158,40 @@ class StepStampTest {
                 .containsEntry("wsTenant", "session.tenant");
         noModeKeysLeft();
         assertThat(MDC.get("wsTenant")).as("the step's own tenant entry goes too").isNull();
+    }
+
+    @Test
+    @DisplayName("build order step 17: what a step does is in its log context in Off, Watch only and On alike, so "
+            + "every record it writes says it; gone after the step")
+    void effectInEveryState() {
+        orchestrator.setIntentFactsService(facts);
+        when(facts.stepEffect(any())).thenReturn("SEND");
+        for (IntentMode mode : IntentMode.values()) {
+            duringStep.clear();
+            orchestrator.setIntentModeSource(Steps.modes(mode));
+            orchestrator.handle(hop());
+            assertThat(duringStep).as(mode.name()).containsEntry(HopOrchestrator.MDC_INTENT_MODE, mode.name())
+                    .containsEntry(HopOrchestrator.MDC_STEP_EFFECT, "SEND");
+            noModeKeysLeft();
+        }
+    }
+
+    @Test
+    @DisplayName("build order step 17: a step whose effect can't be told has none in its log context, also when an "
+            + "earlier one was left there; with no facts service, none either")
+    void effectNotKnown() {
+        orchestrator.setIntentModeSource(Steps.modes(IntentMode.WATCH));
+        MDC.put(HopOrchestrator.MDC_STEP_EFFECT, "READ");
+        orchestrator.handle(hop());
+        assertThat(duringStep.get(HopOrchestrator.MDC_STEP_EFFECT)).as("no facts service").isNull();
+        noModeKeysLeft();
+
+        orchestrator.setIntentFactsService(facts);
+        when(facts.stepEffect(any())).thenReturn(null);
+        MDC.put(HopOrchestrator.MDC_STEP_EFFECT, "READ");
+        orchestrator.handle(hop());
+        assertThat(duringStep.get(HopOrchestrator.MDC_STEP_EFFECT)).as("not known").isNull();
+        noModeKeysLeft();
     }
 
     @Test
@@ -257,12 +292,14 @@ class StepStampTest {
         orchestrator.setIntentFactsService(facts);
         orchestrator.setHoldService(holds);
         orchestrator.setIntentModeSource(new FixedSource(IntentMode.OFF, 9L, new AtomicInteger()));
+        when(facts.stepEffect(any())).thenReturn("WRITE");
         MDC.put("traceId", "approver-trace");
         Hop h = hop();
         orchestrator.runApproved(call(), h, () -> true);
         assertThat(h.stepMode()).isEqualTo(StepMode.approvedCard("hold.tenant", 9L));
         assertThat(duringStep).containsEntry(HopOrchestrator.MDC_INTENT_MODE, "ON")
                 .containsEntry(HopOrchestrator.MDC_MODE_VERSION, "9")
+                .containsEntry(HopOrchestrator.MDC_STEP_EFFECT, "WRITE")
                 .containsEntry("wsTenant", "hold.tenant");
         assertThat(MDC.getCopyOfContextMap()).containsExactly(Map.entry("traceId", "approver-trace"));
     }

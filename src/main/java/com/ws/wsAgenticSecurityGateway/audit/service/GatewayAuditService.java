@@ -29,6 +29,7 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -159,6 +160,10 @@ public class GatewayAuditService {
         static final String MDC_MODE_VERSION = "wsModeVersion";
         static final String MDC_MODE_SOURCE = "wsModeSource";
         static final String MDC_RUN_ID = "wsRunId";
+        /** The log-context key a step puts what it does under (build order step 17; HopOrchestrator). */
+        static final String MDC_STEP_EFFECT = "wsStepEffect";
+        /** What a step may be recorded as doing: its label's effect, or UNKNOWN for a tool nobody reviewed. */
+        static final Set<String> STEP_EFFECTS = Set.of("READ", "WRITE", "SEND", "UNKNOWN");
 
         private static final Pattern SOURCE_VALUE = Pattern.compile("[A-Z_]{1,16}");
 
@@ -2745,6 +2750,9 @@ public class GatewayAuditService {
                                 if (auditLog.getRunId() == null) {
                                         auditLog.setRunId(uuidOrNull(org.slf4j.MDC.get(MDC_RUN_ID)));
                                 }
+                                if (auditLog.getStepEffect() == null) {
+                                        auditLog.setStepEffect(effectValue(org.slf4j.MDC.get(MDC_STEP_EFFECT)));
+                                }
                         }
 
                         if (fromSessionOwner && auditLog.getSessionId() != null) {
@@ -2813,6 +2821,9 @@ public class GatewayAuditService {
                         if (pdpLog.getRunId() == null) {
                                 pdpLog.setRunId(uuidOrNull(org.slf4j.MDC.get(MDC_RUN_ID)));
                         }
+                        if (pdpLog.getStepEffect() == null) {
+                                pdpLog.setStepEffect(effectValue(org.slf4j.MDC.get(MDC_STEP_EFFECT)));
+                        }
                         if (pdpLog.getWsTenantName() == null) {
                                 // Last-resort guard: the @PrePersist tenant listener can't fire on the async audit
                                 // thread and pdp_audit_log.ws_tenant_name is NOT NULL — never let a null crash the row.
@@ -2854,6 +2865,11 @@ public class GatewayAuditService {
                 } catch (NumberFormatException e) {
                         return null;
                 }
+        }
+
+        /** What a step does, only as one of {@link #STEP_EFFECTS}: anything else is stored as not known. */
+        static String effectValue(String value) {
+                return value != null && STEP_EFFECTS.contains(value) ? value : null;
         }
 
         private static String sourceValue(String value) {

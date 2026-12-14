@@ -212,6 +212,15 @@ public class GatewayAuditLog {
     private String wouldDecision;
 
     /**
+     * What the step does, by its label (build order step 17): READ, WRITE (changes something), SEND, or UNKNOWN for a
+     * tool or skill nobody reviewed. Set on every row a step writes, in every intent state, so Off and Watch only
+     * record it too; null on rows outside a step and on rows written before the gateway recorded it. Recorded only:
+     * no decision reads it.
+     */
+    @Column(name = "step_effect", length = 8)
+    private String stepEffect;
+
+    /**
      * Display-only carriers for the rest of Watch only's answer (<b>not persisted columns</b>). The authoritative store
      * is {@code pdp_audit_log}'s would_* columns; the chain view merges them onto the decision marker at read time,
      * like {@link #pdpPolicyId}. Always null on rows read from the {@code gateway_audit_log} table itself.

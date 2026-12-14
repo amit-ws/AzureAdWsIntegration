@@ -48,8 +48,10 @@ final class RunTexts {
             "no decision recorded", "No decision recorded",
             "not sent", "Not sent",
             "unknown", "Unknown");
-    private static final Map<String, String> EFFECTS = Map.of("READ", "Reads information", "WRITE",
-            "Changes something", "SEND", "Sends something");
+    /** What a step does, as its records say it (an unreviewed tool counts as a change and a send, M1). */
+    static final Map<String, String> EFFECTS = Map.of("READ", "Reads information", "WRITE",
+            "Changes something", "SEND", "Sends something", "UNKNOWN",
+            "Not reviewed: treated as a change and a send");
 
     private RunTexts() {
     }

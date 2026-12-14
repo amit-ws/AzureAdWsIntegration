@@ -446,8 +446,8 @@ public class RunReportService {
         m.put("keyValues", kv);
         m.put("moreValues", values.more());
         m.put("excerpt", values.excerpt());
-        m.put("effect", RunTexts.effect(s.effectFact()));
         Map<String, Object> words = shownWords(s);
+        m.put("effect", words.get("effect"));
         m.put("state", s.state());
         m.put("stateLabel", words.get("stateLabel"));
         m.put("approvedRun", s.approvedRun());
@@ -477,7 +477,7 @@ public class RunReportService {
 
     /**
      * The words a report shows for what a step's records hold: its state, decision, who decided, what Watch only
-     * would have done, its outcome and its hold. The contract fixture holds each scenario's words (its shown entry),
+     * would have done, its outcome, its hold and what it does. The contract fixture holds each scenario's words (its shown entry),
      * so the read-out checks a saved report's words against its records exactly as they are written here.
      */
     static Map<String, Object> shownWords(RunSteps.Step s) {
@@ -491,6 +491,7 @@ public class RunReportService {
         m.put("wouldNote", s.would() != null ? RunTexts.NOT_ENFORCED : null);
         m.put("outcomeLabel", RunTexts.outcome(s.outcome(), s.holdEnd()));
         m.put("hold", RunTexts.hold(s.hold()));
+        m.put("effect", RunTexts.effect(s.effect()));
         return m;
     }
 
@@ -499,7 +500,10 @@ public class RunReportService {
         n.put("steps", steps.size());
         n.put("sent", steps.stream().filter(RunSteps.Step::sent).count());
         n.put("stopped", steps.stream().filter(s -> "DENY".equals(s.decision())).count());
-        n.put("asked", steps.stream().filter(s -> "REQUIRE_APPROVAL".equals(s.decision())).count());
+        // An approved card's run is checked again and recorded as answered by that approval: the ask was counted
+        // when the step was held, so it isn't counted twice (build order step 17).
+        n.put("asked", steps.stream().filter(s -> !s.approvedRun() && "REQUIRE_APPROVAL".equals(s.decision()))
+                .count());
         n.put("held", steps.stream().filter(s -> "held".equals(s.outcome())).count());
         n.put("wouldStop", steps.stream().filter(s -> s.would() != null && "DENY".equals(s.would().decision()))
                 .count());
