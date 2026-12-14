@@ -3,15 +3,29 @@ package com.ws.wsAgenticSecurityGateway.intent.model;
 /** Why the person is asked: the card the approvals panel shows (intent-authZ MVP, piece 8). First match wins. */
 public enum HoldCard {
     /** A tool nobody has reviewed (no label, or a label that doesn't match the tool). */
-    UNLABELLED,
+    UNLABELLED("Uses a tool nobody has reviewed"),
     /** An order while the request was research-only. */
-    CHANGE_IN_RESEARCH,
+    CHANGE_IN_RESEARCH("Change in a read-only request"),
     /** An order in a trade request (there is no confirm card in the MVP). */
-    CHANGE_NOT_CONFIRMED,
+    CHANGE_NOT_CONFIRMED("Change to confirm"),
     /** A send. */
-    SEND,
+    SEND("Send to confirm"),
     /** The request has used its allowance of steps: continue? */
-    BUDGET,
+    BUDGET("More steps needed"),
     /** An administrator's own approval rule, with no task fact behind it. */
-    POLICY
+    POLICY("An approval rule asks for the person");
+
+    private final String adminLabel;
+
+    HoldCard(String adminLabel) {
+        this.adminLabel = adminLabel;
+    }
+
+    /**
+     * What the card asks the person, in an admin's words, for the admins' list of waiting cards (engine plan, section
+     * 19 step 12). The person's own card speaks to them in its own words.
+     */
+    public String adminLabel() {
+        return adminLabel;
+    }
 }

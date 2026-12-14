@@ -128,4 +128,39 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
     @Query(value = "select count(*) from pg_constraint where conname in ('uk_intent_hold_call','uk_intent_hold_budget') "
             + "and conrelid = to_regclass('ws_agentic_security.intent_hold')", nativeQuery = true)
     long countHoldConstraints();
+
+    // ── The admin's view of the tenant's cards (plan step 12) ───────────────────────────────────────────────────
+
+    /** The tenant's waiting holds not yet past their expiry, soonest to expire first, at most 200. */
+    List<IntentHoldEntity> findTop200ByWsTenantNameAndStatusAndExpiresAtAfterOrderByExpiresAtAsc(
+            String wsTenantName, String status, LocalDateTime now);
+
+    /** How many of the tenant's holds wait and are not yet past their expiry. */
+    long countByWsTenantNameAndStatusAndExpiresAtAfter(String wsTenantName, String status, LocalDateTime now);
+
+    /** The tenant's holds whose status changed after a time, newest change first, at most 50. */
+    List<IntentHoldEntity> findTop50ByWsTenantNameAndStatusChangedAtAfterOrderByStatusChangedAtDesc(
+            String wsTenantName, LocalDateTime since);
+
+    /** How many of a tenant's cards changed status since {@code since}: the true size of the capped list above. */
+    long countByWsTenantNameAndStatusChangedAtAfter(String wsTenantName, LocalDateTime since);
+
+    /**
+     * How many of the tenant's cards ended expired, declined or withdrawn since a time, per status and per 15-minute
+     * slot of UTC time (seconds since 1970 over 900; the stored times are UTC). Every time zone's offset is a whole
+     * number of 15 minutes, so the slots add up to whole days in any zone; the zone is applied by the caller, never
+     * here (the database reads an offset written like "+05:30" with the opposite sign).
+     */
+    @Query(value = "SELECT CAST(floor(extract(epoch FROM h.status_changed_at) / 900) AS bigint) AS slot, "
+            + "h.status AS status, count(*) AS n FROM ws_agentic_security.intent_hold h "
+            + "WHERE h.ws_tenant_name = :tenant AND h.status IN ('EXPIRED', 'REJECTED', 'CANCELLED') "
+            + "AND h.status_changed_at >= :since GROUP BY 1, 2", nativeQuery = true)
+    List<Object[]> endedPerSlot(@Param("tenant") String tenant, @Param("since") LocalDateTime since);
+
+    /** The same cards per tool and status since a time. */
+    @Query(value = "SELECT h.public_name AS tool, h.status AS status, count(*) AS n "
+            + "FROM ws_agentic_security.intent_hold h "
+            + "WHERE h.ws_tenant_name = :tenant AND h.status IN ('EXPIRED', 'REJECTED', 'CANCELLED') "
+            + "AND h.status_changed_at >= :since GROUP BY 1, 2", nativeQuery = true)
+    List<Object[]> endedPerTool(@Param("tenant") String tenant, @Param("since") LocalDateTime since);
 }

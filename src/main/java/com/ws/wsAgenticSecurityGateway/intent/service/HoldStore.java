@@ -296,17 +296,33 @@ public class HoldStore {
         if (found.isEmpty()) {
             return HoldCheck.of(HoldCheck.Result.NONE);
         }
-        IntentHoldEntity row = found.get();
+        return check(found.get(), false);
+    }
+
+    /**
+     * The same checks as {@link #verify(UUID)} on a hold already read, for lists that read many at once (plan step 12).
+     * What it finds is logged at debug level only: a list read every few seconds would repeat it, and the list shows
+     * the card as changed. Decisions always verify a fresh read, and log what they find as a warning.
+     */
+    HoldCheck check(IntentHoldEntity row) {
+        return check(row, true);
+    }
+
+    private HoldCheck check(IntentHoldEntity row, boolean quiet) {
+        if (row == null || row.getId() == null) {
+            return HoldCheck.of(HoldCheck.Result.NONE);
+        }
+        UUID id = row.getId();
         String json = row.getHoldJson();
         if (json == null || !HoldKeys.same(keys.seal(json), row.getHoldMac())) {
-            log.warn("Hold {} was changed after it was created (its seal no longer matches)", id);
+            problem(quiet, "Hold {} was changed after it was created (its seal no longer matches)", id);
             return HoldCheck.of(HoldCheck.Result.EDITED);
         }
         HoldEnvelope env;
         try {
             env = READER.readValue(json, HoldEnvelope.class);
         } catch (Exception e) {
-            log.warn("Hold {} has sealed bytes that aren't a hold", id);
+            problem(quiet, "Hold {} has sealed bytes that aren't a hold", id);
             return HoldCheck.of(HoldCheck.Result.EDITED);
         }
         StoredHold sealed;
@@ -314,11 +330,11 @@ public class HoldStore {
             sealed = sealedView(id, env, HoldStatus.valueOf(row.getStatus()), row.getStatusReason(),
                     properties.getApprovalTtl().getSeconds());
         } catch (RuntimeException e) {
-            log.warn("Hold {} has sealed bytes that are incomplete or unknown", id);
+            problem(quiet, "Hold {} has sealed bytes that are incomplete or unknown", id);
             return HoldCheck.of(HoldCheck.Result.EDITED);
         }
         if (!matchesRow(row, env)) {
-            log.warn("Hold {} has a stored column that doesn't match its sealed bytes", id);
+            problem(quiet, "Hold {} has a stored column that doesn't match its sealed bytes", id);
             return HoldCheck.of(HoldCheck.Result.EDITED);
         }
         return new HoldCheck(HoldCheck.Result.VALID, sealed);
@@ -339,33 +355,45 @@ public class HoldStore {
                 || check.hold().envelope().call() == null) {
             return Optional.empty();
         }
+        return repository.findById(check.hold().id()).flatMap(row -> decryptedFrom(check, row, args, false));
+    }
+
+    /** The held call's exact arguments from a hold already read and checked (lists, plan step 12); only if intact. */
+    Optional<String> argsJsonFrom(HoldCheck check, IntentHoldEntity row) {
+        if (check == null || !check.isValid() || check.hold().envelope() == null
+                || check.hold().envelope().call() == null || row == null
+                || !Objects.equals(row.getId(), check.hold().id())) {
+            return Optional.empty();
+        }
+        return decryptedFrom(check, row, true, true);
+    }
+
+    private Optional<String> decryptedFrom(HoldCheck check, IntentHoldEntity row, boolean args, boolean quiet) {
         UUID id = check.hold().id();
         HoldEnvelope.Call call = check.hold().envelope().call();
-        return repository.findById(id).flatMap(row -> {
-            String enc = args ? row.getArgsEnc() : row.getPdpRequestEnc();
-            String wrapper = args ? ARGS_WRAPPER : PDP_WRAPPER;
-            String expected = args ? call.argsMac() : call.pdpMac();
-            if (enc == null || !crypto.isEncryptedValue(enc)) {
-                log.warn("Hold {} has a stored copy that isn't encrypted; not using it", id);
+        String enc = args ? row.getArgsEnc() : row.getPdpRequestEnc();
+        String wrapper = args ? ARGS_WRAPPER : PDP_WRAPPER;
+        String expected = args ? call.argsMac() : call.pdpMac();
+        if (enc == null || !crypto.isEncryptedValue(enc)) {
+            problem(quiet, "Hold {} has a stored copy that isn't encrypted; not using it", id);
+            return Optional.empty();
+        }
+        try {
+            String plain = crypto.decryptIfEncrypted(enc);
+            if (plain == null || !plain.startsWith(wrapper)) {
+                problem(quiet, "Hold {} has a stored copy in an unexpected form; not using it", id);
                 return Optional.empty();
             }
-            try {
-                String plain = crypto.decryptIfEncrypted(enc);
-                if (plain == null || !plain.startsWith(wrapper)) {
-                    log.warn("Hold {} has a stored copy in an unexpected form; not using it", id);
-                    return Optional.empty();
-                }
-                String value = plain.substring(wrapper.length());
-                if (!HoldKeys.same(args ? keys.argsId(id, value) : keys.pdpId(id, value), expected)) {
-                    log.warn("Hold {} has a stored copy that doesn't match its seal; not using it", id);
-                    return Optional.empty();
-                }
-                return Optional.of(value);
-            } catch (RuntimeException e) {
-                log.warn("Hold {} has a stored copy that can't be decrypted", id);
+            String value = plain.substring(wrapper.length());
+            if (!HoldKeys.same(args ? keys.argsId(id, value) : keys.pdpId(id, value), expected)) {
+                problem(quiet, "Hold {} has a stored copy that doesn't match its seal; not using it", id);
                 return Optional.empty();
             }
-        });
+            return Optional.of(value);
+        } catch (RuntimeException e) {
+            problem(quiet, "Hold {} has a stored copy that can't be decrypted", id);
+            return Optional.empty();
+        }
     }
 
     // ── Status changes (each won by one caller only) ─────────────────────────────────────────────────────
@@ -521,6 +549,15 @@ public class HoldStore {
     /** The lookup copy of the asking rule ids (the sealed bytes hold the full list). */
     private static String askPolicies(List<String> askedBy) {
         return cut(String.join(",", askedBy), MAX_POLICIES);
+    }
+
+    /** A problem with a stored hold: a warning, or debug only when a list repeats it every few seconds. */
+    private static void problem(boolean quiet, String message, Object... args) {
+        if (quiet) {
+            log.debug(message, args);
+        } else {
+            log.warn(message, args);
+        }
     }
 
     static LocalDateTime utc(long epochSeconds) {

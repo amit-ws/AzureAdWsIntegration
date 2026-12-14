@@ -37,7 +37,8 @@ import java.util.UUID;
                 @UniqueConstraint(name = "uk_intent_hold_budget", columnNames = {"task_id", "budget_slot"})},
         indexes = {
                 @Index(name = "idx_intent_hold_status_expires", columnList = "status, expires_at"),
-                @Index(name = "idx_intent_hold_owner", columnList = "ws_tenant_name, owner_sub, status")})
+                @Index(name = "idx_intent_hold_owner", columnList = "ws_tenant_name, owner_sub, status"),
+                @Index(name = "idx_intent_hold_tenant_changed", columnList = "ws_tenant_name, status_changed_at")})
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
