@@ -26,6 +26,12 @@ public class SetupExecutors {
     /** Tool answers waiting for their shape check at most; past that an answer is skipped, never waited for. */
     static final int RESULT_QUEUE = 500;
 
+    /** The bean name of the label drafter's executor (build order step 36). */
+    public static final String LABEL_DRAFT_EXECUTOR = "labelDraftExecutor";
+
+    /** Drafting runs waiting at most: requests are merged, so at most one run waits at a time. */
+    static final int DRAFT_QUEUE = 16;
+
     @Bean(name = CAPABILITY_PIN_EXECUTOR)
     public Executor capabilityPinExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
@@ -54,6 +60,24 @@ public class SetupExecutors {
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(5);
         // the default refusal policy throws, so the checker learns the queue is full
+        executor.initialize();
+        return executor;
+    }
+
+    /**
+     * The label drafter's own thread (build order step 36): one worker, so drafts are written one run at a time, off
+     * the thread that keeps what servers and agents declare.
+     */
+    @Bean(name = LABEL_DRAFT_EXECUTOR)
+    public Executor labelDraftExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
+        executor.setQueueCapacity(DRAFT_QUEUE);
+        executor.setThreadNamePrefix("gw-setup-draft-");
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(10);
+        // the default refusal policy throws, so the listener learns the queue is full
         executor.initialize();
         return executor;
     }
