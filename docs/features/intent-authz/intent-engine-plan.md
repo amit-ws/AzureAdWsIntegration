@@ -1677,6 +1677,8 @@ Decline, Stop and Continue work with the person's normal session; only Approve a
 
 *Built: screens. Size S. Needs: M1. Basis: The person is notified, not left to poll (OpenID CIBA).*
 
+**Status (2026-12-14): built and shown live.** The tab's title counts the waiting cards; timed checks go on while the tab is hidden, once a minute, and run at once when it's shown again; the waiting notice is a button that opens Approvals, and one that arrived in the background shows once on return, decided by the check that runs then (so an action answered meanwhile raises nothing); a bell turns on a browser notification (per person, in that browser) that never names the action and opens Approvals when clicked; the box draws 'Expired:' with plain words. Built differently on purpose: the box reads the request's own view (`/api/tasks/turn`), which keeps the expired card and its status, rather than the person's recent list, which keeps only the latest cards and isn't tied to one message. A background check never renews the person's sign-in: once they've been away 5 minutes it pauses near the sign-in's end, as since piece 13; notices outside the console stay with M16. Live: a card that arrived with the chat in the background put '(1)' in the title within a minute, the notice showed on return and opened Approvals, a second card made it '(2)', and both expired cards left the title and the one on the page was named in its box ('Expired: Confirm this order · ref f5f6437d'); two cards declined from another Approvals tab while the chat was in the background raised no notice on return.
+
 A waiting action is noticed even with the chat in the background, and the person is told in the chat when one expired unanswered. M16 adds notices outside the console.
 
 - **Gateway:** Nothing new: the person's recent list already keeps an expired card, with 'Nobody answered in time. It won't run.' (ApprovalService.java:217-226, :923-947).
@@ -2069,8 +2071,8 @@ Agents' sessions don't drop when a 'tools changed' notice can't be delivered, th
 
 - **Gateway:** Keep-alive on the session stream (features doc: "A session can end when a notice can't be delivered"); a readiness check for the tool doors (features doc: "The gateway answers before its tool doors are ready"); an error status for refused notifications, together with the agents' client (features doc: "A refused message on a session gets a success status").
 - **Dashboard:** Health shows 'starting: tool doors not ready yet' until ready.
-- **Console:** None needed
-- **Shown live when:** Right after a restart Health shows starting, then ready; a console session survives a tools-changed notice during a finance turn.
+- **Console:** A message sent while the doors say they're starting tells the person the gateway is still starting and to send it again in a moment. Found live during step 15's checks (2026-12-14): today such a message reads 'no request on record' and advises waiting a minute, as if too many messages had been sent.
+- **Shown live when:** Right after a restart Health shows starting, then ready, and a chat message sent then says the gateway is still starting; a console session survives a tools-changed notice during a finance turn.
 
 #### Step 50. Sessions cleaned up, and tool servers reconnect by themselves
 
