@@ -41,11 +41,12 @@ public class DeclarationsView {
     private final IntentCapabilitySyncRepository syncs;
     private final ToolLabelCatalog labels;
     private final DeclaredBaseline baseline;
+    private final IntentCapabilityResultCheckRepository resultChecks;
 
     public DeclarationsView(SetupGate gate, IntentCapabilitySnapshotRepository snapshots,
                             IntentCapabilityDefinitionRepository definitions, IntentCapabilityEventRepository events,
                             IntentCapabilitySyncRepository syncs, ToolLabelCatalog labels,
-                            DeclaredBaseline baseline) {
+                            DeclaredBaseline baseline, IntentCapabilityResultCheckRepository resultChecks) {
         this.gate = gate;
         this.snapshots = snapshots;
         this.definitions = definitions;
@@ -53,6 +54,7 @@ public class DeclarationsView {
         this.baseline = baseline;
         this.events = events;
         this.syncs = syncs;
+        this.resultChecks = resultChecks;
     }
 
     /**
@@ -87,7 +89,11 @@ public class DeclarationsView {
         return body;
     }
 
-    /** One owner's kept items, each with its current declaration, plus its own row and last listing. */
+    /**
+     * One owner's kept items, each with its current declaration, plus its own row and last listing. A tool also
+     * carries how its answers compared with its declared output shape, for the version it declares now (null when
+     * none of that version's answers were counted).
+     */
     @Transactional(readOnly = true)
     public Map<String, Object> owner(String tenant, String protocol, String owner) {
         List<IntentCapabilitySnapshotEntity> rows =
@@ -99,6 +105,11 @@ public class DeclarationsView {
         rows.sort(Comparator.comparing(IntentCapabilitySnapshotEntity::getKind)
                 .thenComparing(IntentCapabilitySnapshotEntity::getUpstreamKey));
         Map<UUID, DeclaredBaseline.Changed> changed = baseline.byItem(rows);
+        Map<String, IntentCapabilityResultCheckEntity> counted = new HashMap<>();
+        for (IntentCapabilityResultCheckEntity c : resultChecks.findByWsTenantNameAndProtocolAndOwnerName(tenant,
+                protocol, owner)) {
+            counted.put(versionKey(c.getUpstreamKeyS256(), c.getPin()), c);
+        }
         Map<String, Object> self = null;
         List<Map<String, Object>> items = new ArrayList<>();
         Map<String, Long> counts = new LinkedHashMap<>();
@@ -114,6 +125,9 @@ public class DeclarationsView {
             }
             counts.merge(statusKey(row.getStatus()), 1L, Long::sum);
             item.put("label", DeclaredChangesView.labelOf(labels, row, changed.containsKey(row.getId())));
+            if ("TOOL".equals(row.getKind())) {
+                item.put("resultChecks", resultChecks(counted.get(versionKey(row.getUpstreamKeyS256(), row.getPin()))));
+            }
             items.add(item);
         }
         Map<String, Object> body = new LinkedHashMap<>();
@@ -184,6 +198,30 @@ public class DeclarationsView {
         if (d != null && d.getDeclaredText() != null) {
             m.put("declared", parse(d.getDeclaredText()));
         }
+        return m;
+    }
+
+    private static String versionKey(String keyS256, String pin) {
+        return keyS256 + "\n" + pin;
+    }
+
+    /** One tool version's answer counts, as the dashboard shows them; null when none were counted. */
+    static Map<String, Object> resultChecks(IntentCapabilityResultCheckEntity c) {
+        if (c == null) {
+            return null;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("results", c.getResults());
+        m.put("conforming", c.getConforming());
+        m.put("nonconforming", c.getNonconforming());
+        m.put("missingStructured", c.getMissingStructured());
+        m.put("unchecked", c.getUnchecked());
+        m.put("toolErrors", c.getToolErrors());
+        m.put("firstAt", iso(c.getFirstAt()));
+        m.put("lastAt", iso(c.getLastAt()));
+        m.put("lastConformingAt", iso(c.getLastConformingAt()));
+        m.put("lastProblemAt", iso(c.getLastProblemAt()));
+        m.put("lastReason", c.getLastReason());
         return m;
     }
 

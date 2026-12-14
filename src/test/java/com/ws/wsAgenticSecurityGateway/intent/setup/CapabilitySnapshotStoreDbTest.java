@@ -60,7 +60,7 @@ class CapabilitySnapshotStoreDbTest {
     @Test
     void theGatewayStartsWithTheKeysInPlace() {
         assertThat(gate.isOpen()).isTrue();
-        assertThat(snapshots.countSetupKeys()).isEqualTo(2);
+        assertThat(snapshots.countSetupKeys()).isEqualTo(CapabilitySnapshotStore.SETUP_KEYS).isEqualTo(3);
     }
 
     @Test

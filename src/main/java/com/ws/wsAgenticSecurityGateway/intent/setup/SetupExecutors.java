@@ -20,6 +20,12 @@ public class SetupExecutors {
     /** Listings waiting to be kept at most. */
     static final int QUEUE = 1000;
 
+    /** The bean name of the output-shape checker's executor (engine M2, design 5.9). */
+    public static final String RESULT_CHECK_EXECUTOR = "resultCheckExecutor";
+
+    /** Tool answers waiting for their shape check at most; past that an answer is skipped, never waited for. */
+    static final int RESULT_QUEUE = 500;
+
     @Bean(name = CAPABILITY_PIN_EXECUTOR)
     public Executor capabilityPinExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
@@ -30,6 +36,24 @@ public class SetupExecutors {
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(10);
         // the default refusal policy throws, so the caller learns the queue is full
+        executor.initialize();
+        return executor;
+    }
+
+    /**
+     * The output-shape checker's own thread, never the audit executor's: one worker and a bounded queue that refuses
+     * when full, so a burst of answers costs at most skipped counts, never a caller's time.
+     */
+    @Bean(name = RESULT_CHECK_EXECUTOR)
+    public Executor resultCheckExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
+        executor.setQueueCapacity(RESULT_QUEUE);
+        executor.setThreadNamePrefix("gw-result-check-");
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(5);
+        // the default refusal policy throws, so the checker learns the queue is full
         executor.initialize();
         return executor;
     }

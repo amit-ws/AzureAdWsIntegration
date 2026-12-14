@@ -44,6 +44,9 @@ public class CapabilitySnapshotStore {
     static final String INSTRUCTIONS_CUT = "The server's instructions were cut to 64 KiB for storage; the fingerprint "
             + "covers all of them.";
 
+    /** The unique keys the records rely on. */
+    static final int SETUP_KEYS = 3;
+
     /** The trigger kept on an admin removal's row. */
     static final String ADMIN_REMOVE = CapabilitySyncEvent.Trigger.ADMIN_REMOVE.name();
 
@@ -70,8 +73,8 @@ public class CapabilitySnapshotStore {
     }
 
     /**
-     * The two unique keys that make the records safe must exist while the gateway keeps them, or it doesn't start
-     * (Hibernate only logs a warning when it can't create them).
+     * The three unique keys that make the records safe must exist while the gateway keeps them, or it doesn't start
+     * (Hibernate only logs a warning when it can't create them). The third makes counting tool answers additive.
      */
     @PostConstruct
     void checkKeys() {
@@ -79,11 +82,12 @@ public class CapabilitySnapshotStore {
             return;
         }
         long found = snapshots.countSetupKeys();
-        if (found != 2) {
+        if (found != SETUP_KEYS) {
             throw new IllegalStateException("The tables that keep what tool servers and agents declare are missing "
-                    + "their unique keys (found " + found + " of 2: uk_intent_capability_snapshot_key, "
-                    + "uk_intent_capability_definition_declared), so they can't be kept safely. Recreate those tables, "
-                    + "or set ws.gateway.intent.setup.enabled=false to start without keeping them");
+                    + "their unique keys (found " + found + " of " + SETUP_KEYS + ": uk_intent_capability_snapshot_key, "
+                    + "uk_intent_capability_definition_declared, uk_intent_capability_result_check_pin), so they "
+                    + "can't be kept safely. Recreate those tables, or set ws.gateway.intent.setup.enabled=false to "
+                    + "start without keeping them");
         }
     }
 

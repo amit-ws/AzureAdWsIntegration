@@ -12,6 +12,7 @@ import com.ws.wsAgenticSecurityGateway.protocol.mcp.result.McpResultText;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.spec.McpSchema;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -27,11 +28,20 @@ public class McpClientService {
     private final GatewayAuditService auditService;
     private final ObjectMapper objectMapper;
 
+    /** Told of every answer (engine M2, design 5.9); hears nothing until one is set. */
+    private volatile ToolResultObserver resultObserver = ToolResultObserver.NONE;
+
     public McpClientService(McpSessionManager sessionManager,
                             GatewayAuditService auditService) {
         this.sessionManager = sessionManager;
         this.auditService = auditService;
         this.objectMapper = new ObjectMapper();
+    }
+
+    /** The observer told of every answer that arrives; null restores the one that hears nothing. */
+    @Autowired(required = false)
+    public void setToolResultObserver(ToolResultObserver observer) {
+        this.resultObserver = observer != null ? observer : ToolResultObserver.NONE;
     }
 
     public Map<String, Map<String, Object>> listServers() {
@@ -252,6 +262,7 @@ public class McpClientService {
                     McpResultText.contentJson(result), toolError, McpResultText.structuredJson(answer.structuredContent()),
                     duration, firedAt, eventSequence);
 
+            tellObserver(session, toolName, answer);
             return answer;
         } catch (Exception e) {
             long duration = System.currentTimeMillis() - start;
@@ -259,6 +270,39 @@ public class McpClientService {
                     session.getSessionId(), correlationId, serverName, toolName, args, e.getMessage(), GatewayErrorCode.INTERNAL_ERROR, duration, firedAt, eventSequence);
             throw e;
         }
+    }
+
+    /**
+     * Passes the answer, with the tool as the session lists it now, to the observer. Never throws: nothing here may
+     * change what the caller receives.
+     */
+    private void tellObserver(McpSession session, String toolName, McpSchema.CallToolResult answer) {
+        ToolResultObserver observer = resultObserver;
+        if (observer == ToolResultObserver.NONE) {
+            return;
+        }
+        try {
+            observer.toolAnswered(session.getWsTenantName(), session.getServerName(), listed(session, toolName),
+                    answer);
+        } catch (RuntimeException e) {
+            log.debug("The tool answer observer failed ({}); the answer is returned as usual",
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /** The tool as the session lists it, or null. The last one listed under the name counts, as in the records. */
+    static McpSchema.Tool listed(McpSession session, String toolName) {
+        List<McpSchema.Tool> tools = session.getTools();
+        if (tools == null || toolName == null) {
+            return null;
+        }
+        McpSchema.Tool found = null;
+        for (McpSchema.Tool t : tools) {
+            if (t != null && toolName.equals(t.name())) {
+                found = t;
+            }
+        }
+        return found;
     }
 
     /**

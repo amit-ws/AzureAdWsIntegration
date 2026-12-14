@@ -59,6 +59,19 @@ public final class McpDefinitions {
                 name -> McpCapabilityRegistrar.buildPublicName(owner, name), McpDefinitions::tool);
     }
 
+    /**
+     * One tool as a listing would keep it, with the same key digest and pin, so what is recorded about its answers
+     * lines up with its kept declaration. Throws IllegalArgumentException when the tool has no name or no standard
+     * form (a listing skips such a tool too).
+     */
+    public static DeclaredCapability tool(String owner, McpSchema.Tool tool) {
+        if (tool == null || tool.name() == null || tool.name().isEmpty()) {
+            throw new IllegalArgumentException("A tool without a name has no record");
+        }
+        return DeclaredCapability.of(PinFormat.MCP_TOOL, tool.name(),
+                McpCapabilityRegistrar.buildPublicName(owner, tool.name()), tool(tool), null);
+    }
+
     /** A server's prompts, published under the registry's name. */
     public static Projection prompts(String owner, List<McpSchema.Prompt> prompts) {
         return project(prompts, PinFormat.MCP_PROMPT, McpSchema.Prompt::name,

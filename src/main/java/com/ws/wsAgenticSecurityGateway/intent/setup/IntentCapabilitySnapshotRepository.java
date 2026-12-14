@@ -34,10 +34,12 @@ public interface IntentCapabilitySnapshotRepository extends JpaRepository<Intent
             + "where s.wsTenantName = :tenant group by s.protocol, s.ownerName, s.status")
     List<Object[]> countByOwnerAndStatus(@Param("tenant") String tenant);
 
-    /** How many of the two unique keys exist (2 when the tables were created correctly). */
+    /** How many of the three unique keys exist (3 when the tables were created correctly). */
     @Query(value = "select (select count(*) from pg_constraint where conname = 'uk_intent_capability_snapshot_key' "
             + "and conrelid = to_regclass('ws_agentic_security.intent_capability_snapshot')) "
             + "+ (select count(*) from pg_constraint where conname = 'uk_intent_capability_definition_declared' "
-            + "and conrelid = to_regclass('ws_agentic_security.intent_capability_definition'))", nativeQuery = true)
+            + "and conrelid = to_regclass('ws_agentic_security.intent_capability_definition')) "
+            + "+ (select count(*) from pg_constraint where conname = 'uk_intent_capability_result_check_pin' "
+            + "and conrelid = to_regclass('ws_agentic_security.intent_capability_result_check'))", nativeQuery = true)
     long countSetupKeys();
 }
