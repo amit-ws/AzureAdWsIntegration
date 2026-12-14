@@ -1,0 +1,1 @@
+{"task":{"id":"","contextId":"ctx-golden","status":{"state":"TASK_STATE_FAILED","message":{"role":"agent","parts":[{"text":"The other agent needs a sign-in and did not finish."},{"text":"Sign in to the broker first."}],"messageId":""},"timestamp":""},"artifacts":[],"history":[]}}

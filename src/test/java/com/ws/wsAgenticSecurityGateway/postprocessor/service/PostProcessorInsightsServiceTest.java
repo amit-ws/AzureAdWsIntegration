@@ -175,6 +175,28 @@ class PostProcessorInsightsServiceTest {
                 .thenReturn(List.of("v1", "v2"));
         recentReads(new Object[]{"TOOL", "v3"});
         assertThat(svc.insights().drift().get(0).readsMore()).isTrue();
+        assertThat(svc.insights().drift().get(0).readsMoreOf()).isEqualTo("TOOL");
+    }
+
+    @Test
+    void drift_foundOnlyAfterTheGatewayReadsWholeAgentReplies_isNotedForSkills() {
+        // M2 Stage 8: from v4 the gateway reads every part of another agent's reply (data, artifacts, text files),
+        // where it read only the message's text before; a tool's answers were already read whole from v3.
+        driftFromPublicToRestricted();
+        when(repo.baselineVersions(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), any(LocalDateTime.class)))
+                .thenReturn(List.of("v2", "v3"));
+        recentReads(new Object[]{"SKILL", "v4"});
+        assertThat(svc.insights().drift().get(0).readsMore()).isTrue();
+        assertThat(svc.insights().drift().get(0).readsMoreOf()).isEqualTo("SKILL");
+
+        recentReads(new Object[]{"TOOL", "v4"});
+        assertThat(svc.insights().drift().get(0).readsMore()).as("tools were read whole in the baseline too").isFalse();
+        assertThat(svc.insights().drift().get(0).readsMoreOf()).isNull();
+
+        when(repo.baselineVersions(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), any(LocalDateTime.class)))
+                .thenReturn(List.of("v2"));
+        recentReads(new Object[]{"SKILL", "v4"}, new Object[]{"TOOL", "v4"});
+        assertThat(svc.insights().drift().get(0).readsMoreOf()).as("both kinds, named in order").isEqualTo("SKILL,TOOL");
     }
 
     @Test

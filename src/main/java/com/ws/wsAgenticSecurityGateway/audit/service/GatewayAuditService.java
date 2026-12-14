@@ -1005,6 +1005,24 @@ public class GatewayAuditService {
                         String agentName,
                         LocalDateTime firedAt, Integer eventSequence,
                         String capabilityType, String responseText) {
+                auditOrchestrationCallForwarded(correlationId, sessionId, serverName, toolName, durationMs, requestId,
+                                agentName, firedAt, eventSequence, capabilityType, responseText, false);
+        }
+
+        /**
+         * The same marker, noting when the other side itself reported a problem: another agent's task that didn't
+         * complete (M2 Stage 8). The record stays a success (the call came back), and its payload carries
+         * {@code "downstreamFailed": true} so the run report can say the other agent reported a problem.
+         */
+        public void auditOrchestrationCallForwarded(String correlationId,
+                        String sessionId,
+                        String serverName,
+                        String toolName,
+                        long durationMs,
+                        String requestId,
+                        String agentName,
+                        LocalDateTime firedAt, Integer eventSequence,
+                        String capabilityType, String responseText, boolean downstreamFailed) {
                 GatewayAuditLog.GatewayAuditLogBuilder entry = GatewayAuditLog.builder()
                                 .eventType(AuditEventType.ORCHESTRATION_RESPONSE_RETURNED)
                                 .module(AuditModule.ORCHESTRATION_LAYER)
@@ -1025,8 +1043,15 @@ public class GatewayAuditService {
                 // persisted by their client-service layer; A2A skills and MCP prompts have no such layer, so this
                 // shared orchestration marker is where their body is kept for the egress post-processor to reprocess.
                 // Callers pass a body for skills and prompts (null for tool/resource) to avoid double-storing.
+                Map<String, Object> payload = new LinkedHashMap<>();
                 if (responseText != null && !responseText.isBlank()) {
-                        entry.responsePayload(toJson(Map.of("content", responseText)));
+                        payload.put("content", responseText);
+                }
+                if (downstreamFailed) {
+                        payload.put("downstreamFailed", true);
+                }
+                if (!payload.isEmpty()) {
+                        entry.responsePayload(toJson(payload));
                 }
                 persist(entry.build());
         }

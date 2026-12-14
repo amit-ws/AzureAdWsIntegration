@@ -930,7 +930,7 @@ public class HopOrchestrator {
                 LocalDateTime.now(), ++seq);
 
         long lookupStart = System.currentTimeMillis();
-        Optional<CapabilityDescriptor> optDescriptor = registryService.lookupByPublicName(publicName);
+        Optional<CapabilityDescriptor> optDescriptor = lookup(publicName, CapabilityDescriptor.CapabilityType.TOOL);
         long lookupDuration = System.currentTimeMillis() - lookupStart;
 
         if (optDescriptor.isEmpty()) {
@@ -1285,6 +1285,15 @@ public class HopOrchestrator {
         }
     }
 
+    /**
+     * The capability of this kind with this public name (M2 Stage 8, design Decision 23). The registry is one map keyed by
+     * public name, so a tool and a skill can share a name; a name that belongs to another kind reads as not found, with
+     * the same words and record as an unknown name.
+     */
+    private Optional<CapabilityDescriptor> lookup(String publicName, CapabilityDescriptor.CapabilityType kind) {
+        return registryService.lookupByPublicName(publicName).filter(d -> d.getType() == kind);
+    }
+
     private ApprovedRun runApprovedSteps(ApprovedCall call, Hop hop, BooleanSupplier claim, IntentFactsService facts,
                                          String correlationId, String traceId, ProtocolAdapter[] adapterOut) {
         String publicName = call.publicName();
@@ -1328,7 +1337,8 @@ public class HopOrchestrator {
         Optional<CapabilityDescriptor> found = registryService.lookupByPublicName(publicName);
         long lookupDuration = System.currentTimeMillis() - lookupStart;
         CapabilityDescriptor descriptor = found.orElse(null);
-        if (descriptor == null || !Objects.equals(descriptor.getServerConfigName(), call.server())
+        if (descriptor == null || descriptor.getType() != CapabilityDescriptor.CapabilityType.TOOL
+                || !Objects.equals(descriptor.getServerConfigName(), call.server())
                 || !Objects.equals(descriptor.getOriginalName(), call.original())
                 || !Objects.equals(descriptor.getProtocol(), call.protocol())) {
             log.warn("[{}] Approved run refused: tool '{}' changed since it was held", correlationId, publicName);
@@ -1631,7 +1641,7 @@ public class HopOrchestrator {
                 LocalDateTime.now(), ++seq);
 
         long lookupStart = System.currentTimeMillis();
-        Optional<CapabilityDescriptor> optDescriptor = registryService.lookupByPublicName(publicName);
+        Optional<CapabilityDescriptor> optDescriptor = lookup(publicName, CapabilityDescriptor.CapabilityType.SKILL);
         long lookupDuration = System.currentTimeMillis() - lookupStart;
 
         if (optDescriptor.isEmpty()) {
@@ -1833,7 +1843,7 @@ public class HopOrchestrator {
 
             auditService.auditOrchestrationCallForwarded(
                     correlationId, sessionId, serverName, originalName, callDuration, requestId, clientName,
-                    LocalDateTime.now(), ++seq, "SKILL", result.fullText());
+                    LocalDateTime.now(), ++seq, "SKILL", result.fullText(), result.downstreamFailed());
 
             inFlightRegistry.complete(correlationId);
 
@@ -1952,7 +1962,7 @@ public class HopOrchestrator {
                 LocalDateTime.now(), ++seq);
 
         long lookupStart = System.currentTimeMillis();
-        Optional<CapabilityDescriptor> optDescriptor = registryService.lookupByPublicName(publicName);
+        Optional<CapabilityDescriptor> optDescriptor = lookup(publicName, CapabilityDescriptor.CapabilityType.PROMPT);
         long lookupDuration = System.currentTimeMillis() - lookupStart;
 
         if (optDescriptor.isEmpty()) {
@@ -2249,7 +2259,7 @@ public class HopOrchestrator {
                 LocalDateTime.now(), ++seq);
 
         long lookupStart = System.currentTimeMillis();
-        Optional<CapabilityDescriptor> optDescriptor = registryService.lookupByPublicName(publicName);
+        Optional<CapabilityDescriptor> optDescriptor = lookup(publicName, CapabilityDescriptor.CapabilityType.RESOURCE);
         long lookupDuration = System.currentTimeMillis() - lookupStart;
 
         if (optDescriptor.isEmpty()) {

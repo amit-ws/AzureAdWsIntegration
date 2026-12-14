@@ -33,7 +33,7 @@ public class EgressClassifier {
      * the gateway reads more of an answer, so an insight can tell a rise that only means the gateway now reads more
      * from a change in what a tool returns.
      */
-    public static final String VERSION = "v3";
+    public static final String VERSION = "v4";
 
     /** The version that added each built-in check after the first (v1 had the rest). */
     public static final Map<String, Integer> ADDED_IN = Map.of("known_credential", 2);
@@ -41,9 +41,10 @@ public class EgressClassifier {
     /**
      * The version from which the gateway reads more of each kind of capability's answer: from v3, an MCP tool's whole
      * answer (its structured part, links, documents and its own error text), where it read only text blocks before
-     * (M2 Stage 6).
+     * (M2 Stage 6); from v4, another agent's whole reply (every part of its message and of its artifacts, data and the
+     * text files it passes on), where it read only the message's text parts before (M2 Stage 8).
      */
-    public static final Map<String, Integer> READS_MORE_FROM = Map.of("TOOL", 3);
+    public static final Map<String, Integer> READS_MORE_FROM = Map.of("TOOL", 3, "SKILL", 4);
 
     /** The number in a version such as "v2"; 1 for a missing or unreadable one (the first version). */
     public static int versionNumber(String version) {

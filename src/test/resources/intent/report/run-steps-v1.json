@@ -29,6 +29,7 @@
     "outcome": {
       "sent": "Sent",
       "sent, the tool reported a failure": "Sent; the tool reported a failure",
+      "sent, the other agent reported a problem": "Sent; the other agent reported a problem",
       "sent (its tool-call record is missing)": "Sent (its tool-call record is missing)",
       "held": "Waiting for the person",
       "refused": "Refused",
@@ -2510,6 +2511,129 @@
         "outcomeLabel": "Sent",
         "hold": null,
         "effect": "Sends something"
+      }
+    },
+    {
+      "name": "skill-other-agent-unfinished",
+      "about": "Off: a skill call to another agent, allowed and answered, but the other agent didn't finish the task (it needed more information): its returned-call record says the other agent reported a problem.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:54.100",
+        "eventSequence": 4,
+        "correlationId": "corr-19-skill-unfinished",
+        "protocolMethod": "skillInvocation",
+        "agentName": "demo-console",
+        "capabilityName": null,
+        "serverName": null,
+        "intentMode": "OFF",
+        "modeVersion": 4,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-console",
+          "resourceName": "market-analysis",
+          "resourceType": "SKILL",
+          "serverName": null,
+          "arguments": {
+            "input": "How is TSLA doing this week?"
+          },
+          "customAttributes": {
+            "intentOn": false
+          }
+        },
+        "stepEffect": "UNKNOWN"
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:54.100",
+          "eventSequence": 4,
+          "correlationId": "corr-19-skill-unfinished",
+          "protocolMethod": "skillInvocation",
+          "agentName": "demo-console",
+          "capabilityName": null,
+          "serverName": null,
+          "intentMode": "OFF",
+          "modeVersion": 4,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-console",
+            "resourceName": "market-analysis",
+            "resourceType": "SKILL",
+            "serverName": null,
+            "arguments": {
+              "input": "How is TSLA doing this week?"
+            },
+            "customAttributes": {
+              "intentOn": false
+            }
+          },
+          "stepEffect": "UNKNOWN"
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:54.110",
+          "eventSequence": 5,
+          "correlationId": "corr-19-skill-unfinished",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "fin-console-to-advisor",
+          "responsePayload": null,
+          "stepEffect": "UNKNOWN"
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:54.900",
+          "eventSequence": 8,
+          "correlationId": "corr-19-skill-unfinished",
+          "protocolMethod": "tools/call",
+          "responsePayload": {
+            "content": "Which market do you mean: US or India?",
+            "downstreamFailed": true
+          }
+        }
+      ],
+      "expect": {
+        "correlation": "corr-19-skill-unfinished",
+        "agent": "demo-console",
+        "resource": "market-analysis",
+        "kind": "skill",
+        "server": null,
+        "approvedRun": false,
+        "state": "off",
+        "modeVersion": 4,
+        "effect": "UNKNOWN",
+        "decision": "ALLOW",
+        "policy": [
+          "fin-console-to-advisor"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "sent, the other agent reported a problem",
+        "sent": true,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "Off",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy fin-console-to-advisor",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Sent; the other agent reported a problem",
+        "hold": null,
+        "effect": "Not reviewed: treated as a change and a send"
       }
     }
   ]

@@ -1,8 +1,16 @@
 package com.ws.wsAgenticSecurityGateway.protocol.a2a.inbound;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
+import com.ws.wsAgenticSecurityGateway.protocol.a2a.reply.A2aReply;
 import org.a2aproject.sdk.A2A;
+import org.a2aproject.sdk.spec.Artifact;
+import org.a2aproject.sdk.spec.DataPart;
+import org.a2aproject.sdk.spec.FilePart;
+import org.a2aproject.sdk.spec.FileWithBytes;
+import org.a2aproject.sdk.spec.FileWithUri;
 import org.a2aproject.sdk.spec.Message;
 import org.a2aproject.sdk.spec.MessageSendParams;
 import org.a2aproject.sdk.spec.Part;
@@ -12,7 +20,9 @@ import org.a2aproject.sdk.spec.TaskStatus;
 import org.a2aproject.sdk.spec.TextPart;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -36,6 +46,9 @@ final class A2aMessageMapper {
     static final String USER_UTTERANCE_KEY = "userUtterance";
     /** Message-metadata key carrying the console's turn id (intent-authZ). */
     static final String TURN_ID_KEY = "turnId";
+
+    /** Turns a data part's value into the plain maps, lists and values the SDK writes. */
+    private static final ObjectMapper DATA_JSON = new ObjectMapper();
 
     private A2aMessageMapper() {
     }
@@ -102,21 +115,77 @@ final class A2aMessageMapper {
         return args;
     }
 
-    /** The governed result as an A2A {@link Task}: COMPLETED (or FAILED) with the summary as the agent's reply. */
+    /**
+     * The governed result as an A2A {@link Task} (M2 Stage 8, design 5.10). A gateway error is FAILED with its words, as
+     * before. Another agent's reply is read again from the payload: its real final state (failed, rejected and canceled
+     * kept; anything unfinished FAILED, with a plain sentence first), every part of its message in its sequence, its
+     * artifacts, the file rule applied, and never its metadata. A reply of one text part is exactly the message it was
+     * before Stage 8, so the agents that read the first text are unaffected.
+     */
     static Task toTask(MessageSendParams params, CapabilityResult result) {
         // contextId is required on a Task; if the inbound message carried none, mint a conversation context.
         String contextId = params.message() != null && params.message().contextId() != null
                 ? params.message().contextId()
                 : UUID.randomUUID().toString();
         String taskId = UUID.randomUUID().toString();
-        TaskState state = result.error() ? TaskState.TASK_STATE_FAILED : TaskState.TASK_STATE_COMPLETED;
-        Message reply = A2A.toAgentMessage(result.summary() != null ? result.summary() : "");
-        TaskStatus status = new TaskStatus(state, reply, OffsetDateTime.now());
-        return Task.builder()
-                .id(taskId)
-                .contextId(contextId)
-                .status(status)
-                .build();
+        if (result.error() || (result.payload() != null && !(result.payload() instanceof JsonNode))) {
+            TaskState state = result.error() ? TaskState.TASK_STATE_FAILED : TaskState.TASK_STATE_COMPLETED;
+            Message reply = A2A.toAgentMessage(result.summary() != null ? result.summary() : "");
+            return Task.builder().id(taskId).contextId(contextId)
+                    .status(new TaskStatus(state, reply, OffsetDateTime.now())).build();
+        }
+        A2aReply reply = A2aReply.parse((JsonNode) result.payload());
+        Task.Builder task = Task.builder().id(taskId).contextId(contextId)
+                .status(new TaskStatus(taskState(reply.state()), message(reply.replyParts()), OffsetDateTime.now()));
+        List<Artifact> artifacts = reply.artifacts().stream()
+                .map(a -> Artifact.builder().artifactId(a.id()).name(a.name()).description(a.description())
+                        .parts(sdkParts(a.parts())).build())
+                .toList();
+        if (!artifacts.isEmpty()) {
+            task.artifacts(artifacts);
+        }
+        return task.build();
+    }
+
+    /** Completed, failed, rejected and canceled as they are; every unfinished or unreadable state as failed. */
+    static TaskState taskState(A2aReply.State state) {
+        return switch (state) {
+            case COMPLETED -> TaskState.TASK_STATE_COMPLETED;
+            case REJECTED -> TaskState.TASK_STATE_REJECTED;
+            case CANCELED -> TaskState.TASK_STATE_CANCELED;
+            default -> TaskState.TASK_STATE_FAILED;
+        };
+    }
+
+    /** One text part (or none) is the message as before Stage 8; more parts keep their sequence. */
+    private static Message message(List<A2aReply.Part> parts) {
+        if (parts.isEmpty()) {
+            return A2A.toAgentMessage("");
+        }
+        if (parts.size() == 1 && parts.get(0).plainText()) {
+            return A2A.toAgentMessage(parts.get(0).text());
+        }
+        return Message.builder().role(Message.Role.ROLE_AGENT).parts(sdkParts(parts))
+                .messageId(UUID.randomUUID().toString()).build();
+    }
+
+    private static String orEmpty(String s) {
+        return s != null ? s : "";
+    }
+
+    private static List<Part<?>> sdkParts(List<A2aReply.Part> parts) {
+        List<Part<?>> out = new ArrayList<>(parts.size());
+        for (A2aReply.Part p : parts) {
+            out.add(switch (p.kind()) {
+                case TEXT, WITHHELD -> new TextPart(p.text());
+                case DATA -> new DataPart(DATA_JSON.convertValue(p.data(), Object.class));
+                // The SDK writes a file's name and media type only when not empty, and can't write a null one.
+                case FILE_URI -> new FilePart(new FileWithUri(orEmpty(p.mediaType()), orEmpty(p.name()), p.uri()));
+                case FILE_TEXT -> new FilePart(new FileWithBytes(p.mediaType() != null ? p.mediaType() : "text/plain",
+                        orEmpty(p.name()), p.base64()));
+            });
+        }
+        return out;
     }
 
     private static Object metaValue(Map<String, Object> metadata, String key) {

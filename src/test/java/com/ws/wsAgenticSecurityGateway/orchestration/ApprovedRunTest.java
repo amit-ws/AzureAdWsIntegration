@@ -364,6 +364,11 @@ class ApprovedRunTest {
                 .publicName(TOOL).originalName("ANOTHER_TOOL").serverConfigName(SERVER)
                 .type(CapabilityDescriptor.CapabilityType.TOOL).build()));
         assertThat(run().code()).isEqualTo("TOOL_CHANGED");
+        // M2 Stage 8: the same name, server and original name, but now another kind of capability.
+        when(registryService.lookupByPublicName(TOOL)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(TOOL).originalName(ORIGINAL).serverConfigName(SERVER).inputSchema("{\"properties\":{}}")
+                .type(CapabilityDescriptor.CapabilityType.SKILL).build()));
+        assertThat(run().code()).as("an approved run is only ever of a tool").isEqualTo("TOOL_CHANGED");
         assertThat(claims.get()).isZero();
         nothingSent();
     }

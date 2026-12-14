@@ -174,6 +174,7 @@ public final class RunSteps {
     public static void settle(Step step, List<GatewayAuditLog> chain) {
         List<GatewayAuditLog> holds = new ArrayList<>();
         boolean answered = false;
+        boolean otherSideFailed = false;
         for (GatewayAuditLog r : chain) {
             AuditEventType event = r.getEventType();
             if (event == AuditEventType.PDP_DECISION_RENDERED) {
@@ -200,6 +201,7 @@ public final class RunSteps {
                         first(name(r.getCapabilityName()), "unknown", null), r.getStatus() == AuditStatus.SUCCESS));
             } else if (event == AuditEventType.ORCHESTRATION_RESPONSE_RETURNED) {
                 answered = true; // the call came back; for a tool, its own tool-call record says where it went
+                otherSideFailed |= downstreamFailed(r.getResponsePayload());
             } else if (event == AuditEventType.ORCHESTRATION_ERROR && r.getErrorCode() != null) {
                 step.errorCode = r.getErrorCode();
             } else if (event == AuditEventType.INTENT_HOLD_EXPIRED) {
@@ -217,7 +219,8 @@ public final class RunSteps {
             step.outcome = ok ? "sent" : "sent, the tool reported a failure";
         } else if (answered) {
             step.sent = true;
-            step.outcome = !"tool".equals(step.kind) ? "sent" : "sent (its tool-call record is missing)";
+            step.outcome = "tool".equals(step.kind) ? "sent (its tool-call record is missing)"
+                    : "skill".equals(step.kind) && otherSideFailed ? "sent, the other agent reported a problem" : "sent";
         } else if (step.hold != null) {
             step.outcome = step.hold.code() != null && step.hold.code() == WAITING ? "held" : "refused";
         } else if (step.decision == null) {
@@ -313,6 +316,15 @@ public final class RunSteps {
     }
 
     /** The deciding policy from a stored evaluation result, as PolicyEvaluationResult.decidedBy names it. */
+    /**
+     * Whether a skill's returned-call record says the other agent itself reported a problem: a task it didn't complete
+     * (M2 Stage 8, {@code "downstreamFailed": true} in its payload).
+     */
+    static boolean downstreamFailed(JsonNode payload) {
+        return payload != null && payload.isObject() && payload.path("downstreamFailed").isBoolean()
+                && payload.get("downstreamFailed").booleanValue();
+    }
+
     static String decidedBy(JsonNode result) {
         if (result == null || !result.isObject() || !result.path("decision").isTextual()) {
             return null;

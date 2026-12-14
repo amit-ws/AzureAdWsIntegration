@@ -1,0 +1,1 @@
+{"task":{"id":"","contextId":"ctx-golden","status":{"state":"TASK_STATE_FAILED","message":{"role":"agent","parts":[{"text":"The other agent needs more information and did not finish."},{"text":"Which market do you mean: US or India?"}],"messageId":""},"timestamp":""},"artifacts":[],"history":[]}}

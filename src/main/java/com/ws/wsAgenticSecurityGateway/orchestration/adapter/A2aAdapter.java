@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.outbound.A2aAgentDirectory;
+import com.ws.wsAgenticSecurityGateway.protocol.a2a.reply.A2aReply;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -17,7 +18,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -167,69 +167,20 @@ public class A2aAdapter implements ProtocolAdapter {
                     + error.path("message").asText("downstream A2A error"));
         }
         JsonNode result = body.get("result");
-        String kind = result != null && result.hasNonNull("kind") ? result.get("kind").asText() : "message";
-        // Passed on exactly as before; a task the agent itself ended badly is noted only for the person's step list.
-        return CapabilityResult.ok(result, extractText(result), extractFullText(result), 1, kind.toUpperCase(Locale.ROOT))
-                .withDownstreamFailed(endedBadly(result));
+        // Every part and the real final state, read one way for the egress check, the step list and the door (M2 Stage
+        // 8): anything but a finished task or a message ended badly; the door re-reads the payload to pass it on.
+        A2aReply reply = A2aReply.parse(result);
+        return CapabilityResult.ok(result, reply.summary(), reply.egressText(), 1, reply.task() ? "TASK" : "MESSAGE")
+                .withDownstreamFailed(!reply.completed());
     }
 
     /**
-     * Whether the agent's own answer is a task that ended failed, rejected or canceled (piece 13). Both spellings of
-     * the state are read: the protocol's ({@code "failed"}) and the SDK enum's ({@code "TASK_STATE_FAILED"}).
+     * Whether the agent's own answer ended badly: any state but completed (M2 Stage 8; failed, rejected and canceled
+     * since piece 13, and now also needing input or a sign-in, unfinished and unreadable). Both spellings of the state
+     * are read: the protocol's ({@code "failed"}) and the SDK enum's ({@code "TASK_STATE_FAILED"}).
      */
     static boolean endedBadly(JsonNode result) {
-        if (result == null || !result.isObject()) {
-            return false;
-        }
-        JsonNode task = result.has("task") && result.get("task").isObject() ? result.get("task") : result;
-        JsonNode state = task.path("status").path("state");
-        if (!state.isTextual()) {
-            return false;
-        }
-        String s = state.asText().toLowerCase(Locale.ROOT).replaceFirst("^task_state_", "").replaceAll("[-_\\s]", "");
-        return s.equals("failed") || s.equals("rejected") || s.equals("canceled") || s.equals("cancelled");
-    }
-
-    /** Pull the first text part out of a spec {@code Message} result, or a {@code Task}'s status message. */
-    private static String extractText(JsonNode result) {
-        if (result == null) {
-            return "";
-        }
-        JsonNode parts = result.get("parts");
-        if (parts == null || !parts.isArray()) {
-            parts = result.path("status").path("message").get("parts"); // Task shape
-        }
-        if (parts != null && parts.isArray()) {
-            for (JsonNode part : parts) {
-                if (part.hasNonNull("text")) {
-                    return part.get("text").asText();
-                }
-            }
-        }
-        return "";
-    }
-
-    /** All text parts of a spec {@code Message}/{@code Task} result, concatenated untruncated — for egress post-processing. */
-    private static String extractFullText(JsonNode result) {
-        if (result == null) {
-            return "";
-        }
-        JsonNode parts = result.get("parts");
-        if (parts == null || !parts.isArray()) {
-            parts = result.path("status").path("message").get("parts"); // Task shape
-        }
-        StringBuilder sb = new StringBuilder();
-        if (parts != null && parts.isArray()) {
-            for (JsonNode part : parts) {
-                if (part.hasNonNull("text")) {
-                    if (sb.length() > 0) {
-                        sb.append("\n");
-                    }
-                    sb.append(part.get("text").asText());
-                }
-            }
-        }
-        return sb.toString();
+        return !A2aReply.parse(result).completed();
     }
 
     @Override

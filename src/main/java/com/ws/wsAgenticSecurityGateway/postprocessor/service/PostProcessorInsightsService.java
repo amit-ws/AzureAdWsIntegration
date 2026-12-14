@@ -170,10 +170,10 @@ public class PostProcessorInsightsService {
             int recentPeak = a.recentPeak();
             if (recentPeak > a.baselinePeak) {
                 String peak = Sensitivity.labelOf(recentPeak);
+                String more = readsMore(tenant, a.producer, a.capability, peak, cutoff);
                 signals.add(new DriftSignal(a.producer, a.capability,
                         Sensitivity.labelOf(a.baselinePeak), peak, a.recentCountAtPeak(),
-                        addedChecksExplaining(tenant, a.producer, a.capability, peak, cutoff),
-                        readsMore(tenant, a.producer, a.capability, peak, cutoff)));
+                        addedChecksExplaining(tenant, a.producer, a.capability, peak, cutoff), more != null, more));
             }
         }
         signals.sort(Comparator.comparingInt((DriftSignal d) -> Sensitivity.rankOf(d.recentPeak())).reversed());
@@ -278,28 +278,31 @@ public class PostProcessorInsightsService {
     }
 
     /**
-     * Whether a rise may come only from the gateway reading more of this kind's answers (M2 Stage 6): every recent
-     * answer at the raised level is of a kind the gateway now reads more of, and was read that way, while no part of
-     * the baseline was. False when anything can't be read, so the note is never claimed by default.
+     * The kind whose answers the gateway now reads more of, when a rise may come only from that (M2 Stages 6 and 8):
+     * every recent answer at the raised level is of a kind the gateway now reads more of, and was read that way, while
+     * no part of the baseline was. Null when not, or when anything can't be read, so the note is never claimed by
+     * default. Answers of more than one kind name the kinds joined by a comma.
      */
-    private boolean readsMore(String tenant, String producer, String capability, String peak, LocalDateTime cutoff) {
+    private String readsMore(String tenant, String producer, String capability, String peak, LocalDateTime cutoff) {
         String p = producer == null ? "" : producer;
         String c = capability == null ? "" : capability;
         List<Object[]> reads = repository.recentReadsAt(tenant, p, c, peak, cutoff);
         if (reads == null || reads.isEmpty()) {
-            return false;
+            return null;
         }
         int from = Integer.MAX_VALUE;
+        Set<String> kinds = new TreeSet<>();
         for (Object[] r : reads) {
             Integer since = EgressClassifier.READS_MORE_FROM.get(str(r[0]));
             if (since == null || EgressClassifier.versionNumber(str(r[1])) < since) {
-                return false; // a kind whose reading didn't change, or an answer read the old way: the rise is real
+                return null; // a kind whose reading didn't change, or an answer read the old way: the rise is real
             }
             from = Math.min(from, since);
+            kinds.add(str(r[0]));
         }
         int baselineRead = repository.baselineVersions(tenant, p, c, cutoff).stream()
                 .mapToInt(EgressClassifier::versionNumber).max().orElse(Integer.MAX_VALUE);
-        return baselineRead < from;
+        return baselineRead < from ? String.join(",", kinds) : null;
     }
 
     private static Set<String> detectorNames(String json) {

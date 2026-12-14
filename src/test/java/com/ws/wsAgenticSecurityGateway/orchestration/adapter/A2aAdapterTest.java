@@ -185,19 +185,42 @@ class A2aAdapterTest {
     }
 
     @Test
+    void invokeSkill_readsEveryPartAndArtifact_forTheEgressCheck_andAnUnfinishedTaskEndsBadly() throws Exception {
+        // M2 Stage 8: the egress check reads every part of the message and of the artifacts, not only the text parts.
+        when(directory.resolve("billing-agent")).thenReturn(Optional.of(baseUrl));
+        cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"kind\":\"task\",\"id\":\"t1\","
+                + "\"status\":{\"state\":\"input-required\",\"message\":{\"role\":\"agent\",\"parts\":["
+                + "{\"kind\":\"text\",\"text\":\"Which account?\"},{\"kind\":\"data\",\"data\":{\"iban\":\"DE89 3704\"}}]}},"
+                + "\"artifacts\":[{\"artifactId\":\"a\",\"name\":\"Draft\",\"parts\":[{\"kind\":\"text\",\"text\":\"card 4111\"}]}]}}";
+
+        CapabilityResult result = adapter.invokeSkill(skillHop(),
+                mapper.createObjectNode().put("input", "x"), "c", LocalDateTime.now(), 1);
+
+        assertThat(result.error()).isFalse();
+        assertThat(result.summary()).isEqualTo("Which account?");
+        assertThat(result.fullText()).isEqualTo("Which account?\n{\"iban\":\"DE89 3704\"}\nDraft\ncard 4111");
+        assertThat(result.itemTypes()).isEqualTo("TASK");
+        assertThat(result.downstreamFailed()).as("needing more information is not a finished task").isTrue();
+        assertThat(result.payload()).as("the reply is kept whole for the door").isInstanceOf(JsonNode.class);
+    }
+
+    @Test
     void endedBadly_readsBothSpellingsOfTheTaskState() throws Exception {
+        // M2 Stage 8: anything but a finished task or a message ended badly, including needing input or a sign-in,
+        // unfinished, unrecognised, blank, and a result that isn't a reply at all.
         for (String state : new String[]{"failed", "rejected", "canceled", "cancelled", "TASK_STATE_FAILED",
-                "TASK_STATE_REJECTED", "TASK_STATE_CANCELED"}) {
+                "TASK_STATE_REJECTED", "TASK_STATE_CANCELED", "working", "submitted", "input-required", "auth-required",
+                "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED", "TASK_STATE_WORKING", "unknown", "bogus", ""}) {
             assertThat(A2aAdapter.endedBadly(mapper.readTree("{\"kind\":\"task\",\"status\":{\"state\":\""
                     + state + "\"}}"))).as(state).isTrue();
             assertThat(A2aAdapter.endedBadly(mapper.readTree("{\"task\":{\"status\":{\"state\":\"" + state
                     + "\"}}}"))).as("wrapped " + state).isTrue();
         }
-        for (String state : new String[]{"completed", "TASK_STATE_COMPLETED", "working", "input-required", ""}) {
+        for (String state : new String[]{"completed", "TASK_STATE_COMPLETED"}) {
             assertThat(A2aAdapter.endedBadly(mapper.readTree("{\"kind\":\"task\",\"status\":{\"state\":\""
                     + state + "\"}}"))).as(state).isFalse();
         }
         assertThat(A2aAdapter.endedBadly(mapper.readTree("{\"kind\":\"message\",\"parts\":[]}"))).isFalse();
-        assertThat(A2aAdapter.endedBadly(null)).isFalse();
+        assertThat(A2aAdapter.endedBadly(null)).as("no result is no reply").isTrue();
     }
 }

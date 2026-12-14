@@ -17,6 +17,8 @@ import java.util.List;
  * @param readsMore      the baseline was read when the gateway read less of this kind's answers, and every recent
  *                       answer at the raised level was read in full: the rise may come from what the gateway now
  *                       reads, not from a change in the tool
+ * @param readsMoreOf    when {@code readsMore}, the kind whose answers the gateway now reads more of: "TOOL" for a
+ *                       tool's answers, "SKILL" for another agent's replies; null otherwise
  */
 public record DriftSignal(
         String producer,
@@ -25,15 +27,23 @@ public record DriftSignal(
         String recentPeak,
         long recentCount,
         List<String> addedChecks,
-        boolean readsMore) {
+        boolean readsMore,
+        String readsMoreOf) {
 
     public DriftSignal {
         addedChecks = addedChecks == null ? List.of() : List.copyOf(addedChecks);
+        readsMoreOf = readsMore ? readsMoreOf : null;
     }
 
     /** A drift alert without the reads-more note. */
     public DriftSignal(String producer, String capabilityName, String baselinePeak, String recentPeak,
                        long recentCount, List<String> addedChecks) {
-        this(producer, capabilityName, baselinePeak, recentPeak, recentCount, addedChecks, false);
+        this(producer, capabilityName, baselinePeak, recentPeak, recentCount, addedChecks, false, null);
+    }
+
+    /** A drift alert whose reads-more note names no kind. */
+    public DriftSignal(String producer, String capabilityName, String baselinePeak, String recentPeak,
+                       long recentCount, List<String> addedChecks, boolean readsMore) {
+        this(producer, capabilityName, baselinePeak, recentPeak, recentCount, addedChecks, readsMore, null);
     }
 }
