@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
@@ -107,10 +108,10 @@ class HoldFlowTest {
         HoldKeys keys = new HoldKeys(crypto, props);
         store = new HoldStore(repository, crypto, keys, props);
         TaskStateRegistry registry = new TaskStateRegistry(props);
-        ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
-        when(labels.find(any(), anyString())).thenReturn(Optional.empty());
-        when(labels.find(CapabilityType.TOOL, ORDER)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, ORDER,
-                ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n")));
+        ToolLabelCatalog labels = TestLabels.fake()
+                .put("broker", "place_order", new ToolLabel(CapabilityType.TOOL, ORDER,
+                        ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n"))
+                .catalog();
         service = new HoldService(props, store, keys, registry, labels, mock(GatewayAuditService.class));
 
         taskId = UUID.randomUUID();

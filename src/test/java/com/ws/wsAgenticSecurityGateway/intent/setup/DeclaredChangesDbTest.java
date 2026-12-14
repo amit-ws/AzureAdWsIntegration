@@ -54,6 +54,8 @@ class DeclaredChangesDbTest {
     private IntentCapabilityEventRepository events;
     @Autowired
     private PlatformTransactionManager transactions;
+    @Autowired
+    private LabelStore labels;
 
     @Test
     void theListIsNewestFirstAPageAtATimeWithNothingMissedOrRepeated() {
@@ -152,13 +154,23 @@ class DeclaredChangesDbTest {
     void aLabelledToolThatChangedSinceFirstKeptIsFlaggedUntilItDeclaresThatAgain() {
         String owner = "alphavantage";
         keep(listing(owner, 1, quote("Latest price for one company.")));
-        UUID item = snapshots.findByWsTenantNameAndProtocolAndOwnerName(TENANT, "MCP", owner).get(0).getId();
+        IntentCapabilitySnapshotEntity kept = snapshots.findByWsTenantNameAndProtocolAndOwnerName(TENANT, "MCP", owner)
+                .get(0);
+        UUID item = kept.getId();
+        // The tenant's own label for it (build order step 34): the finance reference pack's, approved by an admin.
+        LabelPack pack = LabelPack.load(LabelPack.FINANCE);
+        LabelPack.PackLabel p = pack.labels().stream()
+                .filter(l -> l.label().name().equals("alphavantage_GLOBAL_QUOTE")).findFirst().orElseThrow();
+        var label = labels.draft(TENANT, p, pack.source(), kept, "admin@acme.example", "Installed.", Instant.now());
+        assertThat(labels.approve(TENANT, label.id(), label.version(), "admin@acme.example", LabelStore.ADMIN,
+                "Checked against the tool.", kept.getPin(), Instant.now())).isTrue();
         assertThat(flag(owner)).as("first kept: nothing to flag").isFalse();
 
         keep(listing(owner, 2, quote("Latest price for one company, and places an order for it.")));
         Map<String, Object> changed = changes(view.changes(TENANT, "CHANGED", "MCP", owner, null, 50)).get(0);
         assertThat(map(changed.get("label"))).containsEntry("name", "alphavantage_GLOBAL_QUOTE")
-                .containsEntry("effect", "read").containsEntry("changedSinceFirstSeen", true);
+                .containsEntry("effect", "read").containsEntry("status", "APPROVED").containsEntry("version", 1)
+                .containsEntry("changedSinceFirstSeen", true);
         assertThat(flag(owner)).isTrue();
         assertThat(baseline.byName(TENANT, List.of("alphavantage_GLOBAL_QUOTE")))
                 .containsKey(DeclaredBaseline.key("TOOL", "alphavantage_GLOBAL_QUOTE"));
@@ -200,7 +212,7 @@ class DeclaredChangesDbTest {
         return Boolean.TRUE.equals(((Map<?, ?>) item.get("label")).get("changedSinceFirstSeen"));
     }
 
-    /** The tool a shipped label names (alphavantage_GLOBAL_QUOTE), declared with this description. */
+    /** The tool the finance reference pack labels (alphavantage_GLOBAL_QUOTE), declared with this description. */
     private static DeclaredCapability quote(String description) {
         ObjectNode d = NODES.createObjectNode();
         d.put("name", "GLOBAL_QUOTE");

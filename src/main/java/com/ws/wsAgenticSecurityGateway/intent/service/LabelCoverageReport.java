@@ -7,7 +7,9 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityProfil
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityRegistryChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
-import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.entity.GatewayServerConfigEntity;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.repository.GatewayServerConfigRepository;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -17,6 +19,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,16 +49,19 @@ public class LabelCoverageReport {
     private final CapabilityRegistryService registry;
     private final ToolLabelCatalog labels;
     private final GatewayAgentRepository agents;
+    private final GatewayServerConfigRepository servers;
 
     private volatile boolean started;
     private Result last;
 
     public LabelCoverageReport(AgentCapabilityFilterService grants, CapabilityRegistryService registry,
-                               ToolLabelCatalog labels, GatewayAgentRepository agents) {
+                               ToolLabelCatalog labels, GatewayAgentRepository agents,
+                               GatewayServerConfigRepository servers) {
         this.grants = grants;
         this.registry = registry;
         this.labels = labels;
         this.agents = agents;
+        this.servers = servers;
     }
 
     /** One agent's unreviewed tools and skills, each "{name} ({why})". */
@@ -121,44 +127,74 @@ public class LabelCoverageReport {
         Map<String, AgentGap> gaps = new TreeMap<>();
         for (Map.Entry<UUID, Map<String, Set<String>>> e : byAgent.entrySet()) {
             Map<String, Set<String>> byType = e.getValue() == null ? Map.of() : e.getValue();
-            List<String> tools = gaps(byType.get("TOOL"), CapabilityType.TOOL, reviewedTools, granted);
-            List<String> skills = gaps(byType.get("SKILL"), CapabilityType.SKILL, reviewedSkills, granted);
+            Optional<GatewayAgentEntity> agent = agents.findById(e.getKey());
+            String tenant = agent.map(GatewayAgentEntity::getWsTenantName).orElse(null);
+            List<String> tools = gaps(tenant, byType.get("TOOL"), CapabilityType.TOOL, reviewedTools, granted);
+            List<String> skills = gaps(tenant, byType.get("SKILL"), CapabilityType.SKILL, reviewedSkills, granted);
             if (!tools.isEmpty() || !skills.isEmpty()) {
-                Optional<GatewayAgentEntity> agent = agents.findById(e.getKey());
                 String name = agent.map(GatewayAgentEntity::getAgentName).orElse(e.getKey().toString());
-                String tenant = agent.map(GatewayAgentEntity::getWsTenantName).orElse("unknown");
-                gaps.put(name + "\u0000" + tenant + "\u0000" + e.getKey(), new AgentGap(name, tenant, tools, skills));
+                String shown = tenant == null ? "unknown" : tenant;
+                gaps.put(name + "\u0000" + shown + "\u0000" + e.getKey(), new AgentGap(name, shown, tools, skills));
             }
         }
+        // Registered tools and skills no agent is granted, each judged by the labels of every tenant it belongs to.
+        Map<String, Set<String>> tenantsOf = ownerTenants();
         int loneTools = 0;
         int loneSkills = 0;
         for (CapabilityDescriptor d : registry.getAllCapabilities()) {
             CapabilityType type = typeOf(d);
-            if (type == null || granted.contains(d.getPublicName()) || why(type, d.getPublicName()) == null) {
+            if (type == null) {
                 continue;
             }
-            if (type == CapabilityType.TOOL) {
-                loneTools++;
-            } else {
-                loneSkills++;
+            for (String tenant : tenantsOf.getOrDefault(owner(type, d.getServerConfigName()), Set.of())) {
+                if (granted.contains(tenant + "\u0000" + d.getPublicName()) || why(tenant, type, d.getPublicName()) == null) {
+                    continue;
+                }
+                if (type == CapabilityType.TOOL) {
+                    loneTools++;
+                } else {
+                    loneSkills++;
+                }
             }
         }
         return new Result(List.copyOf(gaps.values()), reviewedTools.size(), reviewedSkills.size(), loneTools,
                 loneSkills);
     }
 
+    /** Which tenants each server (tools) and agent (skills) belongs to, by kind and name. */
+    private Map<String, Set<String>> ownerTenants() {
+        Map<String, Set<String>> out = new HashMap<>();
+        for (GatewayServerConfigEntity s : servers.findAll()) {
+            if (s.getServerName() != null && s.getWsTenantName() != null) {
+                out.computeIfAbsent(owner(CapabilityType.TOOL, s.getServerName()), k -> new TreeSet<>())
+                        .add(s.getWsTenantName());
+            }
+        }
+        for (GatewayAgentEntity a : agents.findAll()) {
+            if (a.getAgentName() != null && a.getWsTenantName() != null) {
+                out.computeIfAbsent(owner(CapabilityType.SKILL, a.getAgentName()), k -> new TreeSet<>())
+                        .add(a.getWsTenantName());
+            }
+        }
+        return out;
+    }
+
+    private static String owner(CapabilityType type, String name) {
+        return type.name() + "\u0000" + name;
+    }
+
     /** The unreviewed among one agent's grants of one type, as "{name} ({why})", sorted; the reviewed are counted. */
-    private List<String> gaps(Collection<String> names, CapabilityType type, Set<String> reviewed,
+    private List<String> gaps(String tenant, Collection<String> names, CapabilityType type, Set<String> reviewed,
                               Set<String> granted) {
         List<String> out = new ArrayList<>();
         if (names == null) {
             return out;
         }
         for (String name : new TreeSet<>(names)) {
-            granted.add(name);
-            String why = why(type, name);
+            granted.add(tenant + "\u0000" + name);
+            String why = why(tenant, type, name);
             if (why == null) {
-                reviewed.add(name);
+                reviewed.add(tenant + "\u0000" + name);
             } else {
                 out.add(name + " (" + why + ")");
             }
@@ -167,16 +203,21 @@ public class LabelCoverageReport {
     }
 
     /**
-     * Why a tool or skill counts as unreviewed ({@link #NO_REVIEW} or {@link #MISMATCH}), or null when it is reviewed.
-     * The admin's view of the labels ({@code LabelReviewView}) uses the same judgement.
+     * Why a tool or skill counts as unreviewed for a tenant ({@link #NO_REVIEW} or {@link #MISMATCH}), or null when
+     * the tenant has an approved label that fits it. Found by the server or agent and name the gateway registered it
+     * under, so a name two servers could share never picks the wrong label. The admin's view of the labels
+     * ({@code LabelReviewView}) uses the same judgement.
      */
-    String why(CapabilityType type, String publicName) {
-        Optional<ToolLabel> label = labels.find(type, publicName);
+    String why(String tenant, CapabilityType type, String publicName) {
+        Optional<CapabilityDescriptor> d = registry.lookupByPublicName(publicName);
+        Optional<StoredLabel> label = d.isPresent() && d.get().getServerConfigName() != null
+                && d.get().getOriginalName() != null
+                ? labels.findByKey(tenant, type, d.get().getServerConfigName(), d.get().getOriginalName())
+                : labels.find(tenant, type, publicName);
         if (label.isEmpty()) {
             return NO_REVIEW;
         }
-        Optional<CapabilityDescriptor> d = registry.lookupByPublicName(publicName);
-        if (d.isPresent() && !ToolLabelCatalog.matchesSchema(label.get(), d.get().getInputSchema())) {
+        if (d.isPresent() && !ToolLabelCatalog.matchesSchema(label.get().label(), d.get().getInputSchema())) {
             return MISMATCH;
         }
         return null;

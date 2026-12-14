@@ -21,6 +21,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.orchestration.HopOrchestrator;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.ApprovedCall;
@@ -971,8 +972,11 @@ public class ApprovalService {
         }
         ToolLabel label;
         try {
-            label = catalog.find(CapabilityType.valueOf(env.capability().type()), env.capability().publicName())
-                    .orElse(null);
+            CapabilityType type = CapabilityType.valueOf(env.capability().type());
+            label = (env.capability().server() != null && env.capability().original() != null
+                    ? catalog.findByKey(env.tenant(), type, env.capability().server(), env.capability().original())
+                    : catalog.find(env.tenant(), type, env.capability().publicName()))
+                    .map(StoredLabel::label).orElse(null);
         } catch (RuntimeException e) {
             return null;
         }

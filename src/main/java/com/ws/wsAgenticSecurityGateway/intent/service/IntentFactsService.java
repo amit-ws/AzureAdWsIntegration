@@ -431,7 +431,7 @@ public class IntentFactsService {
             if (type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE) {
                 return ToolEffect.READ.name();
             }
-            ToolEffect effect = labels.find(type, hop.publicName()).map(ToolLabel::effect).orElse(null);
+            ToolEffect effect = labels.labelForHop(hop, hop.stepMode().tenant()).map(ToolLabel::effect).orElse(null);
             return effect != null ? effect.name() : IntentFacts.Values.UNKNOWN;
         } catch (RuntimeException e) {
             log.warn("Intent: what '{}' does couldn't be read from its label ({}); its records won't say",
@@ -477,7 +477,7 @@ public class IntentFactsService {
         // What this step is
         CapabilityType type = hop.capabilityType();
         boolean readByKind = type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE;
-        Optional<ToolLabel> label = readByKind ? Optional.empty() : labels.find(type, hop.publicName());
+        Optional<ToolLabel> label = readByKind ? Optional.empty() : labels.labelForHop(hop, tenant);
         boolean broken = label.isPresent() && labelBroken(label.get(), inputSchema);
         boolean unlabelled = !readByKind && (label.isEmpty() || broken);
         ToolEffect effect = readByKind ? ToolEffect.READ : label.map(ToolLabel::effect).orElse(null);

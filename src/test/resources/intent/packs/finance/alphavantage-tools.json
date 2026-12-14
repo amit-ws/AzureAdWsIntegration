@@ -1,0 +1,315 @@
+{
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Balance Sheet"
+      },
+      "description": "Returns annual and quarterly balance sheets with normalized fields. Fields are mapped to GAAP and IFRS taxonomies of the SEC. Data is generally refreshed on the same day a company reports its latest earnings and financials.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "return_full_data": {
+            "description": "Parameter return_full_data",
+            "type": "boolean"
+          },
+          "symbol": {
+            "description": "The symbol of the ticker of your choice. For example: symbol=IBM.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "type": "object"
+      },
+      "name": "BALANCE_SHEET",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Company Overview"
+      },
+      "description": "Returns company information, financial ratios, and key metrics for the specified equity. Data is generally refreshed on the same day a company reports its latest earnings and financials.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "return_full_data": {
+            "description": "Parameter return_full_data",
+            "type": "boolean"
+          },
+          "symbol": {
+            "description": "The symbol of the ticker of your choice. For example: symbol=IBM.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "type": "object"
+      },
+      "name": "COMPANY_OVERVIEW",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Earnings"
+      },
+      "description": "Returns annual and quarterly earnings (EPS) for the company. Quarterly data also includes analyst estimates and surprise metrics.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "return_full_data": {
+            "description": "Parameter return_full_data",
+            "type": "boolean"
+          },
+          "symbol": {
+            "description": "The symbol of the ticker of your choice. For example: symbol=IBM.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "type": "object"
+      },
+      "name": "EARNINGS",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Global Quote"
+      },
+      "description": "Returns the latest price and volume information for a ticker.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "datatype": {
+            "description": "By default, datatype=csv. Strings json and csv are accepted with the following specifications:",
+            "type": "string"
+          },
+          "entitlement": {
+            "description": "\"delayed\" for 15-minute delayed data, \"realtime\" for realtime data",
+            "type": "string"
+          },
+          "return_full_data": {
+            "description": "Parameter return_full_data",
+            "type": "boolean"
+          },
+          "symbol": {
+            "description": "The symbol of the global ticker. For example: symbol=IBM",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "type": "object"
+      },
+      "name": "GLOBAL_QUOTE",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "News Sentiment"
+      },
+      "description": "Returns live and historical market news & sentiment data from premier news outlets worldwide. Covers stocks, cryptocurrencies, forex, and topics like fiscal policy, mergers & acquisitions, IPOs.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Number of results to return. Default 50, max 1000.",
+            "type": "integer"
+          },
+          "return_full_data": {
+            "description": "Parameter return_full_data",
+            "type": "boolean"
+          },
+          "sort": {
+            "description": "Sort order - \"LATEST\" (default), \"EARLIEST\", or \"RELEVANCE\".",
+            "type": "string"
+          },
+          "tickers": {
+            "description": "Stock/crypto/forex symbols to filter articles. Example: \"IBM\" or \"COIN,CRYPTO:BTC,FOREX:USD\".",
+            "type": "string"
+          },
+          "time_from": {
+            "description": "Start time range in YYYYMMDDTHHMM format. Example: \"20220410T0130\".",
+            "type": "string"
+          },
+          "time_to": {
+            "description": "End time range in YYYYMMDDTHHMM format. Defaults to current time if time_from specified.",
+            "type": "string"
+          },
+          "topics": {
+            "description": "News topics to filter by. Example: \"technology\" or \"technology,ipo\".",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "NEWS_SENTIMENT",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Time Series Daily"
+      },
+      "description": "Returns raw daily time series (OHLCV) of the global equity specified, covering 20+ years of historical data.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "datatype": {
+            "description": "By default, datatype=csv. Strings json and csv are accepted with the following specifications:",
+            "type": "string"
+          },
+          "entitlement": {
+            "description": "\"delayed\" for 15-minute delayed data, \"realtime\" for realtime data",
+            "type": "string"
+          },
+          "outputsize": {
+            "description": "\"compact\" (100 data points) or \"full\" (20+ years of historical data)",
+            "type": "string"
+          },
+          "return_full_data": {
+            "description": "Parameter return_full_data",
+            "type": "boolean"
+          },
+          "symbol": {
+            "description": "The name of the equity. For example: symbol=IBM",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "type": "object"
+      },
+      "name": "TIME_SERIES_DAILY",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Time Series Intraday"
+      },
+      "description": "Returns current and 20+ years of historical intraday OHLCV time series of the equity specified.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adjusted": {
+            "description": "By default True. Set False to query raw (as-traded) intraday values",
+            "type": "boolean"
+          },
+          "datatype": {
+            "description": "By default, datatype=csv. Strings json and csv are accepted with the following specifications:",
+            "type": "string"
+          },
+          "entitlement": {
+            "description": "\"delayed\" for 15-minute delayed data, \"realtime\" for realtime data",
+            "type": "string"
+          },
+          "extended_hours": {
+            "description": "By default True. Set False for regular trading hours only",
+            "type": "boolean"
+          },
+          "interval": {
+            "description": "Time interval between consecutive data points. Supported: 1min, 5min, 15min, 30min, 60min",
+            "type": "string"
+          },
+          "month": {
+            "description": "Query specific month in YYYY-MM format. Example: 2009-01",
+            "type": "string"
+          },
+          "outputsize": {
+            "description": "\"compact\" (100 data points) or \"full\" (30 days or full month)",
+            "type": "string"
+          },
+          "return_full_data": {
+            "description": "Parameter return_full_data",
+            "type": "boolean"
+          },
+          "symbol": {
+            "description": "The name of the equity. For example: symbol=IBM",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "interval"
+        ],
+        "type": "object"
+      },
+      "name": "TIME_SERIES_INTRADAY",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Top Gainers Losers"
+      },
+      "description": "Returns top 20 gainers, losers, and most active traded tickers in the US market.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "entitlement": {
+            "description": "\"delayed\" for 15-minute delayed data, \"realtime\" for realtime data",
+            "type": "string"
+          },
+          "return_full_data": {
+            "description": "Parameter return_full_data",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "name": "TOP_GAINERS_LOSERS",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    }
+  ]
+}

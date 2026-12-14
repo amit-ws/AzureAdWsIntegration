@@ -60,6 +60,7 @@ public final class Hop {
     private volatile boolean runFailed;               // the step's run couldn't be read or saved
     private volatile boolean runOffSeen;              // the run already took a step while task checks were off
     private volatile com.ws.wsAgenticSecurityGateway.intent.model.WouldHave wouldHave; // Watch only: On's answer
+    private com.ws.wsAgenticSecurityGateway.intent.model.LabelRead labelRead; // the label read once for this step (M3)
     private final java.util.concurrent.atomic.AtomicLong watchNanos = new java.util.concurrent.atomic.AtomicLong();
     private volatile com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope lapsedTask; // the step's task, if lapsed
 
@@ -262,6 +263,21 @@ public final class Hop {
 
     public void setWouldHave(com.ws.wsAgenticSecurityGateway.intent.model.WouldHave wouldHave) {
         this.wouldHave = wouldHave;
+    }
+
+    /** The label this step is decided with, or null until it is first read (engine M3). */
+    public synchronized com.ws.wsAgenticSecurityGateway.intent.model.LabelRead labelRead() { return labelRead; }
+
+    /**
+     * Keeps the label this step is decided with the first time it is read; later calls keep the first and return it,
+     * so every check of one step reads the same label even if a label is approved while the step runs.
+     */
+    public synchronized com.ws.wsAgenticSecurityGateway.intent.model.LabelRead keepLabelRead(
+            com.ws.wsAgenticSecurityGateway.intent.model.LabelRead read) {
+        if (labelRead == null) {
+            labelRead = read;
+        }
+        return labelRead;
     }
 
     /** Watch only: the time this step spent on work only Watch does (the request's facts and the second check). */

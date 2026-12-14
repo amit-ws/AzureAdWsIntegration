@@ -10,20 +10,25 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
 /**
  * What the intent checks run with, for a gateway admin (engine plan, build order steps 7 and 9). Read-only, behind
  * the admin sign-in like every route under {@code /api/admin/intent}, and always for the tenant the admin's sign-in
  * belongs to.
  * <ul>
- *   <li>GET /api/admin/intent/labels: the tool labels in use and which of the tenant's tools and skills nobody
- *       reviewed ({@link LabelReviewView});</li>
+ *   <li>GET /api/admin/intent/labels: the tenant's labels from the label store, in every state, and which of the
+ *       tenant's tools and skills nobody reviewed ({@link LabelReviewView});</li>
+ *   <li>GET /api/admin/intent/labels/{id}/history: one label's history, oldest first (404 for a label of another
+ *       tenant, or none);</li>
  *   <li>GET /api/admin/intent/limits: every limit and setting the checks run with, as deployed, and what the
  *       dashboard's direct runs meet right now.</li>
  * </ul>
@@ -34,6 +39,7 @@ public class IntentSetupController {
 
     private static final String NOT_SIGNED_IN = "Sign in as a gateway admin to use this page.";
     static final String UNAVAILABLE = "This can't be read right now. Try again shortly.";
+    static final String NO_SUCH_LABEL = "There is no such label.";
 
     /** Where the limits come from today: the gateway's deployment settings (per config pack from M8). */
     static final String DEPLOYMENT = "deployment";
@@ -56,6 +62,28 @@ public class IntentSetupController {
         }
         try {
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(labels.forTenant(admin.tenant()));
+        } catch (RuntimeException e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).cacheControl(CacheControl.noStore())
+                    .body(Map.of("error", UNAVAILABLE));
+        }
+    }
+
+    @GetMapping("/labels/{id}/history")
+    public ResponseEntity<?> labelHistory(@PathVariable("id") String id, HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID labelId;
+        try {
+            labelId = UUID.fromString(id);
+        } catch (IllegalArgumentException e) {
+            return notFound();
+        }
+        try {
+            Optional<Map<String, Object>> body = labels.history(admin.tenant(), labelId);
+            return body.<ResponseEntity<?>>map(b -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(b))
+                    .orElseGet(IntentSetupController::notFound);
         } catch (RuntimeException e) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).cacheControl(CacheControl.noStore())
                     .body(Map.of("error", UNAVAILABLE));
@@ -120,6 +148,11 @@ public class IntentSetupController {
 
     private static Long millis(Duration d) {
         return d == null ? null : d.toMillis();
+    }
+
+    private static ResponseEntity<?> notFound() {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore())
+                .body(Map.of("error", NO_SUCH_LABEL));
     }
 
     private static ResponseEntity<Map<String, String>> notSignedIn() {

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -129,16 +130,16 @@ class ApprovalServiceTest {
         HoldKeys keys = new HoldKeys(crypto, props);
         store = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props);
         registry = new TaskStateRegistry(props);
-        labels = mock(ToolLabelCatalog.class);
-        when(labels.find(any(), anyString())).thenReturn(Optional.empty());
-        when(labels.find(CapabilityType.TOOL, QUOTE)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, QUOTE,
-                ToolEffect.READ, "symbol", false, null, null, null, false, "n")));
-        when(labels.find(CapabilityType.TOOL, ORDER)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, ORDER,
-                ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n")));
-        when(labels.find(CapabilityType.TOOL, SEND_TOOL)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL,
-                SEND_TOOL, ToolEffect.SEND, null, false, null, null, "to", false, "n")));
-        when(labels.find(CapabilityType.TOOL, BATCH)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, BATCH,
-                ToolEffect.READ, "symbols", true, null, null, null, false, "n")));
+        labels = TestLabels.fake()
+                .put("alphavantage", QUOTE, new ToolLabel(CapabilityType.TOOL, QUOTE,
+                        ToolEffect.READ, "symbol", false, null, null, null, false, "n"))
+                .put("alphavantage", ORDER, new ToolLabel(CapabilityType.TOOL, ORDER,
+                        ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n"))
+                .put("alphavantage", SEND_TOOL, new ToolLabel(CapabilityType.TOOL, SEND_TOOL,
+                        ToolEffect.SEND, null, false, null, null, "to", false, "n"))
+                .put("alphavantage", BATCH, new ToolLabel(CapabilityType.TOOL, BATCH,
+                        ToolEffect.READ, "symbols", true, null, null, null, false, "n"))
+                .catalog();
         holds = new HoldService(props, store, keys, registry, labels, mock(GatewayAuditService.class));
         tasks = mock(TaskStore.class);
         orchestrator = mock(HopOrchestrator.class);

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
@@ -115,7 +116,8 @@ class OffToOnFailClosedTest {
     private final PolicyContextBuilder policyContextBuilder = mock(PolicyContextBuilder.class);
     private final GatewayPolicyRepository repository = mock(GatewayPolicyRepository.class);
     private final TaskStore taskStore = mock(TaskStore.class);
-    private final ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
+    private final TestLabels.Fake labelStore = TestLabels.fake();
+    private final ToolLabelCatalog labels = labelStore.catalog(registryService);
     private final StsJwtDecoder sts = mock(StsJwtDecoder.class);
     private final HoldService holds = mock(HoldService.class);
     private final CedarPolicyEngine engine = new CedarPolicyEngine();
@@ -174,8 +176,8 @@ class OffToOnFailClosedTest {
                 .publicName(QUOTE).originalName("quote").serverConfigName(SERVER)
                 .type(CapabilityDescriptor.CapabilityType.TOOL).inputSchema("{\"properties\":{\"symbol\":{}}}")
                 .build()));
-        when(labels.find(CapabilityType.TOOL, QUOTE)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL,
-                QUOTE, ToolEffect.READ, "symbol", false, null, null, null, false, "t")));
+        labelStore.put(SERVER, "quote", new ToolLabel(CapabilityType.TOOL,
+                QUOTE, ToolEffect.READ, "symbol", false, null, null, null, false, "t"));
         when(auditService.resolveTenant(any())).thenReturn(TENANT);
 
         // The tasks: one per turn, valid until the store stops it.

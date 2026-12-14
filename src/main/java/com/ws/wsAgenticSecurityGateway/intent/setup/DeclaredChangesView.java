@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
@@ -306,8 +307,9 @@ public class DeclaredChangesView {
     }
 
     /**
-     * A kept tool's or skill's label as the admin's views show it: its name and effect, and whether the tool declares
-     * something other than what the gateway first kept from it; null when no label ships for it.
+     * A kept tool's or skill's label as the admin's views show it: the tenant's approved label for this server or
+     * agent and name, with its name, effect, state and version, and whether the tool declares something other than
+     * what the gateway first kept from it; null when the tenant has no approved label for it.
      */
     static Map<String, Object> labelOf(ToolLabelCatalog labels, IntentCapabilitySnapshotEntity row, boolean changed) {
         if (row.getPublishedName() == null) {
@@ -318,13 +320,17 @@ public class DeclaredChangesView {
         if (type == null) {
             return null;
         }
-        Optional<ToolLabel> l = labels.find(type, row.getPublishedName());
+        Optional<StoredLabel> l = labels.findByKey(row.getWsTenantName(), type, row.getOwnerName(),
+                row.getUpstreamKey());
         if (l.isEmpty()) {
             return null;
         }
+        ToolLabel label = l.get().label();
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("name", l.get().name());
-        m.put("effect", l.get().effect() == null ? null : l.get().effect().name().toLowerCase(Locale.ROOT));
+        m.put("name", label.name());
+        m.put("effect", label.effect() == null ? null : label.effect().name().toLowerCase(Locale.ROOT));
+        m.put("status", l.get().status().name());
+        m.put("version", l.get().version());
         m.put("changedSinceFirstSeen", changed);
         return m;
     }

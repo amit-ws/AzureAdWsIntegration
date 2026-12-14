@@ -486,7 +486,7 @@ public class HoldService {
      * compare them. Undeclared inputs are left out, so padding a call can't make it a different one.
      */
     private String callMac(Hop hop, UUID taskId, String inputSchema, TaskEnvelope task) {
-        ToolLabel label = labels.find(CapabilityType.TOOL, hop.publicName()).orElse(null);
+        ToolLabel label = labels.labelForHop(hop, task != null ? task.tenant() : null).orElse(null);
         String ownerEmail = task != null && task.owner() != null ? task.owner().email() : null;
         Map<String, Object> identity = new LinkedHashMap<>();
         identity.put("v", 1);
@@ -519,12 +519,12 @@ public class HoldService {
                 hop.serverName(), hop.originalName(), q.protocol(), IntentFactsService.actorKey(q.chain()),
                 q.agentId() != null ? q.agentId().toString() : null, q.sessionId(), q.ownCredentials(), callMac,
                 argsJson, hasCall ? new String(CanonicalJson.bytes(q.pdpRequest()), StandardCharsets.UTF_8) : null,
-                flags, hasCall ? retypeArg(hop) : null, reason, q.correlationId(), hop.traceId());
+                flags, hasCall ? retypeArg(hop, task.tenant()) : null, reason, q.correlationId(), hop.traceId());
     }
 
     /** The input the person re-types on a flagged card: the quantity of an order, the recipient of a send. */
-    private String retypeArg(Hop hop) {
-        Optional<ToolLabel> label = labels.find(CapabilityType.TOOL, hop.publicName());
+    private String retypeArg(Hop hop, String tenant) {
+        Optional<ToolLabel> label = labels.labelForHop(hop, tenant); // the label the step's facts were worked out with
         if (label.isEmpty()) {
             return null;
         }

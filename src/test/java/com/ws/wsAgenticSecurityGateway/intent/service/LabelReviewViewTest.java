@@ -8,8 +8,13 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayAgentRepo
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
-import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.DeclaredBaseline;
+import com.ws.wsAgenticSecurityGateway.intent.setup.DevSeed;
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.entity.GatewayServerConfigEntity;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.repository.GatewayServerConfigRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,9 +40,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * The admin's view of the tool labels (engine plan, build order step 7): the labels in use, and which of a tenant's
- * tools and skills nobody reviewed, by agent, profile and server, never showing another tenant's. Reads the real
- * shipped labels file.
+ * The admin's view of the labels (engine plan, build order steps 7 and 34): every label of the admin's own tenant from
+ * the label store, in every state, with who approved it, why, its version and who uses it; and which of the tenant's
+ * tools and skills nobody reviewed, by agent, profile and server, never showing another tenant's. The tenant's labels
+ * are the finance reference pack's, as the development setup installs and approves them.
  */
 class LabelReviewViewTest {
 
@@ -58,15 +64,19 @@ class LabelReviewViewTest {
     private final Map<String, DeclaredBaseline.Changed> changedSinceFirstSeen = new HashMap<>();
     private final Map<String, CapabilityDescriptor> registered = new LinkedHashMap<>();
     private final Map<UUID, Map<String, Set<String>>> byAgent = new HashMap<>();
+    private final DevSeed devSeed = mock(DevSeed.class);
 
+    private TestLabels.Fake labels;
     private LabelReviewView view;
 
     @BeforeEach
     void setUp() {
-        IntentProperties props = new IntentProperties();
-        ToolLabelCatalog catalog = new ToolLabelCatalog(props);
-        LabelCoverageReport coverage = new LabelCoverageReport(grants, registry, catalog, agents);
-        view = new LabelReviewView(catalog, coverage, registry, grants, agents, profiles, servers, baseline);
+        labels = TestLabels.financePackFor(MINE);
+        ToolLabelCatalog catalog = labels.catalog(registry);
+        LabelCoverageReport coverage = new LabelCoverageReport(grants, registry, catalog, agents, servers);
+        view = new LabelReviewView(labels.store(), coverage, registry, grants, agents, profiles, servers, baseline,
+                devSeed);
+        when(devSeed.isOn()).thenReturn(true);
         when(baseline.byName(anyString(), any())).thenAnswer(inv -> MINE.equals(inv.getArgument(0))
                 ? Map.copyOf(changedSinceFirstSeen) : Map.of());
 
@@ -95,19 +105,98 @@ class LabelReviewViewTest {
     }
 
     @Test
-    @DisplayName("Every shipped label is listed with its inputs, and whether this tenant has it registered and it fits")
+    @DisplayName("Every label of the tenant is listed with its inputs, state, version, approver, reason and where it "
+            + "came from, and whether this tenant has its tool registered and it fits")
     void labelsInUse() {
         Map<String, Object> out = view.forTenant(MINE);
-        assertThat(out.get("source")).isEqualTo("bundled");
+        assertThat(out.get("source")).isEqualTo("store");
+        assertThat(out.get("autoApproved")).isEqualTo(true);
+        assertThat(map(out.get("counts"))).containsEntry("approved", 16).containsEntry("draft", 0)
+                .containsEntry("stale", 0).containsEntry("retired", 0);
         List<Map<String, Object>> labels = rows(out.get("labels"));
         assertThat(labels).hasSize(16);
-        Map<String, Object> quote = byName(labels, "alphavantage_GLOBAL_QUOTE");
-        assertThat(quote).containsEntry("type", "TOOL").containsEntry("effect", "read")
-                .containsEntry("targetArg", "symbol").containsEntry("targetIsList", false)
-                .containsEntry("outsideContent", false).containsEntry("registered", true).containsEntry("fits", true);
-        assertThat(byName(labels, "broker_place_order")).containsEntry("effect", "write")
-                .containsEntry("registered", false).containsEntry("fits", null);
-        assertThat(byName(labels, "news.sentiment")).containsEntry("type", "SKILL").containsEntry("registered", true);
+        assertThat(labels.stream().filter(l -> "TOOL".equals(l.get("type")))).hasSize(12);
+        assertThat(labels.stream().filter(l -> "SKILL".equals(l.get("type")))).hasSize(4);
+        Map<String, Object> quote = byPublicName(labels, "alphavantage_GLOBAL_QUOTE");
+        assertThat(quote).containsEntry("type", "TOOL").containsEntry("protocol", "MCP")
+                .containsEntry("server", "alphavantage").containsEntry("name", "GLOBAL_QUOTE")
+                .containsEntry("effect", "read").containsEntry("targetArg", "symbol")
+                .containsEntry("targetIsList", false).containsEntry("outsideContent", false)
+                .containsEntry("riskTier", "none").containsEntry("status", "APPROVED").containsEntry("version", 1)
+                .containsEntry("source", "Finance reference pack")
+                .containsEntry("approvedBy", "Automatic development setup")
+                .containsEntry("approvedAt", "2026-12-14T00:00:00Z")
+                .containsEntry("registered", true).containsEntry("fits", true);
+        assertThat((String) quote.get("reason")).contains("Finance reference pack");
+        assertThat((String) quote.get("id")).isNotBlank();
+        assertThat(byPublicName(labels, "broker_place_order")).containsEntry("effect", "write")
+                .containsEntry("riskTier", "high").containsEntry("registered", false).containsEntry("fits", null);
+        assertThat(byPublicName(labels, "news.sentiment")).containsEntry("type", "SKILL")
+                .containsEntry("protocol", "A2A").containsEntry("server", "news").containsEntry("registered", true);
+        // Tools first, then skills; each by server or agent and name.
+        assertThat(labels.get(0).get("type")).isEqualTo("TOOL");
+        assertThat(labels.get(labels.size() - 1).get("type")).isEqualTo("SKILL");
+    }
+
+    @Test
+    @DisplayName("Build order step 34: each label says which of the tenant's agents can use its tool or skill")
+    void usedBy() {
+        byAgent.put(HELPER, granted(Set.of("alphavantage_GLOBAL_QUOTE"), Set.of("news.sentiment")));
+        byAgent.put(READER, granted(Set.of("alphavantage_GLOBAL_QUOTE"), Set.of()));
+        byAgent.put(STRANGER, granted(Set.of("alphavantage_GLOBAL_QUOTE"), Set.of()));
+        List<Map<String, Object>> labels = rows(view.forTenant(MINE).get("labels"));
+        assertThat(byPublicName(labels, "alphavantage_GLOBAL_QUOTE").get("usedBy"))
+                .isEqualTo(List.of("helper", "news"));
+        assertThat(byPublicName(labels, "news.sentiment").get("usedBy")).isEqualTo(List.of("helper"));
+        assertThat(byPublicName(labels, "broker_place_order").get("usedBy")).isEqualTo(List.of());
+    }
+
+    @Test
+    @DisplayName("Build order step 34: a draft or a retired label is listed in its state but reviews nothing; a "
+            + "stale label still does; the counts follow")
+    void statesInTheList() {
+        ToolLabel weekly = new ToolLabel(CapabilityType.TOOL, "alphavantage_WEEKLY_REPORT", ToolEffect.READ, "symbol",
+                false, null, null, null, false, "n");
+        labels.putFor(MINE, "alphavantage", "WEEKLY_REPORT", weekly, LabelStatus.DRAFT);
+        Map<String, Object> out = view.forTenant(MINE);
+        assertThat(map(out.get("counts"))).containsEntry("approved", 16).containsEntry("draft", 1);
+        assertThat(byPublicName(rows(out.get("labels")), "alphavantage_WEEKLY_REPORT"))
+                .containsEntry("status", "DRAFT").containsEntry("approvedBy", null).containsEntry("approvedAt", null);
+        assertThat(byPublicName(rows(out.get("registered")), "alphavantage_WEEKLY_REPORT"))
+                .containsEntry("review", "none").containsEntry("labelStatus", "DRAFT").containsEntry("labelVersion", 1);
+
+        labels.putFor(MINE, "alphavantage", "WEEKLY_REPORT", weekly, LabelStatus.STALE);
+        out = view.forTenant(MINE);
+        assertThat(map(out.get("counts"))).containsEntry("stale", 1).containsEntry("draft", 0);
+        assertThat(byPublicName(rows(out.get("registered")), "alphavantage_WEEKLY_REPORT"))
+                .containsEntry("review", "reviewed").containsEntry("labelStatus", "STALE");
+
+        labels.putFor(MINE, "alphavantage", "WEEKLY_REPORT", weekly, LabelStatus.RETIRED);
+        out = view.forTenant(MINE);
+        assertThat(map(out.get("counts"))).containsEntry("retired", 1).containsEntry("stale", 0);
+        assertThat(byPublicName(rows(out.get("registered")), "alphavantage_WEEKLY_REPORT"))
+                .containsEntry("review", "none").containsEntry("labelStatus", "RETIRED");
+    }
+
+    @Test
+    @DisplayName("Build order step 34: a label's history is read only for a label of the admin's own tenant")
+    void historyOfOwnLabelsOnly() {
+        Map<String, Object> quote = byPublicName(rows(view.forTenant(MINE).get("labels")), "alphavantage_GLOBAL_QUOTE");
+        UUID id = UUID.fromString((String) quote.get("id"));
+        Map<String, Object> history = view.history(MINE, id).orElseThrow();
+        assertThat(history).containsEntry("id", id.toString()).containsEntry("publicName", "alphavantage_GLOBAL_QUOTE")
+                .containsEntry("type", "TOOL").containsEntry("status", "APPROVED").containsEntry("version", 1);
+        assertThat(history.get("history")).isEqualTo(List.of());
+        assertThat(view.history(THEIRS, id)).isEmpty();
+        assertThat(view.history(MINE, UUID.randomUUID())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 34: without the development setup the list says labels aren't approved "
+            + "automatically")
+    void notAutoApproved() {
+        when(devSeed.isOn()).thenReturn(false);
+        assertThat(view.forTenant(MINE).get("autoApproved")).isEqualTo(false);
     }
 
     @Test
@@ -122,16 +211,16 @@ class LabelReviewViewTest {
         changedSinceFirstSeen.put(DeclaredBaseline.key("TOOL", "broker_place_order"),
                 new DeclaredBaseline.Changed(UUID.randomUUID(), "TOOL", "broker_place_order", first, last, 1));
         List<Map<String, Object>> labels = rows(view.forTenant(MINE).get("labels"));
-        assertThat(map(byName(labels, "alphavantage_GLOBAL_QUOTE").get("changed")))
+        assertThat(map(byPublicName(labels, "alphavantage_GLOBAL_QUOTE").get("changed")))
                 .containsEntry("item", item).containsEntry("firstSeenAt", "2026-12-14T04:22:20Z")
                 .containsEntry("lastChangedAt", "2026-12-14T05:01:00Z").containsEntry("changes", 2);
-        assertThat(byName(labels, "broker_place_order")).containsEntry("changed", null);
-        assertThat(byName(labels, "alphavantage_COMPANY_OVERVIEW")).containsEntry("changed", null);
+        assertThat(byPublicName(labels, "broker_place_order")).containsEntry("changed", null);
+        assertThat(byPublicName(labels, "alphavantage_COMPANY_OVERVIEW")).containsEntry("changed", null);
         // The same name changed under a skill's kind doesn't flag the tool's label.
         changedSinceFirstSeen.clear();
         changedSinceFirstSeen.put(DeclaredBaseline.key("SKILL", "alphavantage_GLOBAL_QUOTE"),
                 new DeclaredBaseline.Changed(item, "SKILL", "alphavantage_GLOBAL_QUOTE", first, last, 1));
-        assertThat(byName(rows(view.forTenant(MINE).get("labels")), "alphavantage_GLOBAL_QUOTE"))
+        assertThat(byPublicName(rows(view.forTenant(MINE).get("labels")), "alphavantage_GLOBAL_QUOTE"))
                 .containsEntry("changed", null);
         verify(baseline, never()).byName(eq(THEIRS), any());
     }
@@ -141,7 +230,7 @@ class LabelReviewViewTest {
     void misfit() {
         tool("alphavantage", "GLOBAL_QUOTE", schema("ticker_code"));
         Map<String, Object> out = view.forTenant(MINE);
-        assertThat(byName(rows(out.get("labels")), "alphavantage_GLOBAL_QUOTE")).containsEntry("fits", false);
+        assertThat(byPublicName(rows(out.get("labels")), "alphavantage_GLOBAL_QUOTE")).containsEntry("fits", false);
         Map<String, Object> row = byPublicName(rows(out.get("registered")), "alphavantage_GLOBAL_QUOTE");
         assertThat(row).containsEntry("review", "mismatch").containsEntry("effect", null);
     }
@@ -155,7 +244,9 @@ class LabelReviewViewTest {
                 "news.gossip", "news.sentiment");
         assertThat(byPublicName(reg, "alphavantage_GLOBAL_QUOTE")).containsEntry("server", "alphavantage")
                 .containsEntry("name", "GLOBAL_QUOTE").containsEntry("type", "TOOL")
-                .containsEntry("review", "reviewed").containsEntry("effect", "read");
+                .containsEntry("review", "reviewed").containsEntry("effect", "read")
+                .containsEntry("labelStatus", "APPROVED").containsEntry("labelVersion", 1);
+        assertThat((String) byPublicName(reg, "alphavantage_GLOBAL_QUOTE").get("labelId")).isNotBlank();
         assertThat(byPublicName(reg, "alphavantage_WEEKLY_REPORT")).containsEntry("review", "none")
                 .containsEntry("effect", null);
         assertThat(byPublicName(reg, "news.gossip")).containsEntry("server", "news").containsEntry("type", "SKILL")
@@ -209,6 +300,8 @@ class LabelReviewViewTest {
                 .doesNotContain(STRANGER.toString()).doesNotContain(THEIR_PROFILE.toString());
 
         Map<String, Object> theirs = view.forTenant(THEIRS);
+        assertThat(rows(theirs.get("labels"))).as("the other tenant has no labels of its own").isEmpty();
+        assertThat(map(theirs.get("counts"))).containsEntry("approved", 0);
         assertThat(rows(theirs.get("registered"))).extracting(r -> r.get("publicName"))
                 .containsExactly("ledger_WIPE", "stranger.secret");
         assertThat(rows(map(theirs.get("notReviewed")).get("agents"))).extracting(r -> r.get("name"))
@@ -276,10 +369,6 @@ class LabelReviewViewTest {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> map(Object o) {
         return (Map<String, Object>) o;
-    }
-
-    private static Map<String, Object> byName(List<Map<String, Object>> rows, String name) {
-        return rows.stream().filter(r -> name.equals(r.get("name"))).findFirst().orElseThrow();
     }
 
     private static Map<String, Object> byPublicName(List<Map<String, Object>> rows, String name) {

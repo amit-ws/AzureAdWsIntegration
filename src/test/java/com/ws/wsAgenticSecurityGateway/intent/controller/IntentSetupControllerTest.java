@@ -12,7 +12,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -53,13 +56,44 @@ class IntentSetupControllerTest {
     }
 
     @Test
+    @DisplayName("Build order step 34: a label's history is read for the admin's own tenant only; an unknown or "
+            + "malformed id, or another tenant's label, reads as no such label; a failure reads as plain words")
+    void labelHistory() {
+        UUID id = UUID.fromString("00000000-0000-0000-0000-0000000000d1");
+        assertThat(controller.labelHistory(id.toString(), new MockHttpServletRequest()).getStatusCode().value())
+                .isEqualTo(401);
+        verify(labels, never()).history(any(), any());
+
+        when(labels.history("acme.example", id)).thenReturn(Optional.of(Map.of("id", id.toString(),
+                "history", List.of())));
+        ResponseEntity<?> r = controller.labelHistory(id.toString(), signedIn("acme.example"));
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(r.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(body(r)).containsEntry("id", id.toString());
+
+        when(labels.history("other.example", id)).thenReturn(Optional.empty());
+        ResponseEntity<?> theirs = controller.labelHistory(id.toString(), signedIn("other.example"));
+        assertThat(theirs.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(theirs)).containsEntry("error", IntentSetupController.NO_SUCH_LABEL);
+
+        ResponseEntity<?> malformed = controller.labelHistory("../../etc", signedIn("acme.example"));
+        assertThat(malformed.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(malformed)).containsEntry("error", "There is no such label.");
+
+        when(labels.history("broken.example", id)).thenThrow(new IllegalStateException("db down at host x"));
+        ResponseEntity<?> bad = controller.labelHistory(id.toString(), signedIn("broken.example"));
+        assertThat(bad.getStatusCode().value()).isEqualTo(503);
+        assertThat(String.valueOf(bad.getBody())).doesNotContain("db down");
+    }
+
+    @Test
     @DisplayName("The labels are read for the admin's own tenant, never stored, and a failure reads as plain words")
     void labelsForOwnTenant() {
-        when(labels.forTenant("acme.example")).thenReturn(Map.of("source", "bundled"));
+        when(labels.forTenant("acme.example")).thenReturn(Map.of("source", "store"));
         ResponseEntity<?> r = controller.labels(signedIn("acme.example"));
         assertThat(r.getStatusCode().value()).isEqualTo(200);
         assertThat(r.getHeaders().getCacheControl()).isEqualTo("no-store");
-        assertThat(body(r)).containsEntry("source", "bundled");
+        assertThat(body(r)).containsEntry("source", "store");
 
         when(labels.forTenant("broken.example")).thenThrow(new IllegalStateException("db down at host x"));
         ResponseEntity<?> bad = controller.labels(signedIn("broken.example"));

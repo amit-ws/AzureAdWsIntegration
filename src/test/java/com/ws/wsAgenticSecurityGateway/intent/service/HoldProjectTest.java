@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
@@ -82,12 +83,12 @@ class HoldProjectTest {
         props.setMaxHoldsPerTask(5);
         store = new FakeHoldStore(props);
         registry = new TaskStateRegistry(props);
-        ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
-        when(labels.find(any(), anyString())).thenReturn(Optional.empty());
-        when(labels.find(CapabilityType.TOOL, QUOTE)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, QUOTE,
-                ToolEffect.READ, "symbol", false, null, null, null, false, "n")));
-        when(labels.find(CapabilityType.TOOL, ORDER)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, ORDER,
-                ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n")));
+        ToolLabelCatalog labels = TestLabels.fake()
+                .put("server", QUOTE, new ToolLabel(CapabilityType.TOOL, QUOTE,
+                        ToolEffect.READ, "symbol", false, null, null, null, false, "n"))
+                .put("server", ORDER, new ToolLabel(CapabilityType.TOOL, ORDER,
+                        ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n"))
+                .catalog();
         HoldKeys keys = new HoldKeys(new SecretCryptoService("test-only-key-material"), props);
         audit = mock(GatewayAuditService.class);
         service = new HoldService(props, store, keys, registry, labels, audit);

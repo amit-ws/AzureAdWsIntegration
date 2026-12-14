@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
@@ -657,13 +658,14 @@ class ApprovedRunTest {
             + "card, marks the request as having read outside content (its stale review said it reads none), and a "
             + "later order card asks the person to type the quantity")
     void brokenLabelCardRunMarksOutsideContent() {
-        ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
         // The stale review names an input the tool no longer has (it now takes none) and says it reads nothing
         // from outside.
-        when(labels.find(CapabilityType.TOOL, TOOL)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, TOOL,
-                ToolEffect.READ, "symbol", false, null, null, null, false, "n")));
-        when(labels.find(CapabilityType.TOOL, ORDER)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL,
-                ORDER, ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n")));
+        ToolLabelCatalog labels = TestLabels.fake()
+                .put(SERVER, ORIGINAL, new ToolLabel(CapabilityType.TOOL, TOOL,
+                        ToolEffect.READ, "symbol", false, null, null, null, false, "n"))
+                .put(new ToolLabel(CapabilityType.TOOL,
+                        ORDER, ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n"))
+                .catalog();
         IntentFactsService real = realFacts(true, labels);
 
         ApprovedRun run = orchestrator.runApproved(call(List.of(IntentRules.UNLABELLED, IntentRules.CHANGE_NOT_CONFIRMED,

@@ -115,6 +115,29 @@ public class IntentProperties {
     /** Setup: keeping what tool servers and agents declare, with fingerprints and their history. */
     private Setup setup = new Setup();
 
+    /** Labels: each tenant's approved labels, kept in the gateway's database (engine M3). */
+    private Labels labels = new Labels();
+
+    /** Settings for the label store ({@code ws.gateway.intent.labels.*}). */
+    @Data
+    public static class Labels {
+
+        /**
+         * Development only: install the finance reference pack's labels for every tenant as drafts, for the tools the
+         * gateway has seen under the same server or agent, and approve the drafts written for the exact tool version
+         * the gateway sees, recorded as approved by the automatic development setup. A draft for another version is
+         * never approved this way. Off by default: where it is off, nothing is installed and a person approves every
+         * label.
+         */
+        private boolean devSeed = false;
+
+        /**
+         * How often a tenant's approved labels are read again from the database, so an approval made on another
+         * gateway copy applies here too. An approval made on this copy applies at once.
+         */
+        private long refreshMs = 5000;
+    }
+
     /** Settings for keeping what servers and agents declare ({@code ws.gateway.intent.setup.*}). */
     @Data
     public static class Setup {

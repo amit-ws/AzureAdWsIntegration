@@ -1,0 +1,454 @@
+package com.ws.wsAgenticSecurityGateway.intent.setup;
+
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.PinFormat;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aCapabilityRegistrar;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.capability.service.McpCapabilityRegistrar;
+import org.springframework.core.io.ClassPathResource;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * A reference pack of labels (engine M3): labels written ahead of time for the tools and skills of one kind of
+ * business, each bound to the server or agent it belongs to, the tool's own name there and the exact tool version it
+ * was written for. A pack decides nothing by itself: the gateway installs it per tenant as drafts, and a draft decides
+ * only once it is approved.
+ *
+ * <p>The pack is checked strictly when it is loaded; anything wrong refuses it with every problem listed, since a label
+ * that is silently wrong could let a call through.
+ */
+public final class LabelPack {
+
+    /** The finance reference pack (the finance demo's tools and skills). */
+    public static final String FINANCE = "intent/packs/finance/labels.json";
+
+    /** The only pack format version this loader understands. */
+    static final int FORMAT_VERSION = 2;
+
+    /** How a version fingerprint looks: 43 characters of unpadded base64url (a SHA-256 digest). */
+    private static final Pattern PIN = Pattern.compile("[A-Za-z0-9_-]{43}");
+
+    /** How a pack's id looks. */
+    private static final Pattern PACK_ID = Pattern.compile("[a-z][a-z0-9-]{0,31}");
+
+    private static final ObjectMapper MAPPER = JsonMapper.builder()
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .build();
+
+    /**
+     * One label of the pack.
+     *
+     * @param protocol  MCP or A2A
+     * @param owner     the server's or agent's name the label is written for
+     * @param key       the tool's or skill's own name there
+     * @param pinFormat the format of {@code pin}
+     * @param pin       the fingerprint of the tool version the label was written for
+     * @param riskTier  how much the tool or skill can do
+     * @param label     what the checks read
+     */
+    public record PackLabel(String protocol, String owner, String key, String pinFormat, String pin,
+                            LabelRiskTier riskTier, ToolLabel label) {
+
+        public CapabilityType type() {
+            return label.type();
+        }
+
+        /** The label's content in its standard form: what the checks read, its risk tier and its note. */
+        public String contentJson() {
+            return LabelPack.contentJson(label, riskTier);
+        }
+
+        /** The digest of {@link #contentJson()}. */
+        public String contentS256() {
+            return CanonicalJson.s256(contentJson());
+        }
+    }
+
+    private final String id;
+    private final int packVersion;
+    private final List<PackLabel> labels;
+
+    private LabelPack(String id, int packVersion, List<PackLabel> labels) {
+        this.id = id;
+        this.packVersion = packVersion;
+        this.labels = labels;
+    }
+
+    /** The pack's id, such as "finance". */
+    public String id() {
+        return id;
+    }
+
+    /** The pack's own version: one more each time its labels change. */
+    public int packVersion() {
+        return packVersion;
+    }
+
+    /** Every label, in file order. */
+    public List<PackLabel> labels() {
+        return labels;
+    }
+
+    /** Where a label installed from this pack says it came from: "pack:{id}/{version}". */
+    public String source() {
+        return "pack:" + id + "/" + packVersion;
+    }
+
+    /** Whether a stored label's source is this pack, in any of its versions. */
+    public boolean isSourceOf(String source) {
+        return source != null && source.startsWith("pack:" + id + "/");
+    }
+
+    /** The pack's name for people. */
+    public String displayName() {
+        return displayName(source());
+    }
+
+    /** A source's name for people: "Finance reference pack" for "pack:finance/1"; the text itself otherwise. */
+    public static String displayName(String source) {
+        if (source == null || !source.startsWith("pack:")) {
+            return source;
+        }
+        String rest = source.substring("pack:".length());
+        int slash = rest.indexOf('/');
+        String packId = slash < 0 ? rest : rest.substring(0, slash);
+        if (packId.isEmpty()) {
+            return source;
+        }
+        return Character.toUpperCase(packId.charAt(0)) + packId.substring(1).replace('-', ' ') + " reference pack";
+    }
+
+    /**
+     * A label's content in its standard form: what the checks read (kind, public name, effect, each role's input and
+     * whether it brings in outside content), its risk tier and its note. Its digest says whether two labels say the
+     * same thing.
+     */
+    public static String contentJson(ToolLabel label, LabelRiskTier riskTier) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", label.type() == null ? null : label.type().name());
+        m.put("name", label.name());
+        m.put("effect", label.effect() == null ? null : label.effect().name());
+        m.put("targetArg", label.targetArg());
+        m.put("targetIsList", label.targetIsList());
+        m.put("sideArg", label.sideArg());
+        m.put("quantityArg", label.quantityArg());
+        m.put("recipientArg", label.recipientArg());
+        m.put("outsideContent", label.outsideContent());
+        m.put("riskTier", riskTier == null ? null : riskTier.name());
+        m.put("note", label.note());
+        return new String(CanonicalJson.bytes(m), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    // ── Loading and checking ─────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Loads and checks a pack from the classpath.
+     *
+     * @throws IllegalStateException if it is missing, can't be read, or anything in it is wrong (every problem listed)
+     */
+    public static LabelPack load(String resourcePath) {
+        ClassPathResource resource = new ClassPathResource(resourcePath);
+        if (!resource.exists()) {
+            throw new IllegalStateException("The label pack " + resourcePath + " is missing");
+        }
+        try (InputStream in = resource.getInputStream()) {
+            return parse(in, resourcePath);
+        } catch (IOException e) {
+            throw new IllegalStateException("The label pack " + resourcePath + " could not be read: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    /** The file exactly as written. Boxed fields so a missing value can be told apart from false. */
+    record RawFile(Integer version, String pack, Integer packVersion, String about, List<RawLabel> labels) {
+    }
+
+    record RawLabel(CapabilityType type, String protocol, String owner, String key, String name,
+                    String pinFormat, String pin, ToolEffect effect,
+                    String targetArg, Boolean targetIsList,
+                    String sideArg, String quantityArg, String recipientArg,
+                    Boolean outsideContent, LabelRiskTier riskTier, String note) {
+    }
+
+    /**
+     * Reads and checks a pack.
+     *
+     * @throws IllegalStateException if it can't be read as a pack, or if anything in it is wrong; the message lists
+     *                               every problem found, not just the first
+     */
+    static LabelPack parse(InputStream in, String source) {
+        RawFile file;
+        try {
+            file = MAPPER.readValue(in, RawFile.class);
+        } catch (IOException e) {
+            throw new IllegalStateException("The label pack " + source + " could not be read: "
+                    + firstLine(e.getMessage()), e);
+        }
+        if (file == null) {
+            throw new IllegalStateException("The label pack " + source + " is empty");
+        }
+
+        List<String> problems = new ArrayList<>();
+        if (file.version() == null || file.version() != FORMAT_VERSION) {
+            problems.add("version must be " + FORMAT_VERSION + " (found " + file.version() + ")");
+        }
+        if (file.pack() == null || !PACK_ID.matcher(file.pack()).matches()) {
+            problems.add("pack must be a short id: lower-case letters, digits and '-', starting with a letter");
+        }
+        if (file.packVersion() == null || file.packVersion() < 1) {
+            problems.add("packVersion must be 1 or more");
+        }
+        if (file.labels() == null || file.labels().isEmpty()) {
+            problems.add("the pack has no labels");
+        }
+
+        List<PackLabel> out = new ArrayList<>();
+        Set<String> keys = new HashSet<>();
+        Set<String> names = new HashSet<>();
+        List<RawLabel> raw = file.labels() == null ? List.of() : file.labels();
+        for (int i = 0; i < raw.size(); i++) {
+            RawLabel r = raw.get(i);
+            String where = "label #" + (i + 1) + describe(r);
+            if (r == null) {
+                problems.add(where + ": is empty");
+                continue;
+            }
+            List<String> own = check(r);
+            own.forEach(p -> problems.add(where + ": " + p));
+            if (!own.isEmpty()) {
+                continue;
+            }
+            if (!keys.add(r.type() + "\u0000" + r.protocol() + "\u0000" + r.owner() + "\u0000" + r.key())) {
+                problems.add(where + ": its server or agent and name are labelled more than once");
+                continue;
+            }
+            if (!names.add(r.type() + "\u0000" + r.name())) {
+                problems.add(where + ": is labelled more than once");
+                continue;
+            }
+            out.add(new PackLabel(r.protocol(), r.owner(), r.key(), r.pinFormat(), r.pin(), r.riskTier(),
+                    new ToolLabel(r.type(), r.name(), r.effect(), r.targetArg(), Boolean.TRUE.equals(r.targetIsList()),
+                            r.sideArg(), r.quantityArg(), r.recipientArg(), r.outsideContent(), r.note())));
+        }
+
+        if (!problems.isEmpty()) {
+            throw new IllegalStateException("The label pack " + source + " is invalid:\n - "
+                    + String.join("\n - ", problems));
+        }
+        return new LabelPack(file.pack(), file.packVersion(), Collections.unmodifiableList(out));
+    }
+
+    /** Every problem with one label, in plain words. Empty when the label is good. */
+    static List<String> check(RawLabel r) {
+        List<String> p = new ArrayList<>();
+
+        // Type: MCP tools and A2A skills only. Prompts and resources count as reads and carry no label.
+        if (r.type() == null) {
+            p.add("type is missing (TOOL or SKILL)");
+        } else if (r.type() != CapabilityType.TOOL && r.type() != CapabilityType.SKILL) {
+            p.add("type " + r.type() + " can't be labelled: prompts and resources count as reads");
+        }
+
+        // Binding: the server or agent it belongs to and the tool's own name there, exactly.
+        String expectedProtocol = r.type() == CapabilityType.TOOL ? "MCP" : r.type() == CapabilityType.SKILL ? "A2A"
+                : null;
+        if (r.protocol() == null) {
+            p.add("protocol is missing (MCP for a tool, A2A for a skill)");
+        } else if (expectedProtocol != null && !expectedProtocol.equals(r.protocol())) {
+            p.add("protocol must be " + expectedProtocol + " for a " + r.type());
+        }
+        boolean ownerOk = exactName(p, "owner", r.owner());
+        boolean keyOk = exactName(p, "key", r.key());
+
+        // Name: the exact public name, which must be the one the gateway gives this owner's tool or skill.
+        if (r.name() == null) {
+            p.add("name is missing");
+        } else if (!isPlainVisible(r.name())) {
+            p.add("name must be the exact public name: plain visible characters only, no spaces");
+        } else if (r.name().indexOf('*') >= 0 || r.name().indexOf('?') >= 0) {
+            p.add("name must be exact; wildcards aren't supported");
+        } else if (ownerOk && keyOk && expectedProtocol != null) {
+            String published = r.type() == CapabilityType.TOOL
+                    ? McpCapabilityRegistrar.buildPublicName(r.owner(), r.key())
+                    : A2aCapabilityRegistrar.publicName(r.owner(), r.key());
+            if (!published.equals(r.name())) {
+                p.add("name must be the name the gateway gives it (" + published + ")");
+            }
+        }
+
+        // Version: the fingerprint of the tool version the label was written for, in a released format.
+        PinFormat format = r.pinFormat() == null ? null : PinFormat.ofTag(r.pinFormat());
+        if (r.pinFormat() == null) {
+            p.add("pinFormat is missing");
+        } else if (format == null) {
+            p.add("pinFormat '" + r.pinFormat() + "' isn't a released fingerprint format");
+        } else if (r.type() != null && (!format.kind().equals(r.type().name())
+                || (expectedProtocol != null && !format.protocol().equals(expectedProtocol)))) {
+            p.add("pinFormat " + r.pinFormat() + " is for another kind of capability");
+        }
+        if (r.pin() == null) {
+            p.add("pin is missing (the fingerprint of the tool version the label was written for)");
+        } else if (!PIN.matcher(r.pin()).matches()) {
+            p.add("pin must be a fingerprint: 43 characters of letters, digits, '-' and '_'");
+        }
+
+        if (r.effect() == null) {
+            p.add("effect is missing (READ, WRITE or SEND)");
+        }
+        if (r.outsideContent() == null) {
+            p.add("outsideContent must be stated (true or false)");
+        }
+
+        // Risk tier: a pack can't mark a change low (only an admin can), and reads and sends have one tier each.
+        if (r.riskTier() == null) {
+            p.add("riskTier is missing (NONE, MEDIUM or HIGH)");
+        } else if (r.effect() != null) {
+            switch (r.effect()) {
+                case READ -> {
+                    if (r.riskTier() != LabelRiskTier.NONE) {
+                        p.add("a read's riskTier must be NONE");
+                    }
+                }
+                case WRITE -> {
+                    if (r.riskTier() != LabelRiskTier.MEDIUM && r.riskTier() != LabelRiskTier.HIGH) {
+                        p.add("a write's riskTier must be MEDIUM or HIGH (only an admin can mark a change LOW)");
+                    }
+                }
+                case SEND -> {
+                    if (r.riskTier() != LabelRiskTier.HIGH) {
+                        p.add("a send's riskTier must be HIGH");
+                    }
+                }
+            }
+        }
+
+        // Argument names: exact, and each argument plays at most one role.
+        Set<String> used = new HashSet<>();
+        checkArg(p, used, "targetArg", r.targetArg());
+        checkArg(p, used, "sideArg", r.sideArg());
+        checkArg(p, used, "quantityArg", r.quantityArg());
+        checkArg(p, used, "recipientArg", r.recipientArg());
+
+        boolean list = Boolean.TRUE.equals(r.targetIsList());
+        if (list && r.targetArg() == null) {
+            p.add("targetIsList needs a targetArg");
+        }
+
+        // Roles must make sense for what the capability is and does.
+        if (r.type() == CapabilityType.SKILL) {
+            if (r.targetArg() != null || r.sideArg() != null || r.quantityArg() != null
+                    || r.recipientArg() != null || list) {
+                p.add("a skill carries only free text, so it can't name argument roles");
+            }
+        } else if (r.type() == CapabilityType.TOOL && r.effect() != null) {
+            switch (r.effect()) {
+                case READ -> {
+                    if (r.sideArg() != null || r.quantityArg() != null || r.recipientArg() != null) {
+                        p.add("a read may name only a target (no sideArg, quantityArg or recipientArg)");
+                    }
+                }
+                case WRITE -> {
+                    if (r.targetArg() == null) {
+                        p.add("a write must name its target (targetArg)");
+                    }
+                    if (r.recipientArg() != null) {
+                        p.add("a write may not name a recipient; a tool that sends is a SEND");
+                    }
+                }
+                case SEND -> {
+                    if (r.recipientArg() == null) {
+                        p.add("a send must name its recipient (recipientArg)");
+                    }
+                    if (r.sideArg() != null || r.quantityArg() != null) {
+                        p.add("a send may not name a side or quantity");
+                    }
+                }
+            }
+        }
+        return p;
+    }
+
+    private static boolean exactName(List<String> p, String field, String value) {
+        if (value == null) {
+            p.add(field + " is missing");
+            return false;
+        }
+        if (!isPlainVisible(value)) {
+            p.add(field + " must be exact: plain visible characters only, no spaces");
+            return false;
+        }
+        if (value.indexOf('*') >= 0 || value.indexOf('?') >= 0) {
+            p.add(field + " must be exact; wildcards aren't supported");
+            return false;
+        }
+        return true;
+    }
+
+    private static void checkArg(List<String> p, Set<String> used, String role, String arg) {
+        if (arg == null) {
+            return;
+        }
+        if (!isPlainVisible(arg)) {
+            // A hidden character here would make the label look up an argument no call carries, silently
+            // switching off the check for this role. Refuse it.
+            p.add(role + " must be an exact argument name: plain visible characters only, no spaces");
+            return;
+        }
+        if (!used.add(arg)) {
+            p.add("argument '" + arg + "' is used for more than one role");
+        }
+    }
+
+    /**
+     * True when the text is non-empty and every character is visible plain ASCII ({@code !} to {@code ~}). Rules out
+     * spaces and also characters that look like nothing or like a space (non-breaking and zero-width spaces, byte
+     * order marks, control characters), which could make two names that look the same differ.
+     */
+    static boolean isPlainVisible(String s) {
+        if (s.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '!' || c > '~') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String describe(RawLabel r) {
+        if (r == null) {
+            return "";
+        }
+        return " (" + (r.type() == null ? "?" : r.type()) + " " + (r.name() == null ? "?" : r.name()) + ")";
+    }
+
+    private static String firstLine(String message) {
+        if (message == null) {
+            return "unknown error";
+        }
+        int nl = message.indexOf('\n');
+        return nl < 0 ? message : message.substring(0, nl);
+    }
+}

@@ -1,4 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.ToolCallOrchestrator;
@@ -377,7 +378,8 @@ class GovernedFlowCharacterizationTest {
         registry.register(TASK_ID, java.time.Instant.ofEpochSecond(exp));
         intentProps = props;
         intentRegistry = registry;
-        intentLabels = mock(com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog.class);
+        intentLabelStore = TestLabels.fake();
+        intentLabels = intentLabelStore.catalog(registryService);
         hopOrchestrator.setIntentFactsService(new com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService(
                 props, store, registry, intentLabels));
 
@@ -406,6 +408,7 @@ class GovernedFlowCharacterizationTest {
     private com.ws.wsAgenticSecurityGateway.intent.IntentProperties intentProps;
     private com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry intentRegistry;
     private com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog intentLabels;
+    private TestLabels.Fake intentLabelStore;
 
     private int stepsUsed(com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry) {
         return registry.get(TASK_ID, java.time.Instant.now().plusSeconds(900)).stepsUsed();
@@ -659,10 +662,18 @@ class GovernedFlowCharacterizationTest {
                 new com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService("test-only-key-material"), props);
     }
 
+    /** An approved label saying this tool or skill reads, under the server or agent the registry gives it. */
     private void labelRead(com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType type, String name) {
-        when(intentLabels.find(type, name)).thenReturn(Optional.of(new com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel(
-                type, name, com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect.READ, null, false, null, null, null,
-                false, "test")));
+        com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel label =
+                new com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel(type, name,
+                        com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect.READ, null, false, null, null, null,
+                        false, "test");
+        Optional<CapabilityDescriptor> d = registryService.lookupByPublicName(name);
+        if (d != null && d.isPresent()) {
+            intentLabelStore.put(d.get().getServerConfigName(), d.get().getOriginalName(), label);
+        } else {
+            intentLabelStore.put(label); // not registered yet: under the server or agent its name starts with
+        }
     }
 
     private static String text(McpSchema.CallToolResult result) {

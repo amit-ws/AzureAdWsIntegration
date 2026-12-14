@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -92,12 +93,12 @@ class WatchGuardTest {
         props = new IntentProperties();
         store = new FakeHoldStore(props);
         registry = new TaskStateRegistry(props);
-        ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
-        when(labels.find(any(), anyString())).thenReturn(Optional.empty());
-        when(labels.find(CapabilityType.TOOL, QUOTE)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, QUOTE,
-                ToolEffect.READ, "symbol", false, null, null, null, false, "n")));
-        when(labels.find(CapabilityType.TOOL, ORDER)).thenReturn(Optional.of(new ToolLabel(CapabilityType.TOOL, ORDER,
-                ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n")));
+        ToolLabelCatalog labels = TestLabels.fake()
+                .put("server", QUOTE, new ToolLabel(CapabilityType.TOOL, QUOTE,
+                        ToolEffect.READ, "symbol", false, null, null, null, false, "n"))
+                .put("server", ORDER, new ToolLabel(CapabilityType.TOOL, ORDER,
+                        ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n"))
+                .catalog();
         HoldKeys keys = new HoldKeys(new SecretCryptoService("test-only-key-material"), props);
         audit = mock(GatewayAuditService.class);
         service = new HoldService(props, store, keys, registry, labels, audit);

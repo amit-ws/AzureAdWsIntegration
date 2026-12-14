@@ -1,0 +1,239 @@
+package com.ws.wsAgenticSecurityGateway.intent.setup;
+
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
+
+import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * The label store without a database (engine M3, build order step 34): the deciding copy is read once per refresh,
+ * re-read after every change, never kept when a change landed while it was read, and served from the last good read
+ * when the database can't be read; a row that isn't a valid label decides nothing; a change that lost a race to
+ * another writer changes nothing and says so.
+ */
+class LabelStoreTest {
+
+    private static final String TENANT = "acme.example";
+
+    private final IntentLabelRepository labels = mock(IntentLabelRepository.class);
+    private final IntentReviewEventRepository events = mock(IntentReviewEventRepository.class);
+
+    private LabelStore store(long refreshMs) {
+        IntentProperties props = new IntentProperties();
+        props.getLabels().setRefreshMs(refreshMs);
+        return new LabelStore(labels, events, null, props);
+    }
+
+    @Test
+    @DisplayName("A step with no tenant reads no labels, without touching the database")
+    void blankTenant() {
+        LabelStore store = store(5000);
+        assertThat(store.deciding(null).size()).isZero();
+        assertThat(store.deciding(" ").size()).isZero();
+        verify(labels, never()).findByWsTenantNameAndStatusIn(any(), anyCollection());
+    }
+
+    @Test
+    @DisplayName("Only approved and stale labels decide; the copy is read once per refresh and again after a change")
+    void readOncePerRefresh() {
+        when(labels.findByWsTenantNameAndStatusIn(eq(TENANT), anyCollection()))
+                .thenReturn(List.of(row("GLOBAL_QUOTE", "APPROVED")));
+        LabelStore store = store(60_000);
+        assertThat(store.deciding(TENANT).size()).isEqualTo(1);
+        assertThat(store.deciding(TENANT).size()).isEqualTo(1);
+        verify(labels, times(1)).findByWsTenantNameAndStatusIn(TENANT, List.of("APPROVED", "STALE"));
+
+        store.forget(TENANT);
+        store.deciding(TENANT);
+        verify(labels, times(2)).findByWsTenantNameAndStatusIn(eq(TENANT), anyCollection());
+    }
+
+    @Test
+    @DisplayName("A copy read while a change was being made is used once but not kept: the next read sees the change")
+    void changeDuringRead() {
+        LabelStore store = store(60_000);
+        when(labels.findByWsTenantNameAndStatusIn(eq(TENANT), anyCollection())).thenAnswer(inv -> {
+            store.forget(TENANT); // a change commits while this read is under way
+            return List.of(row("GLOBAL_QUOTE", "APPROVED"));
+        });
+        store.deciding(TENANT);
+        store.deciding(TENANT);
+        verify(labels, times(2)).findByWsTenantNameAndStatusIn(eq(TENANT), anyCollection());
+    }
+
+    @Test
+    @DisplayName("When the labels can't be read again, the last good copy decides; with none, the step can't be "
+            + "decided and the failure reaches the caller")
+    void readFailure() {
+        when(labels.findByWsTenantNameAndStatusIn(eq(TENANT), anyCollection()))
+                .thenReturn(List.of(row("GLOBAL_QUOTE", "APPROVED")))
+                .thenThrow(new QueryTimeoutException("down"));
+        LabelStore store = store(0);
+        assertThat(store.deciding(TENANT).size()).isEqualTo(1);
+        assertThat(store.deciding(TENANT).size()).as("the copy read before").isEqualTo(1);
+
+        when(labels.findByWsTenantNameAndStatusIn(eq("other.example"), anyCollection()))
+                .thenThrow(new QueryTimeoutException("down"));
+        assertThatThrownBy(() -> store.deciding("other.example")).isInstanceOf(QueryTimeoutException.class);
+    }
+
+    @Test
+    @DisplayName("A row that isn't a valid label (unknown effect, kind, status or risk) decides nothing")
+    void corruptRows() {
+        IntentLabelEntity badEffect = row("A", "APPROVED");
+        badEffect.setEffect("EXPLODE");
+        IntentLabelEntity badKind = row("B", "APPROVED");
+        badKind.setKind("PROMPT");
+        IntentLabelEntity badStatus = row("C", "APPROVED");
+        badStatus.setStatus("MAYBE");
+        IntentLabelEntity badRisk = row("D", "APPROVED");
+        badRisk.setRiskTier("EXTREME");
+        assertThat(LabelStore.stored(badEffect)).isNull();
+        assertThat(LabelStore.stored(badKind)).isNull();
+        assertThat(LabelStore.stored(badStatus)).isNull();
+        assertThat(LabelStore.stored(badRisk)).isNull();
+
+        when(labels.findByWsTenantNameAndStatusIn(eq(TENANT), anyCollection()))
+                .thenReturn(List.of(badEffect, row("GLOBAL_QUOTE", "APPROVED")));
+        assertThat(store(5000).deciding(TENANT).all()).extracting(StoredLabel::key).containsExactly("GLOBAL_QUOTE");
+    }
+
+    @Test
+    @DisplayName("A row reads back as the label it holds, with its state, version, risk and approval")
+    void storedRow() {
+        IntentLabelEntity e = row("GLOBAL_QUOTE", "STALE");
+        e.setApprovedBy("admin@acme.example");
+        e.setApprovedAt(LocalDateTime.of(2026, 12, 14, 9, 30));
+        StoredLabel s = LabelStore.stored(e);
+        assertThat(s.status()).isEqualTo(LabelStatus.STALE);
+        assertThat(s.status().applies()).isTrue();
+        assertThat(s.riskTier()).isEqualTo(LabelRiskTier.NONE);
+        assertThat(s.publicName()).isEqualTo("alphavantage_GLOBAL_QUOTE");
+        assertThat(s.label()).isEqualTo(new ToolLabel(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE",
+                ToolEffect.READ, "symbol", false, null, null, null, false, "Reads a quote."));
+        assertThat(s.approvedAt()).hasToString("2026-12-14T09:30:00Z");
+    }
+
+    @Test
+    @DisplayName("Two registrations publishing one name: neither is found by that name, each by its own key")
+    void sharedName() {
+        IntentLabelEntity one = row("X", "APPROVED");
+        one.setPublishedName("shared_name");
+        IntentLabelEntity two = row("Y", "APPROVED");
+        two.setOwnerName("other");
+        two.setPublishedName("shared_name");
+        LabelStore.TenantLabels t = new LabelStore.TenantLabels(List.of(LabelStore.stored(one),
+                LabelStore.stored(two)), 1);
+        assertThat(t.sharedName(CapabilityType.TOOL, "shared_name")).isTrue();
+        assertThat(t.byName(CapabilityType.TOOL, "shared_name")).isEmpty();
+        assertThat(t.byKey(CapabilityType.TOOL, "alphavantage", "X")).isPresent();
+        assertThat(t.byKey(CapabilityType.TOOL, "other", "Y")).isPresent();
+        assertThat(t.byKey(CapabilityType.SKILL, "alphavantage", "X")).as("another kind").isEmpty();
+    }
+
+    @Test
+    @DisplayName("A change that lost a race to another writer changes nothing and says so; any other failure is "
+            + "reported, not swallowed")
+    void lostRace() {
+        IntentLabelEntity e = row("GLOBAL_QUOTE", "DRAFT");
+        when(labels.lockForChange(e.getId(), TENANT)).thenReturn(Optional.of(e));
+        LabelStore store = store(5000);
+
+        doThrow(new ObjectOptimisticLockingFailureException(IntentLabelEntity.class, e.getId()))
+                .when(labels).saveAndFlush(any());
+        assertThat(store.approve(TENANT, e.getId(), 1, "a", LabelStore.ADMIN, "ok", null, null)).isFalse();
+
+        e.setStatus("DRAFT");
+        doThrow(new DataIntegrityViolationException("dup",
+                new org.hibernate.exception.ConstraintViolationException("dup", new SQLException("dup"),
+                        "uk_intent_review_event_seq"))).when(labels).saveAndFlush(any());
+        assertThat(store.approve(TENANT, e.getId(), 1, "a", LabelStore.ADMIN, "ok", null, null)).isFalse();
+
+        e.setStatus("DRAFT");
+        doThrow(new DataIntegrityViolationException("null",
+                new org.hibernate.exception.ConstraintViolationException("null", new SQLException("null"),
+                        "intent_label_reason_not_null"))).when(labels).saveAndFlush(any());
+        assertThatThrownBy(() -> store.approve(TENANT, e.getId(), 1, "a", LabelStore.ADMIN, "ok", null, null))
+                .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    @DisplayName("Only the history's own one-entry-per-number key counts as a lost race")
+    void historyNumberTaken() {
+        assertThat(LabelStore.historyNumberTaken(new DataIntegrityViolationException("x",
+                new org.hibernate.exception.ConstraintViolationException("x", new SQLException(),
+                        "UK_INTENT_REVIEW_EVENT_SEQ")))).isTrue();
+        assertThat(LabelStore.historyNumberTaken(new DataIntegrityViolationException("x",
+                new org.hibernate.exception.ConstraintViolationException("x", new SQLException(),
+                        "uk_intent_label_key")))).isFalse();
+        assertThat(LabelStore.historyNumberTaken(new DataIntegrityViolationException("uk_intent_review_event_seq")))
+                .as("a message alone").isFalse();
+        assertThat(LabelStore.historyNumberTaken(null)).isFalse();
+    }
+
+    @Test
+    @DisplayName("A change to a label of another tenant, or at another version, finds nothing to change")
+    void notFoundOrMoved() {
+        IntentLabelEntity e = row("GLOBAL_QUOTE", "DRAFT");
+        when(labels.lockForChange(e.getId(), TENANT)).thenReturn(Optional.of(e));
+        LabelStore store = store(5000);
+        assertThat(store.approve("other.example", e.getId(), 1, "a", LabelStore.ADMIN, "ok", null, null)).isFalse();
+        assertThat(store.approve(TENANT, e.getId(), 2, "a", LabelStore.ADMIN, "ok", null, null)).isFalse();
+        verify(labels, never()).saveAndFlush(any());
+        verify(events, never()).save(any());
+    }
+
+    private static IntentLabelEntity row(String key, String status) {
+        LocalDateTime at = LocalDateTime.of(2026, 12, 14, 0, 0);
+        return IntentLabelEntity.builder()
+                .id(UUID.randomUUID())
+                .wsTenantName(TENANT)
+                .protocol("MCP")
+                .ownerName("alphavantage")
+                .kind("TOOL")
+                .upstreamKey(key)
+                .upstreamKeyS256("s-" + key)
+                .publishedName("alphavantage_" + key)
+                .version(1)
+                .status(status)
+                .effect("READ")
+                .targetArg("symbol")
+                .riskTier("NONE")
+                .note("Reads a quote.")
+                .pinFormat("mcp.tool/1")
+                .pin("p")
+                .labelS256("l")
+                .source("pack:finance/1")
+                .reason("r")
+                .createdAt(at)
+                .updatedAt(at)
+                .statusChangedAt(at)
+                .build();
+    }
+}

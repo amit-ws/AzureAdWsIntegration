@@ -1,7 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.AgentCapabilityProfile;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.AgentCapabilityProfileRepository;
@@ -9,8 +7,14 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayAgentRepo
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.DeclaredBaseline;
+import com.ws.wsAgenticSecurityGateway.intent.setup.DevSeed;
+import com.ws.wsAgenticSecurityGateway.intent.setup.IntentReviewEventEntity;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPack;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStore;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.entity.GatewayServerConfigEntity;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.repository.GatewayServerConfigRepository;
@@ -32,32 +36,28 @@ import java.util.TreeSet;
 import java.util.UUID;
 
 /**
- * What a gateway admin sees of the tool labels (engine plan, build order step 7): the labels in use, and which tools
- * and skills of the admin's own tenant nobody reviewed, by agent, by capability profile and by server, before any
- * step meets them. Read-only and worked out on each read, with the same judgement the checks use
- * ({@link LabelCoverageReport#why}): a tool or skill with no label, or with one that no longer fits the tool, is
- * unreviewed.
+ * What a gateway admin sees of the labels (engine plan, build order steps 7 and 34): every label of the admin's own
+ * tenant from the label store, in every state, with who approved it, why, its version and the agents that use its
+ * tool or skill; each of the tenant's registered tools and skills with its label's state; and which granted tools and
+ * skills nobody reviewed, by agent and by capability profile. Read-only and worked out on each read, with the same
+ * judgement the checks use ({@link LabelCoverageReport#why}): a tool or skill with no approved label, or with one that
+ * no longer fits the tool, is unreviewed.
  *
- * <p>Only the tenant's own servers, agents and profiles are read. Labels themselves are the same for every tenant
- * (one file ships with the gateway), but whether each one is in use is read from the tenant's own tools.
+ * <p>Only the tenant's own labels, servers, agents and profiles are read.
  */
 @Component
 public class LabelReviewView {
 
-    /** Where today's labels come from: the file that ships with the gateway (config packs replace it in M7). */
-    static final String SOURCE = "bundled";
-    /** A registered tool or skill with a label that fits it. */
+    /** Where labels come from now: the tenant's label store in the gateway's database. */
+    static final String SOURCE = "store";
+    /** A registered tool or skill with an approved label that fits it. */
     static final String REVIEWED = "reviewed";
-    /** No label at all. */
+    /** No approved label. */
     static final String NONE = "none";
-    /** A label that no longer fits the tool as it is registered now. */
+    /** An approved label that no longer fits the tool as it is registered now. */
     static final String MISFIT = "mismatch";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final TypeReference<Map<String, Object>> AS_MAP = new TypeReference<>() {
-    };
-
-    private final ToolLabelCatalog labels;
+    private final LabelStore store;
     private final LabelCoverageReport coverage;
     private final CapabilityRegistryService registry;
     private final AgentCapabilityFilterService grants;
@@ -65,12 +65,13 @@ public class LabelReviewView {
     private final AgentCapabilityProfileRepository profiles;
     private final GatewayServerConfigRepository servers;
     private final DeclaredBaseline baseline;
+    private final DevSeed devSeed;
 
-    public LabelReviewView(ToolLabelCatalog labels, LabelCoverageReport coverage, CapabilityRegistryService registry,
+    public LabelReviewView(LabelStore store, LabelCoverageReport coverage, CapabilityRegistryService registry,
                            AgentCapabilityFilterService grants, GatewayAgentRepository agents,
                            AgentCapabilityProfileRepository profiles, GatewayServerConfigRepository servers,
-                           DeclaredBaseline baseline) {
-        this.labels = labels;
+                           DeclaredBaseline baseline, DevSeed devSeed) {
+        this.store = store;
         this.coverage = coverage;
         this.registry = registry;
         this.grants = grants;
@@ -78,18 +79,21 @@ public class LabelReviewView {
         this.profiles = profiles;
         this.servers = servers;
         this.baseline = baseline;
+        this.devSeed = devSeed;
     }
 
     /**
      * The labels and the unreviewed tools and skills of one tenant.
      * <ul>
-     *   <li>{@code source}: where the labels come from ({@value #SOURCE});</li>
-     *   <li>{@code labels}: every label in file order, as written in the file (its effect in lower case), with
-     *       {@code registered} (a tool or skill of this tenant has its name now) and {@code fits} (it fits that
-     *       tool; null when none is registered);</li>
+     *   <li>{@code source}: where the labels come from ({@value #SOURCE}); {@code autoApproved}: whether the
+     *       automatic development setup approves labels here;</li>
+     *   <li>{@code counts}: how many labels are in each state;</li>
+     *   <li>{@code labels}: every label of the tenant, tools first, by server or agent and name, with its state,
+     *       version, approver, reason, where it came from, whether its tool or skill is registered now and fits it,
+     *       whether its tool declares something other than when first kept, and the agents granted it;</li>
      *   <li>{@code registered}: every tool and skill of this tenant registered now, by server (an agent's name for a
-     *       skill), each {@value #REVIEWED}, {@value #NONE} or {@value #MISFIT}, with its label's effect when
-     *       reviewed;</li>
+     *       skill), each {@value #REVIEWED}, {@value #NONE} or {@value #MISFIT}, with its label's effect, state and
+     *       version when it has one;</li>
      *   <li>{@code notReviewed}: per agent and per capability profile, the granted tools and skills nobody reviewed,
      *       and how many registered ones nobody reviewed that no agent of this tenant is granted.</li>
      * </ul>
@@ -112,6 +116,7 @@ public class LabelReviewView {
         // The tenant's registered tools and skills: tools of its own servers, skills of its own agents.
         List<CapabilityDescriptor> own = new ArrayList<>();
         Map<String, CapabilityDescriptor> byPublicName = new HashMap<>();
+        Map<String, CapabilityDescriptor> byKey = new HashMap<>();
         for (CapabilityDescriptor d : registry.getAllCapabilities()) {
             CapabilityType type = LabelCoverageReport.typeOf(d);
             if (type == null || d.getPublicName() == null) {
@@ -121,28 +126,57 @@ public class LabelReviewView {
             if (owners.contains(d.getServerConfigName())) {
                 own.add(d);
                 byPublicName.put(d.getPublicName(), d);
+                byKey.put(key(type, d.getServerConfigName(), d.getOriginalName()), d);
             }
         }
         own.sort(Comparator.comparing((CapabilityDescriptor d) -> Objects.toString(d.getServerConfigName(), ""))
                 .thenComparing(d -> Objects.toString(d.getOriginalName(), ""))
                 .thenComparing(CapabilityDescriptor::getPublicName));
 
+        // Which of the tenant's agents are granted each tool and skill.
+        Map<UUID, Map<String, Set<String>>> byAgent = grants.grantsByAgent();
+        Map<String, Set<String>> usedBy = new HashMap<>();
+        for (GatewayAgentEntity a : tenantAgents) {
+            Map<String, Set<String>> g = a.getId() == null ? null : byAgent.get(a.getId());
+            if (g == null || a.getAgentName() == null) {
+                continue;
+            }
+            for (String type : List.of("TOOL", "SKILL")) {
+                for (String name : g.getOrDefault(type, Set.of())) {
+                    usedBy.computeIfAbsent(type + "\u0000" + name, k -> new TreeSet<>()).add(a.getAgentName());
+                }
+            }
+        }
+
+        List<StoredLabel> all = store.all(tenant);
+        Map<String, StoredLabel> labelByKey = new HashMap<>();
+        for (StoredLabel s : all) {
+            labelByKey.put(key(s.label().type(), s.owner(), s.key()), s);
+        }
+
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("source", SOURCE);
+        out.put("autoApproved", devSeed != null && devSeed.isOn());
+        out.put("counts", counts(all));
         List<String> names = new ArrayList<>();
-        for (ToolLabel l : labels.all()) {
-            names.add(l.name());
+        for (StoredLabel s : all) {
+            names.add(s.publicName());
         }
-        out.put("labels", labelRows(byPublicName, baseline.byName(tenant, names)));
+        Map<String, DeclaredBaseline.Changed> changed = baseline.byName(tenant, names);
+        List<Map<String, Object>> labelRows = new ArrayList<>();
+        for (StoredLabel s : all) {
+            labelRows.add(labelRow(s, byKey.get(key(s.label().type(), s.owner(), s.key())), changed, usedBy));
+        }
+        out.put("labels", labelRows);
+
         List<Map<String, Object>> registered = new ArrayList<>();
         for (CapabilityDescriptor d : own) {
-            registered.add(registeredRow(d));
+            registered.add(registeredRow(tenant, d, labelByKey));
         }
         out.put("registered", registered);
 
         Map<String, Object> notReviewed = new LinkedHashMap<>();
         Set<String> granted = new HashSet<>();
-        Map<UUID, Map<String, Set<String>>> byAgent = grants.grantsByAgent();
         List<Map<String, Object>> agentRows = new ArrayList<>();
         for (GatewayAgentEntity a : sortedAgents(tenantAgents)) {
             Map<String, Set<String>> g = a.getId() == null ? null : byAgent.get(a.getId());
@@ -151,7 +185,7 @@ public class LabelReviewView {
             }
             granted.addAll(g.getOrDefault("TOOL", Set.of()));
             granted.addAll(g.getOrDefault("SKILL", Set.of()));
-            Map<String, Object> row = gapRow(a.getId(), a.getAgentName(), g, byPublicName);
+            Map<String, Object> row = gapRow(tenant, a.getId(), a.getAgentName(), g, byPublicName);
             if (row != null) {
                 agentRows.add(row);
             }
@@ -165,7 +199,7 @@ public class LabelReviewView {
             if (p.getId() == null) {
                 continue;
             }
-            Map<String, Object> row = gapRow(p.getId(), p.getName(), grants.grantsOfProfile(p.getId()),
+            Map<String, Object> row = gapRow(tenant, p.getId(), p.getName(), grants.grantsOfProfile(p.getId()),
                     byPublicName);
             if (row != null) {
                 profileRows.add(row);
@@ -177,7 +211,7 @@ public class LabelReviewView {
         int ungrantedSkills = 0;
         for (CapabilityDescriptor d : own) {
             CapabilityType type = LabelCoverageReport.typeOf(d);
-            if (granted.contains(d.getPublicName()) || coverage.why(type, d.getPublicName()) == null) {
+            if (granted.contains(d.getPublicName()) || coverage.why(tenant, type, d.getPublicName()) == null) {
                 continue;
             }
             if (type == CapabilityType.TOOL) {
@@ -192,25 +226,86 @@ public class LabelReviewView {
         return out;
     }
 
-    private List<Map<String, Object>> labelRows(Map<String, CapabilityDescriptor> byPublicName,
-                                                Map<String, DeclaredBaseline.Changed> changed) {
-        List<Map<String, Object>> rows = new ArrayList<>();
-        for (ToolLabel l : labels.all()) {
-            // The label as written in the file, field for field (its role inputs keep the file's own names).
-            Map<String, Object> m = new LinkedHashMap<>(JSON.convertValue(l, AS_MAP));
-            m.put("effect", effect(l));
-            CapabilityDescriptor d = byPublicName.get(l.name());
-            boolean registered = d != null && LabelCoverageReport.typeOf(d) == l.type();
-            m.put("registered", registered);
-            m.put("fits", registered ? ToolLabelCatalog.matchesSchema(l, d.getInputSchema()) : null);
-            // The tool declares something other than what the gateway first kept from it: the label may no longer
-            // describe it (build order step 27). Shown only; nothing is decided from it.
-            DeclaredBaseline.Changed c = registered ? changed.get(DeclaredBaseline.key(l.type().name(), l.name()))
-                    : null;
-            m.put("changed", c == null ? null : changedRow(c));
-            rows.add(m);
+    /**
+     * One label's history, oldest first: each entry's time, what happened, the state before and after, the version,
+     * who did it (an admin, a reference pack or the automatic development setup) and why. Empty when the tenant has no
+     * such label.
+     */
+    public Optional<Map<String, Object>> history(String tenant, UUID id) {
+        Optional<StoredLabel> label = store.find(tenant, id);
+        if (label.isEmpty()) {
+            return Optional.empty();
         }
-        return rows;
+        List<Map<String, Object>> entries = new ArrayList<>();
+        for (IntentReviewEventEntity e : store.history(tenant, id)) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("at", e.getAt() == null ? null : e.getAt().toInstant(ZoneOffset.UTC).toString());
+            m.put("what", e.getEventType());
+            m.put("from", e.getFromStatus());
+            m.put("to", e.getToStatus());
+            m.put("version", e.getLabelVersion());
+            m.put("by", e.getActor());
+            m.put("byPerson", LabelStore.ADMIN.equals(e.getActorKind()));
+            m.put("reason", e.getReason());
+            entries.add(m);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", id.toString());
+        out.put("publicName", label.get().publicName());
+        out.put("type", label.get().label().type().name());
+        out.put("status", label.get().status().name());
+        out.put("version", label.get().version());
+        out.put("history", entries);
+        return Optional.of(out);
+    }
+
+    private static Map<String, Object> counts(List<StoredLabel> all) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (LabelStatus s : LabelStatus.values()) {
+            m.put(s.name().toLowerCase(Locale.ROOT), 0);
+        }
+        for (StoredLabel l : all) {
+            m.merge(l.status().name().toLowerCase(Locale.ROOT), 1, (a, b) -> (Integer) a + (Integer) b);
+        }
+        return m;
+    }
+
+    private static Map<String, Object> labelRow(StoredLabel s, CapabilityDescriptor d,
+                                                Map<String, DeclaredBaseline.Changed> changed,
+                                                Map<String, Set<String>> usedBy) {
+        ToolLabel l = s.label();
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", s.id().toString());
+        m.put("type", l.type().name());
+        m.put("protocol", s.protocol());
+        m.put("server", s.owner());
+        m.put("name", s.key());
+        m.put("publicName", s.publicName());
+        m.put("effect", effect(l));
+        m.put("targetArg", l.targetArg());
+        m.put("targetIsList", l.targetIsList());
+        m.put("sideArg", l.sideArg());
+        m.put("quantityArg", l.quantityArg());
+        m.put("recipientArg", l.recipientArg());
+        m.put("outsideContent", l.outsideContent());
+        m.put("riskTier", s.riskTier() == null ? null : s.riskTier().name().toLowerCase(Locale.ROOT));
+        m.put("note", l.note());
+        m.put("status", s.status().name());
+        m.put("version", s.version());
+        m.put("source", LabelPack.displayName(s.source()));
+        m.put("approvedBy", s.approvedBy());
+        m.put("approvedAt", s.approvedAt() == null ? null : s.approvedAt().toString());
+        m.put("reason", s.reason());
+        boolean registered = d != null;
+        m.put("registered", registered);
+        m.put("fits", registered ? ToolLabelCatalog.matchesSchema(l, d.getInputSchema()) : null);
+        // The tool declares something other than what the gateway first kept from it: the label may no longer
+        // describe it (build order step 27). Shown only; nothing is decided from it.
+        DeclaredBaseline.Changed c = registered ? changed.get(DeclaredBaseline.key(l.type().name(), s.publicName()))
+                : null;
+        m.put("changed", c == null ? null : changedRow(c));
+        m.put("usedBy", List.copyOf(usedBy.getOrDefault(l.type().name() + "\u0000" + s.publicName(), Set.of())));
+        return m;
     }
 
     private static Map<String, Object> changedRow(DeclaredBaseline.Changed c) {
@@ -223,28 +318,32 @@ public class LabelReviewView {
         return m;
     }
 
-    private Map<String, Object> registeredRow(CapabilityDescriptor d) {
+    private Map<String, Object> registeredRow(String tenant, CapabilityDescriptor d,
+                                              Map<String, StoredLabel> labelByKey) {
         CapabilityType type = LabelCoverageReport.typeOf(d);
-        String why = coverage.why(type, d.getPublicName());
+        String why = coverage.why(tenant, type, d.getPublicName());
+        StoredLabel label = labelByKey.get(key(type, d.getServerConfigName(), d.getOriginalName()));
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("server", d.getServerConfigName());
         m.put("type", type.name());
         m.put("name", d.getOriginalName());
         m.put("publicName", d.getPublicName());
         m.put("review", review(why));
-        m.put("effect", why == null ? labels.find(type, d.getPublicName()).map(LabelReviewView::effect).orElse(null)
-                : null);
+        m.put("effect", why == null && label != null ? effect(label.label()) : null);
+        m.put("labelId", label == null ? null : label.id().toString());
+        m.put("labelStatus", label == null ? null : label.status().name());
+        m.put("labelVersion", label == null ? null : label.version());
         return m;
     }
 
     /** One agent's or profile's granted tools and skills nobody reviewed, or null when there are none. */
-    private Map<String, Object> gapRow(UUID id, String name, Map<String, Set<String>> granted,
+    private Map<String, Object> gapRow(String tenant, UUID id, String name, Map<String, Set<String>> granted,
                                        Map<String, CapabilityDescriptor> byPublicName) {
         if (granted == null) {
             return null;
         }
-        List<Map<String, Object>> tools = gaps(granted.get("TOOL"), CapabilityType.TOOL, byPublicName);
-        List<Map<String, Object>> skills = gaps(granted.get("SKILL"), CapabilityType.SKILL, byPublicName);
+        List<Map<String, Object>> tools = gaps(tenant, granted.get("TOOL"), CapabilityType.TOOL, byPublicName);
+        List<Map<String, Object>> skills = gaps(tenant, granted.get("SKILL"), CapabilityType.SKILL, byPublicName);
         if (tools.isEmpty() && skills.isEmpty()) {
             return null;
         }
@@ -256,14 +355,14 @@ public class LabelReviewView {
         return m;
     }
 
-    private List<Map<String, Object>> gaps(Set<String> names, CapabilityType type,
+    private List<Map<String, Object>> gaps(String tenant, Set<String> names, CapabilityType type,
                                            Map<String, CapabilityDescriptor> byPublicName) {
         List<Map<String, Object>> out = new ArrayList<>();
         if (names == null) {
             return out;
         }
         for (String publicName : new TreeSet<>(names)) {
-            String why = coverage.why(type, publicName);
+            String why = coverage.why(tenant, type, publicName);
             if (why == null) {
                 continue;
             }
@@ -276,6 +375,10 @@ public class LabelReviewView {
             out.add(m);
         }
         return out;
+    }
+
+    private static String key(CapabilityType type, String owner, String name) {
+        return (type == null ? "" : type.name()) + "\u0000" + owner + "\u0000" + name;
     }
 
     private static List<GatewayAgentEntity> sortedAgents(List<GatewayAgentEntity> list) {

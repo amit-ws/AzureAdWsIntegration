@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.golden;
 
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -791,7 +792,8 @@ class FinanceGoldenNetTest {
             // Every step in this world runs in one state, stamped when it starts, as the gateway stamps it.
             orchestrator.setIntentModeSource(Steps.modes(mode));
 
-            ToolLabelCatalog labels = new ToolLabelCatalog(props);
+            // The tenant's labels: the finance reference pack's, as the development setup approves them (step 34).
+            ToolLabelCatalog labels = TestLabels.financePackFor(TENANT).catalog(capabilities);
             HoldKeys keys = new HoldKeys(crypto, props);
             RecordingHoldStore store = new RecordingHoldStore(holdRows, crypto, keys, props);
             HoldService holdService = new HoldService(props, store, keys, registry, labels, audit);

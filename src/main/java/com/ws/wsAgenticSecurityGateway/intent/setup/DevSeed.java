@@ -1,0 +1,270 @@
+package com.ws.wsAgenticSecurityGateway.intent.setup;
+
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilitySnapshotChangedEvent;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Component;
+
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * The automatic development setup for labels (engine M3), on only where {@code ws.gateway.intent.labels.dev-seed} is
+ * on and the gateway keeps what servers and agents declare. For each tenant, it installs the finance reference pack
+ * as drafts, for the tools and skills the gateway has seen under the same server or agent and name, and approves
+ * every draft written for the exact tool version the gateway sees, recorded as approved by the automatic development
+ * setup. A draft written for another version stays a draft: it is never approved this way.
+ *
+ * <p>It runs when the gateway is ready (for every tenant with kept declarations) and whenever what a server or agent
+ * declares changes. Running it again changes nothing. It also brings labels it installed in line with the pack when
+ * the pack changes: a new version of a label (approved at once when it is for the exact version seen), and a label the
+ * pack no longer has is retired. A label it didn't install is never touched.
+ *
+ * <p>The pack is always loaded and checked at startup, whether or not this setup is on, so a broken pack never ships.
+ */
+@Slf4j
+@Component
+public class DevSeed {
+
+    /** Who approves in development. */
+    public static final String ACTOR = "Automatic development setup";
+
+    static final String DRAFT_EXACT = "Installed from the %s, written for the version of this %s the gateway sees.";
+    static final String DRAFT_OTHER = "Installed from the %s, written for another version of this %s than the one "
+            + "the gateway sees, so it needs a person's review before it can decide anything.";
+    static final String APPROVE_REASON = "Written in the %s for the exact version of this %s the gateway sees; "
+            + "approved automatically by the development setup.";
+    static final String REVISE_REASON = "The %s has a newer label for this %s, written for the exact version the "
+            + "gateway sees; approved automatically by the development setup.";
+    static final String REVISE_DRAFT_REASON = "The %s has a newer label for this %s, written for another version "
+            + "than the one the gateway sees, so it needs a person's review.";
+    static final String RETIRE_REASON = "No longer in the %s.";
+
+    private final LabelStore store;
+    private final IntentCapabilitySnapshotRepository snapshots;
+    private final LabelPack pack;
+    private final boolean on;
+    private final Map<String, ReentrantLock> locks = new ConcurrentHashMap<>();
+
+    @Autowired
+    public DevSeed(LabelStore store, IntentCapabilitySnapshotRepository snapshots, IntentProperties properties,
+                   SetupGate gate) {
+        this(store, snapshots, LabelPack.load(LabelPack.FINANCE),
+                properties.getLabels() != null && properties.getLabels().isDevSeed() && gate.isOpen());
+        if (properties.getLabels() != null && properties.getLabels().isDevSeed() && !gate.isOpen()) {
+            log.info("The automatic development setup for labels is on but stays idle: the gateway doesn't keep what "
+                    + "servers and agents declare here (ws.gateway.intent.setup.enabled or background-jobs is off), "
+                    + "so no tool version can be matched");
+        }
+    }
+
+    DevSeed(LabelStore store, IntentCapabilitySnapshotRepository snapshots, LabelPack pack, boolean on) {
+        this.store = store;
+        this.snapshots = snapshots;
+        this.pack = pack;
+        this.on = on;
+    }
+
+    @PostConstruct
+    void announce() {
+        long skills = pack.labels().stream().filter(l -> "SKILL".equals(l.type().name())).count();
+        log.info("Label pack '{}' version {} checked: {} tools, {} skills", pack.id(), pack.packVersion(),
+                pack.labels().size() - skills, skills);
+        if (on) {
+            store.checkKeys();
+            log.warn("The automatic development setup for labels is on: the {} is installed for every tenant and "
+                    + "labels written for the exact tool version seen are approved automatically. Turn it off "
+                    + "(WS_INTENT_LABEL_DEV_SEED=false) wherever a person must approve each label", pack.displayName());
+        }
+    }
+
+    /** Whether this setup runs. */
+    public boolean isOn() {
+        return on;
+    }
+
+    // After the capability filter's warm-up (@Order(100)), before the coverage report (@Order(200)) reads the labels.
+    @EventListener(ApplicationReadyEvent.class)
+    @Order(150)
+    public void onReady() {
+        if (!on) {
+            return;
+        }
+        List<String> tenants;
+        try {
+            tenants = snapshots.findTenants();
+        } catch (RuntimeException e) {
+            log.warn("The automatic development setup couldn't read which tenants have kept declarations ({}); "
+                    + "it runs again when a server or agent changes", e.getClass().getSimpleName());
+            return;
+        }
+        for (String tenant : tenants) {
+            seed(tenant);
+        }
+    }
+
+    @EventListener(CapabilitySnapshotChangedEvent.class)
+    public void onChanged(CapabilitySnapshotChangedEvent event) {
+        if (on && event != null) {
+            seed(event.tenant());
+        }
+    }
+
+    /** What one run did, for the log line and tests. */
+    record Result(int drafted, int approved, int revised, int retired, int waiting) {
+        boolean changed() {
+            return drafted + approved + revised + retired > 0;
+        }
+    }
+
+    /** Installs and approves for one tenant. Never throws; a failure is logged and the next run tries again. */
+    Result seed(String tenant) {
+        if (!on || tenant == null || tenant.isBlank()) {
+            return new Result(0, 0, 0, 0, 0);
+        }
+        ReentrantLock lock = locks.computeIfAbsent(tenant, t -> new ReentrantLock());
+        lock.lock();
+        try {
+            Result r = seedLocked(tenant, Instant.now());
+            if (r.changed()) {
+                log.info("Labels for tenant '{}' from the {}: {} drafted, {} approved automatically, {} updated, {} "
+                                + "retired; {} wait for a person's review", tenant, pack.displayName(), r.drafted(),
+                        r.approved(), r.revised(), r.retired(), r.waiting());
+            }
+            return r;
+        } catch (RuntimeException e) {
+            log.warn("The automatic development setup couldn't finish for tenant '{}' ({}); it runs again when a "
+                    + "server or agent changes", tenant, e.getClass().getSimpleName());
+            return new Result(0, 0, 0, 0, 0);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private Result seedLocked(String tenant, Instant now) {
+        Map<String, IntentCapabilitySnapshotEntity> seen = new HashMap<>();
+        for (IntentCapabilitySnapshotEntity row : snapshots.findByWsTenantNameAndKindInAndStatus(tenant,
+                List.of("TOOL", "SKILL"), "ACTIVE")) {
+            seen.put(key(row.getProtocol(), row.getOwnerName(), row.getKind(), row.getUpstreamKeyS256()), row);
+        }
+        Map<String, IntentLabelEntity> existing = new HashMap<>();
+        for (IntentLabelEntity row : store.rows(tenant)) {
+            existing.put(key(row.getProtocol(), row.getOwnerName(), row.getKind(), row.getUpstreamKeyS256()), row);
+        }
+        String packName = pack.displayName();
+        int drafted = 0;
+        int approved = 0;
+        int revised = 0;
+        int retired = 0;
+        int waiting = 0;
+        Set<String> inPack = new HashSet<>();
+        for (LabelPack.PackLabel p : pack.labels()) {
+            String k = key(p.protocol(), p.owner(), p.type().name(), Pins.s256(p.key()));
+            inPack.add(k);
+            IntentCapabilitySnapshotEntity row = seen.get(k);
+            if (row == null) {
+                continue; // not seen here under this server or agent and name: nothing to label yet
+            }
+            String what = what(p);
+            boolean exact = p.pin().equals(row.getPin());
+            IntentLabelEntity label = existing.get(k);
+            if (label == null) {
+                StoredLabelRef created = draft(tenant, p, row, exact, packName, what, now);
+                if (created == null) {
+                    continue;
+                }
+                drafted++;
+                if (exact && store.approve(tenant, created.id(), created.version(), ACTOR, LabelStore.SYSTEM,
+                        String.format(APPROVE_REASON, packName, what), row.getPin(), now)) {
+                    approved++;
+                } else {
+                    waiting++;
+                }
+                continue;
+            }
+            if (!pack.isSourceOf(label.getSource())) {
+                continue; // someone else's label: never touched
+            }
+            boolean sameContent = p.contentS256().equals(label.getLabelS256()) && p.pin().equals(label.getPin());
+            if (LabelStatus.RETIRED.name().equals(label.getStatus())) {
+                continue; // retired stays retired
+            }
+            if (!sameContent) {
+                LabelStatus status = LabelStatus.of(label.getStatus());
+                if (!exact && status != null && status.applies()) {
+                    // The pack's newer label is for another version of the tool than the one the gateway sees: the
+                    // label in force keeps deciding until the tool reaches that version, then it's updated.
+                    continue;
+                }
+                String reason = String.format(exact ? REVISE_REASON : REVISE_DRAFT_REASON, packName, what);
+                if (store.revise(tenant, label.getId(), label.getVersion(), p, pack.source(), row, exact, ACTOR,
+                        reason, now)) {
+                    revised++;
+                    if (!exact) {
+                        waiting++;
+                    }
+                }
+                continue;
+            }
+            if (LabelStatus.DRAFT.name().equals(label.getStatus())) {
+                if (exact && p.pin().equals(label.getPin()) && store.approve(tenant, label.getId(),
+                        label.getVersion(), ACTOR, LabelStore.SYSTEM, String.format(APPROVE_REASON, packName, what),
+                        row.getPin(), now)) {
+                    approved++;
+                } else {
+                    waiting++;
+                }
+            }
+        }
+        for (Map.Entry<String, IntentLabelEntity> e : existing.entrySet()) {
+            IntentLabelEntity label = e.getValue();
+            if (inPack.contains(e.getKey()) || !pack.isSourceOf(label.getSource())
+                    || LabelStatus.RETIRED.name().equals(label.getStatus())) {
+                continue;
+            }
+            IntentCapabilitySnapshotEntity row = seen.get(e.getKey());
+            if (store.retire(tenant, label.getId(), label.getVersion(), ACTOR, LabelStore.SYSTEM,
+                    String.format(RETIRE_REASON, packName), row == null ? null : row.getPin(), now)) {
+                retired++;
+            }
+        }
+        return new Result(drafted, approved, revised, retired, waiting);
+    }
+
+    private record StoredLabelRef(java.util.UUID id, int version) {
+    }
+
+    /** Writes one draft; null when another copy wrote one first (the next run takes it from there). */
+    private StoredLabelRef draft(String tenant, LabelPack.PackLabel p, IntentCapabilitySnapshotEntity row,
+                                 boolean exact, String packName, String what, Instant now) {
+        try {
+            var created = store.draft(tenant, p, pack.source(), row, ACTOR,
+                    String.format(exact ? DRAFT_EXACT : DRAFT_OTHER, packName, what), now);
+            return created == null ? null : new StoredLabelRef(created.id(), created.version());
+        } catch (DataIntegrityViolationException e) {
+            return null;
+        }
+    }
+
+    private static String what(LabelPack.PackLabel p) {
+        return "SKILL".equals(p.type().name()) ? "skill" : "tool";
+    }
+
+    private static String key(String protocol, String owner, String kind, String keyS256) {
+        return protocol + "\u0000" + owner + "\u0000" + kind + "\u0000" + keyS256;
+    }
+}

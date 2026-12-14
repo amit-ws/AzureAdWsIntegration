@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -114,12 +115,9 @@ class IntentFactsServiceTest {
         props = new IntentProperties();
         store = mock(TaskStore.class);
         registry = new TaskStateRegistry(props);
-        ToolLabelCatalog catalog = mock(ToolLabelCatalog.class);
-        when(catalog.find(any(), anyString())).thenAnswer(inv -> {
-            ToolLabel l = labels.get(inv.<String>getArgument(1));
-            return l != null && l.type() == inv.getArgument(0) ? Optional.of(l) : Optional.empty();
-        });
-        service = new IntentFactsService(props, store, registry, catalog);
+        TestLabels.Fake fake = TestLabels.fake();
+        labels.values().forEach(fake::put);
+        service = new IntentFactsService(props, store, registry, fake.catalog());
         taskId = UUID.randomUUID();
         exp = Instant.now().getEpochSecond() + 900;
 
@@ -1797,34 +1795,45 @@ class IntentFactsServiceTest {
     // ── What a step does, for its records in every state (build order step 17) ──────────────────────────
 
     @Test
-    @DisplayName("build order step 17: what a step does comes from its label alone, with no task, in any state: a "
-            + "read, a change, a send; a prompt or a resource reads")
+    @DisplayName("build order step 17: what a step does comes from its tenant's label alone, with no task, in any "
+            + "state: a read, a change, a send; a prompt or a resource reads")
     void stepEffectFromTheLabel() {
-        Hop noTask = new Hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA"), null, RequestContext.empty());
+        Hop noTask = on(new Hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA"), null, RequestContext.empty()));
         assertThat(service.stepEffect(noTask)).isEqualTo("WRITE");
-        assertThat(service.stepEffect(tool(QUOTE, args()))).isEqualTo("READ");
-        assertThat(service.stepEffect(tool(SEND, args()))).isEqualTo("SEND");
-        assertThat(service.stepEffect(hop(CapabilityType.SKILL, SEND_SKILL, args()))).isEqualTo("SEND");
-        assertThat(service.stepEffect(hop(CapabilityType.SKILL, CHANGE_SKILL, args()))).isEqualTo("WRITE");
-        assertThat(service.stepEffect(hop(CapabilityType.PROMPT, "github_summary", args()))).isEqualTo("READ");
-        assertThat(service.stepEffect(hop(CapabilityType.RESOURCE, "readme", args()))).isEqualTo("READ");
+        assertThat(service.stepEffect(on(tool(QUOTE, args())))).isEqualTo("READ");
+        assertThat(service.stepEffect(on(tool(SEND, args())))).isEqualTo("SEND");
+        assertThat(service.stepEffect(on(hop(CapabilityType.SKILL, SEND_SKILL, args())))).isEqualTo("SEND");
+        assertThat(service.stepEffect(on(hop(CapabilityType.SKILL, CHANGE_SKILL, args())))).isEqualTo("WRITE");
+        assertThat(service.stepEffect(on(hop(CapabilityType.PROMPT, "github_summary", args())))).isEqualTo("READ");
+        assertThat(service.stepEffect(on(hop(CapabilityType.RESOURCE, "readme", args())))).isEqualTo("READ");
         verifyNoInteractions(store);
+    }
+
+    @Test
+    @DisplayName("build order step 34: a step whose tenant isn't known reads no label, so its records say UNKNOWN")
+    void stepEffectNeedsTheTenant() {
+        Hop unstamped = new Hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA"), null, RequestContext.empty());
+        assertThat(service.stepEffect(unstamped)).isEqualTo(IntentFacts.Values.UNKNOWN);
+        Hop otherTenant = Steps.stamp(new Hop(CapabilityType.TOOL, ORDER, args(), null, RequestContext.empty()),
+                IntentMode.ON, "other.tenant");
+        assertThat(service.stepEffect(otherTenant)).as("the test labels apply to every tenant with a name")
+                .isEqualTo("WRITE");
     }
 
     @Test
     @DisplayName("build order step 17: a tool or skill nobody reviewed is UNKNOWN; a label kept for another kind "
             + "doesn't count; a step with no kind, or a label store that fails, says nothing and is logged")
     void stepEffectNotReviewed() {
-        assertThat(service.stepEffect(tool("github_delete_repo", args()))).isEqualTo(IntentFacts.Values.UNKNOWN);
-        assertThat(service.stepEffect(hop(CapabilityType.SKILL, ORDER, args()))).as("a tool's label, not a skill's")
+        assertThat(service.stepEffect(on(tool("github_delete_repo", args())))).isEqualTo(IntentFacts.Values.UNKNOWN);
+        assertThat(service.stepEffect(on(hop(CapabilityType.SKILL, ORDER, args())))).as("a tool's label, not a skill's")
                 .isEqualTo(IntentFacts.Values.UNKNOWN);
         assertThat(service.stepEffect(null)).isNull();
         assertThat(service.stepEffect(new Hop(null, ORDER, args(), null, RequestContext.empty()))).isNull();
 
         ToolLabelCatalog failing = mock(ToolLabelCatalog.class);
-        when(failing.find(any(), anyString())).thenThrow(new IllegalStateException("labels unreadable"));
+        when(failing.labelForHop(any(), any())).thenThrow(new IllegalStateException("labels unreadable"));
         IntentFactsService broken = new IntentFactsService(props, store, registry, failing);
-        assertThat(broken.stepEffect(tool(ORDER, args()))).isNull();
+        assertThat(broken.stepEffect(on(tool(ORDER, args())))).isNull();
         assertThat(logs.list).anySatisfy(e -> {
             assertThat(e.getLevel().toString()).isEqualTo("WARN");
             assertThat(e.getFormattedMessage()).contains(ORDER).contains("IllegalStateException")

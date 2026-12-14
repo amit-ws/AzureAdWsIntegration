@@ -11,9 +11,12 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityProfil
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityRegistryChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
-import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPack;
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.entity.GatewayServerConfigEntity;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.repository.GatewayServerConfigRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -37,7 +40,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * The report of granted tools and skills nobody has reviewed (engine plan M1): what it says, when it runs again,
- * and that it stays quiet for the shipped demo grants. It reads the real shipped labels file.
+ * and that it stays quiet for the shipped demo grants. It reads the finance reference pack's labels, approved for the
+ * tenant (engine M3), and judges each agent's grants by its own tenant's labels.
  */
 class LabelCoverageReportTest {
 
@@ -53,6 +57,7 @@ class LabelCoverageReportTest {
     private final AgentCapabilityFilterService grants = mock(AgentCapabilityFilterService.class);
     private final CapabilityRegistryService registry = mock(CapabilityRegistryService.class);
     private final GatewayAgentRepository agents = mock(GatewayAgentRepository.class);
+    private final GatewayServerConfigRepository servers = mock(GatewayServerConfigRepository.class);
     private final Map<String, CapabilityDescriptor> registered = new LinkedHashMap<>();
 
     private ListAppender<ILoggingEvent> logs;
@@ -70,6 +75,18 @@ class LabelCoverageReportTest {
         when(registry.getAllCapabilities()).thenAnswer(inv -> List.copyOf(registered.values()));
         when(registry.lookupByPublicName(any()))
                 .thenAnswer(inv -> Optional.ofNullable(registered.get(inv.<String>getArgument(0))));
+        // Every registered server and agent belongs to the tenant.
+        when(servers.findAll()).thenAnswer(inv -> registered.values().stream()
+                .filter(d -> d.getType() != CapabilityDescriptor.CapabilityType.SKILL)
+                .map(d -> {
+                    GatewayServerConfigEntity e = new GatewayServerConfigEntity();
+                    e.setServerName(d.getServerConfigName());
+                    e.setWsTenantName(TENANT);
+                    return e;
+                }).toList());
+        when(agents.findAll()).thenAnswer(inv -> registered.values().stream()
+                .filter(d -> d.getType() == CapabilityDescriptor.CapabilityType.SKILL)
+                .map(d -> agent(d.getServerConfigName())).toList());
     }
 
     @AfterEach
@@ -77,18 +94,8 @@ class LabelCoverageReportTest {
         logger.detachAppender(logs);
     }
 
-    private static IntentProperties props(boolean enabled) {
-        IntentProperties p = new IntentProperties();
-        p.setEnabled(enabled);
-        return p;
-    }
-
-    private LabelCoverageReport report(boolean intentOn) {
-        return new LabelCoverageReport(grants, registry, new ToolLabelCatalog(props(intentOn)), agents);
-    }
-
     private LabelCoverageReport report() {
-        return report(true);
+        return new LabelCoverageReport(grants, registry, TestLabels.financePack().catalog(registry), agents, servers);
     }
 
     private static GatewayAgentEntity agent(String name) {
@@ -107,19 +114,26 @@ class LabelCoverageReportTest {
         return s.append("}}").toString();
     }
 
+    /** A tool of the server its name starts with ("broker_place_order" is the broker's "place_order"). */
     private void tool(String name, String schema) {
-        registered.put(name, CapabilityDescriptor.builder().publicName(name).originalName(name)
-                .type(CapabilityDescriptor.CapabilityType.TOOL).inputSchema(schema).build());
+        int at = name.indexOf('_');
+        registered.put(name, CapabilityDescriptor.builder().publicName(name).serverConfigName(name.substring(0, at))
+                .originalName(name.substring(at + 1)).type(CapabilityDescriptor.CapabilityType.TOOL)
+                .inputSchema(schema).build());
     }
 
+    /** A skill of the agent its name starts with ("news.sentiment" is the news agent's "sentiment"). */
     private void skill(String name) {
-        registered.put(name, CapabilityDescriptor.builder().publicName(name).originalName(name)
-                .type(CapabilityDescriptor.CapabilityType.SKILL).protocol("A2A").build());
+        int at = name.indexOf('.');
+        registered.put(name, CapabilityDescriptor.builder().publicName(name).serverConfigName(name.substring(0, at))
+                .originalName(name.substring(at + 1)).type(CapabilityDescriptor.CapabilityType.SKILL).protocol("A2A")
+                .build());
     }
 
     private void prompt(String name) {
-        registered.put(name, CapabilityDescriptor.builder().publicName(name).originalName(name)
-                .type(CapabilityDescriptor.CapabilityType.PROMPT).build());
+        int at = name.indexOf('_');
+        registered.put(name, CapabilityDescriptor.builder().publicName(name).serverConfigName(name.substring(0, at))
+                .originalName(name.substring(at + 1)).type(CapabilityDescriptor.CapabilityType.PROMPT).build());
     }
 
     private static Map<String, Set<String>> granted(Set<String> tools, Set<String> skills) {
@@ -214,19 +228,42 @@ class LabelCoverageReportTest {
     }
 
     @Test
-    @DisplayName("runs whatever the task-check setting is: a gateway started in Off prints the same report")
+    @DisplayName("runs whatever the task-check setting is: it reads no setting, only the tenant's labels, so a "
+            + "gateway started in Off prints the same report")
     void runsInEveryState() {
         tool("mail_forward", schema("to"));
         tool("broker_market_data", schema("symbol"));
         grant(AGENT, Set.of("mail_forward", "broker_market_data"), Set.of());
 
-        report(true).onReady();
-        List<String> on = lines();
+        report().onReady();
+        List<String> first = lines();
         logs.list.clear();
-        report(false).onReady();
+        report().onReady();
 
-        assertThat(lines()).isEqualTo(on).hasSize(1);
-        assertThat(on.get(0)).contains("mail_forward (no review)").doesNotContain("broker_market_data");
+        assertThat(lines()).isEqualTo(first).hasSize(1);
+        assertThat(first.get(0)).contains("mail_forward (no review)").doesNotContain("broker_market_data");
+    }
+
+    @Test
+    @DisplayName("build order step 34: an agent of another tenant is judged by its own tenant's labels")
+    void judgedByTheAgentsTenant() {
+        tool("broker_place_order", schema("symbol", "side", "quantity"));
+        grant(AGENT, Set.of("broker_place_order"), Set.of());
+        TestLabels.Fake onlyAcme = TestLabels.fake();
+        onlyAcme.putFor(TENANT, "broker", "place_order", LabelPack.load(LabelPack.FINANCE).labels().stream()
+                .filter(p -> p.label().name().equals("broker_place_order")).findFirst().orElseThrow().label(),
+                com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus.APPROVED);
+
+        new LabelCoverageReport(grants, registry, onlyAcme.catalog(registry), agents, servers).onReady();
+        assertThat(warnings()).isEmpty();
+
+        logs.list.clear();
+        GatewayAgentEntity elsewhere = agent("research-assistant");
+        elsewhere.setWsTenantName("other.example");
+        when(agents.findById(AGENT)).thenReturn(Optional.of(elsewhere));
+        new LabelCoverageReport(grants, registry, onlyAcme.catalog(registry), agents, servers).onReady();
+        assertThat(warnings()).containsExactly("Agent 'research-assistant' (tenant 'other.example') can use tools or "
+                + "skills nobody has reviewed: broker_place_order (no review)." + TOOLS_SENTENCE + FIX);
     }
 
     @Test
@@ -351,22 +388,27 @@ class LabelCoverageReportTest {
     }
 
     @Test
-    @DisplayName("the shipped demo grants give no warning: every shipped tool and skill is reviewed and fits its tool")
+    @DisplayName("the shipped demo grants give no warning: every tool and skill of the finance reference pack, "
+            + "approved for the tenant, is reviewed and fits its tool")
     void demoGrantsGiveNoWarn() {
-        ToolLabelCatalog shipped = new ToolLabelCatalog(props(true));
+        Map<String, ToolLabel> pack = new HashMap<>();
+        LabelPack.load(LabelPack.FINANCE).labels().forEach(p -> pack.put(p.label().name(), p.label()));
         List<String> tools = new ArrayList<>();
         List<String> skills = new ArrayList<>();
         for (String name : List.of("alphavantage_GLOBAL_QUOTE", "alphavantage_COMPANY_OVERVIEW",
                 "alphavantage_EARNINGS", "alphavantage_BALANCE_SHEET", "alphavantage_TIME_SERIES_DAILY",
                 "alphavantage_TIME_SERIES_INTRADAY", "alphavantage_NEWS_SENTIMENT", "alphavantage_TOP_GAINERS_LOSERS",
                 "broker_place_order", "broker_send_report", "broker_news_sentiment", "broker_market_data")) {
-            ToolLabel label = shipped.find(CapabilityType.TOOL, name).orElseThrow();
+            ToolLabel label = pack.get(name);
+            assertThat(label).as(name).isNotNull();
+            assertThat(label.type()).isEqualTo(CapabilityType.TOOL);
             tool(name, schema(label.labelledArguments().toArray(String[]::new)));
             tools.add(name);
         }
         for (String name : List.of("advisor.analyze", "market-data.quote", "fundamentals.earnings",
                 "news.sentiment")) {
-            assertThat(shipped.find(CapabilityType.SKILL, name)).isPresent();
+            assertThat(pack.get(name)).as(name).isNotNull();
+            assertThat(pack.get(name).type()).isEqualTo(CapabilityType.SKILL);
             skill(name);
             skills.add(name);
         }
