@@ -17,6 +17,7 @@ import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.WouldHave;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.result.McpResultText;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -368,21 +369,37 @@ public class GatewayAuditService {
                                 .build());
         }
 
+        /** The tool-call record's message when the tool itself reported the error (M2 Stage 6). */
+        public static final String TOOL_REPORTED_ERROR = "The tool reported an error.";
+
+        /**
+         * A tool's answer (M2 Stage 6). The record keeps the content blocks with their kinds, the structured part only
+         * when no text block already carries it, and {@code "isError": true} only when the tool flagged its answer as an
+         * error; such a record is a FAILURE at WARN, so error counts and run reports include a tool's own errors. Every
+         * record is masked before it is stored.
+         *
+         * @param content    the content blocks as the protocol writes them (McpResultText.contentJson)
+         * @param toolError  the tool's own {@code isError}
+         * @param structured the structured part, or null for none
+         */
         @Async("auditExecutor")
         public void auditClientToolInvocation(String sessionId,
                         String correlationId,
                         String serverName,
                         String toolName,
                         Object requestArgs,
-                        Object responseContent,
+                        JsonNode content,
+                        boolean toolError,
+                        JsonNode structured,
                         long durationMs,
                         LocalDateTime firedAt,
                         Integer eventSequence) {
                 persist(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.CLIENT_TOOL_INVOCATION)
                                 .module(AuditModule.MCP_OUTBOUND)
-                                .status(AuditStatus.SUCCESS)
-                                .severity(AuditSeverity.INFO)
+                                .status(toolError ? AuditStatus.FAILURE : AuditStatus.SUCCESS)
+                                .severity(toolError ? AuditSeverity.WARN : AuditSeverity.INFO)
+                                .errorMessage(toolError ? TOOL_REPORTED_ERROR : null)
                                 .sessionId(sessionId)
                                 .serverName(serverName)
                                 .capabilityName(toolName)
@@ -392,12 +409,26 @@ public class GatewayAuditService {
                                 .requestPayload(toJson(Map.of(
                                                 "toolName", toolName,
                                                 "arguments", requestArgs != null ? requestArgs : Map.of())))
-                                .responsePayload(toJson(Map.of(
-                                                "content", responseContent != null ? responseContent : "[]")))
+                                .responsePayload(toolAnswer(content, toolError, structured))
                                 .durationMs(durationMs)
                                 .timestamp(firedAt)
                                 .eventSequence(eventSequence)
                                 .build());
+        }
+
+        /** The record's copy of a tool's answer, by the rule above. */
+        static JsonNode toolAnswer(JsonNode content, boolean toolError, JsonNode structured) {
+                com.fasterxml.jackson.databind.node.ObjectNode answer =
+                                com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+                answer.set("content", content != null && content.isArray() ? content
+                                : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode());
+                if (structured != null && !structured.isNull() && !McpResultText.carried(content, structured)) {
+                        answer.set("structuredContent", structured);
+                }
+                if (toolError) {
+                        answer.put("isError", true);
+                }
+                return answer;
         }
 
         @Async("auditExecutor")

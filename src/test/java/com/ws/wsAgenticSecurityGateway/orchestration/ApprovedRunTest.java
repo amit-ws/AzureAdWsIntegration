@@ -129,6 +129,7 @@ class ApprovedRunTest {
     private final IntentFactsService facts = mock(IntentFactsService.class);
     private final HoldService holds = mock(HoldService.class);
     private final SessionManager agentSessions = mock(SessionManager.class);
+    private final EgressClassificationService egress = mock(EgressClassificationService.class);
 
     private McpAdapter adapter;
     private HopOrchestrator orchestrator;
@@ -144,8 +145,7 @@ class ApprovedRunTest {
         adapter = spy(new McpAdapter(mcpClientService, mcpSessionManager));
         adapter.setSessionManager(agentSessions);
         orchestrator = new HopOrchestrator(registryService, auditService, inFlight, new ObjectMapper(), agents,
-                profiles, engine, policyContextBuilder, List.of(adapter), minter, actChainBuilder,
-                mock(EgressClassificationService.class));
+                profiles, engine, policyContextBuilder, List.of(adapter), minter, actChainBuilder, egress);
         orchestrator.setIntentFactsService(facts);
         orchestrator.setHoldService(holds);
 
@@ -474,6 +474,20 @@ class ApprovedRunTest {
     }
 
     @Test
+    @DisplayName("the tool's own error still ends FAILED/TOOL_ERROR, and its text now goes to the egress check like "
+            + "every other answer (M2 Stage 6)")
+    void toolErrorTextIsChecked() {
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any())).thenReturn(
+                new McpSchema.CallToolResult(List.of(new McpSchema.TextContent("Invalid API call")), true,
+                        Map.of("detail", "symbol not found"), null));
+        ApprovedRun failed = run();
+        assertThat(failed.outcome()).isEqualTo(ApprovedRun.Outcome.FAILED);
+        assertThat(failed.code()).isEqualTo("TOOL_ERROR");
+        verify(egress).classifyAsync(any(), eq("Invalid API call\n{\"detail\":\"symbol not found\"}"));
+        verify(inFlight).fail(any(), eq("the tool reported an error"));
+    }
+
+    @Test
     @DisplayName("the tool's own error is FAILED with its text (it was sent: whatever came back was read); no clear "
             + "answer is OUTCOME_UNKNOWN; a server gone at the last moment is FAILED, not sent")
     void honestOutcomes() {
@@ -483,8 +497,11 @@ class ApprovedRunTest {
         ApprovedRun failed = orchestrator.runApproved(call(List.of("admin-quotes")), hop, claim(true));
         assertThat(failed.outcome()).isEqualTo(ApprovedRun.Outcome.FAILED);
         assertThat(failed.code()).isEqualTo("TOOL_ERROR");
-        assertThat(failed.result().error()).isTrue();
+        // An ok result marked as the tool's own failure (M2 Stage 6, O1); the person still sees the tool's text.
+        assertThat(failed.result().error()).isFalse();
+        assertThat(failed.result().downstreamFailed()).isTrue();
         assertThat(failed.result().summary()).isEqualTo("Invalid API call");
+        assertThat(failed.result().fullText()).isEqualTo("Invalid API call");
         assertThat(hop.resultOk()).isFalse();
         assertThat(hop.notSentAfterAll()).isFalse();
 

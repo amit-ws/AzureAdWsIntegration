@@ -448,12 +448,7 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
     }
 
     private McpServerFeatures.SyncToolSpecification toToolSpec(CapabilityDescriptor descriptor) {
-        McpSchema.Tool toolDef = McpSchema.Tool.builder()
-                .name(descriptor.getPublicName())
-                .description(descriptor.getDescription())
-                .inputSchema(descriptor.getInputSchema())
-                .build();
-        return new McpServerFeatures.SyncToolSpecification(toolDef, null, this::handleToolCall);
+        return new McpServerFeatures.SyncToolSpecification(ListedTool.of(descriptor), null, this::handleToolCall);
     }
 
     private McpServerFeatures.SyncPromptSpecification toPromptSpec(CapabilityDescriptor descriptor) {

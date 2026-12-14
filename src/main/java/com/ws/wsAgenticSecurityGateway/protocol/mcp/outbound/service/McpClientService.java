@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSessionManager;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.result.McpResultText;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.spec.McpSchema;
 import lombok.extern.slf4j.Slf4j;
@@ -223,26 +224,33 @@ public class McpClientService {
         McpSchema.CallToolRequest request = new McpSchema.CallToolRequest(toolName, args);
 
         try {
-            McpSchema.CallToolResult answer = client.callTool(request);
+            McpSchema.CallToolResult answer = withContent(client.callTool(request));
             List<McpSchema.Content> result = answer.content();
+            boolean toolError = Boolean.TRUE.equals(answer.isError());
             long duration = System.currentTimeMillis() - start;
 
-            log.info("Tool '{}' executed successfully, returned {} content item(s)",
-                    toolName, result.size());
+            // The size and kinds only, never the answer's text.
+            log.info("Tool '{}' answered with {} content item(s){}{}", toolName, result.size(),
+                    answer.structuredContent() != null ? " and a structured part" : "",
+                    toolError ? ", flagged by the tool as an error" : "");
 
             result.forEach(content -> {
                 if (content instanceof McpSchema.TextContent t) {
-                    log.debug("TEXT: {} chars", t.text().length());
+                    log.debug("TEXT: {} chars", t.text() != null ? t.text().length() : 0);
                 } else if (content instanceof McpSchema.ImageContent) {
                     log.debug("IMAGE");
                 } else if (content instanceof McpSchema.AudioContent) {
                     log.debug("AUDIO");
-                } else if (content instanceof McpSchema.EmbeddedResource r) {
-                    log.debug("EMBEDDED RESOURCE: {}", r.resource().uri());
+                } else if (content instanceof McpSchema.EmbeddedResource) {
+                    log.debug("EMBEDDED RESOURCE");
+                } else if (content instanceof McpSchema.ResourceLink) {
+                    log.debug("RESOURCE LINK");
                 }
             });
 
-            auditService.auditClientToolInvocation(session.getSessionId(), correlationId, serverName, toolName, args, result, duration, firedAt, eventSequence);
+            auditService.auditClientToolInvocation(session.getSessionId(), correlationId, serverName, toolName, args,
+                    McpResultText.contentJson(result), toolError, McpResultText.structuredJson(answer.structuredContent()),
+                    duration, firedAt, eventSequence);
 
             return answer;
         } catch (Exception e) {
@@ -251,6 +259,18 @@ public class McpClientService {
                     session.getSessionId(), correlationId, serverName, toolName, args, e.getMessage(), GatewayErrorCode.INTERNAL_ERROR, duration, firedAt, eventSequence);
             throw e;
         }
+    }
+
+    /**
+     * The answer with its content never null (M2 Stage 6): a tool that returns no content blocks gets an empty list,
+     * with the same error flag, structured part and metadata. It used to end as an internal error.
+     */
+    static McpSchema.CallToolResult withContent(McpSchema.CallToolResult answer) {
+        if (answer == null) {
+            return new McpSchema.CallToolResult(List.of(), null, null, null);
+        }
+        return answer.content() != null ? answer
+                : new McpSchema.CallToolResult(List.of(), answer.isError(), answer.structuredContent(), answer.meta());
     }
 
     public McpSchema.GetPromptResult getPrompt(String serverName, String promptName,

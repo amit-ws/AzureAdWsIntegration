@@ -62,7 +62,11 @@ class EgressInputMaskedTest {
         GatewayAuditLogRepository audits = mock(GatewayAuditLogRepository.class);
         GatewayAuditLog stored = new GatewayAuditLog();
         stored.setEventType(AuditEventType.CLIENT_TOOL_INVOCATION);
-        stored.setResponsePayload(new ObjectMapper().readTree(reply)); // as stored before masking existed
+        // A tool record as the gateway stores it (its answer's blocks), holding the value unmasked as records did
+        // before masking existed.
+        ObjectMapper json = new ObjectMapper();
+        stored.setResponsePayload(json.createObjectNode().set("content",
+                json.valueToTree(List.of(Map.of("type", "text", "text", reply)))));
         when(audits.findByCorrelationIdAndWsTenantName("C-re", "t1")).thenReturn(List.of(stored));
         when(reRows.findByWsTenantNameAndCorrelationId("t1", "C-re")).thenReturn(List.of(
                 GatewayResponseClassificationEntity.builder().wsTenantName("t1").correlationId("C-re").sensitivity("PUBLIC").build()));

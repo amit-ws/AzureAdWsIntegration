@@ -1454,7 +1454,9 @@ public class HopOrchestrator {
             hop.markDispatched();
             CapabilityResult result = adapter.callApprovedTool(hop, argsAsJson, correlationId, LocalDateTime.now(),
                     ++seq);
-            boolean ok = result != null && !result.error();
+            // A tool's own error is an ok result marked as its failure (M2 Stage 6): the run still ends failed, and its
+            // error text is checked like every other answer.
+            boolean ok = result != null && !result.error() && !result.downstreamFailed();
             hop.markResultOk(ok);
             long callDuration = System.currentTimeMillis() - callStart;
             if (result != null) {

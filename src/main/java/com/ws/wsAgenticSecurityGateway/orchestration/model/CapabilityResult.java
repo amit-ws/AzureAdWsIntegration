@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.orchestration.model;
 
+import java.util.Map;
+
 /**
  * The protocol-neutral result of a governed capability invocation. The spine dispatches through the
  * {@code ProtocolAdapter}, which returns one of these; the spine audits and returns it without knowing the
@@ -17,25 +19,42 @@ package com.ws.wsAgenticSecurityGateway.orchestration.model;
  * @param itemTypes comma-joined content kinds (e.g. {@code "TEXT,IMAGE"}) for in-flight display
  * @param payload   the adapter's wire-specific result; opaque to the spine, mapped by the inbound facade
  * @param fullText  the FULL, untruncated response text for egress post-processing (classifier input only —
- *                  never surfaced on any wire response); {@code ""} for errors. Also returned to the person for a call
- *                  they approved (intent-authZ piece 9), never to an agent
+ *                  never surfaced on any wire response); {@code ""} for errors. For an MCP tool it is the whole
+ *                  answer as McpResultText reads it, its own error text included. Also returned to the person for a
+ *                  call they approved (intent-authZ piece 9), never to an agent
  * @param downstreamFailed a successful result in which the server or agent itself reported a failure (an MCP tool's
- *                  {@code isError}, an A2A task that ended failed, rejected or canceled). Read only for the person's
- *                  step list (intent-authZ piece 13); the wire result is passed on exactly as before
+ *                  {@code isError}, an A2A task that ended failed, rejected or canceled). The person's step list shows
+ *                  it as failed (intent-authZ piece 13), and an MCP tool's own error reaches the agent flagged as an
+ *                  error (M2 Stage 6)
+ * @param structured the tool's structured result (an MCP tool's {@code structuredContent}), passed on to the agent
+ *                  as it came; null when there is none
  */
 public record CapabilityResult(boolean error, String summary, int itemCount, String itemTypes, Object payload,
-                               String fullText, boolean downstreamFailed) {
+                               String fullText, boolean downstreamFailed, Map<String, Object> structured) {
 
-    /** A result with no failure reported by the server or agent itself. */
+    /** A result with no structured part. */
+    public CapabilityResult(boolean error, String summary, int itemCount, String itemTypes, Object payload,
+                            String fullText, boolean downstreamFailed) {
+        this(error, summary, itemCount, itemTypes, payload, fullText, downstreamFailed, null);
+    }
+
+    /** A result with no failure reported by the server or agent itself, and no structured part. */
     public CapabilityResult(boolean error, String summary, int itemCount, String itemTypes, Object payload,
                             String fullText) {
-        this(error, summary, itemCount, itemTypes, payload, fullText, false);
+        this(error, summary, itemCount, itemTypes, payload, fullText, false, null);
     }
 
     /** This result, marked as one where the server or agent itself reported a failure (when {@code failed}). */
     public CapabilityResult withDownstreamFailed(boolean failed) {
         return failed == downstreamFailed ? this
-                : new CapabilityResult(error, summary, itemCount, itemTypes, payload, fullText, failed);
+                : new CapabilityResult(error, summary, itemCount, itemTypes, payload, fullText, failed, structured);
+    }
+
+    /** This result, carrying the tool's structured part (null for none). */
+    public CapabilityResult withStructured(Map<String, Object> structuredPart) {
+        return structuredPart == structured ? this
+                : new CapabilityResult(error, summary, itemCount, itemTypes, payload, fullText, downstreamFailed,
+                structuredPart);
     }
 
     /** A successful result carrying the adapter's wire payload plus neutral audit/in-flight metadata. */

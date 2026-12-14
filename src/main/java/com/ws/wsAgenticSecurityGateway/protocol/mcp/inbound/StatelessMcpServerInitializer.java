@@ -261,12 +261,8 @@ public class StatelessMcpServerInitializer implements ApplicationRunner {
     }
 
     private McpStatelessServerFeatures.SyncToolSpecification toStatelessToolSpec(CapabilityDescriptor descriptor) {
-        McpSchema.Tool tool = McpSchema.Tool.builder()
-                .name(descriptor.getPublicName())
-                .description(descriptor.getDescription())
-                .inputSchema(descriptor.getInputSchema())
-                .build();
-        return new McpStatelessServerFeatures.SyncToolSpecification(tool, this::handleStatelessToolCall);
+        return new McpStatelessServerFeatures.SyncToolSpecification(ListedTool.of(descriptor),
+                this::handleStatelessToolCall);
     }
 
     private McpStatelessServerFeatures.SyncPromptSpecification toStatelessPromptSpec(CapabilityDescriptor descriptor) {

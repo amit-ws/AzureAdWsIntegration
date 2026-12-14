@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.HttpMcpTrans
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSessionManager;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service.McpClientService;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.result.McpResultText;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.ClientSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionManager;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -75,17 +76,13 @@ public class McpAdapter implements ProtocolAdapter {
                                      LocalDateTime firedAt, int eventSequence) {
         McpSchema.CallToolResult answer = mcpClientService.callToolResult(correlationId, hop.serverName(),
                 hop.originalName(), argsJson, firedAt, eventSequence);
-        List<McpSchema.Content> content = answer != null ? answer.content() : List.of();
-        // The content goes back exactly as before; whether the tool itself reported an error is noted only for the
-        // person's step list (piece 13).
-        return CapabilityResult.ok(content, summarize(content), fullText(content),
-                content != null ? content.size() : 0, typesOf(content))
-                .withDownstreamFailed(answer != null && Boolean.TRUE.equals(answer.isError()));
+        return whole(answer);
     }
 
     /**
-     * An approved call (intent-authZ piece 9): the same call and audit as {@link #callTool}, but a result the tool marks
-     * as an error ({@code isError}) comes back as an error result carrying the tool's own text.
+     * An approved call (intent-authZ piece 9): the same call, audit and result as {@link #callTool}. A result the tool
+     * marks as an error ({@code isError}) is an ok result marked as the tool's own failure, carrying the tool's text,
+     * so the run ends failed and its text is checked like every other answer (M2 Stage 6).
      */
     @Override
     public CapabilityResult callApprovedTool(Hop hop, JsonNode argsJson, String correlationId,
@@ -95,12 +92,20 @@ public class McpAdapter implements ProtocolAdapter {
         }
         McpSchema.CallToolResult answer = mcpClientService.callToolResult(correlationId, hop.serverName(),
                 hop.originalName(), argsJson, firedAt, eventSequence);
-        List<McpSchema.Content> content = answer.content();
-        if (Boolean.TRUE.equals(answer.isError())) {
-            return CapabilityResult.error(fullText(content));
-        }
-        return CapabilityResult.ok(content, summarize(content), fullText(content),
-                content != null ? content.size() : 0, typesOf(content));
+        return whole(answer);
+    }
+
+    /**
+     * A tool's whole answer for the spine (M2 Stage 6): every content block, the structured part and the tool's own
+     * error flag go back to the agent as they came; the egress check reads the text of all of them (McpResultText).
+     */
+    private static CapabilityResult whole(McpSchema.CallToolResult answer) {
+        List<McpSchema.Content> content = answer != null && answer.content() != null ? answer.content() : List.of();
+        Map<String, Object> structured = answer != null ? answer.structuredContent() : null;
+        return CapabilityResult.ok(content, summarize(content), McpResultText.live(content, structured),
+                        content.size(), typesOf(content))
+                .withStructured(structured)
+                .withDownstreamFailed(answer != null && Boolean.TRUE.equals(answer.isError()));
     }
 
     @Override
@@ -176,23 +181,6 @@ public class McpAdapter implements ProtocolAdapter {
         return "";
     }
 
-    /** All text content blocks, concatenated untruncated — the egress post-processor's scan input (never surfaced on the wire). */
-    private static String fullText(List<McpSchema.Content> content) {
-        if (content == null) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (McpSchema.Content c : content) {
-            if (c instanceof McpSchema.TextContent t && t.text() != null) {
-                if (sb.length() > 0) {
-                    sb.append("\n");
-                }
-                sb.append(t.text());
-            }
-        }
-        return sb.toString();
-    }
-
     /** Comma-joined content kinds (e.g. {@code "TEXT,IMAGE"}) for the in-flight display. */
     private static String typesOf(List<McpSchema.Content> content) {
         if (content == null) {
@@ -204,6 +192,7 @@ public class McpAdapter implements ProtocolAdapter {
                     : c instanceof McpSchema.ImageContent ? "IMAGE"
                     : c instanceof McpSchema.AudioContent ? "AUDIO"
                     : c instanceof McpSchema.EmbeddedResource ? "RESOURCE"
+                    : c instanceof McpSchema.ResourceLink ? "RESOURCE_LINK"
                     : null;
             if (kind != null) {
                 types.append(types.length() > 0 ? "," : "").append(kind);

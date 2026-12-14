@@ -26,6 +26,15 @@ import java.util.Map;
 @Slf4j
 public class ToolCallOrchestrator {
 
+    /**
+     * The gateway's key on a result whose tool itself reported the error, so a client can tell it from the gateway's
+     * own refusal (both carry {@code isError}). Only the gateway sets it: upstream {@code _meta} is never passed on,
+     * and whatever passes it on later (M15) must drop this key from a tool's own {@code _meta}.
+     */
+    public static final String TOOL_ERROR_KEY = "io.whiteswansec/toolError";
+
+    static final Map<String, Object> TOOL_ERROR_META = Map.of(TOOL_ERROR_KEY, true);
+
     private final HopOrchestrator hopOrchestrator;
 
     public ToolCallOrchestrator(HopOrchestrator hopOrchestrator) {
@@ -40,9 +49,15 @@ public class ToolCallOrchestrator {
                 McpRequestContextFactory.from(exchange));
         CapabilityResult result = hopOrchestrator.handle(hop);
         if (result.error()) {
-            return new McpSchema.CallToolResult(result.summary(), true);
+            return new McpSchema.CallToolResult(result.summary(), true); // the gateway's own refusal
         }
-        return new McpSchema.CallToolResult((List<McpSchema.Content>) result.payload(), false);
+        // The tool's whole answer (M2 Stage 6): its blocks, its structured part and its own error flag. Upstream _meta
+        // is not passed on; a tool's own error is marked with the gateway's key, which no tool can set.
+        List<McpSchema.Content> content = result.payload() instanceof List<?> blocks
+                ? (List<McpSchema.Content>) blocks : List.of();
+        boolean toolError = result.downstreamFailed();
+        return new McpSchema.CallToolResult(content, toolError, result.structured(),
+                toolError ? TOOL_ERROR_META : null);
     }
 
     public McpSchema.GetPromptResult orchestrateGetPrompt(McpSyncServerExchange exchange,

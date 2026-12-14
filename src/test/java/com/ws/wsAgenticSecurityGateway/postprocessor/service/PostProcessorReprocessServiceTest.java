@@ -10,11 +10,14 @@ import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.RulePolicy;
 import com.ws.wsAgenticSecurityGateway.postprocessor.dto.ClassificationView;
 import com.ws.wsAgenticSecurityGateway.postprocessor.entity.GatewayResponseClassificationEntity;
 import com.ws.wsAgenticSecurityGateway.postprocessor.repository.GatewayResponseClassificationRepository;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.result.McpResultText;
+import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -57,7 +60,8 @@ class PostProcessorReprocessServiceTest {
         // response and re-classifies it against the current rules.
         GatewayAuditLog audit = new GatewayAuditLog();
         audit.setEventType(AuditEventType.CLIENT_TOOL_INVOCATION);
-        audit.setResponsePayload(mapper.readTree("\"employee record SSN 123-45-6789\""));
+        audit.setResponsePayload(mapper.readTree(
+                "{\"content\":[{\"type\":\"text\",\"text\":\"employee record SSN 123-45-6789\"}]}"));
         when(auditRepo.findByCorrelationIdAndWsTenantName("C1", "t1")).thenReturn(List.of(audit));
 
         GatewayResponseClassificationEntity existing = GatewayResponseClassificationEntity.builder()
@@ -137,7 +141,8 @@ class PostProcessorReprocessServiceTest {
         marker.setCapabilityType("TOOL"); // no responsePayload → payload-free
         GatewayAuditLog tool = new GatewayAuditLog();
         tool.setEventType(AuditEventType.CLIENT_TOOL_INVOCATION);
-        tool.setResponsePayload(mapper.readTree("\"employee record SSN 123-45-6789\""));
+        // A record stored before blocks kept their kind: read by its shape.
+        tool.setResponsePayload(mapper.readTree("{\"content\":[{\"text\":\"employee record SSN 123-45-6789\"}]}"));
         // Marker listed first, so the loop must correctly step over it to reach the tool body.
         when(auditRepo.findByCorrelationIdAndWsTenantName("C5", "t1")).thenReturn(List.of(marker, tool));
         when(classRepo.findByWsTenantNameAndCorrelationId("t1", "C5")).thenReturn(List.of());
@@ -146,5 +151,26 @@ class PostProcessorReprocessServiceTest {
 
         assertThat(v.sensitivity()).isEqualTo("RESTRICTED");
         assertThat(v.detectors()).containsKey("ssn");
+    }
+
+    @Test
+    void reprocess_readsTheRecordAsTheLiveCheckDid() throws Exception {
+        // M2 Stage 6: the re-run reads the same text the live check read (McpResultText), never the record's JSON. Here
+        // the only sensitive value is in a structured part the text doesn't carry, and the volume is the text's.
+        String text = "Order book for ACME";
+        Map<String, Object> structured = Map.of("holder", "SSN 123-45-6789");
+        GatewayAuditLog tool = new GatewayAuditLog();
+        tool.setEventType(AuditEventType.CLIENT_TOOL_INVOCATION);
+        tool.setResponsePayload(mapper.readTree("{\"content\":[{\"type\":\"text\",\"text\":\"" + text + "\"}],"
+                + "\"structuredContent\":{\"holder\":\"SSN 123-45-6789\"},\"isError\":true}"));
+        when(auditRepo.findByCorrelationIdAndWsTenantName("C7", "t1")).thenReturn(List.of(tool));
+        when(classRepo.findByWsTenantNameAndCorrelationId("t1", "C7")).thenReturn(List.of());
+
+        ClassificationView v = svc.reprocess("C7");
+
+        String live = McpResultText.live(List.of(new McpSchema.TextContent(text)), structured);
+        assertThat(v.sensitivity()).isEqualTo("RESTRICTED");
+        assertThat(v.detectors()).containsKey("ssn");
+        assertThat(v.volumeBytes()).isEqualTo((long) live.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
     }
 }

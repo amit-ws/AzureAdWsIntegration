@@ -172,7 +172,8 @@ public class PostProcessorInsightsService {
                 String peak = Sensitivity.labelOf(recentPeak);
                 signals.add(new DriftSignal(a.producer, a.capability,
                         Sensitivity.labelOf(a.baselinePeak), peak, a.recentCountAtPeak(),
-                        addedChecksExplaining(tenant, a.producer, a.capability, peak, cutoff)));
+                        addedChecksExplaining(tenant, a.producer, a.capability, peak, cutoff),
+                        readsMore(tenant, a.producer, a.capability, peak, cutoff)));
             }
         }
         signals.sort(Comparator.comparingInt((DriftSignal d) -> Sensitivity.rankOf(d.recentPeak())).reversed());
@@ -274,6 +275,31 @@ public class PostProcessorInsightsService {
             used.addAll(found);
         }
         return used.stream().map(m -> Objects.requireNonNullElse(ClassifierRuleService.describe(m), m)).toList();
+    }
+
+    /**
+     * Whether a rise may come only from the gateway reading more of this kind's answers (M2 Stage 6): every recent
+     * answer at the raised level is of a kind the gateway now reads more of, and was read that way, while no part of
+     * the baseline was. False when anything can't be read, so the note is never claimed by default.
+     */
+    private boolean readsMore(String tenant, String producer, String capability, String peak, LocalDateTime cutoff) {
+        String p = producer == null ? "" : producer;
+        String c = capability == null ? "" : capability;
+        List<Object[]> reads = repository.recentReadsAt(tenant, p, c, peak, cutoff);
+        if (reads == null || reads.isEmpty()) {
+            return false;
+        }
+        int from = Integer.MAX_VALUE;
+        for (Object[] r : reads) {
+            Integer since = EgressClassifier.READS_MORE_FROM.get(str(r[0]));
+            if (since == null || EgressClassifier.versionNumber(str(r[1])) < since) {
+                return false; // a kind whose reading didn't change, or an answer read the old way: the rise is real
+            }
+            from = Math.min(from, since);
+        }
+        int baselineRead = repository.baselineVersions(tenant, p, c, cutoff).stream()
+                .mapToInt(EgressClassifier::versionNumber).max().orElse(Integer.MAX_VALUE);
+        return baselineRead < from;
     }
 
     private static Set<String> detectorNames(String json) {

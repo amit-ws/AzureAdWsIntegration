@@ -1,7 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.postprocessor.service;
 
 import com.ws.wsAgenticSecurityGateway.common.crypto.KnownSecrets;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
@@ -175,12 +174,10 @@ public class PostProcessorReprocessService {
             if (!isCapabilityResponse(a)) {
                 continue; // ignore PDP-decision / STS-token / list-fetch payloads on the same correlation
             }
-            JsonNode payload = a.getResponsePayload();
-            if (payload != null && !payload.isNull()) {
-                String text = payload.toString();
-                if (text != null && !text.isBlank() && !"null".equals(text)) {
-                    return KnownSecrets.mask(text); // as the live path reads it (M2)
-                }
+            // The record's text, read as the live check read the answer (M2 Stage 6), then masked as it was.
+            String text = RecordText.of(a.getEventType(), a.getResponsePayload());
+            if (text != null && !text.isBlank()) {
+                return KnownSecrets.mask(text);
             }
         }
         return null;

@@ -123,6 +123,67 @@ class ToolCallOrchestratorCharacterizationTest {
         verify(mcpClientService).callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any());
     }
 
+    private McpSchema.CallToolResult answered(McpSchema.CallToolResult upstream) {
+        when(registryService.lookupByPublicName(TOOL_PUBLIC)).thenReturn(Optional.of(toolDescriptor()));
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any())).thenReturn(upstream);
+        return orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+    }
+
+    @Test
+    @DisplayName("the tool's own error passes through flagged, with its text and the gateway's tool-error mark (M2 Stage 6)")
+    void toolCall_toolErrorPassesThrough() {
+        McpSchema.CallToolResult result = answered(new McpSchema.CallToolResult(
+                List.of(new McpSchema.TextContent("Rejected: market closed")), true));
+        assertThat(result.isError()).isTrue();
+        assertThat(result.content()).containsExactly(new McpSchema.TextContent("Rejected: market closed"));
+        assertThat(result.meta()).isEqualTo(Map.of(ToolCallOrchestrator.TOOL_ERROR_KEY, true));
+    }
+
+    @Test
+    @DisplayName("the structured part passes through; the tool's own _meta does not, and no mark on a normal answer")
+    void toolCall_structuredPassesThrough() {
+        McpSchema.CallToolResult result = answered(new McpSchema.CallToolResult(
+                List.of(new McpSchema.TextContent("Quote ready")), false, Map.of("price", 101.5),
+                Map.of(ToolCallOrchestrator.TOOL_ERROR_KEY, true, "vendor", "x")));
+        assertThat(result.isError()).isFalse();
+        assertThat(result.structuredContent()).isEqualTo(Map.of("price", 101.5));
+        assertThat(result.meta()).as("upstream _meta is never passed on, so a tool can't set the mark").isNull();
+    }
+
+    @Test
+    @DisplayName("a tool that returns no blocks gives an empty list, not an internal error")
+    void toolCall_nullContentBecomesEmpty() {
+        McpSchema.CallToolResult result = answered(new McpSchema.CallToolResult(null, false, Map.of("ok", true), null));
+        assertThat(result.content()).isEmpty();
+        assertThat(result.isError()).isFalse();
+        assertThat(result.structuredContent()).isEqualTo(Map.of("ok", true));
+    }
+
+    @Test
+    @DisplayName("a tool declaring an output schema upstream but answering with text: that text, not an error, no "
+            + "structured part (O7)")
+    void toolCall_textOnlyAnswerPassesAsText() {
+        McpSchema.CallToolResult result = answered(new McpSchema.CallToolResult(
+                List.of(new McpSchema.TextContent("{\"echo\":\"hi\"}")), false));
+        assertThat(result.isError()).isFalse();
+        assertThat(result.content()).containsExactly(new McpSchema.TextContent("{\"echo\":\"hi\"}"));
+        assertThat(result.structuredContent()).isNull();
+        assertThat(result.meta()).isNull();
+    }
+
+    @Test
+    @DisplayName("the gateway's own refusal is unchanged: one text block, flagged, no structured part and no mark")
+    void toolCall_refusalUnchanged() {
+        when(registryService.lookupByPublicName(TOOL_PUBLIC)).thenReturn(Optional.empty());
+        McpSchema.CallToolResult result = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of());
+        assertThat(result.isError()).isTrue();
+        assertThat(result.content()).hasSize(1);
+        assertThat(((McpSchema.TextContent) result.content().get(0)).text()).startsWith("[");
+        assertThat(result.structuredContent()).isNull();
+        assertThat(result.meta()).isNull();
+    }
+
     @Test
     @DisplayName("the southbound call runs with the hop's tenant in MDC, so its async audit row is filed under it; "
             + "nothing is left behind")

@@ -535,7 +535,10 @@ class GovernedFlowCharacterizationTest {
         when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
                 .thenReturn(new McpSchema.CallToolResult(List.of(new McpSchema.TextContent("bad symbol")), true));
         McpSchema.CallToolResult toolError = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "b"));
-        assertThat(toolError.isError()).as("the wire result is passed on exactly as before").isFalse();
+        assertThat(toolError.isError()).as("the wire result carries the tool's own error flag (M2 Stage 6)").isTrue();
+        assertThat(toolError.content()).containsExactly(new McpSchema.TextContent("bad symbol"));
+        assertThat(toolError.meta()).as("marked as the tool's own error, not the gateway's refusal")
+                .containsEntry(ToolCallOrchestrator.TOOL_ERROR_KEY, true);
         when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
                 .thenThrow(new RuntimeException("timeout"));
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "c"));

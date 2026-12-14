@@ -289,7 +289,7 @@ Points 1-19 follow the critic's must_settle list in its own numbering. Further d
   - the tool's own isError (the result's downstreamFailed).
 
   It does so on all three doors, which call it (HttpMcpServerInitializer.java:228, StatelessMcpServerInitializer.java:294, StdioMcpServerInitializer.java:206).
-- **_meta.** Upstream _meta is not passed on, as today; M15 owns result _meta.
+- **_meta.** Upstream _meta is not passed on, as today; M15 owns result _meta. The gateway sets one key of its own, io.whiteswansec/toolError: true, only on a result the tool itself flagged as an error, so the console can tell a tool's failure from the gateway's refusal (built in Step 30). When M15 starts passing upstream _meta on, it must drop that key from what the tool sent, or a tool could make its answer look like a failure the gateway let through.
 - **Null content.** It becomes [] (McpClientService.java:239-245 throws a null-pointer error today).
 - **No outputSchema reaches agents before M5.** So the library adds no result wrapper: McpAsyncServer wraps a tool's call handler in StructuredOutputCallToolHandler only when the listed tool's outputSchema is non-null (javap, mcp-0.12.1), and that wrapper turns a text-only result into an error. A tool that declares an outputSchema upstream but returns only text reaches agents as text (O7, tested in Stage 6).
 - **Checks are record-only.** Results are checked against the declared outputSchema and recorded per pin in a table that never resets (Decision 20). A mismatch never changes a result.
@@ -1622,7 +1622,7 @@ NEW-3 moved the agents repository's commit ahead of the results stage. Stage 5 i
   - handling FORMAT_UPGRADED.
 - **M14:** publishing resource templates.
 - **M15:**
-  - result _meta (the waiting handle);
+  - result _meta (the waiting handle), dropping the gateway's own io.whiteswansec/toolError key from a tool's _meta;
   - carrying an interrupted task (input-required, auth-required) as a hold instead of a failure.
 - **M17:** enforced output-schema checks, reusing SchemaGuard.
 - **M18:** a pinner across several instances, with a sequence that orders listings across them.

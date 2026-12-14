@@ -230,6 +230,20 @@ public interface GatewayResponseClassificationRepository
                                    @Param("capability") String capability, @Param("sensitivity") String sensitivity,
                                    @Param("cutoff") LocalDateTime cutoff);
 
+    /**
+     * How a capability's recent classifications at one sensitivity (a drift's raised level) were read: [capability
+     * type, classifier version] pairs, so Insights can tell a rise found only after the gateway began reading more of
+     * that kind's answers. Matched as {@link #recentDetectorsAt} matches.
+     */
+    @Query(value = "select distinct coalesce(capability_type, ''), coalesce(classifier_version, 'v1') "
+            + "from ws_agentic_security.gateway_response_classification "
+            + "where ws_tenant_name = :tenant and coalesce(producer, '') = :producer "
+            + "and coalesce(capability_name, '') = :capability and sensitivity = :sensitivity "
+            + "and classified_at >= :cutoff", nativeQuery = true)
+    List<Object[]> recentReadsAt(@Param("tenant") String tenant, @Param("producer") String producer,
+                                 @Param("capability") String capability, @Param("sensitivity") String sensitivity,
+                                 @Param("cutoff") LocalDateTime cutoff);
+
     /** The classifier versions that read a capability's baseline (its classifications before the drift window). */
     @Query(value = "select distinct coalesce(classifier_version, 'v1') from ws_agentic_security.gateway_response_classification "
             + "where ws_tenant_name = :tenant and coalesce(producer, '') = :producer "

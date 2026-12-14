@@ -26,15 +26,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * An approved call through the MCP adapter (intent-authZ MVP, piece 9): the tool's own error ({@code isError}) comes
- * back as an error result with the tool's text, so an approval is never reported done when the tool refused. Normal
- * calls are unchanged: {@code callTool} still returns the content only, with the same audit.
+ * An approved call through the MCP adapter (intent-authZ MVP, piece 9): the tool's own error ({@code isError}) is an ok
+ * result marked as the tool's failure, carrying its text (M2 Stage 6), so an approval is never reported done when the
+ * tool refused. {@code callTool} still returns the content.
  */
 class McpAdapterApprovedToolTest {
 
@@ -67,13 +68,14 @@ class McpAdapterApprovedToolTest {
     }
 
     @Test
-    @DisplayName("the tool's own error comes back as an error result carrying the tool's text")
-    void toolErrorIsAnError() {
+    @DisplayName("the tool's own error is an ok result marked as its failure, carrying the tool's text (M2 Stage 6)")
+    void toolErrorIsMarkedFailed() {
         answers(true, "Invalid API call. Please retry or visit the documentation.");
         CapabilityResult r = adapter.callApprovedTool(hop, args, "corr-1", LocalDateTime.now(), 3);
-        assertThat(r.error()).isTrue();
+        assertThat(r.error()).isFalse();
+        assertThat(r.downstreamFailed()).isTrue();
         assertThat(r.summary()).isEqualTo("Invalid API call. Please retry or visit the documentation.");
-        assertThat(r.fullText()).isEmpty();
+        assertThat(r.fullText()).isEqualTo("Invalid API call. Please retry or visit the documentation.");
     }
 
     @Test
@@ -101,7 +103,8 @@ class McpAdapterApprovedToolTest {
     }
 
     @Test
-    @DisplayName("callTool is unchanged: the content only, one success audit with that content; a failure audits and "
+    @DisplayName("callTool returns the content; one audit with the blocks as written, the tool's error flag and no "
+            + "structured part; a failure audits and "
             + "rethrows")
     void callToolUnchanged() {
         McpSchema.TextContent text = new McpSchema.TextContent("Global Quote");
@@ -110,7 +113,9 @@ class McpAdapterApprovedToolTest {
                 LocalDateTime.now(), 3);
         assertThat(content).containsExactly(text);
         verify(audit).auditClientToolInvocation(eq("downstream-1"), eq("corr-1"), eq("alphavantage"),
-                eq("GLOBAL_QUOTE"), eq(Map.of("symbol", "TSLA")), eq(List.of(text)), anyLong(), any(), eq(3));
+                eq("GLOBAL_QUOTE"), eq(Map.of("symbol", "TSLA")),
+                eq(new ObjectMapper().valueToTree(List.of(Map.of("type", "text", "text", "Global Quote")))), eq(true),
+                isNull(), anyLong(), any(), eq(3));
 
         RuntimeException boom = new RuntimeException("read timed out");
         when(client.callTool(any())).thenThrow(boom);

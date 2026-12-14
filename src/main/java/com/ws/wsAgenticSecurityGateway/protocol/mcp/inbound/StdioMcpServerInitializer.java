@@ -106,13 +106,8 @@ public class StdioMcpServerInitializer implements ApplicationRunner {
 
             List<McpServerFeatures.SyncToolSpecification> toolSpecs = new ArrayList<>();
             for (CapabilityDescriptor descriptor : toolDescriptors) {
-                McpSchema.Tool toolDefinition = McpSchema.Tool.builder()
-                        .name(descriptor.getPublicName())
-                        .description(descriptor.getDescription())
-                        .inputSchema(descriptor.getInputSchema())
-                        .build();
-
-                toolSpecs.add(new McpServerFeatures.SyncToolSpecification(toolDefinition, null, this::handleToolCall));
+                toolSpecs.add(new McpServerFeatures.SyncToolSpecification(ListedTool.of(descriptor), null,
+                        this::handleToolCall));
  log.info("Registered tool: {} (from server '{}')", descriptor.getPublicName(), descriptor.getServerConfigName());
             }
             if (!toolSpecs.isEmpty()) {

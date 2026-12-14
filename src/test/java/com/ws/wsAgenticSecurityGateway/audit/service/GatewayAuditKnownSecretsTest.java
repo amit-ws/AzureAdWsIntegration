@@ -35,6 +35,7 @@ class GatewayAuditKnownSecretsTest {
     private final GatewayAuditLogRepository repository = mock(GatewayAuditLogRepository.class);
     private final PdpAuditLogRepository ledger = mock(PdpAuditLogRepository.class);
     private final GatewayAuditService audit = new GatewayAuditService(repository, ledger);
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
 
     @BeforeEach
     void learn() {
@@ -69,9 +70,10 @@ class GatewayAuditKnownSecretsTest {
     @DisplayName("a rate-limit reply repeating the key, in content and in a structured part, is stored with the marker")
     void rateLimitReply() {
         String reply = "We have detected your API key as " + KEY + " and our standard API rate limit is 25 requests per day.";
+        // A structured part the text doesn't carry is stored too (M2 Stage 6), so both copies are masked.
         audit.auditClientToolInvocation("s1", "c1", "alpha", "GLOBAL_QUOTE", Map.of("symbol", "IBM"),
-                Map.of("content", List.of(Map.of("type", "text", "text", reply)),
-                        "structuredContent", Map.of("Information", reply)), 10L, LocalDateTime.now(), 1);
+                JSON.valueToTree(List.of(Map.of("type", "text", "text", reply))), false,
+                JSON.valueToTree(Map.of("Information", reply, "limit", 25)), 10L, LocalDateTime.now(), 1);
         String stored = saved().getResponsePayload().toString();
         assertThat(stored).doesNotContain(KEY);
         assertThat(stored.split(java.util.regex.Pattern.quote(MARKER), -1)).hasSize(3);
@@ -129,8 +131,8 @@ class GatewayAuditKnownSecretsTest {
     @DisplayName("a record holding no known value is stored exactly as it would be with nothing learned")
     void cleanRecordUnchanged() {
         Runnable call = () -> audit.auditClientToolInvocation("s6", "c6", "alpha", "GLOBAL_QUOTE",
-                Map.of("symbol", "IBM"), Map.of("content", List.of(Map.of("type", "text", "text", "price 101.5"))),
-                10L, LocalDateTime.of(2026, 12, 14, 1, 2), 6);
+                Map.of("symbol", "IBM"), JSON.valueToTree(List.of(Map.of("type", "text", "text", "price 101.5"))),
+                false, null, 10L, LocalDateTime.of(2026, 12, 14, 1, 2), 6);
         call.run();
         String withKeyLearned = all(saved());
         KnownSecrets.forgetAllForTests();

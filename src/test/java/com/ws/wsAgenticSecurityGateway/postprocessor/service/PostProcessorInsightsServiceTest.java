@@ -161,6 +161,42 @@ class PostProcessorInsightsServiceTest {
                 .as("the new check already read part of the baseline, so the key reaching the agent is new").isEmpty();
     }
 
+    private void recentReads(Object[]... reads) {
+        when(repo.recentReadsAt(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), eq("RESTRICTED"), any(LocalDateTime.class)))
+                .thenReturn(List.of(reads));
+    }
+
+    @Test
+    void drift_foundOnlyAfterTheGatewayReadsWholeToolAnswers_isNoted() {
+        // M2 Stage 6: the baseline was read from text blocks only; every recent RESTRICTED answer was read whole (its
+        // structured part, links and error text), so the rise may come from what the gateway now reads.
+        driftFromPublicToRestricted();
+        when(repo.baselineVersions(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), any(LocalDateTime.class)))
+                .thenReturn(List.of("v1", "v2"));
+        recentReads(new Object[]{"TOOL", "v3"});
+        assertThat(svc.insights().drift().get(0).readsMore()).isTrue();
+    }
+
+    @Test
+    void drift_withAnAnswerReadTheOldWayOrABaselineReadWhole_isNotNoted() {
+        driftFromPublicToRestricted();
+        when(repo.baselineVersions(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), any(LocalDateTime.class)))
+                .thenReturn(List.of("v2"));
+        recentReads(new Object[]{"TOOL", "v3"}, new Object[]{"TOOL", "v2"});
+        assertThat(svc.insights().drift().get(0).readsMore()).as("one answer read the old way rose too").isFalse();
+
+        recentReads(new Object[]{"SKILL", "v3"});
+        assertThat(svc.insights().drift().get(0).readsMore()).as("a skill's reading didn't change").isFalse();
+
+        when(repo.baselineVersions(eq("t1"), eq("alpha"), eq("GLOBAL_QUOTE"), any(LocalDateTime.class)))
+                .thenReturn(List.of("v2", "v3"));
+        recentReads(new Object[]{"TOOL", "v3"});
+        assertThat(svc.insights().drift().get(0).readsMore()).as("part of the baseline was read whole").isFalse();
+
+        recentReads();
+        assertThat(svc.insights().drift().get(0).readsMore()).as("nothing to read: never claimed").isFalse();
+    }
+
     @Test
     void classifierVersions_readAsNumbers() {
         assertThat(com.ws.wsAgenticSecurityGateway.postprocessor.classifier.EgressClassifier.versionNumber("v2")).isEqualTo(2);
