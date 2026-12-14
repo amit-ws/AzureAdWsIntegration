@@ -11,7 +11,8 @@ import java.util.List;
  * <p>It deliberately holds no counts. When piece 9 runs an approved call it re-checks the call from scratch (fresh
  * task check, fresh facts), and that re-check reserves the step, the repeat count and any company room again.
  *
- * @param v          format version (1)
+ * @param v          format version: 2 since build order step 35 (a hold records the label it was checked with); 1
+ *                   before, readable but with no label recorded
  * @param id         the hold id
  * @param tenant     the task's tenant
  * @param task       the task the hold belongs to, as verified when the step was decided
@@ -26,6 +27,8 @@ import java.util.List;
  * @param call       the held call's keyed fingerprints, or null when no call is held
  * @param flags      what the approval card must show (outside content read, fallback, over the allowance, a broken
  *                   label) and the step's effect
+ * @param label      the label the step was checked with (its id and version), or null when no label applied to it;
+ *                   always null in format 1
  * @param retypeArg  the input the person must re-type when flagged (an order's quantity, a send's recipient), or null
  * @param correlationId the held step's correlation id (joins its decision records), or null
  * @param traceId    the held step's trace id (for the run's records), or null
@@ -47,6 +50,7 @@ public record HoldEnvelope(
         Actor actor,
         Call call,
         Flags flags,
+        Label label,
         String retypeArg,
         String correlationId,
         String traceId,
@@ -80,5 +84,15 @@ public record HoldEnvelope(
 
     public record Flags(boolean outsideContent, String outsideContentSource, boolean fallback, boolean budgetReached,
                         boolean labelBroken, String effect) {
+    }
+
+    /**
+     * The label a held step was checked with (build order step 35): an approved run of the step runs only while that
+     * same label, at that same version, applies to its tool where the tool is now.
+     *
+     * @param id      the label's id
+     * @param version the label's version when the step was checked
+     */
+    public record Label(String id, int version) {
     }
 }

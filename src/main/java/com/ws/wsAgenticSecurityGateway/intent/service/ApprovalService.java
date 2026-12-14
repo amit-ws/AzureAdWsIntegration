@@ -21,6 +21,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRead;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.orchestration.HopOrchestrator;
@@ -48,6 +49,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -109,6 +111,7 @@ public class ApprovalService {
     private final HopOrchestrator orchestrator;
     private final GatewayAuditService audit;
     private final IntentProperties properties;
+    private final ToolLabelCatalog labels;
 
     /** A reply: the HTTP status, the body, and the Retry-After seconds (or null). */
     public record Reply(int status, Map<String, Object> body, Integer retryAfter) {
@@ -118,13 +121,29 @@ public class ApprovalService {
     record Owned(HoldCheck check, StoredHold hold, HoldEnvelope env) {
     }
 
-    /** What running the hold's call needs, from its verified copies, or why it can't run from here. */
+    /**
+     * What running the hold's call needs, from its verified copies, or why it can't run from here.
+     *
+     * @param label the label the step was checked with, which applies now exactly as then (null when none did then and
+     *              none does now): the run is decided with this one (build order step 35)
+     */
     record Prepared(Map<String, Object> args, PolicyEvaluationRequest request, ActChain chain, UUID agentId,
-                    String cannot) {
+                    StoredLabel label, String cannot) {
         static Prepared cannot(String why) {
-            return new Prepared(null, null, null, null, why);
+            return new Prepared(null, null, null, null, null, why);
         }
     }
+
+    /** The label that applies to a held tool now if it is the one the step was checked with, or why not. */
+    record LabelNow(StoredLabel label, String cannot) {
+    }
+
+    static final String HELD_BEFORE_VERSIONS = "This action was held before the gateway recorded which review of a "
+            + "tool each request is checked with, so it can't be run from here.";
+    static final String REVIEW_CHANGED = "The review of this action's tool changed after it was held, so it can't be "
+            + "run from here.";
+    static final String REVIEW_UNREADABLE = "The review of this action's tool can't be checked right now, so it "
+            + "can't be run from here.";
 
     /** How a run went: the claim, the run, and (once claimed) the status the hold was finished with. */
     record Ran(HoldService.Claim claim, ApprovedRun run, HoldStatus finished) {
@@ -135,7 +154,8 @@ public class ApprovalService {
     }
 
     public ApprovalService(HoldStore store, HoldService holds, TaskStore tasks, TaskStateRegistry states,
-                           HopOrchestrator orchestrator, GatewayAuditService audit, IntentProperties properties) {
+                           HopOrchestrator orchestrator, GatewayAuditService audit, IntentProperties properties,
+                           ToolLabelCatalog labels) {
         this.store = store;
         this.holds = holds;
         this.tasks = tasks;
@@ -143,6 +163,7 @@ public class ApprovalService {
         this.orchestrator = orchestrator;
         this.audit = audit;
         this.properties = properties;
+        this.labels = labels;
     }
 
     private volatile IntentModeSource modes;
@@ -559,6 +580,9 @@ public class ApprovalService {
         HoldEnvelope env = o.env();
         TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(t.task().envelope().exp()));
         Hop hop = new Hop(CapabilityType.TOOL, env.capability().publicName(), r.args(), null, RequestContext.empty());
+        // The run is decided with the label the person's card was checked with (build order step 35): a label
+        // approved or changed from here on applies to the next step, never to this one.
+        hop.keepLabelRead(new LabelRead(r.label()));
         ApprovedCall call = new ApprovedCall(o.hold().id(), env.tenant(), new TaskRef(o.hold().taskId(),
                 env.task().s256()), env.capability().publicName(), env.capability().server(),
                 env.capability().original(), env.capability().protocol(), r.agentId(), env.actor().sessionId(),
@@ -833,7 +857,45 @@ public class ApprovalService {
             return Prepared.cannot("This action's record doesn't match who asked for it, so it can't be run from "
                     + "here.");
         }
-        return new Prepared(args, request, chain, agentId, null);
+        LabelNow label = labelNow(labels, env);
+        if (label.cannot() != null) {
+            return Prepared.cannot(label.cannot());
+        }
+        return new Prepared(args, request, chain, agentId, label.label(), null);
+    }
+
+    /**
+     * The label that applies to the held tool now, if it is the one the step was checked with (build order step 35):
+     * the same label at the same version (a label flagged Stale since still is), or none then and none now. A run is
+     * decided with the review the person saw when it was held, or not at all: a label approved, changed, retired or
+     * left behind at another address since then stops the run. A hold made before labels were recorded can't show
+     * which one it was checked with, so it can't run either.
+     */
+    static LabelNow labelNow(ToolLabelCatalog catalog, HoldEnvelope env) {
+        if (env.v() < HoldStore.FORMAT_VERSION) {
+            return new LabelNow(null, HELD_BEFORE_VERSIONS);
+        }
+        if (catalog == null || env.capability() == null) {
+            return new LabelNow(null, REVIEW_UNREADABLE);
+        }
+        Optional<StoredLabel> now;
+        try {
+            CapabilityType type = CapabilityType.valueOf(env.capability().type());
+            now = catalog.applyingNow(env.tenant(), type, env.capability().server(), env.capability().original(),
+                    env.capability().publicName());
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: the label of hold {}'s tool couldn't be read ({}); it can't run now", env.id(),
+                    e.getClass().getSimpleName());
+            return new LabelNow(null, REVIEW_UNREADABLE);
+        }
+        HoldEnvelope.Label held = env.label();
+        if (held == null) {
+            return now.isEmpty() ? new LabelNow(null, null) : new LabelNow(null, REVIEW_CHANGED);
+        }
+        if (now.isEmpty() || !now.get().id().toString().equals(held.id()) || now.get().version() != held.version()) {
+            return new LabelNow(null, REVIEW_CHANGED);
+        }
+        return new LabelNow(now.get(), null);
     }
 
     /**
@@ -903,7 +965,7 @@ public class ApprovalService {
         CardWords w = words;
         TaskEnvelope task = w != null ? requestOf(o, now) : null;
         card.put("effect", effect(env));
-        card.put("roles", w != null ? roles(w.labels(), env, values, task) : null);
+        card.put("roles", w != null ? roles(heldLabel(env, r), env, values, task) : null);
         card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
         card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
         card.put("warnings", warnings(env, question));
@@ -963,23 +1025,14 @@ public class ApprovalService {
      * step was held with: none for a tool nobody reviewed, a label that didn't match the tool, or a label whose effect
      * has changed since.
      */
-    static Map<String, Object> roles(ToolLabelCatalog catalog, HoldEnvelope env, Map<String, Object> values,
+    static Map<String, Object> roles(StoredLabel held, HoldEnvelope env, Map<String, Object> values,
                                      TaskEnvelope task) {
         String effect = effect(env);
-        if (catalog == null || values == null || effect == null || env.flags().labelBroken()
+        if (held == null || values == null || effect == null || env.flags().labelBroken()
                 || env.capability() == null) {
             return null;
         }
-        ToolLabel label;
-        try {
-            CapabilityType type = CapabilityType.valueOf(env.capability().type());
-            label = (env.capability().server() != null && env.capability().original() != null
-                    ? catalog.findByKey(env.tenant(), type, env.capability().server(), env.capability().original())
-                    : catalog.find(env.tenant(), type, env.capability().publicName()))
-                    .map(StoredLabel::label).orElse(null);
-        } catch (RuntimeException e) {
-            return null;
-        }
+        ToolLabel label = held.label();
         if (label == null || label.effect() == null || !label.effect().name().equals(effect)) {
             return null;
         }
@@ -998,6 +1051,21 @@ public class ApprovalService {
         out.put("toYou", to == null ? null : TaskSummary.isOwner(to, ownerEmail) ? Boolean.TRUE
                 : ownerEmail != null && !ownerEmail.isBlank() ? Boolean.FALSE : null);
         return out;
+    }
+
+    /**
+     * The label a card's values are named by: the one its step was checked with, when it applies now exactly as then
+     * (build order step 35). Null for a card with no call, for a tool nobody reviewed, and once the review changed.
+     */
+    private StoredLabel heldLabel(HoldEnvelope env, Prepared r) {
+        if (env.call() == null) {
+            return null;
+        }
+        if (r != null && r.cannot() == null) {
+            return r.label();
+        }
+        LabelNow now = labelNow(labels, env);
+        return now.cannot() == null ? now.label() : null;
     }
 
     /**

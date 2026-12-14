@@ -78,7 +78,7 @@ class ApprovalQueueDbTest {
         NewHold h = new NewHold(tenantName, UUID.randomUUID(), TASK_S256, owner, "https://idp.example/realms/r",
                 HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, List.of("CHANGE_NOT_CONFIRMED"), List.of(), "TOOL",
                 "broker_place_order", "broker", "place_order", "MCP", "advisor", agentId, "session-1", false,
-                callMac, ARGS, PDP, new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), "quantity",
+                callMac, ARGS, PDP, new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, "quantity",
                 "order not confirmed", "corr-queue", null);
         return store.create(h, at).hold();
     }
@@ -87,7 +87,7 @@ class ApprovalQueueDbTest {
         NewHold h = new NewHold(tenantName, UUID.randomUUID(), TASK_S256, owner, "https://idp.example/realms/r",
                 HoldKind.BUDGET, HoldCard.BUDGET, List.of(), List.of("intent-call-budget"), "SKILL",
                 "news_sentiment", null, null, "A2A", "advisor", null, null, false, null, null, null,
-                new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null, "needs more lookups",
+                new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null, null, "needs more lookups",
                 "corr-queue", null);
         return store.create(h, at).hold();
     }

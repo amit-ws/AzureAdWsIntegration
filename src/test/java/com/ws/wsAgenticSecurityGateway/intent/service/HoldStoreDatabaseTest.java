@@ -79,7 +79,7 @@ class HoldStoreDatabaseTest {
                 HoldCard.CHANGE_IN_RESEARCH, List.of("CHANGE_IN_RESEARCH", "POLICY"), List.of("ask-rule"), "TOOL",
                 "broker_place_order", "broker", "place_order", "MCP", "advisor", "agent-id-1", "session-1", false,
                 keys.callId(("call:" + argsJson).getBytes(java.nio.charset.StandardCharsets.UTF_8)), argsJson, PDP,
-                new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), "quantity",
+                new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, "quantity",
                 "an order in a research request", "corr-db", null);
     }
 
@@ -87,7 +87,7 @@ class HoldStoreDatabaseTest {
         return new NewHold(tenant, taskId, TASK_S256, "sub-db", "https://idp.example/realms/r", HoldKind.BUDGET,
                 HoldCard.BUDGET, List.of(), List.of("intent-call-budget"), "SKILL", "news.sentiment", null, null, "A2A",
                 "advisor", null, null, false, null, null, null,
-                new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null, "needs more lookups", "corr-db",
+                new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null, null, "needs more lookups", "corr-db",
                 null);
     }
 
@@ -355,7 +355,7 @@ class HoldStoreDatabaseTest {
                 HoldKind.BUDGET, HoldCard.BUDGET, List.of(), List.of("intent-call-budget"), "TOOL",
                 "alphavantage_GLOBAL_QUOTE", "alphavantage", "GLOBAL_QUOTE", "MCP", "advisor", null, null, false,
                 keys.callId("q".getBytes(java.nio.charset.StandardCharsets.UTF_8)), ARGS, PDP,
-                new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null, "needs more lookups", "corr-db",
+                new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null, null, "needs more lookups", "corr-db",
                 null);
         UUID withCall = store.create(carrying, now).hold().id();
         assertThatThrownBy(() -> store.continueWithoutCall(verified(withCall), "continued", now))
@@ -388,7 +388,7 @@ class HoldStoreDatabaseTest {
         NewHold b = new NewHold(a.tenant(), UUID.randomUUID(), a.taskS256(), a.ownerSub(), a.ownerIdp(), a.kind(),
                 a.card(), a.asks(), a.askedBy(), a.capabilityType(), a.publicName(), a.serverName(), a.originalName(),
                 a.protocol(), a.actorKey(), a.agentId(), a.sessionId(), a.ownCredentials(), a.callMac(), a.argsJson(),
-                a.pdpRequestJson(), a.flags(), a.retypeArg(), a.reason(), a.correlationId(), a.traceIdHint());
+                a.pdpRequestJson(), a.flags(), null, a.retypeArg(), a.reason(), a.correlationId(), a.traceIdHint());
         HoldStore.Created first = store.create(a, now);
         HoldStore.Created second = store.create(b, now);
         assertThat(first.created()).isTrue();

@@ -519,7 +519,18 @@ public class HoldService {
                 hop.serverName(), hop.originalName(), q.protocol(), IntentFactsService.actorKey(q.chain()),
                 q.agentId() != null ? q.agentId().toString() : null, q.sessionId(), q.ownCredentials(), callMac,
                 argsJson, hasCall ? new String(CanonicalJson.bytes(q.pdpRequest()), StandardCharsets.UTF_8) : null,
-                flags, hasCall ? retypeArg(hop, task.tenant()) : null, reason, q.correlationId(), hop.traceId());
+                flags, checkedWith(hop, task.tenant()), hasCall ? retypeArg(hop, task.tenant()) : null, reason,
+                q.correlationId(), hop.traceId());
+    }
+
+    /**
+     * The label the step was checked with (build order step 35), kept on the step when its facts were worked out:
+     * its id and version, or null when none applied.
+     */
+    private HoldEnvelope.Label checkedWith(Hop hop, String tenant) {
+        return labels.forHop(hop, tenant)
+                .map(l -> new HoldEnvelope.Label(l.id().toString(), l.version()))
+                .orElse(null);
     }
 
     /** The input the person re-types on a flagged card: the quantity of an order, the recipient of a send. */

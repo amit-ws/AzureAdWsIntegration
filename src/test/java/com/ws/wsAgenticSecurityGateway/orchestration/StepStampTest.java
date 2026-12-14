@@ -34,6 +34,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import org.slf4j.MDC;
 
 import java.util.HashMap;
@@ -92,7 +96,8 @@ class StepStampTest {
 
     private void remember() {
         for (String k : new String[]{"wsTenant", HopOrchestrator.MDC_INTENT_MODE, HopOrchestrator.MDC_MODE_VERSION,
-                HopOrchestrator.MDC_MODE_SOURCE, HopOrchestrator.MDC_RUN_ID, HopOrchestrator.MDC_STEP_EFFECT}) {
+                HopOrchestrator.MDC_MODE_SOURCE, HopOrchestrator.MDC_RUN_ID, HopOrchestrator.MDC_STEP_EFFECT,
+                HopOrchestrator.MDC_LABEL_ID, HopOrchestrator.MDC_LABEL_VERSION}) {
             duringStep.put(k, MDC.get(k));
         }
     }
@@ -106,6 +111,8 @@ class StepStampTest {
         assertThat(MDC.get(HopOrchestrator.MDC_MODE_VERSION)).isNull();
         assertThat(MDC.get(HopOrchestrator.MDC_MODE_SOURCE)).isNull();
         assertThat(MDC.get(HopOrchestrator.MDC_STEP_EFFECT)).isNull();
+        assertThat(MDC.get(HopOrchestrator.MDC_LABEL_ID)).isNull();
+        assertThat(MDC.get(HopOrchestrator.MDC_LABEL_VERSION)).isNull();
     }
 
     // ── The hop itself ───────────────────────────────────────────────────────────────────────────────
@@ -191,6 +198,35 @@ class StepStampTest {
         MDC.put(HopOrchestrator.MDC_STEP_EFFECT, "READ");
         orchestrator.handle(hop());
         assertThat(duringStep.get(HopOrchestrator.MDC_STEP_EFFECT)).as("not known").isNull();
+        noModeKeysLeft();
+    }
+
+    @Test
+    @DisplayName("build order step 35: the label that decides a step (id and version) is in its log context in every "
+            + "state, so every record it writes names it; none when no label applies, also when an earlier one was "
+            + "left there; gone after the step")
+    void labelInEveryState() {
+        orchestrator.setIntentFactsService(facts);
+        TestLabels.Fake labels = TestLabels.fake();
+        StoredLabel first = labels.putAt("alphavantage", "GLOBAL_QUOTE", new ToolLabel(CapabilityType.TOOL, TOOL,
+                ToolEffect.READ, "symbol", false, null, null, null, false, "n"), "a".repeat(43));
+        StoredLabel label = labels.set(first.id(), 4, com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus.APPROVED);
+        when(facts.stepLabel(any())).thenReturn(java.util.Optional.of(label));
+        for (IntentMode mode : IntentMode.values()) {
+            duringStep.clear();
+            orchestrator.setIntentModeSource(Steps.modes(mode));
+            orchestrator.handle(hop());
+            assertThat(duringStep).as(mode.name()).containsEntry(HopOrchestrator.MDC_LABEL_ID, label.id().toString())
+                    .containsEntry(HopOrchestrator.MDC_LABEL_VERSION, "4");
+            noModeKeysLeft();
+        }
+        when(facts.stepLabel(any())).thenReturn(java.util.Optional.empty());
+        MDC.put(HopOrchestrator.MDC_LABEL_ID, label.id().toString());
+        MDC.put(HopOrchestrator.MDC_LABEL_VERSION, "4");
+        duringStep.clear();
+        orchestrator.handle(hop());
+        assertThat(duringStep.get(HopOrchestrator.MDC_LABEL_ID)).as("none applies").isNull();
+        assertThat(duringStep.get(HopOrchestrator.MDC_LABEL_VERSION)).as("none applies").isNull();
         noModeKeysLeft();
     }
 

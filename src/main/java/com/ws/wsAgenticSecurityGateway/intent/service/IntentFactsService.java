@@ -21,6 +21,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
@@ -437,6 +438,23 @@ public class IntentFactsService {
             log.warn("Intent: what '{}' does couldn't be read from its label ({}); its records won't say",
                     hop.publicName(), e.getClass().getSimpleName());
             return null;
+        }
+    }
+
+    /**
+     * The label the step is decided with (build order step 35), the same one its effect comes from, so its records can
+     * say which review of the tool decided it. Empty for a prompt or resource and for a tool nobody reviewed. Never
+     * throws.
+     */
+    public Optional<StoredLabel> stepLabel(Hop hop) {
+        if (hop == null || hop.capabilityType() == null || hop.capabilityType() == CapabilityType.PROMPT
+                || hop.capabilityType() == CapabilityType.RESOURCE) {
+            return Optional.empty();
+        }
+        try {
+            return labels.forHop(hop, hop.stepMode().tenant());
+        } catch (RuntimeException e) {
+            return Optional.empty();
         }
     }
 

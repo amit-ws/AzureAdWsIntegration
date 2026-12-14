@@ -125,6 +125,18 @@ public class PdpAuditLog {
     @Column(name = "step_effect", length = 8)
     private String stepEffect;
 
+    /**
+     * The label that decided the step (build order step 35): its id and its version at that moment, so a later
+     * reader can tell which review of the tool a step was decided with. Null when no label applied (a tool nobody
+     * reviewed, a prompt or a resource), on rows outside a step, and on rows written before the gateway recorded it.
+     * Recorded only: no decision reads it.
+     */
+    @Column(name = "label_id")
+    private UUID labelId;
+
+    @Column(name = "label_version")
+    private Integer labelVersion;
+
     // Watch only (M0b): what On would have done with this step. Never enforced and never shown to the person; set only
     // on the decision row of a step that ran in Watch only, null on every other row.
 

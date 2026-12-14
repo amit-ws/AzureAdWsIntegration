@@ -84,7 +84,7 @@ class MyRequestsDbTest {
         holds.create(new NewHold(tenant, ref.id(), ref.s256(), sub, IDP, HoldKind.CALL, HoldCard.SEND,
                 List.of("SEND"), List.of(), "TOOL", "mailer_send", "mailer", "send", "MCP", "advisor", null,
                 "session-1", false, callMac, args, "{\"action\":\"toolCall\"}",
-                new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, "send a result",
+                new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, null, "send a result",
                 "corr-mine", null), now.minusSeconds(60));
     }
 

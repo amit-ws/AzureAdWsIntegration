@@ -28,9 +28,13 @@ public interface IntentLabelRepository extends JpaRepository<IntentLabelEntity, 
     @Query("select l from IntentLabelEntity l where l.id = :id and l.wsTenantName = :tenant")
     Optional<IntentLabelEntity> lockForChange(@Param("id") UUID id, @Param("tenant") String tenant);
 
-    /** How many of the two unique keys the labels rely on exist (2 when the tables were created correctly). */
+    /**
+     * How many of the two unique keys the labels rely on exist as they must (2 when the tables were created correctly):
+     * the label's key counts only when it includes the address (build order step 35).
+     */
     @Query(value = "select (select count(*) from pg_constraint where conname = 'uk_intent_label_key' "
-            + "and conrelid = to_regclass('ws_agentic_security.intent_label')) "
+            + "and conrelid = to_regclass('ws_agentic_security.intent_label') "
+            + "and pg_get_constraintdef(oid) like '%endpoint_s256%') "
             + "+ (select count(*) from pg_constraint where conname = 'uk_intent_review_event_seq' "
             + "and conrelid = to_regclass('ws_agentic_security.intent_review_event'))", nativeQuery = true)
     long countLabelKeys();

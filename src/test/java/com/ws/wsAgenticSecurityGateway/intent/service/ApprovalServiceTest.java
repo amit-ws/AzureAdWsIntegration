@@ -1,6 +1,13 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStore;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
+import java.nio.charset.StandardCharsets;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -107,6 +114,8 @@ class ApprovalServiceTest {
 
     private final Map<UUID, IntentHoldEntity> rows = new LinkedHashMap<>();
     private IntentProperties props;
+    private TestLabels.Fake fake;
+    private HoldKeys keys;
     private ToolLabelCatalog labels;
     private GatewayAgentRepository agentRepo;
     private HoldStore store;
@@ -127,10 +136,10 @@ class ApprovalServiceTest {
         props = new IntentProperties();
         props.setMaxPendingHoldsPerTask(10);
         SecretCryptoService crypto = new SecretCryptoService("test-only-key-material");
-        HoldKeys keys = new HoldKeys(crypto, props);
+        keys = new HoldKeys(crypto, props);
         store = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props);
         registry = new TaskStateRegistry(props);
-        labels = TestLabels.fake()
+        fake = TestLabels.fake()
                 .put("alphavantage", QUOTE, new ToolLabel(CapabilityType.TOOL, QUOTE,
                         ToolEffect.READ, "symbol", false, null, null, null, false, "n"))
                 .put("alphavantage", ORDER, new ToolLabel(CapabilityType.TOOL, ORDER,
@@ -138,13 +147,13 @@ class ApprovalServiceTest {
                 .put("alphavantage", SEND_TOOL, new ToolLabel(CapabilityType.TOOL, SEND_TOOL,
                         ToolEffect.SEND, null, false, null, null, "to", false, "n"))
                 .put("alphavantage", BATCH, new ToolLabel(CapabilityType.TOOL, BATCH,
-                        ToolEffect.READ, "symbols", true, null, null, null, false, "n"))
-                .catalog();
+                        ToolEffect.READ, "symbols", true, null, null, null, false, "n"));
+        labels = fake.catalog();
         holds = new HoldService(props, store, keys, registry, labels, mock(GatewayAuditService.class));
         tasks = mock(TaskStore.class);
         orchestrator = mock(HopOrchestrator.class);
         audit = mock(GatewayAuditService.class);
-        service = new ApprovalService(store, holds, tasks, registry, orchestrator, audit, props);
+        service = new ApprovalService(store, holds, tasks, registry, orchestrator, audit, props, labels);
 
         taskId = UUID.randomUUID();
         long exp = Instant.now().getEpochSecond() + 900;
@@ -163,6 +172,160 @@ class ApprovalServiceTest {
     @AfterEach
     void tearDown() {
         ((Logger) LoggerFactory.getLogger(ApprovalService.class)).detachAppender(logs);
+    }
+
+    // ── The label a hold was checked with (build order step 35) ───────────────────────────────────────────
+
+    private StoredLabel quoteLabel() {
+        return fake.store().deciding(TENANT).byKey(CapabilityType.TOOL, "alphavantage", QUOTE).get(0);
+    }
+
+    private UUID quoteHold(String symbol) {
+        return hold(QUOTE, new HashMap<>(Map.of("symbol", symbol)), QUOTE_SCHEMA, facts("READ"),
+                chain("advisor", true), false, AGENT_ID, "admin-quotes");
+    }
+
+    private void refusedAsChanged(UUID id, String why) {
+        ApprovalService.Reply r = approve(id);
+        assertThat(r.status()).as(why).isEqualTo(409);
+        assertThat((String) r.body().get("error")).as(why).startsWith(ApprovalService.REVIEW_CHANGED)
+                .endsWith("You can decline it.");
+        assertThat(r.body()).as(why).containsEntry("stillWaiting", true);
+        assertThat(status(id)).as(why).isEqualTo(HoldStatus.PENDING);
+    }
+
+    /** The same envelope at another format version, sealing another label (or none). */
+    private static HoldEnvelope with(HoldEnvelope e, int v, HoldEnvelope.Label label) throws Exception {
+        java.lang.reflect.RecordComponent[] parts = HoldEnvelope.class.getRecordComponents();
+        Object[] values = new Object[parts.length];
+        Class<?>[] types = new Class<?>[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            types[i] = parts[i].getType();
+            values[i] = switch (parts[i].getName()) {
+                case "v" -> v;
+                case "label" -> label;
+                default -> parts[i].getAccessor().invoke(e);
+            };
+        }
+        return HoldEnvelope.class.getDeclaredConstructor(types).newInstance(values);
+    }
+
+    @Test
+    @DisplayName("Build order step 35: a hold records the label its step was checked with (id and version), and the "
+            + "approved run is checked with that same label, not a fresh read")
+    void heldWithItsLabel() {
+        StoredLabel label = quoteLabel();
+        UUID id = quoteHold();
+        HoldEnvelope env = store.verify(id).hold().envelope();
+        assertThat(env.v()).isEqualTo(HoldStore.FORMAT_VERSION);
+        assertThat(env.label()).isEqualTo(new HoldEnvelope.Label(label.id().toString(), label.version()));
+        runs(ApprovedRun.Outcome.DONE, ok());
+        assertThat(approve(id).status()).isEqualTo(200);
+        ArgumentCaptor<Hop> hop = ArgumentCaptor.forClass(Hop.class);
+        verify(orchestrator).runApproved(any(), hop.capture(), any());
+        assertThat(hop.getValue().labelRead()).isNotNull();
+        assertThat(hop.getValue().labelRead().label().id()).isEqualTo(label.id());
+        assertThat(hop.getValue().labelRead().label().version()).isEqualTo(label.version());
+    }
+
+    @Test
+    @DisplayName("Build order step 35: a held action whose tool's review changed since (a newer version, another label, "
+            + "none, or its server at another address) can't be run from here and stays waiting; a Stale flag alone "
+            + "doesn't stop it")
+    void reviewChangedSinceHeld() {
+        StoredLabel label = quoteLabel();
+        StoredLabel raw = fake.raw(label.id());
+
+        UUID newer = quoteHold("A");
+        fake.set(label.id(), 2, LabelStatus.APPROVED);
+        refusedAsChanged(newer, "a newer version of the same label");
+        fake.restore(raw);
+
+        UUID another = quoteHold("B");
+        fake.put("alphavantage", QUOTE, raw.label());
+        refusedAsChanged(another, "another label for the same tool");
+        StoredLabel replaced = quoteLabel();
+        fake.remove(replaced.id()).restore(raw);
+
+        UUID none = quoteHold("C");
+        fake.remove(label.id());
+        refusedAsChanged(none, "no label any more");
+        fake.restore(raw);
+
+        UUID moved = quoteHold("D");
+        fake.moveTo("MCP", "alphavantage", TestLabels.address("somewhere-else"));
+        refusedAsChanged(moved, "its server at another address");
+        fake.moveTo("MCP", "alphavantage", TestLabels.address("alphavantage"));
+
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+        for (UUID id : List.of(newer, another, none, moved)) {
+            assertThat(service.decline(person, id.toString(), Instant.now()).status()).isEqualTo(200);
+        }
+
+        UUID stale = quoteHold("E");
+        fake.set(label.id(), label.version(), LabelStatus.STALE);
+        runs(ApprovedRun.Outcome.DONE, ok());
+        assertThat(approve(stale).status()).as("flagged only: the same review still decides").isEqualTo(200);
+        verify(orchestrator).runApproved(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("Build order step 35: a hold made before labels were recorded can't be run from here, and can still be "
+            + "declined; when labels can't be read, nothing runs")
+    void heldBeforeVersionsOrUnreadable() throws Exception {
+        UUID old = quoteHold("F");
+        ObjectNode tree = (ObjectNode) new ObjectMapper().readTree(rows.get(old).getHoldJson());
+        tree.remove("label");
+        tree.put("v", 1);
+        String json = new String(CanonicalJson.bytes(tree), StandardCharsets.UTF_8);
+        rows.get(old).setHoldJson(json);
+        rows.get(old).setHoldMac(keys.seal(json));
+        assertThat(store.verify(old).result()).isEqualTo(HoldCheck.Result.VALID);
+        ApprovalService.Reply r = approve(old);
+        assertThat(r.status()).isEqualTo(409);
+        assertThat((String) r.body().get("error")).startsWith(ApprovalService.HELD_BEFORE_VERSIONS);
+        assertThat(service.decline(person, old.toString(), Instant.now()).status()).isEqualTo(200);
+
+        UUID held = quoteHold("G");
+        LabelStore down = new LabelStore(null, null, null, null, null) {
+            @Override
+            public TenantLabels deciding(String tenant) {
+                throw new IllegalStateException("connection refused");
+            }
+        };
+        ApprovalService unreadable = new ApprovalService(store, holds, tasks, registry, orchestrator, audit, props,
+                new ToolLabelCatalog(down, null));
+        ApprovalService.Reply u = unreadable.approve(person, held.toString(), null, Instant.now());
+        assertThat(u.status()).isEqualTo(409);
+        assertThat((String) u.body().get("error")).startsWith(ApprovalService.REVIEW_UNREADABLE);
+        assertThat(status(held)).isEqualTo(HoldStatus.PENDING);
+        HoldEnvelope env = store.verify(held).hold().envelope();
+        assertThat(ApprovalService.labelNow(null, env).cannot()).isEqualTo(ApprovalService.REVIEW_UNREADABLE);
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("Build order step 35: a hold that sealed no label runs only while none applies; one sealed with a label "
+            + "runs only with that exact label")
+    void sealedLabelMatrix() throws Exception {
+        StoredLabel label = quoteLabel();
+        HoldEnvelope env = store.verify(quoteHold("H")).hold().envelope();
+        assertThat(ApprovalService.labelNow(labels, env).cannot()).isNull();
+        assertThat(ApprovalService.labelNow(labels, env).label().id()).isEqualTo(label.id());
+        assertThat(ApprovalService.labelNow(labels, with(env, 2, null)).cannot())
+                .as("sealed none, one applies now").isEqualTo(ApprovalService.REVIEW_CHANGED);
+        assertThat(ApprovalService.labelNow(labels, with(env, 2, new HoldEnvelope.Label(label.id().toString(), 2)))
+                .cannot()).isEqualTo(ApprovalService.REVIEW_CHANGED);
+        assertThat(ApprovalService.labelNow(labels, with(env, 2, new HoldEnvelope.Label(UUID.randomUUID().toString(),
+                1))).cannot()).isEqualTo(ApprovalService.REVIEW_CHANGED);
+        assertThat(ApprovalService.labelNow(labels, with(env, 1, null)).cannot())
+                .isEqualTo(ApprovalService.HELD_BEFORE_VERSIONS);
+        StoredLabel raw = fake.raw(label.id());
+        fake.remove(label.id());
+        ApprovalService.LabelNow noneNow = ApprovalService.labelNow(labels, with(env, 2, null));
+        assertThat(noneNow.cannot()).as("sealed none, none applies now").isNull();
+        assertThat(noneNow.label()).isNull();
+        fake.restore(raw);
     }
 
     // ── Builders ───────────────────────────────────────────────────────────────────────────────────────────

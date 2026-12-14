@@ -47,7 +47,7 @@ class LabelStoreTest {
     private LabelStore store(long refreshMs) {
         IntentProperties props = new IntentProperties();
         props.getLabels().setRefreshMs(refreshMs);
-        return new LabelStore(labels, events, null, props);
+        return new LabelStore(labels, events, null, null, props);
     }
 
     @Test
@@ -57,6 +57,38 @@ class LabelStoreTest {
         assertThat(store.deciding(null).size()).isZero();
         assertThat(store.deciding(" ").size()).isZero();
         verify(labels, never()).findByWsTenantNameAndStatusIn(any(), anyCollection());
+    }
+
+    @Test
+    @DisplayName("Build order step 35: where each server or agent was last kept is read with its labels: one address "
+            + "per server or agent; two, or a row with none, means none; a change of what a server declares clears "
+            + "the copy at once")
+    void keptAddresses() {
+        IntentCapabilitySnapshotRepository snapshots = mock(IntentCapabilitySnapshotRepository.class);
+        when(snapshots.ownerAddresses(TENANT)).thenReturn(List.of(
+                new Object[]{"MCP", "one", "a1"}, new Object[]{"MCP", "one", "a1"},
+                new Object[]{"MCP", "two", "a1"}, new Object[]{"MCP", "two", "a2"},
+                new Object[]{"MCP", "three", "a3"}, new Object[]{"MCP", "three", null},
+                new Object[]{"MCP", "four", null}, new Object[]{"MCP", "four", "a4"},
+                new Object[]{"A2A", "one", "b1"}));
+        when(labels.findByWsTenantNameAndStatusIn(eq(TENANT), anyCollection()))
+                .thenReturn(List.of(row("GLOBAL_QUOTE", "APPROVED")));
+        IntentProperties props = new IntentProperties();
+        props.getLabels().setRefreshMs(60_000);
+        LabelStore store = new LabelStore(labels, events, snapshots, null, props);
+        LabelStore.TenantLabels t = store.deciding(TENANT);
+        assertThat(t.keptAddress("MCP", "one")).contains("a1");
+        assertThat(t.keptAddress("A2A", "one")).as("the protocol is part of who it is").contains("b1");
+        assertThat(t.keptAddress("MCP", "two")).isEmpty();
+        assertThat(t.keptAddress("MCP", "three")).isEmpty();
+        assertThat(t.keptAddress("MCP", "four")).isEmpty();
+        assertThat(t.keptAddress("MCP", "five")).isEmpty();
+
+        store.onDeclarationsChanged(new com.ws.wsAgenticSecurityGateway.capabilityRegistry.event
+                .CapabilitySnapshotChangedEvent(TENANT, "MCP", "two", java.util.UUID.randomUUID(), 1));
+        when(snapshots.ownerAddresses(TENANT)).thenReturn(List.<Object[]>of(new Object[]{"MCP", "two", "a2"}));
+        assertThat(store.deciding(TENANT).keptAddress("MCP", "two")).contains("a2");
+        verify(snapshots, times(2)).ownerAddresses(TENANT);
     }
 
     @Test
@@ -149,11 +181,11 @@ class LabelStoreTest {
         two.setOwnerName("other");
         two.setPublishedName("shared_name");
         LabelStore.TenantLabels t = new LabelStore.TenantLabels(List.of(LabelStore.stored(one),
-                LabelStore.stored(two)), 1);
+                LabelStore.stored(two)), java.util.Map.of(), 1);
         assertThat(t.sharedName(CapabilityType.TOOL, "shared_name")).isTrue();
         assertThat(t.byName(CapabilityType.TOOL, "shared_name")).isEmpty();
-        assertThat(t.byKey(CapabilityType.TOOL, "alphavantage", "X")).isPresent();
-        assertThat(t.byKey(CapabilityType.TOOL, "other", "Y")).isPresent();
+        assertThat(t.byKey(CapabilityType.TOOL, "alphavantage", "X")).isNotEmpty();
+        assertThat(t.byKey(CapabilityType.TOOL, "other", "Y")).isNotEmpty();
         assertThat(t.byKey(CapabilityType.SKILL, "alphavantage", "X")).as("another kind").isEmpty();
     }
 

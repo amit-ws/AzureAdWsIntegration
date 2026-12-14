@@ -9,8 +9,10 @@ import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStore;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -31,6 +33,12 @@ import java.util.Set;
  * approved one. A step read before the gateway has matched it to its server is read by the registration its name has
  * in the registry at that moment; a label for any other registration never applies to the step once it is matched (the
  * step then counts as not reviewed, the stricter answer).
+ *
+ * <p><b>Where the step goes (build order step 35).</b> A label applies only where its server or agent was reviewed:
+ * its address must be the one the server is reached at now (its live session, or the address the gateway sends the
+ * agent's messages to). A server repointed elsewhere goes back to review, and a same-named server at another address
+ * inherits nothing. A tool server with no live session can't be sent anything, so where it was last kept answers
+ * instead, and its steps are decided as before and then refused as not connected.
  */
 @Slf4j
 @Component
@@ -38,10 +46,18 @@ public class ToolLabelCatalog {
 
     private final LabelStore store;
     private final CapabilityRegistryService registry;
+    private final ServerAddresses addresses;
 
+    /** A reader with no live sessions to ask: every server and agent counts as being where it was last kept. */
     public ToolLabelCatalog(LabelStore store, CapabilityRegistryService registry) {
+        this(store, registry, null);
+    }
+
+    @Autowired
+    public ToolLabelCatalog(LabelStore store, CapabilityRegistryService registry, ServerAddresses addresses) {
         this.store = store;
         this.registry = registry;
+        this.addresses = addresses;
     }
 
     /**
@@ -99,12 +115,12 @@ public class ToolLabelCatalog {
                 }
             }
             if (owner != null && key != null) {
-                return new LabelRead(labels.byKey(type, owner, key).orElse(null));
+                return new LabelRead(applying(labels, t, labels.byKey(type, owner, key)).orElse(null));
             }
             if (labels.sharedName(type, hop.publicName())) {
                 return null;
             }
-            return new LabelRead(labels.byName(type, hop.publicName()).orElse(null));
+            return new LabelRead(applying(labels, t, labels.byName(type, hop.publicName())).orElse(null));
         } catch (RuntimeException e) {
             log.warn("Labels of tenant '{}' couldn't be read ({}); '{}' counts as not reviewed for this step", t,
                     e.getClass().getSimpleName(), hop.publicName());
@@ -118,11 +134,30 @@ public class ToolLabelCatalog {
      */
     public Optional<StoredLabel> findByKey(String tenant, CapabilityType type, String owner, String key) {
         try {
-            return store.deciding(tenant).byKey(type, owner, key);
+            LabelStore.TenantLabels labels = store.deciding(tenant);
+            return applying(labels, tenant, labels.byKey(type, owner, key));
         } catch (RuntimeException e) {
             log.warn("Labels of tenant '{}' couldn't be read ({})", tenant, e.getClass().getSimpleName());
             return Optional.empty();
         }
+    }
+
+    /**
+     * The label that applies now to the tool or skill a held step called (build order step 35): by registration key
+     * when the step knew its server or agent, else by published name, and only where its server or agent is now.
+     * Unlike the other reads here it throws when the labels can't be read, so a caller can tell "none applies" from
+     * "can't tell".
+     */
+    public Optional<StoredLabel> applyingNow(String tenant, CapabilityType type, String owner, String key,
+                                             String publicName) {
+        LabelStore.TenantLabels labels = store.deciding(tenant);
+        if (owner != null && key != null) {
+            return applying(labels, tenant, labels.byKey(type, owner, key));
+        }
+        if (labels.sharedName(type, publicName)) {
+            return Optional.empty();
+        }
+        return applying(labels, tenant, labels.byName(type, publicName));
     }
 
     /**
@@ -131,21 +166,68 @@ public class ToolLabelCatalog {
      */
     public Optional<StoredLabel> find(String tenant, CapabilityType type, String publicName) {
         try {
-            return store.deciding(tenant).byName(type, publicName);
+            LabelStore.TenantLabels labels = store.deciding(tenant);
+            return applying(labels, tenant, labels.byName(type, publicName));
         } catch (RuntimeException e) {
             log.warn("Labels of tenant '{}' couldn't be read ({})", tenant, e.getClass().getSimpleName());
             return Optional.empty();
         }
     }
 
-    /** Every approved label of the tenant; empty when they can't be read. */
+    /** Every approved label of the tenant that applies where its server or agent is now; empty when they can't be read. */
     public Collection<StoredLabel> deciding(String tenant) {
         try {
-            return store.deciding(tenant).all();
+            LabelStore.TenantLabels labels = store.deciding(tenant);
+            List<StoredLabel> out = new ArrayList<>();
+            for (StoredLabel s : labels.all()) {
+                if (s.boundTo(addressOf(labels, tenant, s.protocol(), s.owner()))) {
+                    out.add(s);
+                }
+            }
+            return out;
         } catch (RuntimeException e) {
             log.warn("Labels of tenant '{}' couldn't be read ({})", tenant, e.getClass().getSimpleName());
             return List.of();
         }
+    }
+
+    /**
+     * Where the server or agent is reached now, as an address fingerprint: its live address, or, when it isn't reached,
+     * where it was last kept. Null when that can't be told, and then no label applies.
+     */
+    public String addressOf(LabelStore.TenantLabels labels, String tenant, String protocol, String owner) {
+        ServerAddresses.Live live = addresses == null ? ServerAddresses.Live.NOT_REACHED
+                : addresses.live(tenant, protocol, owner);
+        if (live.reached()) {
+            return live.address();
+        }
+        return labels == null ? null : labels.keptAddress(protocol, owner).orElse(null);
+    }
+
+    /** Where the tenant's server or agent is reached now, as the other {@code addressOf} tells it. */
+    public String addressOf(String tenant, String protocol, String owner) {
+        try {
+            return addressOf(store.deciding(tenant), tenant, protocol, owner);
+        } catch (RuntimeException e) {
+            log.warn("Labels of tenant '{}' couldn't be read ({})", tenant, e.getClass().getSimpleName());
+            return addressOf(null, tenant, protocol, owner);
+        }
+    }
+
+    /** The one label of these (one registration, one per address) that was reviewed where its server is now. */
+    private Optional<StoredLabel> applying(LabelStore.TenantLabels labels, String tenant,
+                                           List<StoredLabel> candidates) {
+        if (candidates.isEmpty()) {
+            return Optional.empty();
+        }
+        StoredLabel first = candidates.get(0);
+        String address = addressOf(labels, tenant, first.protocol(), first.owner());
+        for (StoredLabel s : candidates) {
+            if (s.boundTo(address)) {
+                return Optional.of(s);
+            }
+        }
+        return Optional.empty();
     }
 
     /**

@@ -74,6 +74,8 @@ class ApprovalWiringTest {
             .withBean(IssuerTenants.class, () -> mock(IssuerTenants.class))
             .withBean(HoldStore.class, () -> mock(HoldStore.class))
             .withBean(HoldService.class, () -> mock(HoldService.class))
+            .withBean(com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog.class,
+                    () -> mock(com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog.class))
             .withBean(TaskStore.class, () -> mock(TaskStore.class))
             .withBean(TaskStateRegistry.class, () -> mock(TaskStateRegistry.class))
             .withBean(HopOrchestrator.class, () -> mock(HopOrchestrator.class))

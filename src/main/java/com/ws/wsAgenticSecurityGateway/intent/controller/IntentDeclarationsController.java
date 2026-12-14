@@ -43,8 +43,9 @@ public class IntentDeclarationsController {
     static final String NOT_A_TYPE = "That kind of change isn't one the list offers.";
     static final String POSITION_GONE = "The place to continue from isn't known. Load the list again.";
     static final String BAD_LIMIT = "Ask for between 1 and " + DeclaredChangesView.PAGE_MOST + " changes.";
-    static final String NAME_ONE = "Name one change or one item to compare.";
+    static final String NAME_ONE = "Name one change, one item or one label to compare.";
     static final String CHANGE_NOT_KEPT = "Nothing is kept for this change.";
+    static final String LABEL_NOT_KEPT = "There's no such label, or nothing is kept of its tool.";
     private static final Set<String> PROTOCOLS = Set.of("MCP", "A2A");
     private static final int NAME_MOST = 255;
 
@@ -174,27 +175,30 @@ public class IntentDeclarationsController {
     @GetMapping("/compare")
     public ResponseEntity<?> compare(HttpServletRequest request,
                                      @RequestParam(value = "change", required = false) String change,
-                                     @RequestParam(value = "item", required = false) String item) {
+                                     @RequestParam(value = "item", required = false) String item,
+                                     @RequestParam(value = "label", required = false) String label) {
         AdminActor admin = AdminActor.of(request);
         if (admin == null) {
             return notSignedIn();
         }
         boolean byChange = change != null && !change.isBlank();
         boolean byItem = item != null && !item.isBlank();
-        if (byChange == byItem) {
+        boolean byLabel = label != null && !label.isBlank();
+        if ((byChange ? 1 : 0) + (byItem ? 1 : 0) + (byLabel ? 1 : 0) != 1) {
             return bad(NAME_ONE);
         }
-        String missing = byChange ? CHANGE_NOT_KEPT : NOT_KEPT;
+        String missing = byChange ? CHANGE_NOT_KEPT : byLabel ? LABEL_NOT_KEPT : NOT_KEPT;
         UUID id;
         try {
-            id = UUID.fromString((byChange ? change : item).trim());
+            id = UUID.fromString((byChange ? change : byLabel ? label : item).trim());
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore())
                     .body(Map.of("error", missing));
         }
         try {
             Optional<Map<String, Object>> found = byChange ? changes.compareChange(admin.tenant(), id)
-                    : changes.compareFirst(admin.tenant(), id);
+                    : byLabel ? changes.compareLabel(admin.tenant(), id)
+                    : changes.compareItem(admin.tenant(), id);
             if (found.isEmpty()) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore())
                         .body(Map.of("error", missing));

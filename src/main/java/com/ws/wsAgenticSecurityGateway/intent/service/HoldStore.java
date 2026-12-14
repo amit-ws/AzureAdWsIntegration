@@ -49,7 +49,10 @@ import java.util.regex.Pattern;
 @Service
 public class HoldStore {
 
-    static final int FORMAT_VERSION = 1;
+    /** The sealed format written now: 2 since build order step 35 (it records the label a step was checked with). */
+    static final int FORMAT_VERSION = 2;
+    /** The format written before: read the same way, with no label recorded. */
+    static final int FIRST_FORMAT = 1;
     static final String ARGS_WRAPPER = "args:";
     static final String PDP_WRAPPER = "pdp:";
     static final int MAX_REASON = 256;
@@ -129,7 +132,7 @@ public class HoldStore {
                 new HoldEnvelope.Capability(h.capabilityType(), h.publicName(), h.serverName(), h.originalName(),
                         h.protocol()),
                 new HoldEnvelope.Actor(h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials()),
-                call, h.flags(), h.retypeArg(), correlationId, traceId, iat, exp);
+                call, h.flags(), h.label(), h.retypeArg(), correlationId, traceId, iat, exp);
         String holdJson = new String(CanonicalJson.bytes(envelope), StandardCharsets.UTF_8);
 
         IntentHoldEntity row = IntentHoldEntity.builder()
@@ -349,7 +352,7 @@ public class HoldStore {
         }
         HoldEnvelope env;
         try {
-            env = READER.readValue(json, HoldEnvelope.class);
+            env = read(json);
         } catch (Exception e) {
             problem(quiet, "Hold {} has sealed bytes that aren't a hold", id);
             return HoldCheck.of(HoldCheck.Result.EDITED);
@@ -510,14 +513,35 @@ public class HoldStore {
     }
 
     /**
+     * The sealed record, read strictly. A format 1 hold (made before build order step 35) has no label field: it is
+     * read as one with no label recorded, and every other field is read as strictly as ever.
+     */
+    static HoldEnvelope read(String json) throws java.io.IOException {
+        com.fasterxml.jackson.databind.JsonNode tree = READER.readTree(json);
+        if (tree instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.path("v").isInt()
+                && o.get("v").intValue() == FIRST_FORMAT) {
+            if (o.has("label")) {
+                throw new java.io.IOException("a format 1 hold never records a label");
+            }
+            o.putNull("label");
+            return READER.treeToValue(o, HoldEnvelope.class);
+        }
+        return READER.readValue(json, HoldEnvelope.class);
+    }
+
+    /**
      * The verified view: every field from the sealed bytes, which must be complete and consistent (a lifetime no
      * longer than the approval time allows, a "continue?" card only on a question, a held call only on a tool);
      * throws otherwise.
      */
     private static StoredHold sealedView(UUID id, HoldEnvelope env, HoldStatus status, String statusReason,
                                          long approvalTtlSeconds) {
-        if (env.v() != FORMAT_VERSION || !id.toString().equals(env.id())) {
+        if ((env.v() != FORMAT_VERSION && env.v() != FIRST_FORMAT) || !id.toString().equals(env.id())) {
             throw new IllegalArgumentException("not this hold");
+        }
+        if (env.label() != null && (env.v() == FIRST_FORMAT || !isUuid(env.label().id())
+                || env.label().version() < 1)) {
+            throw new IllegalArgumentException("a label that can't be the one checked");
         }
         if (blank(env.tenant()) || env.task() == null || blank(env.task().id()) || !isFingerprint(env.task().s256())
                 || env.owner() == null || blank(env.owner().sub()) || blank(env.owner().idp())
@@ -595,6 +619,17 @@ public class HoldStore {
 
     private static String cut(String s, int max) {
         return s == null ? null : (s.length() <= max ? s : s.substring(0, max));
+    }
+
+    private static boolean isUuid(String s) {
+        if (s == null) {
+            return false;
+        }
+        try {
+            return UUID.fromString(s).toString().equals(s);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private static boolean blank(String s) {

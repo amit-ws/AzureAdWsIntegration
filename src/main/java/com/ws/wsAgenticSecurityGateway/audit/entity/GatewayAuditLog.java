@@ -221,6 +221,18 @@ public class GatewayAuditLog {
     private String stepEffect;
 
     /**
+     * The label that decided the step (build order step 35): its id and its version at that moment, so a later
+     * reader can tell which review of the tool a step was decided with. Null when no label applied (a tool nobody
+     * reviewed, a prompt or a resource), on rows outside a step, and on rows written before the gateway recorded it.
+     * Recorded only: no decision reads it.
+     */
+    @Column(name = "label_id")
+    private UUID labelId;
+
+    @Column(name = "label_version")
+    private Integer labelVersion;
+
+    /**
      * Display-only carriers for the rest of Watch only's answer (<b>not persisted columns</b>). The authoritative store
      * is {@code pdp_audit_log}'s would_* columns; the chain view merges them onto the decision marker at read time,
      * like {@link #pdpPolicyId}. Always null on rows read from the {@code gateway_audit_log} table itself.

@@ -17,16 +17,19 @@ import java.util.UUID;
 
 /**
  * One label of one tenant (engine M3): what a tool or skill does and which of its inputs carry each role, bound to the
- * server or agent it belongs to and the tool's own name there (the registration key), with the tool version it was
- * written for, where it stands and who approved it. One row per registration key and tenant; it holds the label's
- * current version, and every version and every change of state is kept in {@code intent_review_event}. A row is never
- * removed: a label no longer used is RETIRED. Times are UTC. The table is created by Hibernate
- * {@code ddl-auto: update}; the gateway checks its unique key at startup.
+ * server or agent it belongs to, the tool's own name there and the address it was reviewed at (the registration key,
+ * build order step 35), with the tool version it was written for, where it stands and who approved it. One row per
+ * registration key and tenant: a server repointed to another address gets labels of its own there, and its labels at
+ * the old address stay as they were (they decide again only if it comes back). The row holds the label's current
+ * version, and every version and every change of state is kept in {@code intent_review_event}. A row is never removed:
+ * a label no longer used is RETIRED. Times are UTC. The table is created by Hibernate {@code ddl-auto: update}; the
+ * gateway checks at startup that its unique key exists and includes the address.
  */
 @Entity
 @Table(name = "intent_label", schema = "ws_agentic_security",
         uniqueConstraints = @UniqueConstraint(name = "uk_intent_label_key",
-                columnNames = {"ws_tenant_name", "protocol", "owner_name", "kind", "upstream_key_s256"}),
+                columnNames = {"ws_tenant_name", "protocol", "owner_name", "kind", "upstream_key_s256",
+                        "endpoint_s256"}),
         indexes = @Index(name = "ix_intent_label_status", columnList = "ws_tenant_name, status"))
 @Data
 @NoArgsConstructor
@@ -112,8 +115,11 @@ public class IntentLabelEntity {
     @Column(name = "pin", nullable = false, length = 43)
     private String pin;
 
-    /** Where the tool was reached when the label was written, as a digest and an origin (never the address). */
-    @Column(name = "endpoint_s256", length = 43)
+    /**
+     * The address the label was reviewed at, as a digest (never the address): part of the registration key, so never
+     * empty. A tool whose address can't be read gets no label.
+     */
+    @Column(name = "endpoint_s256", nullable = false, length = 43)
     private String endpointS256;
 
     @Column(name = "endpoint_origin", length = 512)

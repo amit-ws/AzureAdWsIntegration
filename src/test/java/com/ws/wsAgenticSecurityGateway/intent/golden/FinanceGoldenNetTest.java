@@ -802,7 +802,8 @@ class FinanceGoldenNetTest {
             orchestrator.setIntentFactsService(facts);
             orchestrator.setHoldService(holdService);
             this.holds = store;
-            approvals = new ApprovalService(store, holdService, taskStore, registry, orchestrator, audit, props);
+            approvals = new ApprovalService(store, holdService, taskStore, registry, orchestrator, audit, props,
+                    labels);
             stops = new RequestStopService(taskStore, registry, holdService, new PendingTurnStops(), audit, props);
             stops.setIntentModeSource(Steps.modes(mode));
 

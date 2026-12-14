@@ -361,12 +361,12 @@ class TaskViewServiceTest {
         private StoredHold hold(HoldKind kind, HoldCard card, HoldStatus status, boolean carriesCall,
                                 String ownerSub, String tenant, UUID forTask, long exp) {
             UUID id = UUID.randomUUID();
-            HoldEnvelope env = new HoldEnvelope(1, id.toString(), tenant, new HoldEnvelope.Task(forTask.toString(), "s"),
+            HoldEnvelope env = new HoldEnvelope(HoldStore.FORMAT_VERSION, id.toString(), tenant, new HoldEnvelope.Task(forTask.toString(), "s"),
                     new HoldEnvelope.Owner(ownerSub, IDP), kind.name(), card.name(), List.of(), List.of(), null,
                     new HoldEnvelope.Capability("TOOL", "broker_place_order", "broker", "place_order", "MCP"),
                     new HoldEnvelope.Actor("k", null, "session", false),
                     carriesCall ? new HoldEnvelope.Call("mac", "argsMac", "pdpMac") : null,
-                    new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, "corr", "trace",
+                    new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, null, "corr", "trace",
                     IAT, exp);
             StoredHold h = new StoredHold(id, kind, card, status, forTask, "mac", "broker_place_order", tenant,
                     Instant.ofEpochSecond(exp), env);

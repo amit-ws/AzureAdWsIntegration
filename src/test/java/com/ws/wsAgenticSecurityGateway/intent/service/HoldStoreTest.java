@@ -106,7 +106,7 @@ class HoldStoreTest {
         return new NewHold("tenant-a", taskId, TASK_S256, "sub-1", "https://idp.example/realms/r", HoldKind.CALL,
                 HoldCard.CHANGE_IN_RESEARCH, List.of("CHANGE_IN_RESEARCH", "POLICY"), List.of("ask-rule"), "TOOL",
                 "broker_place_order", "broker", "place_order", "MCP", "advisor", "agent-id-1", "session-1", true,
-                callMac(argsJson), argsJson, PDP, new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"),
+                callMac(argsJson), argsJson, PDP, new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null,
                 "quantity", "an order in a research request", "corr-1", "trace-1");
     }
 
@@ -114,7 +114,7 @@ class HoldStoreTest {
         return new NewHold("tenant-a", taskId, TASK_S256, "sub-1", "https://idp.example/realms/r", HoldKind.BUDGET,
                 HoldCard.BUDGET, List.of(), List.of("intent-call-budget"), "SKILL", "news.sentiment", null, null, "A2A",
                 "advisor", null, null, false, null, null, null,
-                new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null, "needs more lookups", "corr-2",
+                new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null, null, "needs more lookups", "corr-2",
                 null);
     }
 
@@ -123,7 +123,7 @@ class HoldStoreTest {
         return new NewHold(c.tenant(), c.taskId(), c.taskS256(), c.ownerSub(), c.ownerIdp(), HoldKind.BUDGET,
                 HoldCard.BUDGET, List.of(), List.of("intent-call-budget"), "TOOL", "alphavantage_GLOBAL_QUOTE",
                 "alphavantage", "GLOBAL_QUOTE", "MCP", c.actorKey(), c.agentId(), c.sessionId(), false, c.callMac(),
-                c.argsJson(), c.pdpRequestJson(), new HoldEnvelope.Flags(false, null, false, true, false, "READ"),
+                c.argsJson(), c.pdpRequestJson(), new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null,
                 null, "needs more lookups", "corr-3", null);
     }
 
@@ -282,6 +282,36 @@ class HoldStoreTest {
     }
 
     @Test
+    @DisplayName("Build order step 35: a hold made before labels were recorded still reads, with no label; a recorded "
+            + "label must be an id and a version")
+    void formatOneHoldsStayReadableWithNoLabel() throws Exception {
+        UUID a = store.create(call(ARGS), NOW).hold().id();
+        com.fasterxml.jackson.databind.node.ObjectNode tree = (com.fasterxml.jackson.databind.node.ObjectNode)
+                new com.fasterxml.jackson.databind.ObjectMapper().readTree(row(a).getHoldJson());
+        assertThat(tree.get("v").intValue()).isEqualTo(HoldStore.FORMAT_VERSION);
+        assertThat(tree.has("label")).as("a hold now records the label it was checked with").isTrue();
+        tree.remove("label");
+        tree.put("v", HoldStore.FIRST_FORMAT);
+        reseal(a, new String(CanonicalJson.bytes(tree), java.nio.charset.StandardCharsets.UTF_8));
+        HoldCheck check = store.verify(a);
+        assertThat(check.result()).as("a hold made before step 35 still reads").isEqualTo(HoldCheck.Result.VALID);
+        assertThat(check.hold().envelope().v()).isEqualTo(HoldStore.FIRST_FORMAT);
+        assertThat(check.hold().envelope().label()).isNull();
+        // A format 2 hold may name a label only as an id and a version of 1 or more.
+        tree.put("v", HoldStore.FORMAT_VERSION);
+        tree.putObject("label").put("id", "not-an-id").put("version", 1);
+        reseal(a, new String(CanonicalJson.bytes(tree), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
+        tree.putObject("label").put("id", UUID.randomUUID().toString()).put("version", 0);
+        reseal(a, new String(CanonicalJson.bytes(tree), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
+        tree.putObject("label").put("id", UUID.randomUUID().toString()).put("version", 3);
+        reseal(a, new String(CanonicalJson.bytes(tree), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.VALID);
+        assertThat(store.verify(a).hold().envelope().label().version()).isEqualTo(3);
+    }
+
+    @Test
     @DisplayName("edited bytes without the key (re-hashed or not), another format, duplicate keys, a copied row: EDITED")
     void verifyEditedBytes() {
         UUID a = store.create(call(ARGS), NOW).hold().id();
@@ -297,8 +327,11 @@ class HoldStoreTest {
 
         reseal(a, "{\"v\":1}");
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
-        reseal(a, json.replace("\"v\":1", "\"v\":2"));
-        assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"v\":2", "\"v\":3"));
+        assertThat(store.verify(a).result()).as("a format the gateway never wrote").isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"v\":2", "\"v\":1"));
+        assertThat(store.verify(a).result()).as("a format 1 hold never records a label")
+                .isEqualTo(HoldCheck.Result.EDITED);
         reseal(a, json.replaceFirst("\\{", "{\"tenant\":\"tenant-b\","));
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
         reseal(a, json.replace("\"owner\":{\"idp\":\"https://idp.example/realms/r\",\"sub\":\"sub-1\"}",
@@ -644,7 +677,7 @@ class HoldStoreTest {
                 f(field, "serverName", v, h.serverName()), h.originalName(), h.protocol(),
                 f(field, "actorKey", v, h.actorKey()), h.agentId(), h.sessionId(), h.ownCredentials(),
                 f(field, "callMac", v, h.callMac()), f(field, "argsJson", v, h.argsJson()),
-                f(field, "pdpRequestJson", v, h.pdpRequestJson()), f(field, "flags", v, h.flags()), h.retypeArg(),
+                f(field, "pdpRequestJson", v, h.pdpRequestJson()), f(field, "flags", v, h.flags()), null, h.retypeArg(),
                 f(field, "reason", v, h.reason()), f(field, "correlationId", v, h.correlationId()),
                 f(field, "traceIdHint", v, h.traceIdHint()));
     }

@@ -163,6 +163,9 @@ public class GatewayAuditService {
         static final String MDC_RUN_ID = "wsRunId";
         /** The log-context key a step puts what it does under (build order step 17; HopOrchestrator). */
         static final String MDC_STEP_EFFECT = "wsStepEffect";
+        /** The log-context keys a step puts the label that decided it under (build order step 35; HopOrchestrator). */
+        static final String MDC_LABEL_ID = "wsLabelId";
+        static final String MDC_LABEL_VERSION = "wsLabelVersion";
         /** What a step may be recorded as doing: its label's effect, or UNKNOWN for a tool nobody reviewed. */
         static final Set<String> STEP_EFFECTS = Set.of("READ", "WRITE", "SEND", "UNKNOWN");
 
@@ -2767,6 +2770,14 @@ public class GatewayAuditService {
                                 if (auditLog.getStepEffect() == null) {
                                         auditLog.setStepEffect(effectValue(org.slf4j.MDC.get(MDC_STEP_EFFECT)));
                                 }
+                                if (auditLog.getLabelId() == null && auditLog.getLabelVersion() == null) {
+                                        UUID labelId = uuidOrNull(org.slf4j.MDC.get(MDC_LABEL_ID));
+                                        Integer labelVersion = labelVersionValue(org.slf4j.MDC.get(MDC_LABEL_VERSION));
+                                        if (labelId != null && labelVersion != null) {
+                                                auditLog.setLabelId(labelId);
+                                                auditLog.setLabelVersion(labelVersion);
+                                        }
+                                }
                         }
 
                         if (fromSessionOwner && auditLog.getSessionId() != null) {
@@ -2838,6 +2849,14 @@ public class GatewayAuditService {
                         if (pdpLog.getStepEffect() == null) {
                                 pdpLog.setStepEffect(effectValue(org.slf4j.MDC.get(MDC_STEP_EFFECT)));
                         }
+                        if (pdpLog.getLabelId() == null && pdpLog.getLabelVersion() == null) {
+                                UUID labelId = uuidOrNull(org.slf4j.MDC.get(MDC_LABEL_ID));
+                                Integer labelVersion = labelVersionValue(org.slf4j.MDC.get(MDC_LABEL_VERSION));
+                                if (labelId != null && labelVersion != null) {
+                                        pdpLog.setLabelId(labelId);
+                                        pdpLog.setLabelVersion(labelVersion);
+                                }
+                        }
                         if (pdpLog.getWsTenantName() == null) {
                                 // Last-resort guard: the @PrePersist tenant listener can't fire on the async audit
                                 // thread and pdp_audit_log.ws_tenant_name is NOT NULL — never let a null crash the row.
@@ -2884,6 +2903,15 @@ public class GatewayAuditService {
         /** What a step does, only as one of {@link #STEP_EFFECTS}: anything else is stored as not known. */
         static String effectValue(String value) {
                 return value != null && STEP_EFFECTS.contains(value) ? value : null;
+        }
+
+        /** A label version only when it is one (1 or more, at most 9 digits); anything else is stored as none. */
+        static Integer labelVersionValue(String value) {
+                if (value == null || value.isEmpty() || value.length() > 9 || !value.chars().allMatch(Character::isDigit)) {
+                        return null;
+                }
+                int v = Integer.parseInt(value);
+                return v >= 1 ? v : null;
         }
 
         private static String sourceValue(String value) {

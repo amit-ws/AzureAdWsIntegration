@@ -12,6 +12,7 @@ import java.util.UUID;
  * @param pdpRequestJson the policy request the step was decided with, canonical JSON (stored encrypted)
  * @param askedBy        the ids of the approval rules that asked, sorted
  * @param ownCredentials whether the agent's session carried its own credentials for the server
+ * @param label          the label the step was checked with, or null when none applied (build order step 35)
  */
 public record NewHold(
         String tenant,
@@ -36,6 +37,7 @@ public record NewHold(
         String argsJson,
         String pdpRequestJson,
         HoldEnvelope.Flags flags,
+        HoldEnvelope.Label label,
         String retypeArg,
         String reason,
         String correlationId,

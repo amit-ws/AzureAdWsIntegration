@@ -76,7 +76,7 @@ class ApprovalDatabaseTest {
                 HoldCard.POLICY, List.of("POLICY"), List.of("admin-quotes"), "TOOL", "alphavantage_GLOBAL_QUOTE",
                 "alphavantage", "GLOBAL_QUOTE", "MCP", "advisor", "agent-id-1", "session-1", false,
                 keys.callId(("call:" + args).getBytes(java.nio.charset.StandardCharsets.UTF_8)), args,
-                "{\"action\":\"toolCall\"}", new HoldEnvelope.Flags(false, null, false, false, false, "READ"), null,
+                "{\"action\":\"toolCall\"}", new HoldEnvelope.Flags(false, null, false, false, false, "READ"), null, null,
                 "an approval rule asked for this action", "corr-db", null);
     }
 
@@ -87,7 +87,7 @@ class ApprovalDatabaseTest {
                 HoldCard.BUDGET, List.of(), List.of("intent-call-budget"), "TOOL", "alphavantage_GLOBAL_QUOTE",
                 "alphavantage", "GLOBAL_QUOTE", "MCP", "advisor", "agent-id-1", "session-1", false, mac, callArgs,
                 callArgs != null ? "{\"action\":\"toolCall\"}" : null,
-                new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null,
+                new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null, null,
                 "this request has used its allowance of steps", "corr-db", null);
     }
 

@@ -37,7 +37,7 @@ class IntentDeclarationsControllerTest {
         assertThat(controller.owner(anyone, "MCP", "tools").getStatusCode().value()).isEqualTo(401);
         assertThat(controller.history(anyone, UUID.randomUUID().toString()).getStatusCode().value()).isEqualTo(401);
         assertThat(controller.changes(anyone, null, null, null, null, null).getStatusCode().value()).isEqualTo(401);
-        assertThat(controller.compare(anyone, UUID.randomUUID().toString(), null).getStatusCode().value())
+        assertThat(controller.compare(anyone, UUID.randomUUID().toString(), null, null).getStatusCode().value())
                 .isEqualTo(401);
         verifyNoInteractions(view, changes);
     }
@@ -81,20 +81,35 @@ class IntentDeclarationsControllerTest {
     }
 
     @Test
-    void compareNamesExactlyOneChangeOrItem() {
+    void compareNamesExactlyOneChangeItemOrLabel() {
         UUID id = UUID.randomUUID();
-        assertThat(controller.compare(admin("acme"), null, null).getBody())
+        assertThat(controller.compare(admin("acme"), null, null, null).getBody())
                 .isEqualTo(Map.of("error", IntentDeclarationsController.NAME_ONE));
-        assertThat(controller.compare(admin("acme"), id.toString(), id.toString()).getStatusCode().value())
+        assertThat(controller.compare(admin("acme"), id.toString(), id.toString(), null).getStatusCode().value())
                 .isEqualTo(400);
-        assertThat(controller.compare(admin("acme"), "not-an-id", null).getBody())
+        assertThat(controller.compare(admin("acme"), "not-an-id", null, null).getBody())
                 .isEqualTo(Map.of("error", IntentDeclarationsController.CHANGE_NOT_KEPT));
         when(changes.compareChange("acme", id)).thenReturn(Optional.empty());
-        assertThat(controller.compare(admin("acme"), id.toString(), null).getStatusCode().value()).isEqualTo(404);
-        when(changes.compareFirst("acme", id)).thenReturn(Optional.of(Map.of("basis", "first")));
-        assertThat(controller.compare(admin("acme"), null, id.toString()).getBody())
-                .isEqualTo(Map.of("basis", "first"));
-        verify(changes).compareFirst("acme", id);
+        assertThat(controller.compare(admin("acme"), id.toString(), null, null).getStatusCode().value()).isEqualTo(404);
+        when(changes.compareItem("acme", id)).thenReturn(Optional.of(Map.of("basis", "label")));
+        assertThat(controller.compare(admin("acme"), null, id.toString(), null).getBody())
+                .isEqualTo(Map.of("basis", "label"));
+        verify(changes).compareItem("acme", id);
+        // A label is compared by its own id (build order step 35): the version it was approved for beside now.
+        when(changes.compareLabel("acme", id)).thenReturn(Optional.of(Map.of("basis", "label", "approved", Map.of())));
+        assertThat(controller.compare(admin("acme"), null, null, id.toString()).getStatusCode().value())
+                .isEqualTo(200);
+        verify(changes).compareLabel("acme", id);
+        assertThat(controller.compare(admin("acme"), null, id.toString(), id.toString()).getStatusCode().value())
+                .isEqualTo(400);
+        assertThat(controller.compare(admin("acme"), id.toString(), null, id.toString()).getStatusCode().value())
+                .isEqualTo(400);
+        assertThat(controller.compare(admin("acme"), null, null, "not-an-id").getBody())
+                .isEqualTo(Map.of("error", IntentDeclarationsController.LABEL_NOT_KEPT));
+        UUID other = UUID.randomUUID();
+        when(changes.compareLabel("acme", other)).thenReturn(Optional.empty());
+        assertThat(controller.compare(admin("acme"), null, null, other.toString()).getBody())
+                .isEqualTo(Map.of("error", IntentDeclarationsController.LABEL_NOT_KEPT));
     }
 
     @Test
@@ -126,7 +141,7 @@ class IntentDeclarationsControllerTest {
         assertThat(controller.changes(admin("acme"), null, null, null, null, null).getStatusCode().value())
                 .isEqualTo(503);
         when(changes.compareChange(eq("acme"), any())).thenThrow(new IllegalStateException("connection refused"));
-        assertThat(controller.compare(admin("acme"), UUID.randomUUID().toString(), null).getStatusCode().value())
+        assertThat(controller.compare(admin("acme"), UUID.randomUUID().toString(), null, null).getStatusCode().value())
                 .isEqualTo(503);
     }
 

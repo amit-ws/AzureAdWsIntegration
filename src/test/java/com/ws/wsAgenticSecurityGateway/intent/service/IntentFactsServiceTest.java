@@ -1810,6 +1810,26 @@ class IntentFactsServiceTest {
     }
 
     @Test
+    @DisplayName("build order step 35: the label recorded for a step is the one its effect comes from, read once for "
+            + "the step; none for a prompt, a resource, an unreviewed tool or a step with no tenant")
+    void stepLabelIsTheOneTheEffectComesFrom() {
+        Hop quote = on(tool(QUOTE, args()));
+        assertThat(service.stepEffect(quote)).isEqualTo("READ");
+        assertThat(service.stepLabel(quote)).hasValueSatisfying(l -> {
+            assertThat(l.publicName()).isEqualTo(QUOTE);
+            assertThat(l.label().effect()).isEqualTo(ToolEffect.READ);
+            assertThat(l.version()).isEqualTo(1);
+            assertThat(l).isSameAs(quote.labelRead().label());
+        });
+        assertThat(service.stepLabel(on(hop(CapabilityType.PROMPT, "github_summary", args())))).isEmpty();
+        assertThat(service.stepLabel(on(hop(CapabilityType.RESOURCE, "readme", args())))).isEmpty();
+        assertThat(service.stepLabel(on(tool("github_delete_repo", args())))).isEmpty();
+        assertThat(service.stepLabel(new Hop(CapabilityType.TOOL, ORDER, args(), null, RequestContext.empty())))
+                .as("no tenant").isEmpty();
+        assertThat(service.stepLabel(null)).isEmpty();
+    }
+
+    @Test
     @DisplayName("build order step 34: a step whose tenant isn't known reads no label, so its records say UNKNOWN")
     void stepEffectNeedsTheTenant() {
         Hop unstamped = new Hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA"), null, RequestContext.empty());

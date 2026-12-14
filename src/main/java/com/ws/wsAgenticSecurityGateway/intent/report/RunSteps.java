@@ -91,6 +91,8 @@ public final class RunSteps {
         private String reasonFact;
         private String effect;
         private String holdEnd;
+        private UUID labelId;
+        private Integer labelVersion;
 
         public LocalDateTime at() { return at; }
         public String correlation() { return correlation; }
@@ -122,6 +124,11 @@ public final class RunSteps {
         /** How a held step ended without an answer on its own records: "expired" or "withdrawn"; null otherwise.
          *  Shown only; not part of the compared contract. */
         public String holdEnd() { return holdEnd; }
+        /** The label that decided the step (build order step 35), or null when none applied or its records don't
+         *  say. Shown only; not part of the compared contract. */
+        public UUID labelId() { return labelId; }
+        /** That label's version when it decided the step. Shown only; not part of the compared contract. */
+        public Integer labelVersion() { return labelVersion; }
     }
 
     private RunSteps() {
@@ -153,6 +160,10 @@ public final class RunSteps {
         s.modeVersion = row.getModeVersion() != null && row.getModeVersion() >= 0 ? row.getModeVersion() : null;
         s.run = row.getRunId();
         s.effect = effect(row.getStepEffect());
+        if (row.getLabelId() != null && row.getLabelVersion() != null && row.getLabelVersion() >= 1) {
+            s.labelId = row.getLabelId();
+            s.labelVersion = row.getLabelVersion();
+        }
         if (recorded) {
             JsonNode args = payload.get("arguments");
             s.arguments = args != null && args.isObject() ? args : null;

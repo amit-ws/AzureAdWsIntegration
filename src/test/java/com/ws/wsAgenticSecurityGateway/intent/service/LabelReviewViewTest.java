@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegi
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.DeclaredBaseline;
 import com.ws.wsAgenticSecurityGateway.intent.setup.DevSeed;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -61,7 +63,7 @@ class LabelReviewViewTest {
     private final AgentCapabilityProfileRepository profiles = mock(AgentCapabilityProfileRepository.class);
     private final GatewayServerConfigRepository servers = mock(GatewayServerConfigRepository.class);
     private final DeclaredBaseline baseline = mock(DeclaredBaseline.class);
-    private final Map<String, DeclaredBaseline.Changed> changedSinceFirstSeen = new HashMap<>();
+    private final Map<UUID, DeclaredBaseline.Changed> changedSinceApproval = new HashMap<>();
     private final Map<String, CapabilityDescriptor> registered = new LinkedHashMap<>();
     private final Map<UUID, Map<String, Set<String>>> byAgent = new HashMap<>();
     private final DevSeed devSeed = mock(DevSeed.class);
@@ -75,10 +77,10 @@ class LabelReviewViewTest {
         ToolLabelCatalog catalog = labels.catalog(registry);
         LabelCoverageReport coverage = new LabelCoverageReport(grants, registry, catalog, agents, servers);
         view = new LabelReviewView(labels.store(), coverage, registry, grants, agents, profiles, servers, baseline,
-                devSeed);
+                devSeed, catalog);
         when(devSeed.isOn()).thenReturn(true);
-        when(baseline.byName(anyString(), any())).thenAnswer(inv -> MINE.equals(inv.getArgument(0))
-                ? Map.copyOf(changedSinceFirstSeen) : Map.of());
+        when(baseline.byLabel(anyString(), any())).thenAnswer(inv -> MINE.equals(inv.getArgument(0))
+                ? Map.copyOf(changedSinceApproval) : Map.of());
 
         when(registry.getAllCapabilities()).thenAnswer(inv -> List.copyOf(registered.values()));
         when(registry.lookupByPublicName(anyString()))
@@ -200,29 +202,73 @@ class LabelReviewViewTest {
     }
 
     @Test
-    @DisplayName("A label whose tool changed since the gateway first kept it is flagged; no other label is")
-    void changedSinceFirstSeen() {
+    @DisplayName("Build order step 35: a label whose tool declares another version than the one it was approved for "
+            + "is flagged; no other label is")
+    void changedSinceApproval() {
         UUID item = UUID.randomUUID();
-        LocalDateTime first = LocalDateTime.of(2026, 12, 14, 4, 22, 20);
         LocalDateTime last = LocalDateTime.of(2026, 12, 14, 5, 1, 0);
-        changedSinceFirstSeen.put(DeclaredBaseline.key("TOOL", "alphavantage_GLOBAL_QUOTE"),
-                new DeclaredBaseline.Changed(item, "TOOL", "alphavantage_GLOBAL_QUOTE", first, last, 2));
-        // A changed tool whose label isn't registered for this tenant isn't flagged.
-        changedSinceFirstSeen.put(DeclaredBaseline.key("TOOL", "broker_place_order"),
-                new DeclaredBaseline.Changed(UUID.randomUUID(), "TOOL", "broker_place_order", first, last, 1));
+        UUID quote = idOf("alphavantage_GLOBAL_QUOTE");
+        changedSinceApproval.put(quote, new DeclaredBaseline.Changed(item, "TOOL", "alphavantage_GLOBAL_QUOTE", quote,
+                1, "x".repeat(43), Instant.parse("2026-12-14T04:22:20Z"), last, 2));
         List<Map<String, Object>> labels = rows(view.forTenant(MINE).get("labels"));
         assertThat(map(byPublicName(labels, "alphavantage_GLOBAL_QUOTE").get("changed")))
-                .containsEntry("item", item).containsEntry("firstSeenAt", "2026-12-14T04:22:20Z")
+                .containsEntry("item", item).containsEntry("approvedAt", "2026-12-14T04:22:20Z")
                 .containsEntry("lastChangedAt", "2026-12-14T05:01:00Z").containsEntry("changes", 2);
         assertThat(byPublicName(labels, "broker_place_order")).containsEntry("changed", null);
         assertThat(byPublicName(labels, "alphavantage_COMPANY_OVERVIEW")).containsEntry("changed", null);
-        // The same name changed under a skill's kind doesn't flag the tool's label.
-        changedSinceFirstSeen.clear();
-        changedSinceFirstSeen.put(DeclaredBaseline.key("SKILL", "alphavantage_GLOBAL_QUOTE"),
-                new DeclaredBaseline.Changed(item, "SKILL", "alphavantage_GLOBAL_QUOTE", first, last, 1));
-        assertThat(byPublicName(rows(view.forTenant(MINE).get("labels")), "alphavantage_GLOBAL_QUOTE"))
-                .containsEntry("changed", null);
-        verify(baseline, never()).byName(eq(THEIRS), any());
+        // Another label's change never flags this one: the flag is by the label's own id.
+        changedSinceApproval.clear();
+        UUID order = idOf("broker_place_order");
+        changedSinceApproval.put(order, new DeclaredBaseline.Changed(item, "TOOL", "broker_place_order", order, 1,
+                "x".repeat(43), null, last, 1));
+        labels = rows(view.forTenant(MINE).get("labels"));
+        assertThat(byPublicName(labels, "alphavantage_GLOBAL_QUOTE")).containsEntry("changed", null);
+        assertThat(map(byPublicName(labels, "broker_place_order").get("changed"))).containsEntry("approvedAt", null);
+        verify(baseline, never()).byLabel(eq(THEIRS), any());
+    }
+
+    @Test
+    @DisplayName("Build order step 35: each label says where it was reviewed and whether its server is there now; "
+            + "a moved server's tools read not reviewed")
+    void whereReviewed() {
+        Map<String, Object> out = view.forTenant(MINE);
+        Map<String, Object> quote = byPublicName(rows(out.get("labels")), "alphavantage_GLOBAL_QUOTE");
+        assertThat(quote).containsEntry("origin", TestLabels.origin("alphavantage"))
+                .containsEntry("atCurrentAddress", true);
+        assertThat(byPublicName(rows(out.get("registered")), "alphavantage_GLOBAL_QUOTE"))
+                .containsEntry("review", "reviewed").containsEntry("labelVersion", 1);
+
+        labels.moveTo("MCP", "alphavantage", TestLabels.address("somewhere-else"));
+        out = view.forTenant(MINE);
+        assertThat(byPublicName(rows(out.get("labels")), "alphavantage_GLOBAL_QUOTE"))
+                .containsEntry("atCurrentAddress", false).containsEntry("status", "APPROVED");
+        Map<String, Object> row = byPublicName(rows(out.get("registered")), "alphavantage_GLOBAL_QUOTE");
+        assertThat(row).containsEntry("review", "none").containsEntry("labelId", null)
+                .containsEntry("labelVersion", null);
+        // Another server's labels stay where they were.
+        assertThat(byPublicName(rows(out.get("labels")), "broker_place_order"))
+                .containsEntry("atCurrentAddress", true);
+    }
+
+    @Test
+    @DisplayName("Build order step 35: a draft pre-filled for a renamed server says which name it came from, in words "
+            + "that follow 'From the', never an id")
+    void copiedSourceInWords() {
+        StoredLabel from = labels.store().all(MINE).stream()
+                .filter(l -> "alphavantage_GLOBAL_QUOTE".equals(l.publicName())).findFirst().orElseThrow();
+        Map<UUID, StoredLabel> byId = Map.of(from.id(), from);
+        assertThat(LabelReviewView.sourceWords("copy:" + from.id(), byId))
+                .isEqualTo("label it had under the name 'alphavantage'");
+        assertThat(LabelReviewView.sourceWords("copy:" + UUID.randomUUID(), byId))
+                .isEqualTo("label it had under an earlier name");
+        assertThat(LabelReviewView.sourceWords("copy:not-an-id", byId))
+                .isEqualTo("label it had under an earlier name");
+        assertThat(LabelReviewView.sourceWords("pack:finance/1", byId)).isEqualTo("Finance reference pack");
+    }
+
+    private UUID idOf(String publicName) {
+        return labels.store().all(MINE).stream().filter(l -> publicName.equals(l.publicName())).findFirst()
+                .orElseThrow().id();
     }
 
     @Test

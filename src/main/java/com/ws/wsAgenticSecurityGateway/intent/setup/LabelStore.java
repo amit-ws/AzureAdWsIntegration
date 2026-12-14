@@ -1,7 +1,9 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilitySnapshotChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
@@ -10,6 +12,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -42,6 +46,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * approval made on another copy applies within that time. A read that fails keeps serving the copy read before; with
  * no copy yet it throws, and callers treat the step as having no label.
  *
+ * <p><b>Addresses and versions (build order step 35).</b> A label is bound to the address its server or agent was
+ * reviewed at and to the tool version it was written for. The store keeps, beside the labels, where each server and
+ * agent was last kept; which address a step goes to is for the reader to say. A tool at its label's address that now
+ * declares another version flags the label Stale (it still decides), and Approved again when the tool is back.
+ *
  * <p><b>Writing.</b> Each change runs in its own transaction, checks the label's state and version first, and adds
  * one entry per change to the label's history, which is only ever added to. Two changes to one label never both
  * apply (optimistic lock); the loser changes nothing and reports false.
@@ -59,6 +68,10 @@ public class LabelStore {
     public static final String APPROVED = "APPROVED";
     public static final String EDITED = "EDITED";
     public static final String RETIRED = "RETIRED";
+    /** The tool at the label's address declares another version than the one the label was approved for. */
+    public static final String WENT_STALE = "WENT_STALE";
+    /** The tool is back to the version a stale label was approved for. */
+    public static final String MATCHES_AGAIN = "MATCHES_AGAIN";
 
     /** The unique keys the labels rely on (the label's registration key and each history entry's place). */
     static final int LABEL_KEYS = 2;
@@ -67,6 +80,7 @@ public class LabelStore {
 
     private final IntentLabelRepository labels;
     private final IntentReviewEventRepository events;
+    private final IntentCapabilitySnapshotRepository snapshots;
     private final TransactionTemplate tx;
     private final long refreshNanos;
 
@@ -75,9 +89,11 @@ public class LabelStore {
     private final Set<String> readWarned = ConcurrentHashMap.newKeySet();
 
     public LabelStore(IntentLabelRepository labels, IntentReviewEventRepository events,
-                      PlatformTransactionManager transactions, IntentProperties properties) {
+                      IntentCapabilitySnapshotRepository snapshots, PlatformTransactionManager transactions,
+                      IntentProperties properties) {
         this.labels = labels;
         this.events = events;
+        this.snapshots = snapshots;
         this.tx = transactions == null ? null : new TransactionTemplate(transactions);
         IntentProperties.Labels l = properties == null ? null : properties.getLabels();
         long ms = l == null ? 5000 : Math.max(0, l.getRefreshMs());
@@ -92,8 +108,8 @@ public class LabelStore {
         long found = labels.countLabelKeys();
         if (found != LABEL_KEYS) {
             throw new IllegalStateException("The label tables are missing their unique keys (found " + found + " of "
-                    + LABEL_KEYS + ": uk_intent_label_key, uk_intent_review_event_seq), so labels can't be kept "
-                    + "safely. Recreate the intent_label and intent_review_event tables");
+                    + LABEL_KEYS + ": uk_intent_label_key with the server's address, uk_intent_review_event_seq), so "
+                    + "labels can't be kept safely. Recreate the intent_label and intent_review_event tables");
         }
     }
 
@@ -152,7 +168,43 @@ public class LabelStore {
                 list.add(s);
             }
         }
-        return new TenantLabels(list, now);
+        return new TenantLabels(list, keptAddresses(tenant), now);
+    }
+
+    /**
+     * Where each of the tenant's servers and agents was when the gateway last kept what it declares, by protocol and
+     * name. An owner whose kept items disagree about the address gets none (it can't be told where it is).
+     */
+    private Map<String, String> keptAddresses(String tenant) {
+        if (snapshots == null) {
+            return Map.of();
+        }
+        Map<String, String> out = new HashMap<>();
+        Set<String> unclear = new HashSet<>();
+        for (Object[] r : snapshots.ownerAddresses(tenant)) {
+            String owner = TenantLabels.ownerKey((String) r[0], (String) r[1]);
+            String address = (String) r[2];
+            if (address == null || unclear.contains(owner)) {
+                unclear.add(owner);
+                out.remove(owner);
+                continue;
+            }
+            String before = out.putIfAbsent(owner, address);
+            if (before != null && !before.equals(address)) {
+                unclear.add(owner);
+                out.remove(owner);
+            }
+        }
+        return out;
+    }
+
+    /** A server or agent moved, or what it declares changed: the next read sees where it is now. */
+    @EventListener(CapabilitySnapshotChangedEvent.class)
+    @Order(5)
+    public void onDeclarationsChanged(CapabilitySnapshotChangedEvent event) {
+        if (event != null) {
+            forget(event.tenant());
+        }
     }
 
     /** Every label of the tenant in any state, by kind, server or agent, and name. */
@@ -211,7 +263,7 @@ public class LabelStore {
             return new StoredLabel(e.getId(), e.getWsTenantName(), e.getProtocol(), e.getOwnerName(),
                     e.getUpstreamKey(), e.getVersion(), status, LabelRiskTier.valueOf(e.getRiskTier()), label,
                     e.getPinFormat(), e.getPin(), e.getSource(), e.getApprovedBy(), instant(e.getApprovedAt()),
-                    e.getReason());
+                    e.getReason(), e.getEndpointS256(), e.getEndpointOrigin());
         } catch (RuntimeException ex) {
             log.warn("Label {} of tenant '{}' can't be read as a label ({}); it decides nothing", e.getId(),
                     e.getWsTenantName(), ex.getMessage());
@@ -226,9 +278,16 @@ public class LabelStore {
      *
      * @param seen the kept declaration of the tool or skill it is written for (its key, address and current version)
      * @throws org.springframework.dao.DataIntegrityViolationException when the tool or skill already has a label
+     *         at that address
+     * @throws IllegalArgumentException when no kept declaration with an address is named: a label is always
+     *         written for one address (build order step 35)
      */
     public StoredLabel draft(String tenant, LabelPack.PackLabel p, String source,
                              IntentCapabilitySnapshotEntity seen, String actor, String reason, Instant now) {
+        if (seen == null || seen.getEndpointS256() == null) {
+            throw new IllegalArgumentException("A label is written for one server or agent address: name the kept "
+                    + "tool or skill it is for.");
+        }
         StoredLabel out = inTx(() -> {
             LocalDateTime at = utc(now);
             IntentLabelEntity e = IntentLabelEntity.builder()
@@ -249,9 +308,9 @@ public class LabelStore {
                     .statusChangedAt(at)
                     .build();
             content(e, p);
-            e.setEndpointS256(seen == null ? null : seen.getEndpointS256());
-            e.setEndpointOrigin(seen == null ? null : seen.getEndpointOrigin());
-            record(e, DRAFTED, null, actor, SYSTEM, reason, seen == null ? null : seen.getPin(), at);
+            e.setEndpointS256(seen.getEndpointS256());
+            e.setEndpointOrigin(seen.getEndpointOrigin());
+            record(e, DRAFTED, null, actor, SYSTEM, reason, seen.getPin(), at);
             return stored(labels.saveAndFlush(e));
         });
         forget(tenant);
@@ -300,14 +359,17 @@ public class LabelStore {
             if (LabelStatus.RETIRED.name().equals(e.getStatus())) {
                 return false;
             }
+            if (seen != null && !e.getEndpointS256().equals(seen.getEndpointS256())) {
+                // A label stays at the address it was reviewed for (build order step 35): what a server declares at
+                // another address is reviewed as a label of its own there, never by moving this one.
+                return false;
+            }
             LocalDateTime at = utc(now);
             String from = e.getStatus();
             String seenPin = seen == null ? null : seen.getPin();
             e.setVersion(e.getVersion() + 1);
             content(e, p);
             e.setSource(source);
-            e.setEndpointS256(seen == null ? e.getEndpointS256() : seen.getEndpointS256());
-            e.setEndpointOrigin(seen == null ? e.getEndpointOrigin() : seen.getEndpointOrigin());
             e.setStatus(LabelStatus.DRAFT.name());
             e.setApprovedBy(null);
             e.setApprovedByKind(null);
@@ -354,6 +416,100 @@ public class LabelStore {
             forget(tenant);
         }
         return done;
+    }
+
+    /**
+     * Flags an approved label Stale (build order step 35): the tool at the label's address now declares another
+     * version than the one the label was approved for. A stale label still decides; it is only flagged until someone
+     * reviews it again. False, changing nothing, when the label isn't approved at this version any more.
+     *
+     * @param seenPin the fingerprint of the tool version the gateway sees now
+     */
+    public boolean markStale(String tenant, UUID id, int version, String actor, String reason, String seenPin,
+                             Instant now) {
+        return flip(tenant, id, version, LabelStatus.APPROVED, LabelStatus.STALE, WENT_STALE, actor, reason, seenPin,
+                now);
+    }
+
+    /**
+     * Marks a stale label Approved again: the tool at its address is back to the version the label was approved for,
+     * so the approval holds as given. False, changing nothing, when the label isn't stale at this version any more.
+     */
+    public boolean markCurrent(String tenant, UUID id, int version, String actor, String reason, String seenPin,
+                               Instant now) {
+        return flip(tenant, id, version, LabelStatus.STALE, LabelStatus.APPROVED, MATCHES_AGAIN, actor, reason,
+                seenPin, now);
+    }
+
+    /** A change of state only: the label's content, version and approver stay as they are. */
+    private boolean flip(String tenant, UUID id, int version, LabelStatus from, LabelStatus to, String type,
+                         String actor, String reason, String seenPin, Instant now) {
+        boolean done = change(tenant, id, version, e -> {
+            if (!from.name().equals(e.getStatus())) {
+                return false;
+            }
+            LocalDateTime at = utc(now);
+            e.setStatus(to.name());
+            // The label keeps the reason it was approved with: a flag is not a decision, and its reason is kept in
+            // the history entry.
+            e.setUpdatedAt(at);
+            e.setStatusChangedAt(at);
+            record(e, type, from.name(), actor, SYSTEM, reason, seenPin, at);
+            return true;
+        });
+        if (done) {
+            forget(tenant);
+        }
+        return done;
+    }
+
+    /**
+     * Writes a draft for a tool or skill of a renamed server or agent, with the content of a label written for the
+     * same tool version at the same address (build order step 35): version 1, one DRAFTED entry. A copy is never
+     * approved here; a person reviews it.
+     *
+     * @param from the label it copies
+     * @param seen the kept declaration of the tool or skill it is written for (its key, name, address and version)
+     * @param source where it came from, as "copy:{label id}"
+     * @throws org.springframework.dao.DataIntegrityViolationException when the tool or skill already has a label there
+     */
+    public StoredLabel copy(String tenant, StoredLabel from, IntentCapabilitySnapshotEntity seen, String source,
+                            String actor, String reason, Instant now) {
+        // The same content, pin and risk as the reviewed label; only the name it is published under is the new one.
+        LabelPack.PackLabel same = new LabelPack.PackLabel(from.protocol(), from.owner(), from.key(), from.pinFormat(),
+                from.pin(), from.riskTier(), from.label());
+        StoredLabel out = inTx(() -> {
+            LocalDateTime at = utc(now);
+            IntentLabelEntity e = IntentLabelEntity.builder()
+                    .id(UUID.randomUUID())
+                    .wsTenantName(tenant)
+                    .protocol(seen.getProtocol())
+                    .ownerName(seen.getOwnerName())
+                    .kind(seen.getKind())
+                    .upstreamKey(seen.getUpstreamKey())
+                    .upstreamKeyS256(seen.getUpstreamKeyS256())
+                    .publishedName(seen.getPublishedName())
+                    .version(1)
+                    .status(LabelStatus.DRAFT.name())
+                    .source(source)
+                    .reason(reason)
+                    .createdAt(at)
+                    .updatedAt(at)
+                    .statusChangedAt(at)
+                    .endpointS256(seen.getEndpointS256())
+                    .endpointOrigin(seen.getEndpointOrigin())
+                    .build();
+            content(e, same);
+            StoredLabel renamed = stored(e);
+            if (renamed == null) {
+                throw new IllegalStateException("the copied label can't be read as a label");
+            }
+            e.setLabelS256(CanonicalJson.s256(LabelPack.contentJson(renamed.label(), renamed.riskTier())));
+            record(e, DRAFTED, null, actor, SYSTEM, reason, seen.getPin(), at);
+            return stored(labels.saveAndFlush(e));
+        });
+        forget(tenant);
+        return out;
     }
 
     private interface Change {
@@ -457,67 +613,102 @@ public class LabelStore {
     }
 
     /**
-     * One tenant's labels that decide steps, as read at one time: by registration key (the server or agent and the
-     * tool's own name there) and by published name. A published name two labels share (a server named "a" with a tool
-     * "b_c" and one named "a_b" with a tool "c") gives no label by name; only its registration key finds it.
+     * One tenant's labels that decide steps, as read at one time, with where each of its servers and agents was last
+     * kept. Labels are found by registration key (the server or agent and the tool's own name there), one per address
+     * the tool was reviewed at, or by published name. A published name two registrations share (a server named "a"
+     * with a tool "b_c" and one named "a_b" with a tool "c") finds nothing by name; only its registration key finds it.
+     * Which address applies is the caller's to say: the label store doesn't know where a step is sent.
      */
     public static final class TenantLabels {
 
-        static final TenantLabels EMPTY = new TenantLabels(List.of(), 0);
+        static final TenantLabels EMPTY = new TenantLabels(List.of(), Map.of(), 0);
 
-        private final Map<String, StoredLabel> byKey = new HashMap<>();
-        private final Map<String, StoredLabel> byName = new HashMap<>();
+        private final Map<String, List<StoredLabel>> byKey = new HashMap<>();
+        private final Map<String, String> byName = new HashMap<>();
         private final Set<String> sharedNames = new HashSet<>();
+        private final Map<String, String> keptAddresses;
         private final List<StoredLabel> all;
         final long loadedAt;
 
-        TenantLabels(List<StoredLabel> labels, long loadedAt) {
+        TenantLabels(List<StoredLabel> labels, Map<String, String> keptAddresses, long loadedAt) {
             this.loadedAt = loadedAt;
+            this.keptAddresses = keptAddresses == null ? Map.of() : Map.copyOf(keptAddresses);
             List<StoredLabel> sorted = new ArrayList<>(labels);
             sorted.sort(SORTING);
             this.all = Collections.unmodifiableList(sorted);
             for (StoredLabel s : sorted) {
                 CapabilityType type = s.label().type();
-                byKey.put(regKey(type, s.owner(), s.key()), s);
+                String reg = regKey(type, s.owner(), s.key());
+                byKey.computeIfAbsent(reg, k -> new ArrayList<>()).add(s);
                 String name = nameKey(type, s.publicName());
                 if (sharedNames.contains(name)) {
                     continue;
                 }
-                if (byName.putIfAbsent(name, s) != null) {
+                String before = byName.putIfAbsent(name, reg);
+                if (before != null && !before.equals(reg)) {
                     byName.remove(name);
                     sharedNames.add(name);
                 }
             }
         }
 
-        /** The label of the tool or skill with this registration key, if one decides. */
-        public Optional<StoredLabel> byKey(CapabilityType type, String owner, String key) {
+        /** Every deciding label of the tool or skill with this registration key, one per address it was reviewed at. */
+        public List<StoredLabel> byKey(CapabilityType type, String owner, String key) {
             if (type == null || owner == null || key == null) {
-                return Optional.empty();
+                return List.of();
             }
-            return Optional.ofNullable(byKey.get(regKey(type, owner, key)));
+            return List.copyOf(byKey.getOrDefault(regKey(type, owner, key), List.of()));
         }
 
-        /** The label of the tool or skill published under this name, if exactly one decides. */
-        public Optional<StoredLabel> byName(CapabilityType type, String publicName) {
+        /** The label of the tool or skill with this registration key that was reviewed at this address, if one decides. */
+        public Optional<StoredLabel> byKey(CapabilityType type, String owner, String key, String address) {
+            for (StoredLabel s : byKey(type, owner, key)) {
+                if (s.boundTo(address)) {
+                    return Optional.of(s);
+                }
+            }
+            return Optional.empty();
+        }
+
+        /**
+         * Every deciding label of the one registration published under this name (one per address it was reviewed at);
+         * empty when none is, or when two registrations share the name.
+         */
+        public List<StoredLabel> byName(CapabilityType type, String publicName) {
             if (type == null || publicName == null) {
-                return Optional.empty();
+                return List.of();
             }
-            return Optional.ofNullable(byName.get(nameKey(type, publicName)));
+            String reg = byName.get(nameKey(type, publicName));
+            return reg == null ? List.of() : List.copyOf(byKey.getOrDefault(reg, List.of()));
         }
 
-        /** Whether two of the tenant's labels share this published name (then only a registration key finds one). */
+        /** Whether two of the tenant's registrations share this published name (then only a registration key finds one). */
         public boolean sharedName(CapabilityType type, String publicName) {
             return type != null && publicName != null && sharedNames.contains(nameKey(type, publicName));
         }
 
-        /** Every label that decides, by kind, server or agent, and name. */
+        /**
+         * Where the server or agent was when the gateway last kept what it declares, as an address fingerprint; empty
+         * when it was never kept or its kept items disagree.
+         */
+        public Optional<String> keptAddress(String protocol, String owner) {
+            if (protocol == null || owner == null) {
+                return Optional.empty();
+            }
+            return Optional.ofNullable(keptAddresses.get(ownerKey(protocol, owner)));
+        }
+
+        /** Every label that decides somewhere, by kind, server or agent, and name. */
         public Collection<StoredLabel> all() {
             return all;
         }
 
         public int size() {
             return all.size();
+        }
+
+        static String ownerKey(String protocol, String owner) {
+            return protocol + "\u0000" + owner;
         }
 
         private static String regKey(CapabilityType type, String owner, String key) {

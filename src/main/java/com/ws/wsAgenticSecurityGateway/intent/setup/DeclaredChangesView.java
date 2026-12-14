@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog;
@@ -29,8 +30,9 @@ import java.util.UUID;
 /**
  * Every change to what a tenant's tool servers and agents declare, in one list, and any change's old and new
  * declarations side by side (engine plan, build order step 27). Read-only: nothing here approves or decides anything.
- * A tool or skill with a label is marked, and flagged when it declares something other than what the gateway first
- * kept from it ({@link DeclaredBaseline}). Texts were stored with configured credentials removed.
+ * A tool or skill with a label is marked, and flagged when it declares another version than the one its label was
+ * approved for ({@link DeclaredBaseline}, build order step 35); that version and the one declared now can be compared
+ * side by side. Texts were stored with configured credentials removed.
  */
 @Service
 public class DeclaredChangesView {
@@ -54,11 +56,12 @@ public class DeclaredChangesView {
     private final IntentCapabilitySyncRepository syncs;
     private final ToolLabelCatalog labels;
     private final DeclaredBaseline baseline;
+    private final LabelStore store;
 
     public DeclaredChangesView(SetupGate gate, IntentCapabilitySnapshotRepository snapshots,
                                IntentCapabilityDefinitionRepository definitions,
                                IntentCapabilityEventRepository events, IntentCapabilitySyncRepository syncs,
-                               ToolLabelCatalog labels, DeclaredBaseline baseline) {
+                               ToolLabelCatalog labels, DeclaredBaseline baseline, LabelStore store) {
         this.gate = gate;
         this.snapshots = snapshots;
         this.definitions = definitions;
@@ -66,6 +69,7 @@ public class DeclaredChangesView {
         this.syncs = syncs;
         this.labels = labels;
         this.baseline = baseline;
+        this.store = store;
     }
 
     /** Where a page starts: after this change, in the list's order (newest first). */
@@ -190,26 +194,123 @@ public class DeclaredChangesView {
     }
 
     /**
-     * What a tool or skill declares now beside what the gateway first kept from it (the baseline its label is held
-     * against), or empty when the tenant keeps no such item.
+     * What a tool or skill declares now beside the version its label was approved for, when it has a reviewed label at
+     * its address (build order step 35); otherwise beside what the gateway first kept from it. Empty when the tenant
+     * keeps no such item.
      */
     @Transactional(readOnly = true)
-    public Optional<Map<String, Object>> compareFirst(String tenant, UUID itemId) {
+    public Optional<Map<String, Object>> compareItem(String tenant, UUID itemId) {
         Optional<IntentCapabilitySnapshotEntity> row = snapshots.findByIdAndWsTenantName(itemId, tenant);
         if (row.isEmpty()) {
             return Optional.empty();
         }
+        Optional<StoredLabel> reviewed = reviewedAt(tenant, row.get());
+        if (reviewed.isPresent()) {
+            return Optional.of(sinceApproval(row.get(), reviewed.get()));
+        }
         List<IntentCapabilityDefinitionEntity> kept = definitions.findBySnapshotIdOrderByFirstSeenAtAsc(itemId);
         IntentCapabilityDefinitionEntity first = kept.isEmpty() ? null : kept.get(0);
+        Map<String, Object> body = bothVersions(row.get(), first, current(kept, row.get()));
+        body.put("basis", "first");
+        return Optional.of(body);
+    }
+
+    /**
+     * What a label's tool declares now beside the version the label was approved for (build order step 35), also for
+     * a label left at an address its server has since moved away from. Empty when the tenant has no such label or the
+     * gateway keeps nothing of its tool.
+     */
+    @Transactional(readOnly = true)
+    public Optional<Map<String, Object>> compareLabel(String tenant, UUID labelId) {
+        Optional<StoredLabel> label = store.find(tenant, labelId);
+        if (label.isEmpty()) {
+            return Optional.empty();
+        }
+        StoredLabel l = label.get();
+        String keyS256 = Pins.s256(l.key());
+        for (IntentCapabilitySnapshotEntity row : snapshots.findByWsTenantNameAndProtocolAndOwnerName(tenant,
+                l.protocol(), l.owner())) {
+            if (l.label().type().name().equals(row.getKind()) && keyS256.equals(row.getUpstreamKeyS256())) {
+                return Optional.of(sinceApproval(row, l));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** The version a label was approved for beside the one its tool declares now. */
+    private Map<String, Object> sinceApproval(IntentCapabilitySnapshotEntity row, StoredLabel l) {
+        List<IntentCapabilityDefinitionEntity> kept = definitions.findBySnapshotIdOrderByFirstSeenAtAsc(row.getId());
+        Map<String, Object> body = bothVersions(row, approvedVersion(kept, l), current(kept, row));
+        body.put("basis", "label");
+        Map<String, Object> approved = new LinkedHashMap<>();
+        approved.put("labelId", l.id().toString());
+        approved.put("version", l.version());
+        approved.put("status", l.status().name());
+        approved.put("approvedBy", l.approvedBy());
+        approved.put("approvedAt", l.approvedAt() == null ? null : l.approvedAt().toString());
+        approved.put("pin", l.pin());
+        // Whether the label was reviewed at the address its tool is kept at now; a label left behind at an old
+        // address decides nothing until the server comes back there.
+        approved.put("atThisAddress", l.boundTo(row.getEndpointS256()));
+        approved.put("origin", l.endpointOrigin());
+        approved.put("sameVersion", l.pin() != null && l.pin().equals(row.getPin()));
+        body.put("approved", approved);
+        return body;
+    }
+
+    /**
+     * The kept version a label was approved for: the newest with its fingerprint first seen by the time it was
+     * approved, else the first with its fingerprint; null when the gateway never kept that version (a label written
+     * for a version this gateway never saw).
+     */
+    private static IntentCapabilityDefinitionEntity approvedVersion(List<IntentCapabilityDefinitionEntity> kept,
+                                                                    StoredLabel l) {
+        if (l.pin() == null) {
+            return null;
+        }
+        IntentCapabilityDefinitionEntity byThen = null;
+        IntentCapabilityDefinitionEntity any = null;
+        LocalDateTime approvedAt = l.approvedAt() == null ? null
+                : LocalDateTime.ofInstant(l.approvedAt(), ZoneOffset.UTC);
+        for (IntentCapabilityDefinitionEntity d : kept) {
+            if (!l.pin().equals(d.getPin())) {
+                continue;
+            }
+            if (any == null) {
+                any = d;
+            }
+            if (approvedAt == null || d.getFirstSeenAt() == null || !d.getFirstSeenAt().isAfter(approvedAt)) {
+                byThen = d;
+            }
+        }
+        return byThen != null ? byThen : any;
+    }
+
+    /** The kept version the item declares now. */
+    private static IntentCapabilityDefinitionEntity current(List<IntentCapabilityDefinitionEntity> kept,
+                                                            IntentCapabilitySnapshotEntity row) {
         IntentCapabilityDefinitionEntity now = null;
         for (IntentCapabilityDefinitionEntity d : kept) {
-            if (Objects.equals(d.getDeclaredS256(), row.get().getDeclaredS256())) {
+            if (Objects.equals(d.getDeclaredS256(), row.getDeclaredS256())) {
                 now = d;
             }
         }
-        Map<String, Object> body = bothVersions(row.get(), first, now);
-        body.put("basis", "first");
-        return Optional.of(body);
+        return now;
+    }
+
+    /** The reviewed label (Approved or Stale) of a kept tool or skill at the address it is kept at now. */
+    private Optional<StoredLabel> reviewedAt(String tenant, IntentCapabilitySnapshotEntity row) {
+        if (row.getEndpointS256() == null) {
+            return Optional.empty();
+        }
+        for (StoredLabel l : store.all(tenant)) {
+            if (l.status().applies() && l.label().type().name().equals(row.getKind())
+                    && Objects.equals(l.protocol(), row.getProtocol()) && Objects.equals(l.owner(), row.getOwnerName())
+                    && Objects.equals(Pins.s256(l.key()), row.getUpstreamKeyS256()) && l.boundTo(row.getEndpointS256())) {
+                return Optional.of(l);
+            }
+        }
+        return Optional.empty();
     }
 
     private Map<String, Object> bothVersions(IntentCapabilitySnapshotEntity row,
@@ -301,15 +402,16 @@ public class DeclaredChangesView {
         return out;
     }
 
-    /** The tool's or skill's label, if one ships with the gateway, and whether its tool changed since first kept. */
+    /** The tool's or skill's label, and whether its tool changed since the label was approved. */
     private Map<String, Object> label(IntentCapabilitySnapshotEntity row, Map<UUID, DeclaredBaseline.Changed> changed) {
         return row == null ? null : labelOf(labels, row, changed.containsKey(row.getId()));
     }
 
     /**
-     * A kept tool's or skill's label as the admin's views show it: the tenant's approved label for this server or
-     * agent and name, with its name, effect, state and version, and whether the tool declares something other than
-     * what the gateway first kept from it; null when the tenant has no approved label for it.
+     * A kept tool's or skill's label as the admin's views show it: the tenant's approved label that applies to this
+     * server or agent and name where it is now, with its name, effect, state and version, and whether the tool declares
+     * another version than the one the label was approved for (build order step 35); null when no approved label
+     * applies to it.
      */
     static Map<String, Object> labelOf(ToolLabelCatalog labels, IntentCapabilitySnapshotEntity row, boolean changed) {
         if (row.getPublishedName() == null) {
@@ -331,7 +433,8 @@ public class DeclaredChangesView {
         m.put("effect", label.effect() == null ? null : label.effect().name().toLowerCase(Locale.ROOT));
         m.put("status", l.get().status().name());
         m.put("version", l.get().version());
-        m.put("changedSinceFirstSeen", changed);
+        m.put("id", l.get().id().toString());
+        m.put("changedSinceApproval", changed);
         return m;
     }
 

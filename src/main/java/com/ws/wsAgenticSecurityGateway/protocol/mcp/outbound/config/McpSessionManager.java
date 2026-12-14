@@ -529,6 +529,11 @@ public class McpSessionManager {
         }
     }
 
+    /** The server's session if it has one now; never throws for a server that isn't connected. */
+    public java.util.Optional<McpSession> findSession(String serverName) {
+        return serverName == null ? java.util.Optional.empty() : java.util.Optional.ofNullable(sessions.get(serverName));
+    }
+
     public McpSession getSession(String serverName) {
         McpSession session = sessions.get(serverName);
         if (session == null) {

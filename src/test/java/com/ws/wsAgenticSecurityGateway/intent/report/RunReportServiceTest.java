@@ -305,6 +305,33 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("build order step 35: each step shows the label version that decided it when its records carry one; "
+            + "a version below 1 or a half pair shows none")
+    void labelVersionPerStep() throws IOException {
+        Stored s = stored("off-send-effect-recorded", "off-skill-sent", "watch-would-stop-sent", "watch-once-only",
+                "effect-column-of-another-shape");
+        UUID label = UUID.randomUUID();
+        for (GatewayAuditLog r : s.byCorrelation()) {
+            if ("corr-16-off-send".equals(r.getCorrelationId())) {
+                r.setLabelId(label);
+                r.setLabelVersion(3);
+            } else if ("corr-04-watch".equals(r.getCorrelationId())) {
+                r.setLabelId(label);
+                r.setLabelVersion(0);
+            } else if ("corr-06-skill".equals(r.getCorrelationId())) {
+                r.setLabelVersion(2);
+            }
+        }
+        given(run("OFF"), s);
+        Map<String, Object> report = service.report(run("OFF"));
+        assertThat(step(report, "corr-16-off-send")).containsEntry("labelId", label.toString())
+                .containsEntry("labelVersion", 3);
+        assertThat(step(report, "corr-04-watch")).containsEntry("labelId", null).containsEntry("labelVersion", null);
+        assertThat(step(report, "corr-06-skill")).containsEntry("labelId", null).containsEntry("labelVersion", null);
+        assertThat(step(report, "corr-05-onceonly")).containsEntry("labelVersion", null);
+    }
+
+    @Test
     @DisplayName("a capture made while intent was on doesn't count as time Watch only added")
     void captureInOnIsNotWatchTime() throws IOException {
         given(run("WATCH"), stored("watch-would-stop-sent"));

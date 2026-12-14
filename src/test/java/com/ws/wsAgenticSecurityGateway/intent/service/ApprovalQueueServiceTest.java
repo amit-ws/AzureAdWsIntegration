@@ -77,12 +77,12 @@ class ApprovalQueueServiceTest {
         UUID id = UUID.randomUUID();
         long iat = NOW.getEpochSecond() - heldSecondsAgo;
         long exp = NOW.getEpochSecond() + leftSeconds;
-        HoldEnvelope env = new HoldEnvelope(1, id.toString(), TENANT, new HoldEnvelope.Task(UUID.randomUUID().toString(),
+        HoldEnvelope env = new HoldEnvelope(HoldStore.FORMAT_VERSION, id.toString(), TENANT, new HoldEnvelope.Task(UUID.randomUUID().toString(),
                 "s"), new HoldEnvelope.Owner(owner, "https://idp"), kind.name(), card.name(), List.of(), List.of(),
                 "order not confirmed", new HoldEnvelope.Capability("TOOL", "broker_place_order", "broker",
                 "place_order", "MCP"), new HoldEnvelope.Actor("advisor", agentId, "session", false),
                 call ? new HoldEnvelope.Call("mac", "argsMac", "pdpMac") : null,
-                new HoldEnvelope.Flags(true, "news", false, false, false, "WRITE"), null, "corr-" + id, "trace",
+                new HoldEnvelope.Flags(true, "news", false, false, false, "WRITE"), null, null, "corr-" + id, "trace",
                 iat, exp);
         StoredHold h = new StoredHold(id, kind, card, status, UUID.randomUUID(), call ? "mac" : null,
                 "broker_place_order", TENANT, Instant.ofEpochSecond(exp), env, statusReason);

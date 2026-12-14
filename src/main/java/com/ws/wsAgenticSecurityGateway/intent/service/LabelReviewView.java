@@ -66,11 +66,12 @@ public class LabelReviewView {
     private final GatewayServerConfigRepository servers;
     private final DeclaredBaseline baseline;
     private final DevSeed devSeed;
+    private final ToolLabelCatalog catalog;
 
     public LabelReviewView(LabelStore store, LabelCoverageReport coverage, CapabilityRegistryService registry,
                            AgentCapabilityFilterService grants, GatewayAgentRepository agents,
                            AgentCapabilityProfileRepository profiles, GatewayServerConfigRepository servers,
-                           DeclaredBaseline baseline, DevSeed devSeed) {
+                           DeclaredBaseline baseline, DevSeed devSeed, ToolLabelCatalog catalog) {
         this.store = store;
         this.coverage = coverage;
         this.registry = registry;
@@ -80,6 +81,7 @@ public class LabelReviewView {
         this.servers = servers;
         this.baseline = baseline;
         this.devSeed = devSeed;
+        this.catalog = catalog;
     }
 
     /**
@@ -89,8 +91,9 @@ public class LabelReviewView {
      *       automatic development setup approves labels here;</li>
      *   <li>{@code counts}: how many labels are in each state;</li>
      *   <li>{@code labels}: every label of the tenant, tools first, by server or agent and name, with its state,
-     *       version, approver, reason, where it came from, whether its tool or skill is registered now and fits it,
-     *       whether its tool declares something other than when first kept, and the agents granted it;</li>
+     *       version, approver, reason, where it came from, the origin of the address it was reviewed at and whether
+     *       its server or agent is there now, whether its tool or skill is registered now and fits it, whether its
+     *       tool declares another version than the one it was approved for, and the agents granted it;</li>
      *   <li>{@code registered}: every tool and skill of this tenant registered now, by server (an agent's name for a
      *       skill), each {@value #REVIEWED}, {@value #NONE} or {@value #MISFIT}, with its label's effect, state and
      *       version when it has one;</li>
@@ -149,23 +152,33 @@ public class LabelReviewView {
         }
 
         List<StoredLabel> all = store.all(tenant);
+        // Where each server and agent is now (build order step 35): a label applies only there.
+        Map<String, String> whereNow = new HashMap<>();
+        for (StoredLabel s : all) {
+            whereNow.computeIfAbsent(s.protocol() + "\u0000" + s.owner(),
+                    k -> catalog == null ? null : catalog.addressOf(tenant, s.protocol(), s.owner()));
+        }
         Map<String, StoredLabel> labelByKey = new HashMap<>();
         for (StoredLabel s : all) {
-            labelByKey.put(key(s.label().type(), s.owner(), s.key()), s);
+            if (s.boundTo(whereNow.get(s.protocol() + "\u0000" + s.owner()))) {
+                labelByKey.put(key(s.label().type(), s.owner(), s.key()), s);
+            }
+        }
+        Map<UUID, StoredLabel> byId = new HashMap<>();
+        for (StoredLabel s : all) {
+            byId.put(s.id(), s);
         }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("source", SOURCE);
         out.put("autoApproved", devSeed != null && devSeed.isOn());
         out.put("counts", counts(all));
-        List<String> names = new ArrayList<>();
-        for (StoredLabel s : all) {
-            names.add(s.publicName());
-        }
-        Map<String, DeclaredBaseline.Changed> changed = baseline.byName(tenant, names);
+        Map<UUID, DeclaredBaseline.Changed> changed = baseline.byLabel(tenant, all);
         List<Map<String, Object>> labelRows = new ArrayList<>();
         for (StoredLabel s : all) {
-            labelRows.add(labelRow(s, byKey.get(key(s.label().type(), s.owner(), s.key())), changed, usedBy));
+            String now = whereNow.get(s.protocol() + "\u0000" + s.owner());
+            labelRows.add(labelRow(s, byKey.get(key(s.label().type(), s.owner(), s.key())), changed, usedBy, now,
+                    byId));
         }
         out.put("labels", labelRows);
 
@@ -271,8 +284,9 @@ public class LabelReviewView {
     }
 
     private static Map<String, Object> labelRow(StoredLabel s, CapabilityDescriptor d,
-                                                Map<String, DeclaredBaseline.Changed> changed,
-                                                Map<String, Set<String>> usedBy) {
+                                                Map<UUID, DeclaredBaseline.Changed> changed,
+                                                Map<String, Set<String>> usedBy, String whereNow,
+                                                Map<UUID, StoredLabel> byId) {
         ToolLabel l = s.label();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", s.id().toString());
@@ -292,17 +306,20 @@ public class LabelReviewView {
         m.put("note", l.note());
         m.put("status", s.status().name());
         m.put("version", s.version());
-        m.put("source", LabelPack.displayName(s.source()));
+        m.put("source", sourceWords(s.source(), byId));
         m.put("approvedBy", s.approvedBy());
         m.put("approvedAt", s.approvedAt() == null ? null : s.approvedAt().toString());
         m.put("reason", s.reason());
+        // Where it was reviewed (build order step 35): the address's origin only, and whether its server or agent is
+        // there now. A label left at another address decides nothing until the server comes back.
+        m.put("origin", s.endpointOrigin());
+        m.put("atCurrentAddress", whereNow == null ? null : s.boundTo(whereNow));
         boolean registered = d != null;
         m.put("registered", registered);
         m.put("fits", registered ? ToolLabelCatalog.matchesSchema(l, d.getInputSchema()) : null);
-        // The tool declares something other than what the gateway first kept from it: the label may no longer
-        // describe it (build order step 27). Shown only; nothing is decided from it.
-        DeclaredBaseline.Changed c = registered ? changed.get(DeclaredBaseline.key(l.type().name(), s.publicName()))
-                : null;
+        // The tool, at the label's address, declares another version than the one the label was approved for: the
+        // label may no longer describe it (build order step 35). Shown only; nothing is decided from it.
+        DeclaredBaseline.Changed c = changed.get(s.id());
         m.put("changed", c == null ? null : changedRow(c));
         m.put("usedBy", List.copyOf(usedBy.getOrDefault(l.type().name() + "\u0000" + s.publicName(), Set.of())));
         return m;
@@ -311,12 +328,33 @@ public class LabelReviewView {
     private static Map<String, Object> changedRow(DeclaredBaseline.Changed c) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("item", c.item());
-        m.put("firstSeenAt", c.firstSeenAt() == null ? null : c.firstSeenAt().toInstant(ZoneOffset.UTC).toString());
+        m.put("approvedAt", c.approvedAt() == null ? null : c.approvedAt().toString());
         m.put("lastChangedAt", c.lastChangedAt() == null ? null
                 : c.lastChangedAt().toInstant(ZoneOffset.UTC).toString());
         m.put("changes", c.changes());
         return m;
     }
+
+    /**
+     * Where a label came from, in words that follow "From the": a reference pack by its name, or, for a draft pre-filled
+     * for a renamed server or agent, the label it had under the earlier name (build order step 35). Never an id.
+     */
+    static String sourceWords(String source, Map<UUID, StoredLabel> byId) {
+        if (source != null && source.startsWith(COPY)) {
+            StoredLabel from = null;
+            try {
+                from = byId.get(UUID.fromString(source.substring(COPY.length())));
+            } catch (IllegalArgumentException e) {
+                // not an id: the words below
+            }
+            return from == null ? "label it had under an earlier name"
+                    : "label it had under the name '" + from.owner() + "'";
+        }
+        return LabelPack.displayName(source);
+    }
+
+    /** How a pre-filled copy's source starts: "copy:" and the id of the label it was copied from. */
+    static final String COPY = "copy:";
 
     private Map<String, Object> registeredRow(String tenant, CapabilityDescriptor d,
                                               Map<String, StoredLabel> labelByKey) {

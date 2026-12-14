@@ -121,6 +121,54 @@ class GatewayAuditServiceRunStampTest {
     }
 
     @Test
+    @DisplayName("build order step 35: the label that decided the step (its id and version) reaches both the ledger and "
+            + "the gateway's record; a malformed value or half a pair is stored as none; a record outside a step "
+            + "never borrows it")
+    void stepLabel() {
+        UUID label = UUID.randomUUID();
+        inStep("ON", "4", "STORED", RUN.toString());
+        MDC.put(GatewayAuditService.MDC_LABEL_ID, label.toString());
+        MDC.put(GatewayAuditService.MDC_LABEL_VERSION, "3");
+        decide();
+        assertThat(ledgerRow().getLabelId()).isEqualTo(label);
+        assertThat(ledgerRow().getLabelVersion()).isEqualTo(3);
+        assertThat(gatewayRow().getLabelId()).isEqualTo(label);
+        assertThat(gatewayRow().getLabelVersion()).isEqualTo(3);
+        String[][] bad = {{label.toString(), "0"}, {label.toString(), "-1"}, {label.toString(), "x"},
+                {label.toString(), "1234567890"}, {label.toString(), " 2"}, {label.toString(), null},
+                {"not-an-id", "2"}, {null, "2"}};
+        for (String[] b : bad) {
+            org.mockito.Mockito.clearInvocations(ledger, repository);
+            if (b[0] == null) {
+                MDC.remove(GatewayAuditService.MDC_LABEL_ID);
+            } else {
+                MDC.put(GatewayAuditService.MDC_LABEL_ID, b[0]);
+            }
+            if (b[1] == null) {
+                MDC.remove(GatewayAuditService.MDC_LABEL_VERSION);
+            } else {
+                MDC.put(GatewayAuditService.MDC_LABEL_VERSION, b[1]);
+            }
+            decide();
+            String as = b[0] + " / " + b[1];
+            assertThat(ledgerRow().getLabelId()).as(as).isNull();
+            assertThat(ledgerRow().getLabelVersion()).as(as).isNull();
+            assertThat(gatewayRow().getLabelId()).as(as).isNull();
+            assertThat(gatewayRow().getLabelVersion()).as(as).isNull();
+        }
+        assertThat(GatewayAuditService.labelVersionValue("999999999")).isEqualTo(999999999);
+        assertThat(GatewayAuditService.labelVersionValue(null)).isNull();
+        org.mockito.Mockito.clearInvocations(repository);
+        MDC.put(GatewayAuditService.MDC_LABEL_ID, label.toString());
+        MDC.put(GatewayAuditService.MDC_LABEL_VERSION, "3");
+        audit.auditIntentApproval(AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, "acme", "trace", "corr",
+                "amit", "sub", "alphavantage_GLOBAL_QUOTE", "alphavantage", Map.of("answer", "APPROVE"),
+                "The person approved this action", LocalDateTime.now(), RunStamp.NONE);
+        assertThat(gatewayRow().getLabelId()).as("an answer outside the step").isNull();
+        assertThat(gatewayRow().getLabelVersion()).as("an answer outside the step").isNull();
+    }
+
+    @Test
     @DisplayName("no step: nothing is stamped")
     void noStep() {
         decide();

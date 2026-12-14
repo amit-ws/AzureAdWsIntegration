@@ -1,6 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.ThrowawayDatabaseTest;
@@ -151,40 +153,78 @@ class DeclaredChangesDbTest {
     }
 
     @Test
-    void aLabelledToolThatChangedSinceFirstKeptIsFlaggedUntilItDeclaresThatAgain() {
+    void aLabelledToolThatChangedSinceItsLabelWasApprovedIsFlaggedUntilItDeclaresThatVersionAgain() {
         String owner = "alphavantage";
         keep(listing(owner, 1, quote("Latest price for one company.")));
         IntentCapabilitySnapshotEntity kept = snapshots.findByWsTenantNameAndProtocolAndOwnerName(TENANT, "MCP", owner)
                 .get(0);
         UUID item = kept.getId();
-        // The tenant's own label for it (build order step 34): the finance reference pack's, approved by an admin.
-        LabelPack pack = LabelPack.load(LabelPack.FINANCE);
-        LabelPack.PackLabel p = pack.labels().stream()
-                .filter(l -> l.label().name().equals("alphavantage_GLOBAL_QUOTE")).findFirst().orElseThrow();
-        var label = labels.draft(TENANT, p, pack.source(), kept, "admin@acme.example", "Installed.", Instant.now());
-        assertThat(labels.approve(TENANT, label.id(), label.version(), "admin@acme.example", LabelStore.ADMIN,
-                "Checked against the tool.", kept.getPin(), Instant.now())).isTrue();
-        assertThat(flag(owner)).as("first kept: nothing to flag").isFalse();
+        // The tenant's own label for it, approved by an admin for the exact version kept (build order step 35).
+        var label = approvedFor(kept, kept.getPin());
+        assertThat(flag(owner)).as("the version it was approved for: nothing to flag").isFalse();
 
         keep(listing(owner, 2, quote("Latest price for one company, and places an order for it.")));
         Map<String, Object> changed = changes(view.changes(TENANT, "CHANGED", "MCP", owner, null, 50)).get(0);
         assertThat(map(changed.get("label"))).containsEntry("name", "alphavantage_GLOBAL_QUOTE")
                 .containsEntry("effect", "read").containsEntry("status", "APPROVED").containsEntry("version", 1)
-                .containsEntry("changedSinceFirstSeen", true);
+                .containsEntry("changedSinceApproval", true);
         assertThat(flag(owner)).isTrue();
-        assertThat(baseline.byName(TENANT, List.of("alphavantage_GLOBAL_QUOTE")))
-                .containsKey(DeclaredBaseline.key("TOOL", "alphavantage_GLOBAL_QUOTE"));
-        Map<String, Object> sinceFirst = view.compareFirst(TENANT, item).orElseThrow();
-        assertThat(sinceFirst.get("basis")).isEqualTo("first");
-        assertThat(((JsonNode) side(sinceFirst, "before").get("value")).get("description").asText())
-                .isEqualTo("Latest price for one company.");
-        assertThat(((JsonNode) side(sinceFirst, "after").get("value")).get("description").asText())
-                .contains("places an order");
+        assertThat(baseline.byItem(snapshots.findByWsTenantNameAndProtocolAndOwnerName(TENANT, "MCP", owner)))
+                .containsKey(item);
+        assertThat(baseline.byLabel(TENANT, List.of(label))).containsKey(label.id());
+        for (Map<String, Object> since : List.of(view.compareItem(TENANT, item).orElseThrow(),
+                view.compareLabel(TENANT, label.id()).orElseThrow())) {
+            assertThat(since.get("basis")).isEqualTo("label");
+            assertThat(((JsonNode) side(since, "before").get("value")).get("description").asText())
+                    .isEqualTo("Latest price for one company.");
+            assertThat(((JsonNode) side(since, "after").get("value")).get("description").asText())
+                    .contains("places an order");
+            assertThat(map(since.get("approved"))).containsEntry("labelId", label.id().toString())
+                    .containsEntry("version", 1).containsEntry("atThisAddress", true)
+                    .containsEntry("sameVersion", false).containsEntry("approvedBy", "admin@acme.example");
+        }
 
         keep(listing(owner, 3, quote("Latest price for one company.")));
-        assertThat(flag(owner)).as("back to what was first kept").isFalse();
-        assertThat(baseline.byName(TENANT, List.of("alphavantage_GLOBAL_QUOTE"))).isEmpty();
+        assertThat(flag(owner)).as("back to the version it was approved for").isFalse();
+        assertThat(baseline.byItem(snapshots.findByWsTenantNameAndProtocolAndOwnerName(TENANT, "MCP", owner)))
+                .isEmpty();
+        assertThat(baseline.byLabel(TENANT, List.of(labels.find(TENANT, label.id()).orElseThrow()))).isEmpty();
         assertThat(snapshots.findById(item).orElseThrow().getChangeCount()).isEqualTo(2);
+    }
+
+    @Test
+    void aToolThatChangedBeforeTheGatewayFirstSawItIsFlaggedAgainstItsLabel() {
+        String owner = "early";
+        keep(listing(owner, 1, quote("Latest price for one company, already changed.")));
+        IntentCapabilitySnapshotEntity kept = snapshots.findByWsTenantNameAndProtocolAndOwnerName(TENANT, "MCP", owner)
+                .get(0);
+        // Approved for a version this gateway never kept (first-seen trust would never have flagged this).
+        var label = approvedFor(kept, "A".repeat(43));
+        assertThat(baseline.byLabel(TENANT, List.of(label))).containsKey(label.id());
+        Map<String, Object> since = view.compareLabel(TENANT, label.id()).orElseThrow();
+        assertThat(side(since, "before")).containsEntry("exists", false);
+        assertThat(((JsonNode) side(since, "after").get("value")).get("description").asText())
+                .contains("already changed");
+    }
+
+    @Test
+    void aMovedServersLabelStaysAtItsOldAddressAndFlagsNothingAtTheNewOne() {
+        String owner = "moving";
+        keep(listing(owner, 1, quote("Latest price for one company.")));
+        IntentCapabilitySnapshotEntity kept = snapshots.findByWsTenantNameAndProtocolAndOwnerName(TENANT, "MCP", owner)
+                .get(0);
+        var label = approvedFor(kept, kept.getPin());
+        keep(listingAt(owner, 2, "e2", "https://elsewhere.example",
+                quote("Latest price for one company, and places an order for it.")));
+        IntentCapabilitySnapshotEntity moved = snapshots.findById(kept.getId()).orElseThrow();
+        assertThat(moved.getEndpointS256()).isEqualTo("e2");
+        // No reviewed label at the new address: nothing to hold it against there; the old label flags nothing.
+        assertThat(baseline.byItem(List.of(moved))).isEmpty();
+        assertThat(baseline.byLabel(TENANT, labels.all(TENANT))).doesNotContainKey(label.id());
+        assertThat(view.compareItem(TENANT, moved.getId()).orElseThrow().get("basis")).isEqualTo("first");
+        Map<String, Object> since = view.compareLabel(TENANT, label.id()).orElseThrow();
+        assertThat(map(since.get("approved"))).containsEntry("atThisAddress", false)
+                .containsEntry("origin", "https://tools.example");
     }
 
     @Test
@@ -200,16 +240,37 @@ class DeclaredChangesDbTest {
         assertThat(changes(theirs)).isEmpty();
         assertThat(theirs.get("total")).isEqualTo(0L);
         assertThat(view.compareChange("someone-else", change)).isEmpty();
-        assertThat(view.compareFirst("someone-else", item)).isEmpty();
+        assertThat(view.compareItem("someone-else", item)).isEmpty();
+        assertThat(view.compareLabel(TENANT, UUID.randomUUID())).as("no such label").isEmpty();
+        for (StoredLabel mineLabel : labels.all(TENANT)) {
+            assertThat(view.compareLabel("someone-else", mineLabel.id())).isEmpty();
+        }
         assertThat(view.positionAfter("someone-else", change)).isEmpty();
-        assertThat(baseline.byName("someone-else", List.of("srv_a"))).isEmpty();
+        assertThat(baseline.byLabel("someone-else", labels.all(TENANT))).isEmpty();
     }
 
     // ── helpers ─────────────────────────────────────────
 
     private boolean flag(String owner) {
         Map<?, ?> item = (Map<?, ?>) ((List<?>) declarations.owner(TENANT, "MCP", owner).get("items")).get(0);
-        return Boolean.TRUE.equals(((Map<?, ?>) item.get("label")).get("changedSinceFirstSeen"));
+        return Boolean.TRUE.equals(((Map<?, ?>) item.get("label")).get("changedSinceApproval"));
+    }
+
+    /** The finance pack's label for the quote tool, written for this version, drafted for the kept item and approved. */
+    private StoredLabel approvedFor(IntentCapabilitySnapshotEntity kept, String pin) {
+        LabelPack pack = LabelPack.load(LabelPack.FINANCE);
+        LabelPack.PackLabel p = pack.labels().stream()
+                .filter(l -> l.label().name().equals("alphavantage_GLOBAL_QUOTE")).findFirst().orElseThrow();
+        ToolLabel named = new ToolLabel(p.label().type(), kept.getPublishedName(), p.label().effect(),
+                p.label().targetArg(), p.label().targetIsList(), p.label().sideArg(), p.label().quantityArg(),
+                p.label().recipientArg(), p.label().outsideContent(), p.label().note());
+        LabelPack.PackLabel forThis = new LabelPack.PackLabel(p.protocol(), kept.getOwnerName(), p.key(),
+                p.pinFormat(), pin, p.riskTier(), named);
+        StoredLabel label = labels.draft(TENANT, forThis, pack.source(), kept, "admin@acme.example", "Installed.",
+                Instant.now());
+        assertThat(labels.approve(TENANT, label.id(), label.version(), "admin@acme.example", LabelStore.ADMIN,
+                "Checked against the tool.", kept.getPin(), Instant.now())).isTrue();
+        return labels.find(TENANT, label.id()).orElseThrow();
     }
 
     /** The tool the finance reference pack labels (alphavantage_GLOBAL_QUOTE), declared with this description. */
@@ -254,8 +315,13 @@ class DeclaredChangesDbTest {
     }
 
     private static CapabilitySyncEvent listing(String owner, long sequence, DeclaredCapability... items) {
+        return listingAt(owner, sequence, "e1", "https://tools.example", items);
+    }
+
+    private static CapabilitySyncEvent listingAt(String owner, long sequence, String endpoint, String origin,
+                                                 DeclaredCapability... items) {
         return new CapabilitySyncEvent(TENANT, "MCP", owner, null, CapabilitySyncEvent.Trigger.CONNECT, sequence,
                 Instant.now(), Map.of("TOOL", ListingOutcome.completed(1)), List.of(items), List.of(), List.of(),
-                "e1", "https://tools.example", "2025-06-18", null, null);
+                endpoint, origin, "2025-06-18", null, null);
     }
 }

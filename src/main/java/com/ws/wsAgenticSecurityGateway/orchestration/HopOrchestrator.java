@@ -42,6 +42,7 @@ import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.ClientSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionManager;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
@@ -349,6 +350,8 @@ public class HopOrchestrator {
         MDC.remove(MDC_MODE_VERSION);
         MDC.remove(MDC_MODE_SOURCE);
         MDC.remove(MDC_STEP_EFFECT);
+        MDC.remove(MDC_LABEL_ID);
+        MDC.remove(MDC_LABEL_VERSION);
     }
 
     /**
@@ -363,6 +366,15 @@ public class HopOrchestrator {
         } else {
             MDC.remove(MDC_STEP_EFFECT);
         }
+        // The label that decides the step, the same one its effect comes from (build order step 35).
+        StoredLabel label = facts != null ? facts.stepLabel(hop).orElse(null) : null;
+        if (label != null) {
+            MDC.put(MDC_LABEL_ID, label.id().toString());
+            MDC.put(MDC_LABEL_VERSION, Integer.toString(label.version()));
+        } else {
+            MDC.remove(MDC_LABEL_ID);
+            MDC.remove(MDC_LABEL_VERSION);
+        }
     }
 
     /** The log-context keys of a step's intent state. */
@@ -371,6 +383,9 @@ public class HopOrchestrator {
     static final String MDC_MODE_SOURCE = "wsModeSource";
     /** What the step does in the log context (build order step 17), as the audit writer reads it. */
     static final String MDC_STEP_EFFECT = "wsStepEffect";
+    /** The label that decides the step in the log context (build order step 35), as the audit writer reads it. */
+    static final String MDC_LABEL_ID = "wsLabelId";
+    static final String MDC_LABEL_VERSION = "wsLabelVersion";
     /** The step's run in the log context (M0b), as the audit writer reads it. */
     static final String MDC_RUN_ID = "wsRunId";
 

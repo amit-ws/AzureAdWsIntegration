@@ -10,6 +10,7 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.ListingOutcome;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.DeclaredCapability;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
+import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.service.ToolLabelCatalog;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import org.junit.jupiter.api.Test;
@@ -86,6 +87,10 @@ class LabelStoreDbTest {
     private ToolLabelCatalog catalog;
     @Autowired
     private PlatformTransactionManager transactions;
+    @Autowired
+    private LabelUpkeep upkeep;
+    @Autowired
+    private org.springframework.context.ApplicationEventPublisher publisher;
 
     private long sequence;
 
@@ -133,9 +138,9 @@ class LabelStoreDbTest {
 
         LabelStore.TenantLabels deciding = store.deciding(tenant);
         assertThat(deciding.size()).isEqualTo(16);
-        assertThat(deciding.byKey(CapabilityType.TOOL, "alphavantage", "GLOBAL_QUOTE")).isPresent();
-        assertThat(deciding.byKey(CapabilityType.SKILL, "news", "sentiment")).isPresent();
-        assertThat(deciding.byName(CapabilityType.TOOL, "broker_place_order")).isPresent();
+        assertThat(deciding.byKey(CapabilityType.TOOL, "alphavantage", "GLOBAL_QUOTE")).isNotEmpty();
+        assertThat(deciding.byKey(CapabilityType.SKILL, "news", "sentiment")).isNotEmpty();
+        assertThat(deciding.byName(CapabilityType.TOOL, "broker_place_order")).isNotEmpty();
         assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "send_report")).isPresent();
     }
 
@@ -243,7 +248,7 @@ class LabelStoreDbTest {
         assertThat(order.status()).isEqualTo(LabelStatus.APPROVED);
         assertThat(order.version()).isEqualTo(1);
         assertThat(order.label().note()).doesNotContain("newer note");
-        assertThat(store.deciding(tenant).byKey(CapabilityType.TOOL, "broker", "place_order")).isPresent();
+        assertThat(store.deciding(tenant).byKey(CapabilityType.TOOL, "broker", "place_order")).isNotEmpty();
     }
 
     @Test
@@ -423,6 +428,249 @@ class LabelStoreDbTest {
     }
 
     // ── helpers ─────────────────────────────────────────
+
+    // ── One address and one version per label (build order step 35) ──────────────────────────────────
+
+    @Test
+    void aChangedToolsLabelIsFlaggedStaleKeepsDecidingAndIsApprovedAgainWhenTheToolIsBack() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        StoredLabel order = label(tenant, "broker", "place_order");
+        assertThat(upkeep.upkeep(tenant)).as("every label matches what is kept").isEqualTo(new LabelUpkeep.Result(0, 0,
+                0));
+
+        keep(tenant, "broker", changed("place_order"));
+        String changedPin = kept(tenant, "broker", "place_order").getPin();
+        assertThat(changedPin).isNotEqualTo(order.pin());
+        assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(1, 0, 0));
+        StoredLabel stale = label(tenant, "broker", "place_order");
+        assertThat(stale.status()).isEqualTo(LabelStatus.STALE);
+        assertThat(stale.id()).isEqualTo(order.id());
+        assertThat(stale.version()).as("a flag, not a new version").isEqualTo(order.version());
+        assertThat(stale.pin()).as("still the version it was approved for").isEqualTo(order.pin());
+        assertThat(stale.approvedBy()).isEqualTo(order.approvedBy());
+        assertThat(stale.approvedAt()).isEqualTo(order.approvedAt());
+        assertThat(stale.reason()).as("the reason it was approved with stays; the flag's reason is in the history")
+                .isEqualTo(order.reason());
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).as("flagged only")
+                .hasValueSatisfying(l -> assertThat(l.id()).isEqualTo(order.id()));
+        IntentReviewEventEntity wentStale = last(tenant, order.id());
+        assertThat(wentStale.getEventType()).isEqualTo(LabelStore.WENT_STALE);
+        assertThat(wentStale.getFromStatus()).isEqualTo("APPROVED");
+        assertThat(wentStale.getToStatus()).isEqualTo("STALE");
+        assertThat(wentStale.getActor()).isEqualTo(LabelUpkeep.ACTOR);
+        assertThat(wentStale.getActorKind()).isEqualTo(LabelStore.SYSTEM);
+        assertThat(wentStale.getSeenPin()).isEqualTo(changedPin);
+        assertThat(wentStale.getLabelVersion()).isEqualTo(order.version());
+        assertThat(wentStale.getReason()).startsWith("This tool changed after its label was approved");
+        assertThat(upkeep.upkeep(tenant)).as("nothing is flagged twice").isEqualTo(new LabelUpkeep.Result(0, 0, 0));
+        assertThat(label(tenant, "broker", "send_report").status()).as("the other tools didn't change")
+                .isEqualTo(LabelStatus.APPROVED);
+
+        keep(tenant, "broker", declarations("broker", null));
+        assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(0, 1, 0));
+        StoredLabel back = label(tenant, "broker", "place_order");
+        assertThat(back.status()).isEqualTo(LabelStatus.APPROVED);
+        assertThat(back.version()).isEqualTo(order.version());
+        assertThat(back.approvedBy()).isEqualTo(order.approvedBy());
+        assertThat(back.reason()).isEqualTo(order.reason());
+        IntentReviewEventEntity matches = last(tenant, order.id());
+        assertThat(matches.getEventType()).isEqualTo(LabelStore.MATCHES_AGAIN);
+        assertThat(matches.getFromStatus()).isEqualTo("STALE");
+        assertThat(matches.getToStatus()).isEqualTo("APPROVED");
+        assertThat(matches.getReason()).startsWith("This tool is back to the version its label was approved for");
+        assertThat(store.history(tenant, order.id()).stream().map(IntentReviewEventEntity::getSeq).toList())
+                .isSorted().doesNotHaveDuplicates();
+    }
+
+    @Test
+    void theCheckRunsWhenAServersDeclarationsChangeAndNeverStopsTheListenersAfterIt() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        keep(tenant, "broker", changed("send_report"));
+        publisher.publishEvent(new com.ws.wsAgenticSecurityGateway.capabilityRegistry.event
+                .CapabilitySnapshotChangedEvent(tenant, "MCP", "broker", UUID.randomUUID(), 1));
+        assertThat(label(tenant, "broker", "send_report").status()).isEqualTo(LabelStatus.STALE);
+
+        IntentCapabilitySnapshotRepository broken = org.mockito.Mockito.mock(IntentCapabilitySnapshotRepository.class);
+        org.mockito.Mockito.when(broken.findByWsTenantNameAndKindInAndStatus(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenThrow(new IllegalStateException("connection refused"));
+        assertThat(new LabelUpkeep(store, broken, true).upkeep(tenant)).as("a failed check changes nothing, never "
+                + "throws").isEqualTo(new LabelUpkeep.Result(0, 0, 0));
+        assertThat(new LabelUpkeep(store, snapshots, false).upkeep(tenant)).as("off while setup is closed")
+                .isEqualTo(new LabelUpkeep.Result(0, 0, 0));
+        keep(tenant, "broker", declarations("broker", null));
+        assertThat(new LabelUpkeep(store, snapshots, false).upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(0, 0, 0));
+        assertThat(label(tenant, "broker", "send_report").status()).isEqualTo(LabelStatus.STALE);
+    }
+
+    @Test
+    void aRenamedServerGetsDraftsPreFilledFromItsReviewedLabelsAndNoneOfThemApplies() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        StoredLabel order = label(tenant, "broker", "place_order");
+        int brokerLabels = (int) store.all(tenant).stream().filter(l -> l.owner().equals("broker")).count();
+
+        keepAs(tenant, "broker", "broker-renamed", declarations("broker", null), "e-broker");
+        assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(0, 0, brokerLabels));
+        StoredLabel copy = label(tenant, "broker-renamed", "place_order");
+        assertThat(copy.status()).isEqualTo(LabelStatus.DRAFT);
+        assertThat(copy.version()).isEqualTo(1);
+        assertThat(copy.id()).isNotEqualTo(order.id());
+        assertThat(copy.source()).isEqualTo("copy:" + order.id());
+        assertThat(copy.publicName()).isEqualTo("broker-renamed_place_order");
+        assertThat(copy.label().effect()).isEqualTo(order.label().effect());
+        assertThat(copy.label().sideArg()).isEqualTo(order.label().sideArg());
+        assertThat(copy.label().quantityArg()).isEqualTo(order.label().quantityArg());
+        assertThat(copy.riskTier()).isEqualTo(order.riskTier());
+        assertThat(copy.pin()).isEqualTo(order.pin());
+        assertThat(copy.endpointS256()).isEqualTo(order.endpointS256());
+        assertThat(copy.approvedBy()).isNull();
+        assertThat(copy.reason()).contains("earlier name 'broker'").contains("applies only once someone approves it");
+        assertThat(row(tenant, "broker-renamed", "place_order").getLabelS256())
+                .isEqualTo(CanonicalJson.s256(LabelPack.contentJson(copy.label(), copy.riskTier())));
+        assertThat(store.history(tenant, copy.id())).singleElement().satisfies(e -> {
+            assertThat(e.getEventType()).isEqualTo("DRAFTED");
+            assertThat(e.getActor()).isEqualTo(LabelUpkeep.ACTOR);
+        });
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker-renamed", "place_order"))
+                .as("a draft decides nothing").isEmpty();
+        assertThat(label(tenant, "broker", "place_order").status()).as("the earlier name's label is untouched")
+                .isEqualTo(LabelStatus.APPROVED);
+        assertThat(upkeep.upkeep(tenant)).as("copied once").isEqualTo(new LabelUpkeep.Result(0, 0, 0));
+
+        // At another address, or for another version, nothing is pre-filled.
+        keepAs(tenant, "broker", "broker-elsewhere", declarations("broker", null), "e-elsewhere");
+        keepAs(tenant, "broker", "broker-changed", changed("place_order"), "e-broker");
+        LabelUpkeep.Result r = upkeep.upkeep(tenant);
+        assertThat(r.copied()).isEqualTo(brokerLabels - 1);
+        assertThat(store.all(tenant)).noneMatch(l -> l.owner().equals("broker-elsewhere"));
+        assertThat(store.all(tenant)).noneMatch(l -> l.owner().equals("broker-changed") && l.key().equals("place_order"));
+        assertThat(label(tenant, "broker-changed", "send_report").status()).isEqualTo(LabelStatus.DRAFT);
+    }
+
+    @Test
+    void aRepointedServerGoesBackToReviewAndItsLabelsApplyAgainOnlyIfItMovesBack() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        StoredLabel order = label(tenant, "broker", "place_order");
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isPresent();
+
+        keepAs(tenant, "broker", "broker", declarations("broker", null), "e-moved");
+        assertThat(kept(tenant, "broker", "place_order").getEndpointS256()).isEqualTo("e-moved");
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order"))
+                .as("a server at another address has no reviewed labels there").isEmpty();
+        assertThat(catalog.find(tenant, CapabilityType.TOOL, "broker_place_order")).isEmpty();
+        assertThat(upkeep.upkeep(tenant)).as("not flagged, not pre-filled from its own old address")
+                .isEqualTo(new LabelUpkeep.Result(0, 0, 0));
+        assertThat(store.all(tenant)).filteredOn(l -> l.owner().equals("broker") && l.key().equals("place_order"))
+                .singleElement().satisfies(l -> assertThat(l.id()).isEqualTo(order.id()));
+
+        // The development setup reviews the new address like any other: its own labels, its own history.
+        devSeed.seed(tenant);
+        List<StoredLabel> both = store.all(tenant).stream()
+                .filter(l -> l.owner().equals("broker") && l.key().equals("place_order")).toList();
+        assertThat(both).hasSize(2).extracting(StoredLabel::endpointS256).containsExactlyInAnyOrder("e-broker",
+                "e-moved");
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order"))
+                .hasValueSatisfying(l -> assertThat(l.endpointS256()).isEqualTo("e-moved"));
+
+        keepAs(tenant, "broker", "broker", declarations("broker", null), "e-broker");
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order"))
+                .hasValueSatisfying(l -> assertThat(l.id()).isEqualTo(order.id()));
+        assertThat(store.revise(tenant, order.id(), order.version(), packLabel(LabelPack.load(LabelPack.FINANCE),
+                "broker_place_order"), "pack:finance/1", kept(tenant, "broker", "place_order"), false, "a",
+                "Same address.", Instant.now())).as("revised where it is").isTrue();
+    }
+
+    @Test
+    void aLabelIsAlwaysWrittenForOneAddressAndNeverMovedToAnother() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        LabelPack pack = LabelPack.load(LabelPack.FINANCE);
+        LabelPack.PackLabel quote = packLabel(pack, "alphavantage_GLOBAL_QUOTE");
+        assertThatThrownBy(() -> store.draft(tenant, quote, pack.source(), null, "a", "No item.", Instant.now()))
+                .isInstanceOf(IllegalArgumentException.class);
+        IntentCapabilitySnapshotEntity noAddress = IntentCapabilitySnapshotEntity.builder().build();
+        assertThatThrownBy(() -> store.draft(tenant, quote, pack.source(), noAddress, "a", "No address.",
+                Instant.now())).isInstanceOf(IllegalArgumentException.class);
+        StoredLabel draft = store.draft(tenant, quote, pack.source(), kept(tenant, "alphavantage", "GLOBAL_QUOTE"),
+                "a", "Here.", Instant.now());
+        assertThat(draft.endpointS256()).isEqualTo("e-alphavantage");
+        assertThat(draft.endpointOrigin()).isEqualTo("https://alphavantage.example");
+
+        keepAs(tenant, "alphavantage", "alphavantage", declarations("alphavantage", null), "e-other");
+        assertThat(store.revise(tenant, draft.id(), draft.version(), quote, pack.source(),
+                kept(tenant, "alphavantage", "GLOBAL_QUOTE"), true, "a", "Moved?", Instant.now()))
+                .as("never moved to the server's new address").isFalse();
+        assertThat(store.find(tenant, draft.id()).orElseThrow().version()).isEqualTo(1);
+        assertThat(store.find(tenant, draft.id()).orElseThrow().endpointS256()).isEqualTo("e-alphavantage");
+
+        // The same tool's label at the new address is a label of its own; at the same address, one only.
+        StoredLabel there = store.draft(tenant, quote, pack.source(), kept(tenant, "alphavantage", "GLOBAL_QUOTE"),
+                "a", "There.", Instant.now());
+        assertThat(there.id()).isNotEqualTo(draft.id());
+        assertThat(there.endpointS256()).isEqualTo("e-other");
+        assertThatThrownBy(() -> store.draft(tenant, quote, pack.source(), kept(tenant, "alphavantage",
+                "GLOBAL_QUOTE"), "a", "Again.", Instant.now())).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void aStatusFlipNeedsTheVersionShownAndTheStateItFlipsFrom() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        StoredLabel quote = label(tenant, "alphavantage", "GLOBAL_QUOTE");
+        Instant now = Instant.now();
+        assertThat(store.markCurrent(tenant, quote.id(), quote.version(), "x", "r", quote.pin(), now))
+                .as("approved already").isFalse();
+        assertThat(store.markStale(tenant, quote.id(), quote.version() + 1, "x", "r", quote.pin(), now))
+                .as("another version").isFalse();
+        assertThat(store.markStale("someone-else", quote.id(), quote.version(), "x", "r", quote.pin(), now))
+                .as("another tenant").isFalse();
+        assertThat(store.markStale(tenant, quote.id(), quote.version(), "x", "r", quote.pin(), now)).isTrue();
+        assertThat(store.markStale(tenant, quote.id(), quote.version(), "x", "r", quote.pin(), now))
+                .as("stale already").isFalse();
+        assertThat(store.deciding(tenant).byKey(CapabilityType.TOOL, "alphavantage", "GLOBAL_QUOTE"))
+                .singleElement().satisfies(l -> assertThat(l.status()).isEqualTo(LabelStatus.STALE));
+        assertThat(store.retire(tenant, quote.id(), quote.version(), "admin@acme.example", LabelStore.ADMIN,
+                "Not used.", null, now)).isTrue();
+        assertThat(store.markCurrent(tenant, quote.id(), quote.version(), "x", "r", quote.pin(), now))
+                .as("retired").isFalse();
+    }
+
+    private IntentReviewEventEntity last(String tenant, UUID id) {
+        List<IntentReviewEventEntity> history = store.history(tenant, id);
+        return history.get(history.size() - 1);
+    }
+
+    /** Keeps one finance owner's declarations under another name or at another address. */
+    private void keepAs(String tenant, String savedOwner, String owner, String saved, String endpoint) {
+        List<DeclaredCapability> items = OfflinePins.pinsOf(owner, saved).items();
+        boolean a2a = SAVED.get(savedOwner).contains("card-");
+        Map<String, ListingOutcome> outcomes = new LinkedHashMap<>();
+        if (a2a) {
+            outcomes.put("CARD", ListingOutcome.completed(1));
+            outcomes.put("SKILL", ListingOutcome.completed((int) items.stream()
+                    .filter(i -> "SKILL".equals(i.kind())).count()));
+        } else {
+            outcomes.put("TOOL", ListingOutcome.completed(items.size()));
+        }
+        CapabilitySyncEvent event = new CapabilitySyncEvent(tenant, a2a ? "A2A" : "MCP", owner, null,
+                CapabilitySyncEvent.Trigger.CONNECT, ++sequence, Instant.now(), outcomes, items, List.of(), List.of(),
+                endpoint, "https://" + endpoint.substring(2) + ".example", a2a ? null : "2025-06-18", null, null);
+        new TransactionTemplate(transactions, new DefaultTransactionDefinition(
+                TransactionDefinition.PROPAGATION_REQUIRES_NEW)).executeWithoutResult(s ->
+                snapshotStore.apply(event, Instant.now()));
+        // What the gateway's change event does first, without the setup and check that follow it.
+        store.onDeclarationsChanged(new com.ws.wsAgenticSecurityGateway.capabilityRegistry.event
+                .CapabilitySnapshotChangedEvent(tenant, event.protocol(), owner, UUID.randomUUID(), 1));
+    }
 
     private static String tenant() {
         return "labels-db-" + UUID.randomUUID().toString().substring(0, 8);

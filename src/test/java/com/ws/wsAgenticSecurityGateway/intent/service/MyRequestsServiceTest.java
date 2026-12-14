@@ -120,11 +120,11 @@ class MyRequestsServiceTest {
     private HoldCheck card(StoredTask t, HoldStatus status, String ownerSub, String tenant, UUID forTask) {
         UUID id = UUID.randomUUID();
         long exp = NOW.getEpochSecond() + 600;
-        HoldEnvelope env = new HoldEnvelope(1, id.toString(), tenant, new HoldEnvelope.Task(forTask.toString(), "s"),
+        HoldEnvelope env = new HoldEnvelope(HoldStore.FORMAT_VERSION, id.toString(), tenant, new HoldEnvelope.Task(forTask.toString(), "s"),
                 new HoldEnvelope.Owner(ownerSub, IDP), HoldKind.CALL.name(), HoldCard.SEND.name(), List.of(),
                 List.of(), null, new HoldEnvelope.Capability("TOOL", "mailer_send", "mailer", "send", "MCP"),
                 new HoldEnvelope.Actor("k", null, "session", false), new HoldEnvelope.Call("mac", "argsMac", "pdpMac"),
-                new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, "corr", "trace", IAT, exp);
+                new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, null, "corr", "trace", IAT, exp);
         StoredHold h = new StoredHold(id, HoldKind.CALL, HoldCard.SEND, status, forTask, "mac", "mailer_send", tenant,
                 Instant.ofEpochSecond(exp), env);
         HoldCheck check = new HoldCheck(HoldCheck.Result.VALID, h);

@@ -459,6 +459,10 @@ public class RunReportService {
         m.put("excerpt", values.excerpt());
         Map<String, Object> words = shownWords(s);
         m.put("effect", words.get("effect"));
+        // The label that decided the step and its version then (build order step 35), so a reader can tell which
+        // review of the tool decided it. Null when no label applied or the step's records don't say.
+        m.put("labelId", s.labelId() != null ? s.labelId().toString() : null);
+        m.put("labelVersion", s.labelVersion());
         m.put("state", s.state());
         m.put("stateLabel", words.get("stateLabel"));
         m.put("approvedRun", s.approvedRun());

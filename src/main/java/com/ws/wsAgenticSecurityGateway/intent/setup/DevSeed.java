@@ -34,6 +34,11 @@ import java.util.concurrent.locks.ReentrantLock;
  * the pack changes: a new version of a label (approved at once when it is for the exact version seen), and a label the
  * pack no longer has is retired. A label it didn't install is never touched.
  *
+ * <p>Labels are bound to the address their server was reviewed at (build order step 35): it installs at the address
+ * each tool is kept at now, and leaves labels at an older address as they are. So on a development gateway a server
+ * moved to another address gets the pack's labels again there, approved the same way when the version is exact; where
+ * a person approves each label, a moved server's tools wait for review. A tool whose address can't be read gets none.
+ *
  * <p>The pack is always loaded and checked at startup, whether or not this setup is on, so a broken pack never ships.
  */
 @Slf4j
@@ -117,7 +122,9 @@ public class DevSeed {
         }
     }
 
+    // After the label store forgets its copy (@Order(5)), before the automatic version check (@Order(160)).
     @EventListener(CapabilitySnapshotChangedEvent.class)
+    @Order(150)
     public void onChanged(CapabilitySnapshotChangedEvent event) {
         if (on && event != null) {
             seed(event.tenant());
@@ -161,9 +168,12 @@ public class DevSeed {
                 List.of("TOOL", "SKILL"), "ACTIVE")) {
             seen.put(key(row.getProtocol(), row.getOwnerName(), row.getKind(), row.getUpstreamKeyS256()), row);
         }
+        // A label is bound to the address its server was reviewed at (build order step 35): the one for a tool is the
+        // one at the address the tool is kept at now; labels at an old address stay as they are.
         Map<String, IntentLabelEntity> existing = new HashMap<>();
         for (IntentLabelEntity row : store.rows(tenant)) {
-            existing.put(key(row.getProtocol(), row.getOwnerName(), row.getKind(), row.getUpstreamKeyS256()), row);
+            String k = key(row.getProtocol(), row.getOwnerName(), row.getKind(), row.getUpstreamKeyS256());
+            existing.put(k + "\u0000" + row.getEndpointS256(), row);
         }
         String packName = pack.displayName();
         int drafted = 0;
@@ -179,9 +189,12 @@ public class DevSeed {
             if (row == null) {
                 continue; // not seen here under this server or agent and name: nothing to label yet
             }
+            if (row.getEndpointS256() == null) {
+                continue; // a server whose address can't be read gets no label: it couldn't be bound anywhere
+            }
             String what = what(p);
             boolean exact = p.pin().equals(row.getPin());
-            IntentLabelEntity label = existing.get(k);
+            IntentLabelEntity label = existing.get(k + "\u0000" + row.getEndpointS256());
             if (label == null) {
                 StoredLabelRef created = draft(tenant, p, row, exact, packName, what, now);
                 if (created == null) {
@@ -230,13 +243,13 @@ public class DevSeed {
                 }
             }
         }
-        for (Map.Entry<String, IntentLabelEntity> e : existing.entrySet()) {
-            IntentLabelEntity label = e.getValue();
-            if (inPack.contains(e.getKey()) || !pack.isSourceOf(label.getSource())
+        for (IntentLabelEntity label : existing.values()) {
+            String k = key(label.getProtocol(), label.getOwnerName(), label.getKind(), label.getUpstreamKeyS256());
+            if (inPack.contains(k) || !pack.isSourceOf(label.getSource())
                     || LabelStatus.RETIRED.name().equals(label.getStatus())) {
                 continue;
             }
-            IntentCapabilitySnapshotEntity row = seen.get(e.getKey());
+            IntentCapabilitySnapshotEntity row = seen.get(k);
             if (store.retire(tenant, label.getId(), label.getVersion(), ACTOR, LabelStore.SYSTEM,
                     String.format(RETIRE_REASON, packName), row == null ? null : row.getPin(), now)) {
                 retired++;

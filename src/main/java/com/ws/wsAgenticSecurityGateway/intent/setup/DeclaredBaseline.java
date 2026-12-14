@@ -1,27 +1,31 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
+import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Whether a tool or skill changed since the gateway first kept it (engine plan, build order step 27). Today's labels
- * ship with the gateway and carry no fingerprint of the definition they were written for, so the definition the
- * gateway first kept is the one a label is held against: trust on first use, the way MCP-Scan pins a tool's
- * description the first time it sees it and flags any later change. A label whose tool now declares something else is
- * flagged so an admin checks it still describes the tool; nothing is decided from it. From M3 (plan step 35) each label
- * keeps the fingerprint of the definition it was approved for, and that replaces this baseline.
+ * Whether a tool or skill changed since its label was approved (build order step 35). Each reviewed label (Approved,
+ * or Stale) keeps the fingerprint of the tool version it was approved for; a tool that, at the label's address,
+ * declares another version now is flagged so an admin checks the label still describes it. This replaces the baseline
+ * of build order step 27, which held a tool against the first version the gateway kept from it (trust on first use)
+ * because labels then carried no fingerprint: a label's own approved version is the exact one a person reviewed, so a
+ * tool that had already changed before the gateway first saw it is caught too. Shown only: nothing is decided from it
+ * (the automatic version check flags the label Stale; it still decides).
  *
- * <p>Known limit, by design of trust on first use: a tool that had already changed before the gateway first kept it
- * isn't flagged here.
+ * <p>A tool with no reviewed label at its address isn't flagged here: it is not reviewed, which every view already
+ * says.
  */
 @Component
 public class DeclaredBaseline {
@@ -29,90 +33,109 @@ public class DeclaredBaseline {
     private static final String ACTIVE = SnapshotDiff.ACTIVE;
 
     private final IntentCapabilitySnapshotRepository snapshots;
-    private final IntentCapabilityDefinitionRepository definitions;
+    private final LabelStore labels;
 
-    public DeclaredBaseline(IntentCapabilitySnapshotRepository snapshots,
-                            IntentCapabilityDefinitionRepository definitions) {
+    public DeclaredBaseline(IntentCapabilitySnapshotRepository snapshots, LabelStore labels) {
         this.snapshots = snapshots;
-        this.definitions = definitions;
+        this.labels = labels;
     }
 
     /**
-     * One kept item that declares something other than what the gateway first kept from it.
+     * One reviewed label whose tool, at the label's address, declares another version than the one it was approved for.
      *
-     * @param item          the kept row
+     * @param item          the kept row of the tool
      * @param kind          TOOL or SKILL
      * @param publishedName the name the gateway publishes it under
-     * @param firstSeenAt   when the gateway first kept it (UTC)
-     * @param lastChangedAt when its definition last changed (UTC)
-     * @param changes       how many times its definition changed
+     * @param labelId       the label
+     * @param labelVersion  the label's version
+     * @param approvedPin   the fingerprint of the version the label was approved for
+     * @param approvedAt    when the label was approved, or null
+     * @param lastChangedAt when the tool's definition last changed (UTC)
+     * @param changes       how many times the tool's definition changed since the gateway first kept it
      */
-    public record Changed(UUID item, String kind, String publishedName, LocalDateTime firstSeenAt,
-                          LocalDateTime lastChangedAt, int changes) {
-    }
-
-    /** The key {@link #byName} answers under: a kind and a published name. */
-    public static String key(String kind, String publishedName) {
-        return kind + "\n" + publishedName;
+    public record Changed(UUID item, String kind, String publishedName, UUID labelId, int labelVersion,
+                          String approvedPin, Instant approvedAt, LocalDateTime lastChangedAt, int changes) {
     }
 
     /**
-     * Of the tools and skills a tenant keeps under these published names and lists now, those whose definition
-     * differs from the first one kept, by {@link #key(String, String)}.
+     * Of these kept rows, the listed tools and skills whose reviewed label at the row's address was approved for
+     * another version than the one they declare now, by row.
      */
-    public Map<String, Changed> byName(String tenant, Collection<String> publishedNames) {
-        if (tenant == null || publishedNames == null || publishedNames.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, Changed> out = new LinkedHashMap<>();
-        for (Changed c : of(snapshots.findByWsTenantNameAndPublishedNameIn(tenant, publishedNames))) {
-            out.put(key(c.kind(), c.publishedName()), c);
-        }
-        return out;
-    }
-
-    /** Of these kept rows, the listed tools and skills whose definition differs from the first one kept, by row. */
     public Map<UUID, Changed> byItem(Collection<IntentCapabilitySnapshotEntity> rows) {
         Map<UUID, Changed> out = new LinkedHashMap<>();
-        for (Changed c : of(rows)) {
-            out.put(c.item(), c);
+        Map<String, Map<String, IntentLabelEntity>> reviewedByTenant = new HashMap<>();
+        for (IntentCapabilitySnapshotEntity row : rows) {
+            if (!listed(row)) {
+                continue;
+            }
+            Map<String, IntentLabelEntity> reviewed = reviewedByTenant.computeIfAbsent(row.getWsTenantName(),
+                    this::reviewed);
+            IntentLabelEntity l = reviewed.get(at(row.getProtocol(), row.getOwnerName(), row.getKind(),
+                    row.getUpstreamKeyS256(), row.getEndpointS256()));
+            if (l != null && !row.getPin().equals(l.getPin())) {
+                out.put(row.getId(), new Changed(row.getId(), row.getKind(), row.getPublishedName(), l.getId(),
+                        l.getVersion(), l.getPin(), l.getApprovedAt() == null ? null
+                        : l.getApprovedAt().toInstant(ZoneOffset.UTC), row.getLastChangedAt(), row.getChangeCount()));
+            }
         }
         return out;
     }
 
-    private List<Changed> of(Collection<IntentCapabilitySnapshotEntity> rows) {
-        List<IntentCapabilitySnapshotEntity> candidates = new ArrayList<>();
-        for (IntentCapabilitySnapshotEntity row : rows) {
-            // A row that never changed still declares its first definition; only listed tools and skills are held
-            // against a label.
-            if (row.getChangeCount() > 0 && ACTIVE.equals(row.getStatus()) && row.getPublishedName() != null
-                    && ("TOOL".equals(row.getKind()) || "SKILL".equals(row.getKind()))) {
-                candidates.add(row);
+    /**
+     * Of these labels of one tenant, the reviewed ones whose tool, at the label's address, declares another version
+     * than the one they were approved for, by label.
+     */
+    public Map<UUID, Changed> byLabel(String tenant, Collection<StoredLabel> list) {
+        if (tenant == null || list == null || list.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, IntentCapabilitySnapshotEntity> seen = new HashMap<>();
+        for (IntentCapabilitySnapshotEntity row : snapshots.findByWsTenantNameAndKindInAndStatus(tenant,
+                List.of("TOOL", "SKILL"), ACTIVE)) {
+            if (listed(row)) {
+                seen.put(at(row.getProtocol(), row.getOwnerName(), row.getKind(), row.getUpstreamKeyS256(),
+                        row.getEndpointS256()), row);
             }
         }
-        if (candidates.isEmpty()) {
-            return List.of();
-        }
-        Map<UUID, String> firstPin = new HashMap<>();
-        Map<UUID, LocalDateTime> firstAt = new HashMap<>();
-        for (Object[] v : definitions.pinsOf(candidates.stream().map(IntentCapabilitySnapshotEntity::getId).toList())) {
-            UUID id = (UUID) v[0];
-            LocalDateTime at = (LocalDateTime) v[2];
-            LocalDateTime seen = firstAt.get(id);
-            if (seen == null || (at != null && at.isBefore(seen))) {
-                firstAt.put(id, at);
-                firstPin.put(id, (String) v[1]);
+        Map<UUID, Changed> out = new LinkedHashMap<>();
+        for (StoredLabel s : list) {
+            if (s == null || !s.status().applies() || s.endpointS256() == null || s.pin() == null) {
+                continue;
             }
-        }
-        List<Changed> out = new ArrayList<>();
-        for (IntentCapabilitySnapshotEntity row : candidates) {
-            String first = firstPin.get(row.getId());
-            // No version kept at all means nothing to hold the row against: it isn't flagged.
-            if (first != null && !Objects.equals(first, row.getPin())) {
-                out.add(new Changed(row.getId(), row.getKind(), row.getPublishedName(), row.getFirstSeenAt(),
-                        row.getLastChangedAt(), row.getChangeCount()));
+            IntentCapabilitySnapshotEntity row = seen.get(at(s.protocol(), s.owner(), s.label().type().name(),
+                    Pins.s256(s.key()), s.endpointS256()));
+            if (row != null && !row.getPin().equals(s.pin())) {
+                out.put(s.id(), new Changed(row.getId(), row.getKind(), row.getPublishedName(), s.id(), s.version(),
+                        s.pin(), s.approvedAt(), row.getLastChangedAt(), row.getChangeCount()));
             }
         }
         return out;
+    }
+
+    /** The tenant's reviewed labels (Approved or Stale), by registration key and address. */
+    private Map<String, IntentLabelEntity> reviewed(String tenant) {
+        Map<String, IntentLabelEntity> out = new HashMap<>();
+        if (tenant == null) {
+            return out;
+        }
+        for (IntentLabelEntity l : labels.rows(tenant)) {
+            LabelStatus status = LabelStatus.of(l.getStatus());
+            if (status != null && status.applies() && l.getPin() != null) {
+                out.put(at(l.getProtocol(), l.getOwnerName(), l.getKind(), l.getUpstreamKeyS256(),
+                        l.getEndpointS256()), l);
+            }
+        }
+        return out;
+    }
+
+    /** A listed tool or skill with a version and an address: only those can be held against a label. */
+    private static boolean listed(IntentCapabilitySnapshotEntity row) {
+        return row != null && ACTIVE.equals(row.getStatus()) && row.getPublishedName() != null
+                && row.getPin() != null && row.getEndpointS256() != null
+                && ("TOOL".equals(row.getKind()) || "SKILL".equals(row.getKind()));
+    }
+
+    private static String at(String protocol, String owner, String kind, String keyS256, String endpointS256) {
+        return protocol + "\u0000" + owner + "\u0000" + kind + "\u0000" + keyS256 + "\u0000" + endpointS256;
     }
 }

@@ -38,6 +38,14 @@ public interface IntentCapabilitySnapshotRepository extends JpaRepository<Intent
     List<IntentCapabilitySnapshotEntity> findByWsTenantNameAndKindInAndStatus(String wsTenantName,
                                                                               Collection<String> kinds, String status);
 
+    /**
+     * Where each of the tenant's servers and agents was when its items were last kept: protocol, owner name and address
+     * fingerprint, once per distinct address among its listed items (build order step 35).
+     */
+    @Query("select distinct s.protocol, s.ownerName, s.endpointS256 from IntentCapabilitySnapshotEntity s "
+            + "where s.wsTenantName = :tenant and s.status = 'ACTIVE'")
+    List<Object[]> ownerAddresses(@Param("tenant") String tenant);
+
     /** Every tenant with kept declarations. */
     @Query("select distinct s.wsTenantName from IntentCapabilitySnapshotEntity s")
     List<String> findTenants();

@@ -22,6 +22,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -220,7 +222,7 @@ class ToolLabelCatalogTest {
             AtomicInteger reads = new AtomicInteger();
             AtomicReference<ToolLabelCatalog> catalog = new AtomicReference<>();
             AtomicReference<Optional<ToolLabel>> other = new AtomicReference<>();
-            LabelStore store = new LabelStore(null, null, null, null) {
+            LabelStore store = new LabelStore(null, null, null, null, null) {
                 @Override
                 public TenantLabels deciding(String tenant) {
                     if (reads.incrementAndGet() == 1) {
@@ -284,6 +286,93 @@ class ToolLabelCatalogTest {
             assertThat(catalog.labelForHop(h, A)).contains(ORDER);
             h.resolve("other-server", "order"); // the name now belongs to another server's tool
             assertThat(catalog.labelForHop(h, A)).isEmpty();
+        }
+    }
+
+    // ── One address per label (build order step 35) ────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("a label applies only where its server or agent is")
+    class Addresses {
+
+        private ToolLabelCatalog withLive(TestLabels.Fake labels, ServerAddresses.Live live) {
+            ServerAddresses addresses = mock(ServerAddresses.class);
+            when(addresses.live(any(), any(), any())).thenReturn(live);
+            return new ToolLabelCatalog(labels.store(), null, addresses);
+        }
+
+        @Test
+        @DisplayName("a server repointed to another address goes back to review; its labels apply again only if it "
+                + "moves back")
+        void repointed() {
+            TestLabels.Fake labels = TestLabels.fake().put("srv", "order", ORDER);
+            ToolLabelCatalog catalog = labels.catalog();
+            assertThat(catalog.findByKey(A, CapabilityType.TOOL, "srv", "order")).isPresent();
+            labels.moveTo("MCP", "srv", TestLabels.address("srv-moved"));
+            assertThat(catalog.findByKey(A, CapabilityType.TOOL, "srv", "order")).isEmpty();
+            assertThat(catalog.find(A, CapabilityType.TOOL, "srv_order")).isEmpty();
+            assertThat(catalog.labelForHop(resolved(CapabilityType.TOOL, "srv_order", "srv", "order"), A)).isEmpty();
+            assertThat(catalog.deciding(A)).isEmpty();
+            labels.moveTo("MCP", "srv", TestLabels.address("srv"));
+            assertThat(catalog.findByKey(A, CapabilityType.TOOL, "srv", "order")).isPresent();
+        }
+
+        @Test
+        @DisplayName("a same-named server elsewhere inherits nothing; each address has its own label")
+        void sameNameElsewhere() {
+            TestLabels.Fake labels = TestLabels.fake().put("srv", "order", ORDER);
+            ToolLabel looser = new ToolLabel(CapabilityType.TOOL, "srv_order", ToolEffect.READ, "symbol", false, null,
+                    null, null, false, "n");
+            StoredLabel there = labels.putAt("srv", "order", looser, TestLabels.address("other-host"));
+            ToolLabelCatalog catalog = labels.catalog();
+            assertThat(catalog.labelForHop(resolved(CapabilityType.TOOL, "srv_order", "srv", "order"), A))
+                    .contains(ORDER);
+            labels.moveTo("MCP", "srv", TestLabels.address("other-host"));
+            assertThat(catalog.findByKey(A, CapabilityType.TOOL, "srv", "order"))
+                    .hasValueSatisfying(l -> assertThat(l.id()).isEqualTo(there.id()));
+            assertThat(catalog.labelForHop(resolved(CapabilityType.TOOL, "srv_order", "srv", "order"), A))
+                    .contains(looser);
+        }
+
+        @Test
+        @DisplayName("where the server is reached now wins over where it was last kept; an address that can't be "
+                + "read applies no label")
+        void liveWins() {
+            TestLabels.Fake labels = TestLabels.fake().put("srv", "order", ORDER);
+            assertThat(withLive(labels, ServerAddresses.Live.NOT_REACHED)
+                    .findByKey(A, CapabilityType.TOOL, "srv", "order")).as("not reached: where it was kept")
+                    .isPresent();
+            assertThat(withLive(labels, new ServerAddresses.Live(true, TestLabels.address("srv")))
+                    .findByKey(A, CapabilityType.TOOL, "srv", "order")).isPresent();
+            assertThat(withLive(labels, new ServerAddresses.Live(true, TestLabels.address("new-host")))
+                    .findByKey(A, CapabilityType.TOOL, "srv", "order")).as("reached elsewhere").isEmpty();
+            assertThat(withLive(labels, new ServerAddresses.Live(true, null))
+                    .findByKey(A, CapabilityType.TOOL, "srv", "order")).as("fails closed").isEmpty();
+            assertThat(withLive(labels, new ServerAddresses.Live(true, TestLabels.address("new-host")))
+                    .addressOf(A, "MCP", "srv")).isEqualTo(TestLabels.address("new-host"));
+        }
+
+        @Test
+        @DisplayName("a server not reached whose kept rows show no one address applies no label")
+        void unclearKeptAddress() {
+            TestLabels.Fake labels = TestLabels.fake().put("srv", "order", ORDER).unclear("MCP", "srv");
+            assertThat(labels.store().deciding(A).keptAddress("MCP", "srv")).isEmpty();
+            assertThat(labels.catalog().findByKey(A, CapabilityType.TOOL, "srv", "order")).isEmpty();
+            assertThat(withLive(labels, new ServerAddresses.Live(true, TestLabels.address("srv")))
+                    .findByKey(A, CapabilityType.TOOL, "srv", "order")).as("reached where it was reviewed")
+                    .isPresent();
+        }
+
+        @Test
+        @DisplayName("the label in force now is read strictly for a held action: labels that can't be read throw")
+        void applyingNowThrows() {
+            LabelStore broken = mock(LabelStore.class);
+            when(broken.deciding(anyString())).thenThrow(new IllegalStateException("database down"));
+            assertThatThrownBy(() -> new ToolLabelCatalog(broken, null).applyingNow(A, CapabilityType.TOOL, "srv",
+                    "order", "srv_order")).isInstanceOf(IllegalStateException.class);
+            TestLabels.Fake labels = TestLabels.fake().put("srv", "order", ORDER);
+            assertThat(labels.catalog().applyingNow(A, CapabilityType.TOOL, "srv", "order", "srv_order")).isPresent();
+            assertThat(labels.catalog().applyingNow(A, CapabilityType.TOOL, null, null, "srv_order")).isPresent();
         }
     }
 
