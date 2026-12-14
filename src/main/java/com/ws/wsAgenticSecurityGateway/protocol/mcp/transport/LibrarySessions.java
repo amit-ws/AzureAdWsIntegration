@@ -61,6 +61,11 @@ final class LibrarySessions {
         return true;
     }
 
+    /** Whether the library still holds the session (Step 50: a session it dropped by itself is missing). */
+    boolean has(String sessionId) {
+        return sessionId != null && sessions.containsKey(sessionId);
+    }
+
     /** How many sessions the library holds. */
     int count() {
         return sessions.size();

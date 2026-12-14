@@ -1059,14 +1059,18 @@ public class HopOrchestrator {
 
         if (!adapter.isTargetConnected(serverName)) {
             log.error("[{}] Server '{}' is not connected — rejecting immediately", correlationId, serverName);
+            String why = adapter.notConnectedReason(serverName); // says so when the gateway is reconnecting it
+            if (why == null || why.isBlank()) {
+                why = "Server '" + serverName + "' is not connected";
+            }
             auditService.auditOrchestrationError(
                     correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.SERVER_UNAVAILABLE,
-                    "Server '" + serverName + "' is not connected",
+                    why,
                     requestId, clientName,
                     LocalDateTime.now(), ++seq);
             return buildErrorResult(GatewayErrorCode.SERVER_UNAVAILABLE,
-                    publicName, serverName, "Server '" + serverName + "' is not connected");
+                    publicName, serverName, why);
         }
 
         String clientSessionId = null;
@@ -1176,6 +1180,22 @@ public class HopOrchestrator {
         } catch (IllegalArgumentException e) {
             log.error("[{}] Server '{}' unavailable: {}", correlationId, serverName, e.getMessage());
             notSentIf(hop, e);
+
+            inFlightRegistry.fail(correlationId, e.getMessage());
+            auditService.auditOrchestrationError(
+                    correlationId, sessionId, serverName, publicName,
+                    GatewayErrorCode.SERVER_UNAVAILABLE, e.getMessage(),
+                    requestId, clientName,
+                    LocalDateTime.now(), ++seq);
+
+            return buildErrorResult(GatewayErrorCode.SERVER_UNAVAILABLE,
+                    publicName, serverName, e.getMessage());
+
+        } catch (NotSentException e) {
+            // The server couldn't be reached, so nothing left the gateway: the step reads "not run" (Step 50, found in
+            // its live check, where it read "sent, but no clear answer came back" under a 60-line error).
+            log.warn("[{}] Not sent: '{}' on '{}': {}", correlationId, publicName, serverName, e.getMessage());
+            hop.markNotSentAfterAll();
 
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(
@@ -1524,7 +1544,7 @@ public class HopOrchestrator {
                     : new ApprovedRun(ApprovedRun.Outcome.FAILED, "TOOL_ERROR", RUN_TOOL_ERROR, false, result,
                             correlationId, traceId);
         } catch (NotSentException e) {
-            log.warn("[{}] Approved run not sent: server '{}' isn't connected", correlationId, serverName);
+            log.warn("[{}] Approved run not sent to server '{}': {}", correlationId, serverName, e.getMessage());
             hop.markNotSentAfterAll(); // nothing left the gateway: no outside content was read (M1)
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,

@@ -34,12 +34,27 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 @Component
 @Slf4j
 public class McpSessionManager {
 
     private final Map<String, McpSession> sessions = new ConcurrentHashMap<>();
+    /**
+     * One lock per server (engine plan section 19, Step 50). Connects, disconnects and re-lists of one server take
+     * turns; a slow or unreachable server holds up only its own, never another server's or an admin's action on it.
+     */
+    private final Map<String, ReentrantLock> serverLocks = new ConcurrentHashMap<>();
+
+    /** Who asked for a connect (Step 50). */
+    public enum ConnectKind {
+        /** An admin, or the gateway's start: any session the server has is closed first. */
+        REQUESTED,
+        /** The gateway's own reconnect: the lost session stays listed until the new one is ready, then is replaced. */
+        AUTOMATIC
+    }
 
     private volatile boolean shuttingDown = false;
 
@@ -66,8 +81,8 @@ public class McpSessionManager {
         this.eventPublisher = eventPublisher;
         this.serverConfigRepository = serverConfigRepository;
         this.objectMapper = new ObjectMapper();
-        this.relistWorker = RelistWorker.onOwnThread(this, (server, session) -> sessions.get(server) == session,
-                this::relistAfterNotice);
+        this.relistWorker = RelistWorker.onOwnThread(this::underServerLock,
+                (server, session) -> sessions.get(server) == session, this::relistAfterNotice);
     }
 
     /** The change notices a server can send; each one re-lists the server (coalesced per server). */
@@ -82,21 +97,87 @@ public class McpSessionManager {
     static final String RESOURCES_CHANGED = "notifications/resources/list_changed";
     static final String PROMPTS_CHANGED = "notifications/prompts/list_changed";
 
-    public synchronized void connect(String serverName, McpServerConfig config, String wsTenantName) throws Exception {
+    /** A connect an admin or the gateway's start asked for: any session the server has is closed first. */
+    public void connect(String serverName, McpServerConfig config, String wsTenantName) throws Exception {
+        connect(serverName, config, wsTenantName, ConnectKind.REQUESTED);
+    }
+
+    /**
+     * Connects a server under its own lock (Step 50). An automatic connect replaces the server's lost session only once
+     * the new one is ready, so the server's tools stay listed while it reconnects and calls to it are refused at once.
+     */
+    public void connect(String serverName, McpServerConfig config, String wsTenantName, ConnectKind kind)
+            throws Exception {
+        ReentrantLock lock = lockFor(serverName);
+        lock.lock();
         try (TenantScope ignored = TenantScope.of(wsTenantName)) {
-            connectInTenant(serverName, config, wsTenantName);
+            if (shuttingDown) {
+                throw new IllegalStateException("The gateway is stopping, so server '" + serverName
+                        + "' isn't connected");
+            }
+            connectInTenant(serverName, config, wsTenantName, kind);
+        } finally {
+            lock.unlock();
         }
     }
 
-    private void connectInTenant(String serverName, McpServerConfig config, String wsTenantName) throws Exception {
+    /** The lock one server's connects, disconnects and re-lists take turns on. */
+    ReentrantLock lockFor(String serverName) {
+        return serverLocks.computeIfAbsent(serverName, name -> new ReentrantLock());
+    }
+
+    /** Runs work while holding the server's lock (the re-list worker's re-lists). */
+    void underServerLock(String serverName, Runnable work) {
+        ReentrantLock lock = lockFor(serverName);
+        lock.lock();
+        try {
+            work.run();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Waits at most {@code waitMillis} for the server's lock; true when it was taken (the caller must then unlock it).
+     * A request waiting for a reconnect another thread is doing waits here, never longer than the bound.
+     */
+    boolean tryLockServer(String serverName, long waitMillis) throws InterruptedException {
+        return lockFor(serverName).tryLock(Math.max(0, waitMillis), TimeUnit.MILLISECONDS);
+    }
+
+    void unlockServer(String serverName) {
+        lockFor(serverName).unlock();
+    }
+
+    /** Whether the server has a session now, connected or lost (Step 50). */
+    public boolean hasSession(String serverName) {
+        return serverName != null && sessions.containsKey(serverName);
+    }
+
+    /** Whether the gateway is stopping, so no connect may start. */
+    public boolean isShuttingDown() {
+        return shuttingDown;
+    }
+
+    private void connectInTenant(String serverName, McpServerConfig config, String wsTenantName, ConnectKind kind)
+            throws Exception {
         if (config != null) {
             KnownSecrets.learn(config.getUrl(), config.getHeaders(), config.getConfig()); // before any network call
         }
         HttpMcpTransport.clearRequestOverrideHeaders();
 
-        if (sessions.containsKey(serverName)) {
+        McpSession previous = sessions.get(serverName);
+        if (previous != null && kind == ConnectKind.AUTOMATIC && previous.getTransport() != null
+                && previous.getTransport().isConnected()) {
+            // Connected again already (a call waiting on the server, or an admin, got there first): the gateway's own
+            // try leaves the working session alone rather than replacing it (Step 50).
+            log.debug("Server '{}' is connected again already; the gateway's own try has nothing to do", serverName);
+            return;
+        }
+        if (previous != null && kind == ConnectKind.REQUESTED) {
  log.warn("⚠ Server '{}' is already connected. Disconnecting first...", serverName);
-            disconnect(serverName);
+            disconnectLocked(serverName);
+            previous = null;
         }
 
  log.debug("Connecting to MCP server '{}'...", serverName);
@@ -108,9 +189,17 @@ public class McpSessionManager {
             long duration = System.currentTimeMillis() - startTime;
             auditService.auditClientSessionInitFailed(null, serverName,
                     "Invalid configuration: " + e.getMessage(), duration);
-            throw new RuntimeException("Invalid configuration for server '" + serverName + "': " + e.getMessage(), e);
+            if (kind == ConnectKind.REQUESTED) {
+                eventPublisher.publishEvent(ToolServerLinkEvent.connectFailed(serverName, wsTenantName,
+                        LinkProblem.INVALID_SETTINGS, kind));
+            }
+            throw new ToolServerSettingsInvalidException("Invalid configuration for server '" + serverName + "': "
+                    + e.getMessage(), e);
         }
 
+        McpSyncClient client = null;
+        HttpMcpTransport builtTransport = null;
+        boolean stored = false;
         try {
             Map<String, String> headers = config.getHeaders();
 
@@ -120,6 +209,7 @@ public class McpSessionManager {
                     headers,
                     config.getTimeout()
             );
+            builtTransport = httpTransport;
 
             McpClientTransport mcpTransport = httpTransport;
 
@@ -134,7 +224,7 @@ public class McpSessionManager {
             // The session a notice belongs to is known only after initialize; a notice before that is skipped, since
             // the connect's own listing follows it.
             AtomicReference<McpSession> noticeOwner = new AtomicReference<>();
-            McpSyncClient client = withChangeNotices(McpClient.sync(mcpTransport)
+            client = withChangeNotices(McpClient.sync(mcpTransport)
                     .clientInfo(new McpSchema.Implementation(
                             "ws-agentic-gateway", "1.0.0"))
                     .capabilities(capabilities), notice -> {
@@ -172,6 +262,11 @@ public class McpSessionManager {
             ListingOutcomes outcomes = fetchAndCacheTools(serverName, session);
 
             sessions.put(serverName, session);
+            stored = true;
+            watchLink(serverName, session, httpTransport);
+            if (previous != null && previous != session) {
+                retire(serverName, previous);
+            }
 
             boolean registered = false;
             try {
@@ -199,16 +294,21 @@ public class McpSessionManager {
                 );
  log.debug("Server '{}' capabilities registered in registry", serverName);
                 registered = true;
-                eventPublisher.publishEvent(new CapabilityRegistryChangedEvent("SERVER_CONNECTED", serverName));
+                eventPublisher.publishEvent(new CapabilityRegistryChangedEvent(
+                        kind == ConnectKind.AUTOMATIC ? "SERVER_RECONNECTED" : "SERVER_CONNECTED", serverName));
             } catch (Exception regEx) {
  log.error("⚠ Failed to register server '{}' in registry: {}",
                         serverName, regEx.getMessage(), regEx);
             }
             if (registered) {
-                publishSync(session, outcomes, CapabilitySyncEvent.Trigger.CONNECT);
+                publishSync(session, outcomes, kind == ConnectKind.AUTOMATIC
+                        ? CapabilitySyncEvent.Trigger.RECONNECT : CapabilitySyncEvent.Trigger.CONNECT);
             }
 
             try {
+                if (previous != null) {
+                    serverSessionRepository.markDisconnected(serverName); // the lost session's row
+                }
                 GatewayMcpServerSessionEntity entity = GatewayMcpServerSessionEntity.builder()
                         .serverName(serverName)
                         .sessionId(session.getSessionId())
@@ -256,15 +356,82 @@ public class McpSessionManager {
                     session.getResources() != null ? session.getResources().size() : 0,
                     session.getPrompts() != null ? session.getPrompts().size() : 0,
                     outcomes.text());
+            eventPublisher.publishEvent(ToolServerLinkEvent.up(serverName, wsTenantName, kind));
 
         } catch (Exception e) {
             long duration = System.currentTimeMillis() - startTime;
             String reason = McpErrors.reason(e);
+            if (!stored) {
+                closeQuietly(serverName, client, builtTransport); // nothing half-built is left behind by a retry
+            }
             auditService.auditClientSessionInitFailed(null, serverName, reason, duration);
- log.error("Failed to connect to server '{}': {}", serverName, reason, e);
+            if (kind == ConnectKind.AUTOMATIC) {
+                // The reconnector logs the failed try once, with the next try's time (Step 50).
+                log.debug("Reconnecting to server '{}' failed: {}", serverName, reason, e);
+            } else {
+                log.error("Failed to connect to server '{}': {}", serverName, reason, e);
+                eventPublisher.publishEvent(ToolServerLinkEvent.connectFailed(serverName, wsTenantName,
+                        LinkProblem.of(e), kind));
+            }
             throw new RuntimeException("Failed to connect to MCP server '" + serverName + "': " + e.getMessage(), e);
         } finally {
             HttpMcpTransport.clearRequestOverrideHeaders();
+        }
+    }
+
+    /**
+     * Tells the reconnector when this session's connection is lost after it was set up (Step 50). Only the server's
+     * current session counts: a replaced or closed one is ignored.
+     */
+    private void watchLink(String serverName, McpSession session, HttpMcpTransport transport) {
+        transport.onLost(problem -> {
+            if (shuttingDown || sessions.get(serverName) != session) {
+                return;
+            }
+            log.warn("Lost the connection to tool server '{}': {}", serverName, problem.words());
+            try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
+                auditService.auditClientSessionLost(session.getSessionId(), serverName, problem.words());
+            } catch (RuntimeException e) {
+                log.warn("The lost connection to '{}' couldn't be recorded: {}", serverName, e.getMessage());
+            }
+            try {
+                // The session's record says so at once, not only once it is replaced (Step 50, found in its live
+                // check: the record read "connected" for the whole outage).
+                serverSessionRepository.markDisconnected(serverName);
+            } catch (RuntimeException e) {
+                log.warn("The record of the lost session of '{}' couldn't be updated: {}", serverName,
+                        e.getMessage());
+            }
+            eventPublisher.publishEvent(ToolServerLinkEvent.lost(serverName, session.getWsTenantName(), problem));
+        });
+    }
+
+    /** Closes a lost session the gateway's own reconnect replaced, without taking the server out of the registry. */
+    private void retire(String serverName, McpSession previous) {
+        try {
+            previous.close();
+        } catch (RuntimeException e) {
+            log.debug("Closing the replaced session of '{}' failed: {}", serverName, e.getMessage());
+        }
+        log.info("Server '{}': the lost session {} was replaced by the gateway's reconnect", serverName,
+                previous.getSessionId());
+    }
+
+    /** Closes what a failed connect built, so repeated tries leave nothing behind. Never throws. */
+    private static void closeQuietly(String serverName, McpSyncClient client, HttpMcpTransport transport) {
+        try {
+            if (transport != null) {
+                transport.closeGracefully().block();
+            }
+        } catch (RuntimeException e) {
+            log.debug("Closing the failed connection to '{}' failed: {}", serverName, e.getMessage());
+        }
+        try {
+            if (client != null) {
+                client.close();
+            }
+        } catch (RuntimeException e) {
+            log.debug("Closing the failed client of '{}' failed: {}", serverName, e.getMessage());
         }
     }
 
@@ -472,8 +639,8 @@ public class McpSessionManager {
     }
 
     /**
-     * Re-lists a server after its change notices (run by the re-list worker, under this manager's monitor, for the
-     * server's current session only). Each notice received is audited under its own name.
+     * Re-lists a server after its change notices (run by the re-list worker, under the server's lock, for the server's
+     * current session only). Each notice received is audited under its own name.
      */
     void relistAfterNotice(String serverName, McpSession session, List<String> notices) {
         try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
@@ -606,8 +773,24 @@ public class McpSessionManager {
         return true;
     }
 
+    /**
+     * Ends the server's session on purpose (an admin's disconnect, disable, delete or update): the reconnector stops
+     * trying to connect it (Step 50).
+     */
     @Transactional
-    public synchronized void disconnect(String serverName) {
+    public void disconnect(String serverName) {
+        ReentrantLock lock = lockFor(serverName);
+        lock.lock();
+        try {
+            disconnectLocked(serverName);
+        } finally {
+            lock.unlock();
+        }
+        eventPublisher.publishEvent(ToolServerLinkEvent.released(serverName));
+    }
+
+    /** Ends the server's session, holding its lock; tells no one it was on purpose. */
+    private void disconnectLocked(String serverName) {
         McpSession session = sessions.remove(serverName);
         if (session != null) {
  log.debug("Disconnecting server '{}'...", serverName);
@@ -653,7 +836,7 @@ public class McpSessionManager {
     }
 
     @Transactional
-    public synchronized void shutdown() {
+    public void shutdown() {
  log.info("Gateway shutting down — disconnecting all WS Client-side MCP servers...");
         shuttingDown = true;
         relistWorker.shutdown();
@@ -666,7 +849,22 @@ public class McpSessionManager {
         }
 
         for (String serverName : List.copyOf(sessions.keySet())) {
-            McpSession session = sessions.remove(serverName);
+            McpSession session;
+            ReentrantLock lock = lockFor(serverName);
+            boolean locked = false;
+            try {
+                // A connect in progress gets a moment to finish; a hanging one doesn't hold up the stop.
+                locked = lock.tryLock(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            try {
+                session = sessions.remove(serverName);
+            } finally {
+                if (locked) {
+                    lock.unlock();
+                }
+            }
             if (session != null) {
                 try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
                     auditService.auditClientSessionDisconnectedSync(session.getSessionId(), serverName);

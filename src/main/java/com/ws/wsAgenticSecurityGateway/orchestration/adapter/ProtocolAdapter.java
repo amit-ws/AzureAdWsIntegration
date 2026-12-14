@@ -86,6 +86,14 @@ public interface ProtocolAdapter {
     boolean isTargetConnected(String targetName);
 
     /**
+     * Why the target can't take a call now, in plain words for the agent and the person (engine plan section 19,
+     * Step 50: a tool server the gateway is reconnecting by itself says so, with the time to try again).
+     */
+    default String notConnectedReason(String targetName) {
+        return "Server '" + targetName + "' is not connected";
+    }
+
+    /**
      * The gateway's downstream session id for the target (for audit correlation), or {@code null} if the
      * protocol has no session concept or none is currently established. Never throws.
      */

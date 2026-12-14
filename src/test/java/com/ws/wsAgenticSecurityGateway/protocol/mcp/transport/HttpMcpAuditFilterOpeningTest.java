@@ -170,6 +170,13 @@ class HttpMcpAuditFilterOpeningTest {
         });
     }
 
+    /** The agent registers as it does in the gateway: a session whose registration fails is closed (Step 50). */
+    private void agentRegisters() {
+        GatewayAgentEntity agent = mock(GatewayAgentEntity.class);
+        when(agent.getId()).thenReturn(UUID.randomUUID());
+        when(registry.discoverAgent(any(), any(), any(), any(), any(), any(), any())).thenReturn(agent);
+    }
+
     private JsonNode body(MockHttpServletResponse response) throws Exception {
         return json.readTree(response.getContentAsString());
     }
@@ -206,6 +213,7 @@ class HttpMcpAuditFilterOpeningTest {
     @DisplayName("an initialize opens a new session whatever session its header names: nothing about the named session "
             + "is checked, told or recorded for it")
     void anInitializeNamingAnotherSessionOpensANewOne(State state) throws Exception {
+        agentRegisters();
         state.arrange().accept(this);
         MockHttpServletRequest opening = initialize(INTRUDER, AGENT);
         opening.addHeader("Mcp-Session-Id", SESSION);
@@ -279,6 +287,7 @@ class HttpMcpAuditFilterOpeningTest {
     @Test
     @DisplayName("with sign-in off, a session opens with no one's sign-in, as before")
     void withSignInOffASessionOpensAsBefore() throws Exception {
+        agentRegisters();
         when(authConfig.getEffectiveMode()).thenReturn("none");
         MockHttpServletRequest opening = initialize(null, AGENT);
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -319,28 +328,35 @@ class HttpMcpAuditFilterOpeningTest {
     }
 
     @Test
-    @DisplayName("a session whose registration failed can't run anything (its calls are refused as unregistered, with "
-            + "a record), but can be pinged, listed and ended")
-    void aSessionWhoseRegistrationFailedRunsNothing() throws Exception {
+    @DisplayName("a session whose registration failed is closed at once: its opening is answered with an error instead "
+            + "of the session, its record is closed, and anything sent on it is told it has ended (Step 50)")
+    void aSessionWhoseRegistrationFailedIsClosed() throws Exception {
         when(registry.discoverAgent(any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("database unavailable"));
-        filter.doFilter(initialize(OWNER, AGENT), new MockHttpServletResponse(), opening("s-new"));
-        assertThat(known("s-new")).isTrue();
+        List<String> endedInLibrary = new java.util.ArrayList<>();
+        filter.endLibrarySessionsWith(endedInLibrary::add);
+        MockHttpServletResponse opened = new MockHttpServletResponse();
+        filter.doFilter(initialize(OWNER, AGENT), opened, opening("s-new"));
+
+        assertThat(opened.getStatus()).isEqualTo(200);
+        assertThat(opened.getHeader("Mcp-Session-Id")).as("no session is handed out").isNull();
+        JsonNode error = body(opened).path("error");
+        assertThat(error.path("code").asInt()).isEqualTo(GatewayErrorCode.SESSION_NOT_OPENED.getCode());
+        assertThat(error.path("message").asText()).isEqualTo(HttpMcpAuditFilter.NOT_OPENED);
+        assertThat(body(opened).path("id").asInt()).as("the answer names the opening request").isEqualTo(1);
+        assertThat(body(opened).has("result")).isFalse();
+        assertThat(known("s-new")).isFalse();
         assertThat(DoorSessions.governed(filter)).doesNotContain("s-new");
+        assertThat(endedInLibrary).as("the library's copy is ended too").containsExactly("s-new");
+        verify(registry).disconnectSession("s-new");
+        verify(audit).auditServerSessionClosedByGateway(eq("s-new"), eq(AGENT),
+                org.mockito.ArgumentMatchers.contains("couldn't register"));
         served.set(0);
 
         MockHttpServletResponse call = new MockHttpServletResponse();
         filter.doFilter(on("POST", CALL, "s-new", OWNER), call, library());
-        assertNotRegisteredRefusal(call);
+        assertThat(call.getStatus()).as("anything sent on it is told it has ended").isEqualTo(404);
         assertThat(served.get()).isZero();
-        verify(audit).auditAgentConnectionRejected(eq("s-new"), eq("5"), any(), isNull(), eq("tools/call"),
-                eq("HTTP"), anyString(), eq(GatewayErrorCode.REGISTRY_ERROR));
-
-        filter.doFilter(on("POST", PING, "s-new", OWNER), new MockHttpServletResponse(), library());
-        filter.doFilter(on("POST", LIST, "s-new", OWNER), new MockHttpServletResponse(), library());
-        filter.doFilter(on("DELETE", null, "s-new", OWNER), new MockHttpServletResponse(), library());
-        assertThat(served.get()).as("its ping, list and ending reach the library").isEqualTo(3);
-        assertThat(known("s-new")).isFalse();
     }
 
     @Test
@@ -566,8 +582,9 @@ class HttpMcpAuditFilterOpeningTest {
     }
 
     @Test
-    @DisplayName("a session the gateway never registered is forgotten once no request has named it for the idle "
-            + "limit, with its identity for the records; one still in use, and a registered one, are kept")
+    @DisplayName("a session the gateway never registered is forgotten once no request the door let through has named "
+            + "it for the idle limit, with its identity for the records; one still in use, and a registered one, are "
+            + "kept")
     void anUnregisteredSessionIsForgottenOnceIdle() throws Exception {
         AtomicLong now = new AtomicLong(0);
         filter.useClock(now::get);
@@ -578,26 +595,35 @@ class HttpMcpAuditFilterOpeningTest {
                 .thenReturn(agent);
         filter.doFilter(initialize(OWNER, AGENT), new MockHttpServletResponse(), opening("s-blocked"));
         filter.doFilter(initialize(OWNER, AGENT), new MockHttpServletResponse(), opening("s-governed"));
+        MockHttpServletRequest testOpening = initialize(OWNER, "mcp-remote-fallback-test");
+        testOpening.removeAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
+        filter.doFilter(testOpening, new MockHttpServletResponse(), opening("s-test"));
         assertThat(blocked()).contains("s-blocked");
         assertThat(DoorSessions.governed(filter)).contains("s-governed");
+        assertThat(known("s-test")).isTrue();
 
         now.set(Duration.ofMinutes(9).toMillis());
+        // The blocked session's call is refused, which isn't use of it (Step 50); the test client's ping is.
         filter.doFilter(on("POST", CALL, "s-blocked", OWNER), new MockHttpServletResponse(), library());
+        MockHttpServletRequest ping = on("POST", PING, "s-test", OWNER);
+        ping.removeAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
+        filter.doFilter(ping, new MockHttpServletResponse(), library());
 
         now.set(Duration.ofMinutes(18).toMillis());
-        assertThat(filter.forgetIdleUnregistered(Duration.ofMinutes(10))).isZero();
-        assertThat(known("s-blocked")).as("last named 9 minutes ago").isTrue();
-
-        now.set(Duration.ofMinutes(20).toMillis());
         assertThat(filter.forgetIdleUnregistered(Duration.ofMinutes(10))).isEqualTo(1);
-        assertThat(known("s-blocked")).as("idle for 11 minutes").isFalse();
+        assertThat(known("s-blocked")).as("only a refused request named it since it opened").isFalse();
+        assertThat(known("s-test")).as("last used 9 minutes ago").isTrue();
         assertThat(blocked()).doesNotContain("s-blocked");
         assertThat(DoorSessions.owners(filter)).doesNotContainKey("s-blocked");
         verify(audit).evictSessionIdentityLater("s-blocked");
+
+        now.set(Duration.ofMinutes(20).toMillis());
+        assertThat(filter.forgetIdleUnregistered(Duration.ofMinutes(10))).isEqualTo(1);
+        assertThat(known("s-test")).as("idle for 11 minutes").isFalse();
         assertThat(known("s-governed")).as("registered: left to the session reaper").isTrue();
         assertThat(known(SESSION)).isTrue();
         @SuppressWarnings("unchecked")
         Map<String, Long> seen = (Map<String, Long>) ReflectionTestUtils.getField(filter, "lastSeen");
-        assertThat(seen).doesNotContainKey("s-blocked");
+        assertThat(seen).doesNotContainKey("s-blocked").doesNotContainKey("s-test");
     }
 }

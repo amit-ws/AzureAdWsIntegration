@@ -343,29 +343,23 @@ class HttpMcpAuditFilterWhoIsAskingTest {
     }
 
     @Test
-    @DisplayName("a session whose registration failed still belongs to the sign-in that opened it: another sign-in is "
-            + "refused, with its record, and the owner goes on")
-    void aSessionWhoseRegistrationFailedStillHasItsOwner() throws Exception {
+    @DisplayName("a session whose registration failed is closed at once (Step 50): another sign-in and its opener are "
+            + "each told it has ended, and nothing reaches the library")
+    void aSessionWhoseRegistrationFailedIsClosedForEveryone() throws Exception {
         when(registry.discoverAgent(any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("database unavailable"));
         filter.doFilter(initialize(OWNER, AGENT), new MockHttpServletResponse(), opening("s-new"));
-        assertThat(known("s-new")).isTrue();
+        assertThat(known("s-new")).isFalse();
         served.set(0);
 
-        for (String method : List.of("POST", "GET", "DELETE")) {
-            MockHttpServletResponse refused = new MockHttpServletResponse();
-            filter.doFilter(on(method, "POST".equals(method) ? CALL : null, "s-new", KC, INTRUDER, "jti-m", false),
-                    refused, library(200));
-            assertRefusedAsAnotherSignIn(refused, method);
+        for (String subject : List.of(INTRUDER, OWNER)) {
+            MockHttpServletResponse ended = new MockHttpServletResponse();
+            filter.doFilter(on("POST", CALL, "s-new", KC, subject, "jti-" + subject, false), ended, library(200));
+            assertThat(ended.getStatus()).as(subject + " is told it has ended").isEqualTo(404);
         }
-        assertThat(served.get()).as("nothing of another sign-in's reaches the library").isZero();
-        verify(audit, times(3)).auditSessionIdentityMismatch(eq("s-new"), any(), eq("amitdev.local"), eq(KC),
-                eq(OWNER), eq(AGENT), eq(KC), eq(INTRUDER), any(), any(), any(), any(), any(), any(), any(), any());
-        assertThat(known("s-new")).isTrue();
-
-        MockHttpServletResponse own = new MockHttpServletResponse();
-        filter.doFilter(on("POST", PING, "s-new", KC, OWNER, "jti-1", false), own, library(200));
-        assertThat(served.get()).as("the owner's message goes through").isEqualTo(1);
+        assertThat(served.get()).as("nothing reaches the library").isZero();
+        verify(audit, never()).auditSessionIdentityMismatch(eq("s-new"), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

@@ -9,6 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Mono;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -16,6 +17,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 @Slf4j
@@ -35,6 +37,14 @@ public class HttpMcpTransport implements McpClientTransport {
     // Streamable-HTTP session id: session-strict servers (e.g. Alpha Vantage) hand this back on
     // initialize and require it echoed on every follow-up. Session-lax servers (e.g. github) omit it.
     private volatile String mcpSessionId;
+    /**
+     * Told once when the connection is lost after it was set up (engine plan section 19, Step 50): a network failure, or
+     * the server no longer knowing the session. Set by the session manager once the session is up, so a failed connect
+     * reports only through its own error.
+     */
+    private volatile Consumer<LinkProblem> onLost = problem -> { };
+    /** When the server last answered a request with success, in milliseconds; 0 before the first. */
+    private volatile long lastSuccessAt;
     private Function<Mono<McpSchema.JSONRPCMessage>, Mono<McpSchema.JSONRPCMessage>> messageHandler;
 
     public HttpMcpTransport(String baseUrl, Map<String, String> headers, int timeout) {
@@ -60,6 +70,9 @@ public class HttpMcpTransport implements McpClientTransport {
         return Mono.empty();
     }
 
+    /** Redirects followed for one call, within the same server address (Step 50). */
+    static final int MAX_REDIRECTS = 3;
+
     @Override
     public Mono<Void> sendMessage(McpSchema.JSONRPCMessage message) {
         return Mono.fromRunnable(() -> {
@@ -67,42 +80,52 @@ public class HttpMcpTransport implements McpClientTransport {
                 String json = mapper.writeValueAsString(message);
  log.debug("Sending: {}", json);
 
-                URL url = new URL(baseUrl);
-                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-
-                conn.setRequestMethod("POST");
-                conn.setDoOutput(true);
-                conn.setDoInput(true);
-                conn.setRequestProperty("Accept", "application/json, text/event-stream");
-                conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("Cache-Control", "no-cache");
+                byte[] body = json.getBytes(StandardCharsets.UTF_8);
                 // Carry the negotiated streamable-HTTP session on every follow-up request.
-                if (mcpSessionId != null) {
-                    conn.setRequestProperty("mcp-session-id", mcpSessionId);
-                }
-
+                String sentSession = mcpSessionId;
                 Map<String, String> overrides = requestOverrideHeaders.get();
                 if (overrides != null && !overrides.isEmpty()) {
-                    overrides.forEach(conn::setRequestProperty);
  log.debug("Using agent-provided token override ({} headers)", overrides.size());
-                } else if (headers != null) {
-                    headers.forEach(conn::setRequestProperty);
                 }
 
-                conn.setConnectTimeout(timeout * 1000);
-                conn.setReadTimeout(0);
-
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(json.getBytes(StandardCharsets.UTF_8));
-                    os.flush();
-                }
-
+                URL target = new URL(baseUrl);
+                HttpURLConnection conn = post(target, body, sentSession, overrides);
                 int code = conn.getResponseCode();
+                for (int redirects = 0; (code == 307 || code == 308) && redirects < MAX_REDIRECTS; redirects++) {
+                    // A 307 or 308 means the server didn't take the call and asks for it at another address, so sending
+                    // it there is safe. Only within the same server address: the call's credentials never go elsewhere.
+                    URL next = sameServer(target, conn.getHeaderField("Location"));
+                    if (next == null) {
+                        break;
+                    }
+                    drain(conn);
+                    target = next;
+                    conn = post(target, body, sentSession, overrides);
+                    code = conn.getResponseCode();
+                }
+                if (code == 404 && sentSession != null) {
+                    // The MCP specification: a server that ended a session answers 404 to every request on it, runs
+                    // none of them, and the client opens a new session (Step 50). The session is gone, not the server.
+                    try (var es = conn.getErrorStream()) {
+                        if (es != null) {
+                            log.debug("Session not found at the tool server: {}",
+                                    new String(es.readAllBytes(), StandardCharsets.UTF_8));
+                        }
+                    } catch (Exception ignored) {
+                        // the answer's text is only for the debug log
+                    }
+                    lose(LinkProblem.SESSION_ENDED);
+                    throw new ToolServerSessionLostException("HTTP 404: the tool server no longer knows this session");
+                }
                 if (code < 200 || code >= 300) {
                     // A status code came back → the server is reachable and replied → tool/application error,
                     // NOT a transport failure. Read the error body best-effort; even if the body is unreadable,
                     // still throw DownstreamHttpException so the connection is never dropped on a status alone.
                     String error = "HTTP " + code;
+                    if (code >= 300 && code < 400) {
+                        error += ": the tool server asked for the call at another address, which the gateway doesn't "
+                                + "follow";
+                    }
                     try (var es = conn.getErrorStream()) {
                         if (es != null) {
                             error += ": " + new String(es.readAllBytes(), StandardCharsets.UTF_8);
@@ -119,6 +142,7 @@ public class HttpMcpTransport implements McpClientTransport {
                 if (sid != null && !sid.isBlank()) {
                     mcpSessionId = sid;
                 }
+                lastSuccessAt = System.currentTimeMillis();
 
                 String ct = conn.getHeaderField("Content-Type");
                 if (ct != null && ct.contains("text/event-stream")) {
@@ -138,6 +162,10 @@ public class HttpMcpTransport implements McpClientTransport {
                     conn.disconnect();
                 }
 
+            } catch (ToolServerSessionLostException | ToolServerNotReachedException e) {
+                // Its caller says what it meant (a call not sent, a reconnect try that failed), once (Step 50).
+                log.debug("Send failed: {}", e.getMessage());
+                throw e;
             } catch (Exception e) {
                 // Only a genuine transport / I-O failure means we are disconnected. A downstream HTTP error
                 // RESPONSE (the server replied with a tool error or a rate-limit 500) is NOT a disconnect —
@@ -145,7 +173,7 @@ public class HttpMcpTransport implements McpClientTransport {
                 // an Alpha Vantage rate-limit) would flip `connected=false` and knock the whole server
                 // offline for the broker path (isConnected → false → every later call rejected "not connected").
                 if (!(e instanceof DownstreamHttpException)) {
-                    connected.set(false);
+                    lose(LinkProblem.of(e));
                 }
                 log.error("Send failed: {}", e.getMessage());
                 throw new RuntimeException(e);
@@ -153,6 +181,95 @@ public class HttpMcpTransport implements McpClientTransport {
                 requestOverrideHeaders.remove();
             }
         });
+    }
+
+    /**
+     * Opens a connection to {@code target} and sends the call's body (Step 50, live check).
+     *
+     * <p>The body goes in streaming mode, so the JDK never sends a call a second time by itself: in its default mode it
+     * re-sends a POST once when a reused connection fails before the answer, which ran a call twice on a server that
+     * took it and then hung up. A redirect isn't followed by the JDK either (it can't be, in streaming mode); the caller
+     * follows the safe ones.
+     *
+     * <p>Until the headers are written, the server can't have the call: no connection could be opened, or the request
+     * couldn't start (the JDK re-tries only that part, on a new connection). Then nothing ran, and the error says so
+     * ({@link ToolServerNotReachedException}). Once the body may have gone, a failure may have run the call.
+     */
+    private HttpURLConnection post(URL target, byte[] body, String sentSession, Map<String, String> overrides)
+            throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) target.openConnection();
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setDoInput(true);
+        conn.setInstanceFollowRedirects(false);
+        conn.setFixedLengthStreamingMode(body.length);
+        conn.setRequestProperty("Accept", "application/json, text/event-stream");
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("Cache-Control", "no-cache");
+        if (sentSession != null) {
+            conn.setRequestProperty("mcp-session-id", sentSession);
+        }
+        if (overrides != null && !overrides.isEmpty()) {
+            overrides.forEach(conn::setRequestProperty);
+        } else if (headers != null) {
+            headers.forEach(conn::setRequestProperty);
+        }
+        conn.setConnectTimeout(timeout * 1000);
+        conn.setReadTimeout(0);
+
+        OutputStream os;
+        try {
+            conn.connect();
+            os = conn.getOutputStream();
+        } catch (IOException notReached) {
+            LinkProblem problem = LinkProblem.of(notReached);
+            lose(problem);
+            throw new ToolServerNotReachedException(problem, notReached);
+        }
+        try (os) {
+            os.write(body);
+            os.flush();
+        }
+        return conn;
+    }
+
+    /**
+     * Where a redirect asks for the call, when that is on the same server address (scheme, host and port) as the call;
+     * null otherwise, and then the redirect comes back as the server's answer (Step 50).
+     */
+    static URL sameServer(URL from, String location) {
+        if (location == null || location.isBlank()) {
+            return null;
+        }
+        try {
+            URL to = from.toURI().resolve(location.trim()).toURL();
+            boolean same = from.getProtocol().equalsIgnoreCase(to.getProtocol())
+                    && from.getHost().equalsIgnoreCase(to.getHost())
+                    && portOf(from) == portOf(to);
+            return same ? to : null;
+        } catch (Exception notAnAddress) {
+            return null;
+        }
+    }
+
+    private static int portOf(URL u) {
+        return u.getPort() != -1 ? u.getPort() : u.getDefaultPort();
+    }
+
+    /** Reads and closes a redirect's answer, so its connection can be used again. */
+    private static void drain(HttpURLConnection conn) {
+        try (var es = conn.getErrorStream()) {
+            if (es != null) {
+                es.readAllBytes();
+            }
+        } catch (Exception ignored) {
+            // nothing to keep from a redirect's text
+        }
+        try (var is = conn.getInputStream()) {
+            is.readAllBytes();
+        } catch (Exception ignored) {
+            // a redirect usually has no body to read
+        }
     }
 
     private void startSseReader(HttpURLConnection conn) {
@@ -185,7 +302,7 @@ public class HttpMcpTransport implements McpClientTransport {
             } catch (Exception e) {
                 if (!closed) {
  log.error("SSE error: {}", e.getMessage());
-                    connected.set(false);
+                    lose(LinkProblem.of(e));
                 }
             }
         });
@@ -253,6 +370,31 @@ public class HttpMcpTransport implements McpClientTransport {
 
     public boolean isConnected() {
         return connected.get();
+    }
+
+    /**
+     * Marks the connection lost and tells the listener, once per loss (Step 50). A transport closed on purpose isn't
+     * lost, and a connection that was never up (its connect failing) reports through the connect's own error.
+     */
+    private void lose(LinkProblem problem) {
+        boolean wasUp = connected.getAndSet(false);
+        if (wasUp && !closed) {
+            try {
+                onLost.accept(problem);
+            } catch (RuntimeException listenerFailure) {
+                log.warn("Couldn't report the lost connection: {}", listenerFailure.getMessage());
+            }
+        }
+    }
+
+    /** Who is told when the connection is lost after it was set up (Step 50). */
+    public void onLost(Consumer<LinkProblem> listener) {
+        this.onLost = listener != null ? listener : problem -> { };
+    }
+
+    /** When the server last answered with success, in milliseconds since the epoch; 0 before the first answer. */
+    public long lastSuccessAt() {
+        return lastSuccessAt;
     }
 
     public static void setRequestOverrideHeaders(Map<String, String> overrideHeaders) {

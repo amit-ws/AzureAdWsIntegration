@@ -8,6 +8,8 @@ import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSessionManager;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.ToolServerReconnector;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.ToolServerSessionLostException;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.result.McpResultText;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -19,6 +21,7 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 @Service
 @Slf4j
@@ -31,11 +34,44 @@ public class McpClientService {
     /** Told of every answer (engine M2, design 5.9); hears nothing until one is set. */
     private volatile ToolResultObserver resultObserver = ToolResultObserver.NONE;
 
+    /**
+     * Gets a new session when a tool server forgot the gateway's (engine plan Step 50); without one, a request the
+     * server refused that way fails as before.
+     */
+    private volatile ToolServerReconnector reconnector;
+
     public McpClientService(McpSessionManager sessionManager,
                             GatewayAuditService auditService) {
         this.sessionManager = sessionManager;
         this.auditService = auditService;
         this.objectMapper = new ObjectMapper();
+    }
+
+    /** The reconnector that renews a session a tool server forgot; null sends nothing again. */
+    @Autowired(required = false)
+    public void setReconnector(ToolServerReconnector reconnector) {
+        this.reconnector = reconnector;
+    }
+
+    /**
+     * Sends a request on the server's session. When the server answers that it no longer knows the session (HTTP 404),
+     * which by the MCP specification means it ran nothing, the request waits for a new session and is sent once more
+     * on it (engine plan section 19, Step 50). Any other failure, a second refusal, or no new session in time goes to
+     * the caller ("not sent" in the last case). {@code used[0]} holds the session the answer came from.
+     */
+    private <T> T sendOnce(String serverName, McpSession[] used, Function<McpSession, T> request) {
+        try {
+            return request.apply(used[0]);
+        } catch (RuntimeException e) {
+            ToolServerReconnector renewer = reconnector;
+            if (renewer == null || !ToolServerSessionLostException.in(e)) {
+                throw e;
+            }
+            log.warn("Server '{}' no longer knew the gateway's session, so it ran nothing; getting a new session and "
+                    + "sending the request once more", serverName);
+            used[0] = renewer.renewNow(serverName, used[0]);
+            return request.apply(used[0]);
+        }
     }
 
     /** The observer told of every answer that arrives; null restores the one that hears nothing. */
@@ -113,8 +149,10 @@ public class McpClientService {
 
         log.info("Fetching tools from server '{}'...", serverName);
         long start = System.currentTimeMillis();
+        McpSession[] used = {session};
         try {
-            List<McpSchema.Tool> tools = session.getClient().listTools().tools();
+            List<McpSchema.Tool> tools = sendOnce(serverName, used, s -> s.getClient().listTools().tools());
+            session = used[0];
             session.setTools(tools);
             long duration = System.currentTimeMillis() - start;
             List<String> toolNames = tools.stream().map(McpSchema.Tool::name).toList();
@@ -146,8 +184,10 @@ public class McpClientService {
 
         log.info("Fetching resources from server '{}'...", serverName);
         long start = System.currentTimeMillis();
+        McpSession[] used = {session};
         try {
-            List<McpSchema.Resource> resources = session.getClient().listResources().resources();
+            List<McpSchema.Resource> resources = sendOnce(serverName, used, s -> s.getClient().listResources().resources());
+            session = used[0];
             session.setResources(resources);
             long duration = System.currentTimeMillis() - start;
             List<String> uris = resources.stream().map(McpSchema.Resource::uri).toList();
@@ -184,8 +224,10 @@ public class McpClientService {
 
         log.info("Fetching prompts from server '{}'...", serverName);
         long start = System.currentTimeMillis();
+        McpSession[] used = {session};
         try {
-            List<McpSchema.Prompt> prompts = session.getClient().listPrompts().prompts();
+            List<McpSchema.Prompt> prompts = sendOnce(serverName, used, s -> s.getClient().listPrompts().prompts());
+            session = used[0];
             session.setPrompts(prompts);
             long duration = System.currentTimeMillis() - start;
             List<String> promptNames = prompts.stream().map(McpSchema.Prompt::name).toList();
@@ -222,8 +264,7 @@ public class McpClientService {
         log.info("Calling tool '{}' on server '{}'", toolName, serverName);
         long start = System.currentTimeMillis();
 
-        McpSession session = sessionManager.getSession(serverName);
-        McpSyncClient client = session.getClient();
+        McpSession[] used = {sessionManager.getSession(serverName)};
 
         Map<String, Object> args = objectMapper.convertValue(
                 input,
@@ -234,7 +275,9 @@ public class McpClientService {
         McpSchema.CallToolRequest request = new McpSchema.CallToolRequest(toolName, args);
 
         try {
-            McpSchema.CallToolResult answer = withContent(client.callTool(request));
+            McpSchema.CallToolResult answer = withContent(sendOnce(serverName, used,
+                    s -> s.getClient().callTool(request)));
+            McpSession session = used[0];
             List<McpSchema.Content> result = answer.content();
             boolean toolError = Boolean.TRUE.equals(answer.isError());
             long duration = System.currentTimeMillis() - start;
@@ -267,7 +310,7 @@ public class McpClientService {
         } catch (Exception e) {
             long duration = System.currentTimeMillis() - start;
             auditService.auditClientToolInvocationFailed(
-                    session.getSessionId(), correlationId, serverName, toolName, args, e.getMessage(), GatewayErrorCode.INTERNAL_ERROR, duration, firedAt, eventSequence);
+                    used[0].getSessionId(), correlationId, serverName, toolName, args, e.getMessage(), GatewayErrorCode.INTERNAL_ERROR, duration, firedAt, eventSequence);
             throw e;
         }
     }
@@ -322,13 +365,12 @@ public class McpClientService {
         log.info("Getting prompt '{}' from server '{}'", promptName, serverName);
         long start = System.currentTimeMillis();
 
-        McpSession session = sessionManager.getSession(serverName);
-        McpSyncClient client = session.getClient();
+        McpSession[] used = {sessionManager.getSession(serverName)};
 
         McpSchema.GetPromptRequest request = new McpSchema.GetPromptRequest(promptName, arguments);
 
         try {
-            McpSchema.GetPromptResult result = client.getPrompt(request);
+            McpSchema.GetPromptResult result = sendOnce(serverName, used, s -> s.getClient().getPrompt(request));
             long duration = System.currentTimeMillis() - start;
 
             int messageCount = result.messages() != null ? result.messages().size() : 0;
@@ -347,13 +389,14 @@ public class McpClientService {
         log.info("Reading resource '{}' from server '{}'", uri, serverName);
         long start = System.currentTimeMillis();
 
-        McpSession session = sessionManager.getSession(serverName);
-        McpSyncClient client = session.getClient();
+        McpSession[] used = {sessionManager.getSession(serverName)};
 
         McpSchema.ReadResourceRequest request = new McpSchema.ReadResourceRequest(uri);
 
         try {
-            List<McpSchema.ResourceContents> contents = client.readResource(request).contents();
+            List<McpSchema.ResourceContents> contents = sendOnce(serverName, used,
+                    s -> s.getClient().readResource(request).contents());
+            McpSession session = used[0];
             long duration = System.currentTimeMillis() - start;
 
             log.info("Resource read successfully, {} content item(s)", contents.size());
@@ -363,7 +406,7 @@ public class McpClientService {
             return contents;
         } catch (Exception e) {
             long duration = System.currentTimeMillis() - start;
-            auditService.auditClientResourceReadFailed(session.getSessionId(), correlationId, serverName, uri, e.getMessage(), duration, firedAt, eventSequence);
+            auditService.auditClientResourceReadFailed(used[0].getSessionId(), correlationId, serverName, uri, e.getMessage(), duration, firedAt, eventSequence);
             throw e;
         }
     }

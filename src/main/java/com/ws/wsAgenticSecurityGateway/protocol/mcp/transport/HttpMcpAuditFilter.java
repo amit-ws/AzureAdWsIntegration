@@ -33,6 +33,9 @@ import java.io.InputStreamReader;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -83,6 +86,19 @@ public class HttpMcpAuditFilter implements Filter {
      * transport configuration hands it over.
      */
     private volatile Predicate<String> endInLibrary = sessionId -> false;
+    /**
+     * Whether the MCP library behind the door still holds a session (Step 50, see {@link LibrarySessions}); until the
+     * transport configuration hands it over, every session counts as held.
+     */
+    private volatile Predicate<String> libraryHolds = sessionId -> true;
+    /** Sessions the door knows that the library didn't hold at the last check (see {@link #forgetSessionsTheLibraryDropped}). */
+    private final Set<String> missingFromLibrary = ConcurrentHashMap.newKeySet();
+    /** The most sessions one sign-in may hold open (Step 50, see {@link #closeOldestBeyondCap}); 0 sets no limit. */
+    private volatile int maxSessionsPerSignIn = 0;
+    /** Held while a new session's sign-in is counted, so two openings at once never close the same session twice. */
+    private final Object signInCount = new Object();
+    /** Set once the gateway is shutting down: the library lets every session go then, and none of them was dropped. */
+    private volatile boolean stopping;
 
     private static final Set<String> PROBE_NAMES = Set.of("mcp-remote-fallback-test");
 
@@ -119,6 +135,10 @@ public class HttpMcpAuditFilter implements Filter {
     /** The answer to a request that runs something on a session the gateway hasn't registered. */
     static final String NOT_REGISTERED = "This session isn't registered with the gateway, so it can't run anything. "
             + "Reconnect to start a new session.";
+
+    /** The answer to an initialize whose session the gateway couldn't register (Step 50). */
+    static final String NOT_OPENED = "The gateway couldn't open this session. Try again in a moment; if this keeps "
+            + "happening, ask your gateway administrator.";
 
     /** The answer to an initialize whose sign-in doesn't say who it is. */
     static final String NAMELESS_SIGN_IN = "This sign-in doesn't say who it is, so the gateway can't open a session "
@@ -195,11 +215,6 @@ public class HttpMcpAuditFilter implements Filter {
         String httpMethod = httpRequest.getMethod();
 
         String existingSessionId = httpRequest.getHeader("Mcp-Session-Id");
-        if (existingSessionId != null && !"POST".equalsIgnoreCase(httpMethod)) {
-            // Only a session the door already knows: an id it doesn't know adds nothing. A message (POST) counts once
-            // it has been read, as only the client's own messages are use (see below).
-            lastSeen.computeIfPresent(existingSessionId, (id, at) -> clock.getAsLong());
-        }
 
         if ("DELETE".equalsIgnoreCase(httpMethod)) {
             if (existingSessionId != null && knownSessionIds.contains(existingSessionId)
@@ -237,6 +252,12 @@ public class HttpMcpAuditFilter implements Filter {
                     && refusedOnSession(httpRequest, httpResponse, existingSessionId, httpMethod)) {
                 return;
             }
+            if (existingSessionId != null) {
+                // Opening the session's event stream is use of it, once the door let it through: a refused request
+                // isn't, so a session only refused requests name is still let go when idle (Step 50). Only a session
+                // the door already knows counts: an id it doesn't know adds nothing.
+                lastSeen.computeIfPresent(existingSessionId, (id, at) -> clock.getAsLong());
+            }
             PlainLibraryErrors plain = new PlainLibraryErrors(httpResponse);
             chain.doFilter(request, plain);
             plain.finish("Session", null);
@@ -259,11 +280,6 @@ public class HttpMcpAuditFilter implements Filter {
 
         String sessionId = wrappedRequest.getHeader("Mcp-Session-Id");
         boolean opening = reading.isRequestFor("initialize");
-        if (sessionId != null && !opening && reading.kind() != McpRequestReading.Kind.ANSWER) {
-            // The client's own requests and notifications are use of the session; its reply to the gateway's own
-            // request (the keep-alive ping, Step 49) isn't, so a session nobody uses is still forgotten when idle.
-            lastSeen.computeIfPresent(sessionId, (id, at) -> clock.getAsLong());
-        }
         // A request that runs something waits for an administrator's approval; a notification of the same name runs
         // nothing (M1: it was refused and recorded as a refused call).
         boolean runsSomething = reading.isRequest() && EXECUTION_METHODS.contains(protocolMethod);
@@ -273,6 +289,12 @@ public class HttpMcpAuditFilter implements Filter {
         if (refused(wrappedRequest, opening ? null : sessionId, requestId, protocolMethod, runsSomething, false,
                 (code, message) -> refuseMessage(httpResponse, reading, code, message))) {
             return;
+        }
+        if (sessionId != null && !opening && reading.kind() != McpRequestReading.Kind.ANSWER) {
+            // The client's own requests and notifications are use of the session, once the door let them through: a
+            // refused one isn't (Step 50). Its reply to the gateway's own request (the keep-alive ping, Step 49) isn't
+            // either, so a session nobody uses is still forgotten when idle.
+            lastSeen.computeIfPresent(sessionId, (id, at) -> clock.getAsLong());
         }
 
         if (opening) {
@@ -396,8 +418,9 @@ public class HttpMcpAuditFilter implements Filter {
                 // The library names the session it opened in its answer. An initialize it turned down opened none,
                 // so nothing changes at the door: never the session the request's header names (M1 re-review).
                 String opened = httpResponse.getHeader("Mcp-Session-Id");
-                if (opened != null) {
-                    handleInitialize(json, opened, requestId, wrappedRequest);
+                if (opened != null && !handleInitialize(json, opened, requestId, wrappedRequest)) {
+                    notOpened(httpResponse, reading, opened, resolveVerifiedAgentName(wrappedRequest,
+                            json.path("params").path("clientInfo").path("name").asText("unknown")));
                 }
                 return;
             }
@@ -461,17 +484,22 @@ public class HttpMcpAuditFilter implements Filter {
     }
 
     @SuppressWarnings("unchecked")
-    private void handleInitialize(JsonNode json, String sessionId, String requestId,
+    /**
+     * Registers a session the library just opened. Returns whether it stays open: false when it couldn't be registered,
+     * and then the caller closes it at once (Step 50). A blocked session or a test client's stays open, as before: it
+     * can't run anything, and its requests are told why.
+     */
+    private boolean handleInitialize(JsonNode json, String sessionId, String requestId,
                                   HttpServletRequest httpRequest) {
         // The tenant the door decided for this request before it went through (M0b, step 4): the sign-in's own
         // tenant, or with sign-in off the header, else "default". A refused request never gets here.
         String wsTenantName = tenantResolver.resolve(httpRequest);
         if (wsTenantName == null) {
             log.error("Session {} was opened without a decided tenant, so it isn't registered", sessionId);
-            return;
+            return false;
         }
         if (registeredSessions.containsKey(sessionId)) {
-            return; // already registered: its tenant, agent and owner stay as they were
+            return true; // already registered: its tenant, agent and owner stay as they were
         }
         knownSessionIds.add(sessionId);
         lastSeen.put(sessionId, clock.getAsLong());
@@ -483,6 +511,7 @@ public class HttpMcpAuditFilter implements Filter {
         SessionOwner owner = SessionOwner.of(httpRequest);
         if (owner.subject() != null) {
             sessionOwners.put(sessionId, owner);
+            closeOldestBeyondCap(owner, sessionId);
         }
 
         String authClientId = (String) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID);
@@ -520,7 +549,7 @@ public class HttpMcpAuditFilter implements Filter {
         }
         String resolvedAgentName = earlyAgentName;
         if (registeredSessions.putIfAbsent(sessionId, Boolean.TRUE) != null)
-            return;
+            return true;
         sessionAgentNames.put(sessionId, resolvedAgentName);
 
         String agentName = earlyAgentName;
@@ -538,7 +567,7 @@ public class HttpMcpAuditFilter implements Filter {
             if (isProbeAgent(agentName)) {
                 log.debug("Skipping probe/test agent registration: {} (session={})", agentName, sessionId);
                 registeredSessions.remove(sessionId);
-                return;
+                return true;
             }
 
             String accessToken = (String) httpRequest.getAttribute(GatewayOAuth2Filter.ATTR_ACCESS_TOKEN);
@@ -686,7 +715,85 @@ public class HttpMcpAuditFilter implements Filter {
             log.error("Failed to register HTTP agent session {}: {}", sessionId, e.getMessage(), e);
             registeredSessions.remove(sessionId);
             sessionAgentNames.remove(sessionId);
+            return false;
         }
+        return true;
+    }
+
+    /**
+     * The answer to an initialize whose session the gateway couldn't register (engine plan section 19, Step 50). The
+     * session is closed at once: it had stayed open with nothing able to run on it until it went idle, its event stream
+     * and memory held all that time. The library's answer, held until now, is replaced with an error, so the client
+     * isn't handed a session that is already closed and can try again.
+     */
+    private void notOpened(HttpServletResponse held, McpRequestReading reading, String sessionId, String agentName) {
+        closeByGateway(sessionId, agentName, "The gateway couldn't register the session as it opened, so it closed it");
+        if (held.isCommitted()) {
+            return; // the answer has already left: the client's next request on the session is told it has ended
+        }
+        try {
+            held.reset();
+            held.setStatus(HttpServletResponse.SC_OK);
+            held.setContentType("application/json");
+            held.setCharacterEncoding(StandardCharsets.UTF_8.name());
+            held.getWriter().write("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":"
+                    + GatewayErrorCode.SESSION_NOT_OPENED.getCode() + ",\"message\":\"" + escapeJson(NOT_OPENED)
+                    + "\"},\"id\":" + reading.requestIdRaw() + "}");
+        } catch (IOException | IllegalStateException e) {
+            log.warn("Couldn't replace the answer to the opening of session {}: {}", sessionId, e.getMessage());
+        }
+    }
+
+    /**
+     * Closes the least recently used sessions of a sign-in that now holds more sessions than allowed (engine plan
+     * section 19, Step 50), so a client that opens sessions in a loop can't pile them up: each one held its event stream
+     * and its place in the gateway's memory until it went idle. A sign-in is the person's or service's identity with the
+     * client it signed in through (see {@link SessionOwner}). The new session is never the one closed. A session is
+     * claimed for closing by dropping its owner while the count is held, so two openings at once never close the same
+     * session twice or more sessions than needed. With sign-in off no session has an owner, so nothing is counted.
+     */
+    private void closeOldestBeyondCap(SessionOwner owner, String opening) {
+        int max = maxSessionsPerSignIn;
+        if (max <= 0) {
+            return;
+        }
+        List<String> beyond;
+        synchronized (signInCount) {
+            List<String> held = new ArrayList<>();
+            sessionOwners.forEach((id, o) -> {
+                if (o.equals(owner) && !id.equals(opening)) {
+                    held.add(id);
+                }
+            });
+            int over = held.size() + 1 - max;
+            if (over <= 0) {
+                return;
+            }
+            held.sort(Comparator.comparingLong((String id) -> lastSeen.getOrDefault(id, 0L))
+                    .thenComparing(Comparator.naturalOrder()));
+            beyond = new ArrayList<>(held.subList(0, over));
+            beyond.forEach(sessionOwners::remove);
+        }
+        for (String id : beyond) {
+            closeByGateway(id, resolveAgentName(id), "Its sign-in opened more than " + max
+                    + " sessions, so the gateway closed the one it had used least recently");
+        }
+    }
+
+    /**
+     * Ends a session the gateway closes by itself (Step 50), as when it closes one after a period of inactivity: its
+     * session record is marked disconnected, the close is recorded with its reason in plain words, and the door and the
+     * library behind it let it go, so anything sent on it is told it has ended and the client opens a new session.
+     */
+    private void closeByGateway(String sessionId, String agentName, String reason) {
+        try {
+            agentRegistryService.disconnectSession(sessionId);
+        } catch (RuntimeException e) {
+            log.warn("Couldn't mark session {} disconnected: {}", sessionId, e.getMessage());
+        }
+        auditService.auditServerSessionClosedByGateway(sessionId, agentName, reason);
+        log.info("Closed session {} (agent={}): {}", sessionId, agentName, reason);
+        forgetSession(sessionId);
     }
 
     /**
@@ -1449,6 +1556,50 @@ public class HttpMcpAuditFilter implements Filter {
     /** Hands the door the way to end the library's copy of a session it lets go (Step 49, see LibrarySessions). */
     void endLibrarySessionsWith(Predicate<String> ender) {
         this.endInLibrary = ender != null ? ender : sessionId -> false;
+    }
+
+    /** Hands the door the way to ask whether the library still holds a session (Step 50, see LibrarySessions). */
+    void libraryHoldsWith(Predicate<String> holds) {
+        this.libraryHolds = holds != null ? holds : sessionId -> true;
+    }
+
+    /** Sets the most sessions one sign-in may hold open (Step 50); 0 or less sets no limit. */
+    void capSessionsPerSignIn(int max) {
+        this.maxSessionsPerSignIn = Math.max(0, max);
+    }
+
+    /** From now on, a session missing from the library isn't taken as dropped: the gateway is shutting down. */
+    public void stopping() {
+        this.stopping = true;
+    }
+
+    /**
+     * Ends the door's record of each session the MCP library behind it dropped by itself (engine plan section 19,
+     * Step 50). The library drops a whole session when a notice can't be written to the client's event stream, and the
+     * gateway's records went on showing it open until it was closed after a period of inactivity. A session is ended
+     * once it is missing from the library on two checks in a row, so one whose client is ending it right now (the
+     * library lets it go a moment before the door does) is left to that. Safe to run at any time and more than once.
+     *
+     * @return how many sessions were ended
+     */
+    public int forgetSessionsTheLibraryDropped() {
+        if (stopping) {
+            return 0;
+        }
+        Predicate<String> holds = libraryHolds;
+        missingFromLibrary.removeIf(id -> !knownSessionIds.contains(id));
+        int ended = 0;
+        for (String sessionId : knownSessionIds) {
+            if (holds.test(sessionId)) {
+                missingFromLibrary.remove(sessionId);
+            } else if (!missingFromLibrary.add(sessionId)) {
+                missingFromLibrary.remove(sessionId);
+                closeByGateway(sessionId, resolveAgentName(sessionId), "The MCP library behind the gateway had dropped"
+                        + " the session (its event stream couldn't be reached), so the gateway ended its record of it");
+                ended++;
+            }
+        }
+        return ended;
     }
 
     private String resolveAgentName(String sessionId) {

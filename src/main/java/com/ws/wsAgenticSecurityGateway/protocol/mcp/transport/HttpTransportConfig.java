@@ -157,15 +157,21 @@ public class HttpTransportConfig {
             TenantResolver tenantResolver,
             AgentAssertionVerifier assertionVerifier,
             ClientAddress clientAddress,
-            HttpServletStreamableServerTransportProvider mcpStreamableTransport) {
+            HttpServletStreamableServerTransportProvider mcpStreamableTransport,
+            SessionLifecycleProperties sessionLifecycle) {
 
         FilterRegistrationBean<HttpMcpAuditFilter> registration = new FilterRegistrationBean<>();
         HttpMcpAuditFilter door = new HttpMcpAuditFilter(
                 agentRegistryService, capabilityFilterService, auditService,
                 objectMapper, tokenClassificationService, revocationService, tenantResolver, assertionVerifier,
                 clientAddress);
-        // A session the door lets go is ended in the library behind it too (Step 49, see LibrarySessions).
-        door.endLibrarySessionsWith(new LibrarySessions(mcpStreamableTransport)::end);
+        // A session the door lets go is ended in the library behind it too (Step 49, see LibrarySessions), and one the
+        // library dropped by itself is ended at the door (Step 50).
+        LibrarySessions library = new LibrarySessions(mcpStreamableTransport);
+        door.endLibrarySessionsWith(library::end);
+        door.libraryHoldsWith(library::has);
+        // One sign-in can't pile up sessions (Step 50).
+        door.capSessionsPerSignIn(sessionLifecycle.getMaxPerSignIn());
         registration.setFilter(door);
         registration.addUrlPatterns("/mcp/*");
         registration.setOrder(3); // after the token (1) and the run tag (2, M0b)

@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.dto;
 
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.ToolServerLink;
+
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -33,4 +35,10 @@ public class ServerConfigResponse {
     private int toolCount;
     private int resourceCount;
     private int promptCount;
+
+    /**
+     * The gateway's own reconnects of the server (engine plan section 19, Step 50): whether it is reconnecting it, or
+     * waits for an admin, the last problem in plain words, and the last reconnect. Null when there is nothing to show.
+     */
+    private ToolServerLink link;
 }

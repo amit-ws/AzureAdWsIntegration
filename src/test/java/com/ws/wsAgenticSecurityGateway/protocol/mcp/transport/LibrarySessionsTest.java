@@ -88,10 +88,13 @@ class LibrarySessionsTest {
         String other = open();
         MockHttpServletRequest stream = openStream(id);
         assertThat(sessions.count()).isEqualTo(2);
+        assertThat(sessions.has(id)).isTrue();
 
         assertThat(sessions.end(id)).isTrue();
 
         assertThat(sessions.count()).as("only that session").isEqualTo(1);
+        assertThat(sessions.has(id)).as("the door's check sees it gone (Step 50)").isFalse();
+        assertThat(sessions.has(other)).isTrue();
         long until = System.currentTimeMillis() + 2000;
         while (stream.isAsyncStarted() && System.currentTimeMillis() < until) {
             Thread.sleep(10);
@@ -116,6 +119,8 @@ class LibrarySessionsTest {
         library.service(delete, ended);
         assertThat(ended.getStatus()).isEqualTo(200);
 
+        assertThat(sessions.has(id)).as("a session its client ended is gone from the library").isFalse();
+        assertThat(sessions.has(null)).isFalse();
         assertThat(sessions.end(id)).isFalse();
         assertThat(sessions.end("never-opened")).isFalse();
         assertThat(sessions.end(null)).isFalse();

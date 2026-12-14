@@ -143,11 +143,19 @@ ws:
       reaper-interval-seconds: 30      # How often the reaper runs (30s for faster zombie cleanup)
       reaper-enabled: true             # Master switch to disable reaper
       keep-alive-seconds: 30           # How often the session door pings each session's open event stream, so a quiet stream isn't cut by a client or proxy idle limit (0 = off); a client's reply to it isn't use of the session, so the idle close above still applies
+      max-per-sign-in: 10              # Most sessions one sign-in (a person's or service's identity with the client it signed in through) may hold open; one more closes its least recently used session (0 = no limit)
+      library-check-seconds: 5         # How often the session door ends its record of sessions the MCP library dropped by itself (gone on two checks in a row, so within about 10 seconds)
     southbound:
       health-check-interval-seconds: 120  # How often to check southbound server health
       health-check-enabled: true
-      auto-reconnect: true
-      max-reconnect-attempts: 3
+      auto-reconnect: true              # Reconnect a tool server the gateway lost, or couldn't connect, by itself
+      max-reconnect-attempts: 0         # Failed reconnect tries before a server waits for an admin (0 = keep trying; a refused sign-in or invalid settings always wait for an admin)
+      reconnect-initial-delay-seconds: 2  # First wait before a reconnect try (none when the server said it no longer knew the gateway's session); doubles after each failed try, with some randomness
+      reconnect-max-delay-seconds: 300  # Longest wait between reconnect tries
+      reconnect-wait-seconds: 15        # How long a call whose session the server forgot waits for the reconnect before it is told to try again (it is sent once more on the new session)
+      ping-when-idle: true              # The health check pings a server that has been quiet for a whole interval, so a dead connection is found before a call needs it
+      ping-timeout-seconds: 10          # How long the health check waits for a ping's answer
+      startup-wait-seconds: 10          # How long startup waits for tool servers to connect before the gateway takes requests; slower ones finish (or are retried) in the background
     admin:                             # The admin sign-in for the dashboard's admin pages (intent setting, sign-in settings and people changes)
       client-id: ws-gateway-dashboard  # The dashboard's sign-in client: admin tokens must be issued to it
       audience: ws-gateway-admin       # The audience every admin token carries

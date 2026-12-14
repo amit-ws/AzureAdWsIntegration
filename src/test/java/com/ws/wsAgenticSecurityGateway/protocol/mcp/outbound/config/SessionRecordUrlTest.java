@@ -93,8 +93,10 @@ class SessionRecordUrlTest {
         stored.setUrl(URL);
         when(configs.getStartupConfigs()).thenReturn(List.of(stored));
         ListAppender<ILoggingEvent> logs = capture(McpClientInitializer.class);
-        new McpClientInitializer(configs, mock(McpSessionManager.class)).run(null);
-        assertThat(logs.list).anyMatch(e -> e.getFormattedMessage().equals("Address: https://mcp.example.test:8443"));
+        new McpClientInitializer(configs, mock(McpSessionManager.class),
+                new com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.health.WsClientHealthProperties()).run(null);
+        assertThat(logs.list).anyMatch(e -> e.getFormattedMessage()
+                .equals("Connecting to server: alpha (type http, address https://mcp.example.test:8443)"));
         assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains(KEY) || e.getFormattedMessage().contains("?"));
     }
 }

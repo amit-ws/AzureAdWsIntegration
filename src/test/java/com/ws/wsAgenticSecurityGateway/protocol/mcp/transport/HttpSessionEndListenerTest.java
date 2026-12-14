@@ -29,6 +29,26 @@ class HttpSessionEndListenerTest {
     }
 
     @Test
+    @DisplayName("the regular check ends the door's record of sessions the library dropped (Step 50)")
+    void theLibraryCheckRuns() {
+        HttpMcpAuditFilter door = mock(HttpMcpAuditFilter.class);
+
+        new HttpSessionEndListener(door, new SessionLifecycleProperties()).endSessionsTheLibraryDropped();
+
+        verify(door).forgetSessionsTheLibraryDropped();
+    }
+
+    @Test
+    @DisplayName("once the gateway shuts down, the door no longer takes a missing session as dropped (Step 50)")
+    void shutdownStopsTheLibraryCheck() {
+        HttpMcpAuditFilter door = mock(HttpMcpAuditFilter.class);
+
+        new HttpSessionEndListener(door, new SessionLifecycleProperties()).onShutdown();
+
+        verify(door).stopping();
+    }
+
+    @Test
     @DisplayName("with the reaper turned off, no session is forgotten for being idle")
     void noSweepWhenTheReaperIsOff() {
         HttpMcpAuditFilter door = mock(HttpMcpAuditFilter.class);

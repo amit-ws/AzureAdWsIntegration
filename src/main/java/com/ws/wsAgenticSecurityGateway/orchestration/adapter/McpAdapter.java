@@ -6,12 +6,16 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.HttpMcpTransport;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSessionManager;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.ToolServerLink;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.ToolServerNotReachedException;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.ToolServerReconnector;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service.McpClientService;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.result.McpResultText;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.ClientSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionManager;
 import io.modelcontextprotocol.spec.McpSchema;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -42,6 +46,9 @@ public class McpAdapter implements ProtocolAdapter {
      *  the previous {@code ToolCallOrchestrator.setSessionManager} pattern. */
     private volatile SessionManager sessionManager;
 
+    /** Whether a tool server is being reconnected by the gateway (engine plan Step 50); none until it is set. */
+    private volatile ToolServerReconnector reconnector;
+
     public McpAdapter(McpClientService mcpClientService, McpSessionManager mcpSessionManager) {
         this.mcpClientService = mcpClientService;
         this.mcpSessionManager = mcpSessionManager;
@@ -55,6 +62,27 @@ public class McpAdapter implements ProtocolAdapter {
     @Override
     public boolean isTargetConnected(String targetName) {
         return mcpSessionManager != null && mcpSessionManager.isConnected(targetName);
+    }
+
+    /** Says a server the gateway is reconnecting by itself is coming back, or that it waits for an admin. */
+    @Override
+    public String notConnectedReason(String targetName) {
+        ToolServerReconnector links = reconnector;
+        ToolServerLink link = links != null ? links.view(targetName) : null;
+        if (link != null && ToolServerLink.RECONNECTING.equals(link.state())) {
+            return "Server '" + targetName + "' is not connected right now; the gateway is reconnecting it by itself, "
+                    + "try again in a moment";
+        }
+        if (link != null && ToolServerLink.NEEDS_ATTENTION.equals(link.state()) && link.problem() != null) {
+            return "Server '" + targetName + "' is not connected and needs an administrator: " + link.problem();
+        }
+        return ProtocolAdapter.super.notConnectedReason(targetName);
+    }
+
+    /** The reconnector whose state {@link #notConnectedReason} reads; null reads none. */
+    @Autowired(required = false)
+    public void setReconnector(ToolServerReconnector reconnector) {
+        this.reconnector = reconnector;
     }
 
     @Override
@@ -74,9 +102,36 @@ public class McpAdapter implements ProtocolAdapter {
     @Override
     public CapabilityResult callTool(Hop hop, JsonNode argsJson, String correlationId,
                                      LocalDateTime firedAt, int eventSequence) {
-        McpSchema.CallToolResult answer = mcpClientService.callToolResult(correlationId, hop.serverName(),
-                hop.originalName(), argsJson, firedAt, eventSequence);
-        return whole(answer);
+        return whole(send(hop, argsJson, correlationId, firedAt, eventSequence));
+    }
+
+    /**
+     * Sends the call. When the gateway couldn't even open a connection to the server, nothing was sent, so it is
+     * reported as not sent rather than as a call that may have run (engine plan section 19, Step 50).
+     */
+    private McpSchema.CallToolResult send(Hop hop, JsonNode argsJson, String correlationId, LocalDateTime firedAt,
+                                          int eventSequence) {
+        try {
+            return mcpClientService.callToolResult(correlationId, hop.serverName(), hop.originalName(), argsJson,
+                    firedAt, eventSequence);
+        } catch (RuntimeException e) {
+            ToolServerNotReachedException notReached = ToolServerNotReachedException.in(e);
+            if (notReached != null) {
+                throw new NotSentException(notReachedReason(hop.serverName(), notReached));
+            }
+            throw e;
+        }
+    }
+
+    /** What the agent is told when the server couldn't be reached: nothing was sent, and whether it comes back. */
+    private String notReachedReason(String serverName, ToolServerNotReachedException notReached) {
+        ToolServerReconnector links = reconnector;
+        ToolServerLink link = links != null ? links.view(serverName) : null;
+        String coming = link != null && ToolServerLink.RECONNECTING.equals(link.state())
+                ? "; the gateway is reconnecting it by itself, try again in a moment" : "";
+        String why = notReached.getMessage();
+        why = why.isEmpty() ? why : Character.toLowerCase(why.charAt(0)) + why.substring(1);
+        return "Nothing was sent to server '" + serverName + "': " + why + coming;
     }
 
     /**
@@ -90,9 +145,7 @@ public class McpAdapter implements ProtocolAdapter {
         if (!isTargetConnected(hop.serverName())) {
             throw new NotSentException("the server isn't connected");
         }
-        McpSchema.CallToolResult answer = mcpClientService.callToolResult(correlationId, hop.serverName(),
-                hop.originalName(), argsJson, firedAt, eventSequence);
-        return whole(answer);
+        return whole(send(hop, argsJson, correlationId, firedAt, eventSequence));
     }
 
     /**

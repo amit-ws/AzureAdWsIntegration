@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
 
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.McpSessionEndedEvent;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionLifecycleProperties;
+import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 
@@ -26,6 +27,21 @@ public class HttpSessionEndListener {
     @EventListener
     public void onSessionEnded(McpSessionEndedEvent event) {
         door.forgetSession(event.sessionId());
+    }
+
+    /** Once the gateway is shutting down, the library lets every session go: none of them was dropped (Step 50). */
+    @EventListener(ContextClosedEvent.class)
+    public void onShutdown() {
+        door.stopping();
+    }
+
+    /**
+     * Ends the door's record of each session the MCP library behind it dropped by itself (engine plan section 19,
+     * Step 50), so the gateway's own records don't show it open until it is closed after a period of inactivity.
+     */
+    @Scheduled(fixedDelayString = "${ws.gateway.session.library-check-seconds:5}000")
+    public void endSessionsTheLibraryDropped() {
+        door.forgetSessionsTheLibraryDropped();
     }
 
     /** Runs as often as the session reaper does, and not at all when the reaper is turned off. */

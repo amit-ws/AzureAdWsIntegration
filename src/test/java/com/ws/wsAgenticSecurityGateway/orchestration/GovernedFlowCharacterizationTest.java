@@ -527,7 +527,7 @@ class GovernedFlowCharacterizationTest {
 
     @Test
     @DisplayName("step list: sent and fine; sent but the tool reported an error; sent but no clear answer; "
-            + "allowed but the server isn't connected")
+            + "allowed but the server isn't connected; allowed but the server couldn't be reached at the send")
     void stepList_sentOutcomes() {
         java.util.List<java.util.Map<String, Object>> evaluated = new java.util.ArrayList<>();
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry = intentOn(evaluated);
@@ -547,6 +547,18 @@ class GovernedFlowCharacterizationTest {
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "c"));
         when(mcpSessionManager.isConnected(SERVER)).thenReturn(false);
         orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "d"));
+        // Step 50 live check: a server that went away since the last call can't be connected to at the send, so
+        // nothing left the gateway; it read "sent, but no clear answer" before.
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(TOOL_ORIGINAL), any(), any(), any()))
+                .thenThrow(new RuntimeException(new com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config
+                        .ToolServerNotReachedException(
+                        com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.LinkProblem.UNREACHABLE,
+                        new java.net.ConnectException("Connection refused"))));
+        McpSchema.CallToolResult unreachable = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "e"));
+        assertThat(unreachable.isError()).isTrue();
+        assertThat(unreachable.content().toString()).contains("Nothing was sent to server '" + SERVER
+                + "': the tool server couldn't be reached");
 
         java.util.List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> log = stepLog(registry);
         assertThat(log).extracting(s -> s.status().name() + ":" + s.reason()).containsExactly(
@@ -554,6 +566,7 @@ class GovernedFlowCharacterizationTest {
                 "FAILED:it was sent, but the other side reported a problem",
                 "FAILED:it was sent, but no clear answer came back",
                 "NOT_RUN:it was allowed, but couldn't be sent (the service may not be connected)");
+        assertThat(log.get(3).count()).as("the unreached call is that line again: not run").isEqualTo(2);
     }
 
     @Test

@@ -543,6 +543,17 @@ class ApprovedRunTest {
         assertThat(gone.notSentAfterAll()).isTrue();
 
         when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
+                .thenThrow(new RuntimeException(new com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config
+                        .ToolServerNotReachedException(
+                        com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.LinkProblem.UNREACHABLE,
+                        new java.net.ConnectException("Connection refused"))));
+        Hop unreachable = hop();
+        assertThat(orchestrator.runApproved(call(List.of("admin-quotes")), unreachable, claim(true)).code())
+                .as("the server couldn't be reached at the send, so nothing left (Step 50 live check)")
+                .isEqualTo("NOT_SENT");
+        assertThat(unreachable.notSentAfterAll()).isTrue();
+
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any()))
                 .thenThrow(new RuntimeException("read timed out"));
         Hop timedOut = hop();
         orchestrator.runApproved(call(List.of("admin-quotes")), timedOut, claim(true));

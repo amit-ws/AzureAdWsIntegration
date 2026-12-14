@@ -35,7 +35,8 @@ public enum GatewayErrorCode {
     SIGN_IN_NAMES_NO_ONE(-33019, "This sign-in doesn't say who it is, so the gateway can't open a session for it."),
     APPROVAL_REQUIRED(-33020, "Waiting for approval"),
     /** The protocol doors turn a request away while the gateway is starting, or after it stopped taking requests. */
-    GATEWAY_NOT_READY(-33021, "The gateway isn't taking requests yet");
+    GATEWAY_NOT_READY(-33021, "The gateway isn't taking requests yet"),
+    SESSION_NOT_OPENED(-33022, "The gateway couldn't open the session");
 
     private final int code;
     private final String message;

@@ -10,6 +10,9 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpServerConfig;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSessionManager;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.ToolServerConnector;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.ToolServerLink;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.ToolServerReconnector;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.dto.ServerConfigRequest;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.dto.ServerConfigResponse;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.dto.ServerConfigTestResponse;
@@ -17,6 +20,7 @@ import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.entity.GatewayServe
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.repository.GatewayServerConfigRepository;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,7 +32,7 @@ import java.util.regex.Pattern;
 
 @Service
 @Slf4j
-public class ServerConfigService {
+public class ServerConfigService implements ToolServerConnector {
 
     private static final Pattern ENV_VAR_PATTERN = Pattern.compile("\\$\\{env:([^}]+)}");
     private static final String REDACTED_MARKER = "***REDACTED***";
@@ -39,6 +43,8 @@ public class ServerConfigService {
     private final SecretCryptoService cryptoService;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
+    /** What MCP Servers shows about each server's reconnects (engine plan Step 50); none until it is set. */
+    private volatile ToolServerReconnector links;
 
     public ServerConfigService(GatewayServerConfigRepository configRepository,
                                McpSessionManager sessionManager,
@@ -52,6 +58,12 @@ public class ServerConfigService {
         this.cryptoService = cryptoService;
         this.objectMapper = objectMapper;
         this.eventPublisher = eventPublisher;
+    }
+
+    /** The reconnector whose state MCP Servers shows; null shows none. */
+    @Autowired(required = false)
+    public void setLinks(ToolServerReconnector links) {
+        this.links = links;
     }
 
     @Transactional
@@ -117,7 +129,10 @@ public class ServerConfigService {
                 .orElseThrow(() -> new NoSuchElementException(
                         "Server config '" + serverName + "' not found"));
 
-        boolean wasConnected = sessionManager.isConnected(serverName);
+        // A server the gateway is reconnecting, or whose connection was lost, counts as connected here: an admin's fix
+        // to its settings is tried at once (Step 50).
+        boolean wasConnected = sessionManager.isConnected(serverName) || sessionManager.hasSession(serverName)
+                || isReconnecting(serverName);
 
         if (wasConnected) {
             try {
@@ -167,9 +182,10 @@ public class ServerConfigService {
                 .orElseThrow(() -> new NoSuchElementException(
                         "Server config '" + serverName + "' not found"));
 
-        if (sessionManager.isConnected(serverName)) {
+        if (sessionManager.isConnected(serverName) || sessionManager.hasSession(serverName)
+                || isReconnecting(serverName)) {
             try {
-                sessionManager.disconnect(serverName);
+                sessionManager.disconnect(serverName); // also stops the gateway's own reconnects (Step 50)
                 log.debug("Server '{}' disconnected before deletion", serverName);
             } catch (Exception e) {
                 log.warn("Error disconnecting '{}' before deletion: {}", serverName, e.getMessage());
@@ -274,9 +290,10 @@ public class ServerConfigService {
             return toResponse(entity);
         }
 
-        if (!enabled && sessionManager.isConnected(serverName)) {
+        if (!enabled && (sessionManager.isConnected(serverName) || sessionManager.hasSession(serverName)
+                || isReconnecting(serverName))) {
             try {
-                sessionManager.disconnect(serverName);
+                sessionManager.disconnect(serverName); // also stops the gateway's own reconnects (Step 50)
                 log.debug("Server '{}' disconnected because it was disabled", serverName);
             } catch (Exception e) {
                 log.warn("Error disconnecting '{}' while disabling: {}", serverName, e.getMessage());
@@ -339,6 +356,33 @@ public class ServerConfigService {
     }
 
     public void connectFromConfig(GatewayServerConfigEntity entity) {
+        McpServerConfig mcpConfig = runtimeConfig(entity);
+        try {
+            sessionManager.connect(entity.getServerName(), mcpConfig, entity.getWsTenantName());
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to connect server '" + entity.getServerName() + "': " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * The gateway's own reconnect (engine plan section 19, Step 50), with the settings saved for the server now, so a
+     * key an admin changed is used by the next try. False, without trying, when the server's settings were removed or
+     * it was disabled: nobody wants it connected any more.
+     */
+    @Override
+    public boolean reconnect(String tenant, String serverName) throws Exception {
+        GatewayServerConfigEntity entity = configRepository.findByServerNameAndWsTenantName(serverName, tenant)
+                .orElse(null);
+        if (entity == null || !Boolean.TRUE.equals(entity.getEnabled())) {
+            return false;
+        }
+        sessionManager.connect(serverName, runtimeConfig(entity), entity.getWsTenantName(),
+                McpSessionManager.ConnectKind.AUTOMATIC);
+        return true;
+    }
+
+    /** The settings a connect uses: secrets decrypted and placeholders filled in, never stored this way. */
+    private McpServerConfig runtimeConfig(GatewayServerConfigEntity entity) {
         Map<String, String> storedHeaders = jsonNodeToStringMap(entity.getHeaders());
         Map<String, String> resolvedHeaders = buildRuntimeHeaders(storedHeaders);
 
@@ -350,12 +394,12 @@ public class ServerConfigService {
         mcpConfig.setHeaders(resolvedHeaders);
         mcpConfig.setConfig(config);
         mcpConfig.setTimeout(entity.getTimeoutSeconds());
+        return mcpConfig;
+    }
 
-        try {
-            sessionManager.connect(entity.getServerName(), mcpConfig, entity.getWsTenantName());
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to connect server '" + entity.getServerName() + "': " + e.getMessage(), e);
-        }
+    private boolean isReconnecting(String serverName) {
+        ToolServerReconnector reconnector = links;
+        return reconnector != null && reconnector.isWatching(serverName);
     }
 
     private Map<String, String> resolveEnvVars(Map<String, String> headers) {
@@ -399,10 +443,8 @@ public class ServerConfigService {
         for (Map.Entry<String, String> entry : storedHeaders.entrySet()) {
             try {
                 String decryptedValue = cryptoService.decryptIfEncrypted(entry.getValue());
-                log.debug("Header '{}': stored={}... decrypted={}...",
-                        entry.getKey(),
-                        entry.getValue().substring(0, Math.min(20, entry.getValue().length())),
-                        decryptedValue.substring(0, Math.min(20, decryptedValue.length())));
+                // The header's name only: its value, stored or decrypted, is never logged, not even in part.
+                log.debug("Header '{}' prepared for the connect", entry.getKey());
                 decrypted.put(entry.getKey(), decryptedValue);
             } catch (Exception e) {
                 throw new IllegalStateException(
@@ -455,7 +497,23 @@ public class ServerConfigService {
                 .toolCount(toolCount)
                 .resourceCount(resourceCount)
                 .promptCount(promptCount)
+                .link(linkView(entity.getServerName()))
                 .build();
+    }
+
+    /** The server's reconnect state for MCP Servers (Step 50); null when there is nothing to show. */
+    private ToolServerLink linkView(String serverName) {
+        ToolServerReconnector reconnector = links;
+        if (reconnector == null) {
+            return null;
+        }
+        try {
+            ToolServerLink link = reconnector.view(serverName);
+            return link == null || link.equals(ToolServerLink.NONE) ? null : link;
+        } catch (RuntimeException e) {
+            log.debug("The reconnect state of '{}' couldn't be read: {}", serverName, e.getMessage());
+            return null;
+        }
     }
 
     private Map<String, String> prepareHeadersForStorage(Map<String, String> incomingHeaders,

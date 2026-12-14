@@ -229,6 +229,46 @@ public class GatewayAuditService {
                                 .build());
         }
 
+        /**
+         * The gateway lost its connection to a tool server after it was set up (engine plan Step 50). The reason is
+         * the plain words for the problem, never the raw error, which can carry the server's address.
+         */
+        @Async("auditExecutor")
+        public void auditClientSessionLost(String sessionId, String serverName, String reason) {
+                persist(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.CLIENT_SESSION_LOST)
+                                .module(AuditModule.MCP_OUTBOUND)
+                                .status(AuditStatus.FAILURE)
+                                .severity(AuditSeverity.WARN)
+                                .sessionId(sessionId)
+                                .serverName(serverName)
+                                .correlationId(generateCorrelationId())
+                                .errorCode(GatewayErrorCode.TRANSPORT_ERROR.getCode())
+                                .errorMessage(reason)
+                                .build());
+        }
+
+        /**
+         * The gateway reconnected to a tool server by itself after losing it (Step 50): the new session, how many tries
+         * it took and how long the server was unavailable.
+         */
+        @Async("auditExecutor")
+        public void auditClientSessionReconnected(String sessionId, String serverName, int tries,
+                        long unavailableMs) {
+                persist(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.CLIENT_SESSION_RECONNECTED)
+                                .module(AuditModule.MCP_OUTBOUND)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(AuditSeverity.INFO)
+                                .sessionId(sessionId)
+                                .serverName(serverName)
+                                .protocolMethod("initialize")
+                                .correlationId(generateCorrelationId())
+                                .durationMs(unavailableMs)
+                                .responsePayload(toJson(Map.of("tries", tries, "by", "automatic")))
+                                .build());
+        }
+
         @Async("auditExecutor")
         public void auditClientHealthCheckFailed(String sessionId,
                         String serverName,
@@ -714,6 +754,25 @@ public class GatewayAuditService {
                                 .sessionId(sessionId)
                                 .agentName(agentName)
                                 .correlationId(generateCorrelationId())
+                                .build());
+        }
+
+        /**
+         * The gateway closed a session itself, for the reason given in plain words (engine plan Step 50): its opening
+         * couldn't be registered, its sign-in opened more sessions than allowed, or the library behind the door had
+         * dropped it.
+         */
+        @Async("auditExecutor")
+        public void auditServerSessionClosedByGateway(String sessionId, String agentName, String reason) {
+                persist(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.SERVER_SESSION_DISCONNECTED)
+                                .module(AuditModule.MCP_INBOUND)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(AuditSeverity.WARN)
+                                .sessionId(sessionId)
+                                .agentName(agentName)
+                                .correlationId(generateCorrelationId())
+                                .errorMessage(reason)
                                 .build());
         }
 

@@ -26,7 +26,7 @@ class RelistWorkerTest {
     private McpSession current;
 
     private RelistWorker worker() {
-        return new RelistWorker(new Object(), queued::add, (server, session) -> session == current,
+        return new RelistWorker((server, work) -> work.run(), queued::add, (server, session) -> session == current,
                 (server, session, notices) -> relisted.add(server + " " + notices));
     }
 

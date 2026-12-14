@@ -42,8 +42,13 @@ public record CapabilitySyncEvent(String tenant, String protocol, String owner, 
     public static final String NOT_FINGERPRINTED =
             "A declaration couldn't be put in standard form, so it wasn't fingerprinted.";
 
-    /** What caused a listing. NIGHTLY and CHECK_AGAIN are kept for the scheduled checks to come. */
-    public enum Trigger { CONNECT, SERVER_NOTICE, STARTUP, ADMIN_ADD, ADMIN_IMPORT, ADMIN_REMOVE, NIGHTLY, CHECK_AGAIN }
+    /**
+     * What caused a listing. NIGHTLY and CHECK_AGAIN are kept for the scheduled checks to come. RECONNECT is the
+     * gateway's own reconnect after it lost a tool server (engine plan Step 50).
+     */
+    public enum Trigger {
+        CONNECT, SERVER_NOTICE, STARTUP, ADMIN_ADD, ADMIN_IMPORT, ADMIN_REMOVE, NIGHTLY, CHECK_AGAIN, RECONNECT
+    }
 
     /** An item left out of the listing's fingerprints, by kind and key. */
     public record Skipped(String kind, String upstreamKey) {
