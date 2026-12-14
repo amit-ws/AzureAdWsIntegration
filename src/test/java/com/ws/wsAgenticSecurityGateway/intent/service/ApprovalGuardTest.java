@@ -332,10 +332,10 @@ class ApprovalGuardTest {
         assertThat(revoked.refusal().seen().sub()).isEqualTo(SUB);
     }
 
-    // ── A recent sign-in, for every answer ─────────────────────────────────────────────────────────────────
+    // ── A recent sign-in, to approve ───────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("an answer needs a sign-in at most the setting old (RFC 9470 step-up otherwise); reading doesn't")
+    @DisplayName("approving needs a sign-in at most the setting old (RFC 9470 step-up otherwise); other calls don't")
     void recentSignIn() throws Exception {
         assertThat(check(consoleClaims(Duration.ofSeconds(299)), true).ok()).isTrue();
 
@@ -344,7 +344,12 @@ class ApprovalGuardTest {
         assertThat(stale.refusal().wwwAuthenticate()).isEqualTo("Bearer error=\"insufficient_user_authentication\", "
                 + "error_description=\"A more recent sign-in is required\", max_age=\"300\"");
         assertThat(stale.refusal().seen().sub()).isEqualTo(SUB);
-        assertThat(check(consoleClaims(Duration.ofSeconds(301)), false).ok()).as("reading").isTrue();
+        assertThat(stale.refusal().message()).isEqualTo("Please sign in again to approve: approving needs a recent "
+                + "sign-in.");
+        assertThat(check(consoleClaims(Duration.ofSeconds(301)), false).ok()).as("reading, or saying no").isTrue();
+        assertThat(check(consoleClaims(Duration.ofHours(2)), false).ok()).as("an old sign-in still says no").isTrue();
+        // Engine plan step 14: only Approve, the answer that lets an action run, asks for the recent sign-in.
+        assertThat(ApprovalGuard.RECENT_SIGN_IN_FOR).containsExactly("approve");
 
         refused(check(consoleClaims(Duration.ofSeconds(-120)), true), 401, "STALE_SIGN_IN");
         assertThat(check(consoleClaims(Duration.ofSeconds(-30)), true).ok()).as("small clock skew").isTrue();
@@ -356,7 +361,7 @@ class ApprovalGuardTest {
     }
 
     @Test
-    @DisplayName("no sign-in time: every answer is refused, with one warning naming the fix; reading still works")
+    @DisplayName("no sign-in time: approving is refused, with one warning naming the fix; reading and saying no work")
     void noSignInTime() throws Exception {
         Map<String, Object> c = consoleClaims();
         c.remove("auth_time");

@@ -42,7 +42,8 @@ import java.util.regex.Pattern;
  *   <li>a person, not a machine (no service-account or client-credentials markers, and classified as a person);</li>
  *   <li>a person id the gateway knows as ACTIVE;</li>
  *   <li>a token that isn't revoked;</li>
- *   <li>for an answer, a sign-in at most {@code approval-login-max-age} old (RFC 9470 step-up otherwise).</li>
+ *   <li>to approve, a sign-in at most {@code approval-login-max-age} old (RFC 9470 step-up otherwise). Saying no,
+ *       stopping or allowing more steps needs only the person's own sign-in ({@link #RECENT_SIGN_IN_FOR}).</li>
  * </ol>
  * The tenant is the one the issuer's sign-in settings name (as for the console's own calls). It never logs the
  * token, its claims' values, or anything the person typed.
@@ -62,7 +63,15 @@ public class ApprovalGuard {
     static final int MAX_SUB = 256;
 
     static final String NOT_A_PERSON = "Approvals need your own sign-in from the console.";
-    static final String STALE_SIGN_IN = "Please sign in again to answer: answers need a recent sign-in.";
+    static final String STALE_SIGN_IN = "Please sign in again to approve: approving needs a recent sign-in.";
+
+    /**
+     * The answers that need a recent sign-in (engine plan step 14): only Approve, the one that lets a held action run.
+     * Decline and Stop only take risk away, and Continue allows only more steps the rules already allow, each still
+     * checked, with a change or a send still waiting for its own Approve; so saying no is one click with the person's
+     * normal sign-in (step-up only to grant risk, RFC 9470). The approvals list sends this, so the console follows it.
+     */
+    public static final List<String> RECENT_SIGN_IN_FOR = List.of("approve");
     static final String NO_TENANT = "This sign-in isn't set up for any tenant on the gateway, so it can't answer "
             + "approvals.";
     static final String APPROVALS_UNAVAILABLE = "Approvals aren't available right now.";
@@ -120,10 +129,10 @@ public class ApprovalGuard {
      * Checks the caller.
      *
      * @param request   the HTTP request
-     * @param answering true for an answer (Approve, Decline, Continue, Stop): a recent sign-in is required
+     * @param recentSignIn true when the call needs a recent sign-in (an answer in {@link #RECENT_SIGN_IN_FOR})
      * @param now       the time of the check
      */
-    public Result check(HttpServletRequest request, boolean answering, Instant now) {
+    public Result check(HttpServletRequest request, boolean recentSignIn, Instant now) {
         if (request.getHeader(TENANT_HEADER) != null) {
             return refuse(400, "TENANT_HEADER", "Approvals take the tenant from your sign-in; don't send a tenant "
                     + "header.", null, null, "a tenant header was sent");
@@ -204,11 +213,11 @@ public class ApprovalGuard {
 
         Instant authTime = signInTime(jwt);
         Person person = new Person(sub, iss, tenant, username, authTime);
-        if (answering) {
+        if (recentSignIn) {
             if (authTime == null) {
                 if (warnedNoSignInTime.compareAndSet(false, true)) {
-                    log.warn("Approvals: the console's sign-in carries no sign-in time (auth_time), so no answer can be "
-                            + "accepted. Give the console's Keycloak client the 'basic' scope.");
+                    log.warn("Approvals: the console's sign-in carries no sign-in time (auth_time), so nothing can be "
+                            + "approved. Give the console's Keycloak client the 'basic' scope.");
                 }
                 return stepUp(person, "NO_SIGN_IN_TIME", "the token has no sign-in time");
             }

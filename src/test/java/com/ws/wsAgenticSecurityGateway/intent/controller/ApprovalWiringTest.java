@@ -198,7 +198,7 @@ class ApprovalWiringTest {
     }
 
     @Test
-    @DisplayName("every route reaches its answer with the guard's person; answers need a recent sign-in, reads don't")
+    @DisplayName("every route reaches its answer with the guard's person; only Approve needs a recent sign-in")
     void routes() throws Exception {
         when(guard.check(any(), anyBoolean(), any())).thenReturn(new ApprovalGuard.Result(person, null));
         when(service.list(eq(person), any())).thenReturn(reply(200, "approvals", List.of()));
@@ -220,8 +220,38 @@ class ApprovalWiringTest {
         mvc.perform(post("/api/approvals/h1/stop")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error").value("Use Decline for this one."));
 
-        verify(guard, org.mockito.Mockito.times(2)).check(any(), eq(false), any());
-        verify(guard, org.mockito.Mockito.times(4)).check(any(), eq(true), any());
+        verify(guard, org.mockito.Mockito.times(5)).check(any(), eq(false), any());
+        verify(guard, org.mockito.Mockito.times(1)).check(any(), eq(true), any());
+    }
+
+    @Test
+    @DisplayName("engine plan step 14: with a sign-in too old to approve, Decline, Continue and Stop still answer in "
+            + "one click, and Approve asks to sign in again")
+    void sayingNoNeedsNoNewSignIn() throws Exception {
+        ApprovalGuard.Refusal stale = new ApprovalGuard.Refusal(401, "STALE_SIGN_IN",
+                "Please sign in again to approve.",
+                "Bearer error=\"insufficient_user_authentication\", max_age=\"300\"", person);
+        when(guard.check(any(), eq(true), any())).thenReturn(new ApprovalGuard.Result(null, stale));
+        when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(person, null));
+        when(service.decline(eq(person), eq("h1"), any())).thenReturn(reply(200, "outcome", "declined"));
+        when(service.continueRequest(eq(person), eq("h2"), isNull(), any())).thenReturn(reply(200, "outcome",
+                "continued"));
+        when(service.stop(eq(person), eq("h2"), any())).thenReturn(reply(200, "outcome", "stopped"));
+
+        mvc.perform(post("/api/approvals/h1/reject").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("declined"));
+        mvc.perform(post("/api/approvals/h2/continue").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("continued"));
+        mvc.perform(post("/api/approvals/h2/stop")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("stopped"));
+        mvc.perform(post("/api/approvals/h1/approve").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.signInAgain").value(true))
+                .andExpect(header().string("WWW-Authenticate",
+                        "Bearer error=\"insufficient_user_authentication\", max_age=\"300\""));
+
+        verify(service, never()).approve(any(), any(), any(), any());
+        verify(service).recordRefusedSignIn(stale, "APPROVE", "h1");
+        verify(service, never()).recordRefusedSignIn(any(), eq("REJECT"), any());
     }
 
     @Test

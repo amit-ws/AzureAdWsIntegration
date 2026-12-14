@@ -200,6 +200,7 @@ public class ApprovalService {
         Map<String, Object> signIn = new LinkedHashMap<>();
         signIn.put("maxAgeSeconds", maxLoginAgeSeconds());
         signIn.put("signedInSecondsAgo", ApprovalGuard.signedInSecondsAgo(p, now));
+        signIn.put("neededFor", ApprovalGuard.RECENT_SIGN_IN_FOR); // the answers that need the recent sign-in
         Map<String, Object> body = new LinkedHashMap<>();
         // Whether the person's tenant is On, read on every list, so the console follows a switch without a new
         // sign-in. Waiting cards are listed in every state: a card can outlive a switch to Off.

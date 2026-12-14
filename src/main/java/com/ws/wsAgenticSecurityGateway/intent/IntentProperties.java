@@ -103,8 +103,9 @@ public class IntentProperties {
     private int maxHeldArgsBytes = 65536;
 
     /**
-     * Approvals (piece 9): every answer (Approve, Decline, Continue, Stop) needs a sign-in at most this old. A refreshed
-     * token keeps its sign-in time, so only a new sign-in counts. Between 30 seconds and 15 minutes.
+     * Approvals (piece 9): Approve needs a sign-in at most this old (since engine plan step 14, Decline, Continue and
+     * Stop need only the person's own sign-in). A refreshed token keeps its sign-in time, so only a new sign-in counts.
+     * Between 30 seconds and 15 minutes.
      */
     private Duration approvalLoginMaxAge = Duration.ofMinutes(5);
 

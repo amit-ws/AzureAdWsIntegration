@@ -802,6 +802,8 @@ class ApprovalServiceTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> signIn = (Map<String, Object>) r.body().get("signIn");
         assertThat(signIn).containsEntry("maxAgeSeconds", 300L);
+        // Engine plan step 14: the console learns from the gateway which answers need the recent sign-in.
+        assertThat(signIn).containsEntry("neededFor", List.of("approve"));
         assertThat((Long) signIn.get("signedInSecondsAgo")).isBetween(29L, 31L);
 
         String json = new ObjectMapper().writeValueAsString(r.body());

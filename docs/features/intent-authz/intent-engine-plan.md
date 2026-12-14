@@ -1664,6 +1664,8 @@ An admin who sees a request going wrong can end it, or withdraw one waiting card
 
 *M16 (brought forward: the one-click no). Size S. Needs: M1. Basis: Step-up only to grant risk (RFC 9470); the plan's own decision 'Decline and Stop: the session'.*
 
+**Status (2026-12-14): built and shown live.** Only Approve asks for a sign-in under 5 minutes old; Decline, Continue and Stop check the person's own console sign-in, with every other check of `ApprovalGuard` unchanged. The answers that need the recent sign-in sit in one list (`ApprovalGuard.RECENT_SIGN_IN_FOR`), the person's approvals list sends it (`signIn.neededFor`), and the console follows it: while the sign-in is too old, Approve reads 'Sign in to approve' and opens the forced sign-in, the other answers send at once, and a gateway that doesn't send the list keeps the old rule on the page. The refusal now reads 'Please sign in again to approve: approving needs a recent sign-in.' Continue stays one click because a budget card only carries a step that nothing but the allowance asked about; an order or a send keeps its own card. Live: a 'Buy 10 MSFT' card was declined in one click with a 376-second-old sign-in, and 'Sign in to approve' opened the forced sign-in. Approve's own strength (one sign-in per money card, strength per risk tier) stays with M16.
+
 Decline, Stop and Continue work with the person's normal session; only Approve asks for a fresh sign-in, so refusing a risky action never needs a password.
 
 - **Gateway:** Decline, Stop and Continue check the session, not a sign-in under 5 minutes old (ApprovalController.java:95, :108, :123); Approve unchanged.

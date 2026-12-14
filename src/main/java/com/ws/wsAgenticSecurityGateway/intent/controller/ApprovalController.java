@@ -24,9 +24,11 @@ import java.util.Map;
 
 /**
  * The person's approvals (intent-authZ MVP, piece 9): the list of waiting actions, one action's status, and the four
- * answers. Only the person may call it, with their own console sign-in ({@link ApprovalGuard}), and every answer needs
- * a recent sign-in. Loads in every state (M0b step 5): a waiting card can outlive a switch to Off, so cards are
- * listed and answerable in every state, and the list says whether the person's tenant is On ({@code "intent"}).
+ * answers. Only the person may call it, with their own console sign-in ({@link ApprovalGuard}). Approve also needs a
+ * recent sign-in; Decline, Continue and Stop don't, so saying no is one click (engine plan step 14,
+ * {@link ApprovalGuard#RECENT_SIGN_IN_FOR}). Loads in every state (M0b step 5): a waiting card can outlive a switch to
+ * Off, so cards are listed and answerable in every state, and the list says whether the person's tenant is On
+ * ({@code "intent"}).
  *
  * <ul>
  *   <li>{@code GET /api/approvals}: the waiting actions;</li>
@@ -77,7 +79,7 @@ public class ApprovalController {
                                                        @RequestBody(required = false) Map<String, Object> body,
                                                        HttpServletRequest request) {
         Instant now = Instant.now();
-        ApprovalGuard.Result who = guard.check(request, true, now);
+        ApprovalGuard.Result who = answering(request, "approve", now);
         if (!who.ok()) {
             approvals.recordRefusedSignIn(who.refusal(), "APPROVE", id);
             return refusal(who.refusal());
@@ -92,7 +94,7 @@ public class ApprovalController {
     @PostMapping("/{id}/reject")
     public ResponseEntity<Map<String, Object>> reject(@PathVariable("id") String id, HttpServletRequest request) {
         Instant now = Instant.now();
-        ApprovalGuard.Result who = guard.check(request, true, now);
+        ApprovalGuard.Result who = answering(request, "reject", now);
         if (!who.ok()) {
             approvals.recordRefusedSignIn(who.refusal(), "REJECT", id);
             return refusal(who.refusal());
@@ -105,7 +107,7 @@ public class ApprovalController {
                                                                @RequestBody(required = false) Map<String, Object> body,
                                                                HttpServletRequest request) {
         Instant now = Instant.now();
-        ApprovalGuard.Result who = guard.check(request, true, now);
+        ApprovalGuard.Result who = answering(request, "continue", now);
         if (!who.ok()) {
             approvals.recordRefusedSignIn(who.refusal(), "CONTINUE", id);
             return refusal(who.refusal());
@@ -120,12 +122,17 @@ public class ApprovalController {
     @PostMapping("/{id}/stop")
     public ResponseEntity<Map<String, Object>> stop(@PathVariable("id") String id, HttpServletRequest request) {
         Instant now = Instant.now();
-        ApprovalGuard.Result who = guard.check(request, true, now);
+        ApprovalGuard.Result who = answering(request, "stop", now);
         if (!who.ok()) {
             approvals.recordRefusedSignIn(who.refusal(), "STOP", id);
             return refusal(who.refusal());
         }
         return reply(approvals.stop(who.person(), id, now));
+    }
+
+    /** The person, for an answer: a recent sign-in only when the answer is one that needs it. */
+    private ApprovalGuard.Result answering(HttpServletRequest request, String answer, Instant now) {
+        return guard.check(request, ApprovalGuard.RECENT_SIGN_IN_FOR.contains(answer), now);
     }
 
     // ── Errors in plain words, like every other reply (never an exception's own text) ──────────────────
