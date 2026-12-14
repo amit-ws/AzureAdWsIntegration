@@ -306,18 +306,21 @@ public class PolicyController {
             resp.put("warning", warning);
         }
 
-        // 2. References vs. real registered entities
+        // 2. References vs. real registered entities: the agent, every target the policy names (each item of a list,
+        // so a misspelt tool in a list is caught too) and the server.
         Map<String, String> refs = cedarEngine.extractPolicyReferences(text);
+        List<CedarPolicyEngine.PolicyResource> targets = cedarEngine.extractResources(text).stream().distinct().toList();
         List<Map<String, Object>> references = new ArrayList<>();
         String agent = refs.get("agentName");
         if (agent != null) {
             boolean known = !agentRegistryService.findAgentsByName(agent).isEmpty();
             references.add(refEntry("agent", agent, known));
         }
-        String cap = refs.get("capabilityName");
-        if (cap != null) {
-            String kind = refs.getOrDefault("capabilityType", "Tool").toLowerCase();
-            references.add(refEntry(kind, cap, capabilityRegistry.exists(cap)));
+        for (CedarPolicyEngine.PolicyResource target : targets) {
+            if (target.id() != null) {
+                references.add(refEntry(target.kind().toLowerCase(Locale.ROOT), target.id(),
+                        capabilityRegistry.exists(target.id())));
+            }
         }
         String server = refs.get("serverName");
         if (server != null) {
@@ -336,35 +339,117 @@ public class PolicyController {
             });
         }
 
-        // 3. Effect (only meaningful when the referenced entities are real): derive the policy's own target and
-        // see whether it grants/blocks, or is overridden by a forbid.
-        resp.put("effect", PolicyService.effectOf(text));
-        PolicyEvaluationRequest req = PolicyEvaluationRequest.builder()
-                .agentName(agent)
-                .action(firstNonBlank(refs.get("actionName"), "toolCall"))
-                .resourceType(firstNonBlank(refs.get("capabilityType"), "Tool"))
-                .resourceName(cap)
-                .serverName(server)
-                .build();
+        // 3. Effect (only meaningful when the referenced entities are real): each target the policy names is checked
+        // as a live step for it is decided, with its own type and the policy's action (or, when the policy names none,
+        // the action a live step for that type carries), so a list is checked item by item, the way the engine reads it.
+        // 4. Conflict: how the SAME target is decided WITHOUT this draft (excluding a same-@id policy being edited).
+        // Comparing with vs without reveals "this forbid overrides an existing permit" or "this permit is redundant".
+        String effect = PolicyService.effectOf(text);
+        resp.put("effect", effect);
+        List<String> actions = cedarEngine.extractActions(text);
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("type", "human"); root.put("id", "check-root"); root.put("verified", true);
         Map<String, Object> actor = new LinkedHashMap<>();
         actor.put("type", "agent"); actor.put("id", orDefault(agent, "check-agent")); actor.put("verified", true);
-        req.setActChain(List.of(root, actor));
-        PolicyEvaluationResult result = policyService.testDecision(req, text);
-        resp.put("decision", result.getDecision());
-        resp.put("matchedPolicies", result.getMatchedPolicies());
-        resp.put("note", INTENT_RULES_NOTE);
-
-        // 4. Conflict: how the SAME target is decided WITHOUT this draft (excluding a same-@id policy being
-        // edited). Comparing with vs without reveals "this forbid overrides an existing permit" or
-        // "this permit is redundant — already allowed by X".
-        if (allKnown) {
-            PolicyEvaluationResult baseline = policyService.testBaseline(req, cedarId);
-            resp.put("baselineDecision", baseline.getDecision());
-            resp.put("baselineMatched", baseline.getMatchedPolicies());
+        List<Map<String, Object>> checked = new ArrayList<>();
+        for (CedarPolicyEngine.PolicyResource target : targets) {
+            for (String action : actions.isEmpty() ? List.of(liveAction(target.kind())) : actions) {
+                PolicyEvaluationRequest req = PolicyEvaluationRequest.builder()
+                        .agentName(agent)
+                        .action(action)
+                        .resourceType("ANY".equals(target.kind()) ? "TOOL" : target.kind())
+                        .resourceName(target.id())
+                        .serverName(serverOf(target.id(), server))
+                        .build();
+                req.setActChain(List.of(root, actor));
+                PolicyEvaluationResult result = policyService.testDecision(req, text);
+                Map<String, Object> one = new LinkedHashMap<>();
+                one.put("kind", target.kind().toLowerCase(Locale.ROOT));
+                one.put("name", target.id());
+                one.put("action", action);
+                one.put("decision", result.getDecision());
+                one.put("matchedPolicies", result.getMatchedPolicies());
+                if (allKnown) {
+                    PolicyEvaluationResult baseline = policyService.testBaseline(req, cedarId);
+                    one.put("baselineDecision", baseline.getDecision());
+                    one.put("baselineMatched", baseline.getMatchedPolicies());
+                }
+                checked.add(one);
+            }
         }
+        resp.putAll(overall(effect, checked));
+        resp.put("targets", checked);
+        resp.put("note", INTENT_RULES_NOTE);
         return ResponseEntity.ok(resp);
+    }
+
+    /**
+     * What the check reports overall, from each target it checked: the first target the policy doesn't take effect for,
+     * so one listed target's problem is never hidden behind the others, or the first when it takes effect for all. A
+     * permit is called redundant only when every target was already allowed without it; a forbid is said to override
+     * a permit when it does so for any target. With one target this is that target's own answer.
+     */
+    static Map<String, Object> overall(String effect, List<Map<String, Object>> checked) {
+        boolean forbid = "FORBID".equalsIgnoreCase(effect);
+        Map<String, Object> failing = checked.stream().filter(c -> !takesEffect(forbid, c)).findFirst().orElse(null);
+        Map<String, Object> shown = failing != null ? failing : checked.get(0);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("decision", shown.get("decision"));
+        out.put("matchedPolicies", shown.get("matchedPolicies"));
+        if (!checked.stream().allMatch(c -> c.containsKey("baselineDecision"))) {
+            return out;
+        }
+        Map<String, Object> base = shown;
+        if (failing == null && forbid) {
+            base = checked.stream().filter(c -> isAllow(c.get("baselineDecision"))).findFirst().orElse(shown);
+        } else if (failing == null) {
+            base = checked.stream().filter(c -> !isAllow(c.get("baselineDecision"))).findFirst().orElse(null);
+            if (base == null) {
+                Set<Object> by = new LinkedHashSet<>();
+                checked.forEach(c -> {
+                    if (c.get("baselineMatched") instanceof Collection<?> m) by.addAll(m);
+                });
+                out.put("baselineDecision", shown.get("baselineDecision"));
+                out.put("baselineMatched", by);
+                return out;
+            }
+        }
+        out.put("baselineDecision", base.get("baselineDecision"));
+        out.put("baselineMatched", base.get("baselineMatched"));
+        return out;
+    }
+
+    /** A permit takes effect when the target is allowed; a forbid when the target is denied by a matching policy. */
+    private static boolean takesEffect(boolean forbid, Map<String, Object> checked) {
+        if (!forbid) {
+            return isAllow(checked.get("decision"));
+        }
+        return "DENY".equalsIgnoreCase(String.valueOf(checked.get("decision")))
+                && checked.get("matchedPolicies") instanceof Collection<?> m && !m.isEmpty();
+    }
+
+    private static boolean isAllow(Object decision) {
+        return "ALLOW".equalsIgnoreCase(String.valueOf(decision));
+    }
+
+    /** The action a live step for a target of this type carries (PolicyContextBuilder): a tool call by default. */
+    static String liveAction(String kind) {
+        return switch (kind == null ? "" : kind.toUpperCase(Locale.ROOT)) {
+            case "SKILL" -> "skillInvocation";
+            case "PROMPT" -> "promptGet";
+            case "RESOURCE" -> "resourceRead";
+            default -> "toolCall";
+        };
+    }
+
+    /** The server a checked target is on: the registry's, else the one read from the policy (as before). */
+    private String serverOf(String target, String fromPolicy) {
+        if (target != null) {
+            Optional<String> registered = capabilityRegistry.lookupByPublicName(target)
+                    .map(d -> d.getServerConfigName()).filter(s -> !s.isBlank());
+            if (registered.isPresent()) return registered.get();
+        }
+        return fromPolicy;
     }
 
     private static final java.util.regex.Pattern CEDAR_ID = java.util.regex.Pattern.compile("@id\\(\"([^\"]+)\"\\)");

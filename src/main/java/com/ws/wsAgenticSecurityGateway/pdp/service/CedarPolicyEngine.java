@@ -1141,6 +1141,30 @@ public class CedarPolicyEngine {
     }
 
     /**
+     * Every action a policy names, the action-side mirror of {@link #extractResources}, for the policy check:
+     * {@code action == Action::"a"} ⇒ [a]; {@code action in [Action::"a", Action::"b"]} ⇒ [a, b]; an unconstrained
+     * action ⇒ [] (any action). Purely descriptive: never read during a decision, so it can never change one.
+     */
+    public List<String> extractActions(String policyText) {
+        if (policyText == null || policyText.isBlank()) return List.of();
+        String clean = policyText.replaceAll("//[^\n]*", "").trim();
+        Matcher eq = ACTION_EQ.matcher(clean);
+        if (eq.find()) {
+            return List.of(eq.group(1));
+        }
+        Matcher in = ACTION_IN.matcher(clean);
+        if (in.find()) {
+            List<String> actions = new ArrayList<>();
+            Matcher item = ACTION_ITEM.matcher(in.group(1));
+            while (item.find()) {
+                if (!actions.contains(item.group(1))) actions.add(item.group(1));
+            }
+            return List.copyOf(actions);
+        }
+        return List.of();
+    }
+
+    /**
      * True when the policy carries a {@code when {...}} or {@code unless {...}} clause — meaning its grant/block
      * is <em>conditional</em> on request context (verification, roles, attributes) rather than unconditional.
      * Used by the CISO Blast-Radius view to flag such edges as CONDITIONAL rather than definitive reach.
