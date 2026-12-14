@@ -332,7 +332,7 @@ class FrontDoorTaskBinderTest {
             assertThat(s.stopCode()).isEqualTo(TaskStore.STOP_PERSON);
         });
         verify(store).stop(eq(id), eq(TaskStore.STOP_PERSON), any());
-        verify(pendingStopAudit).auditIntentTaskStopped(eq("amitdev.local"), eq(id), eq(TaskStore.STOP_PERSON), any(),
+        verify(pendingStopAudit).auditIntentTaskStopped(eq("amitdev.local"), eq(id), eq(TaskStore.STOP_PERSON), org.mockito.ArgumentMatchers.isNull(), any(),
                 any());
 
         when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS)).thenReturn(Optional.of(ref));

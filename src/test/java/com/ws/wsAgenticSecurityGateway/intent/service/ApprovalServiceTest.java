@@ -668,7 +668,7 @@ class ApprovalServiceTest {
         assertThat(state.stopCode()).isEqualTo(TaskStore.STOP_PERSON);
         assertThat(status(q)).isEqualTo(HoldStatus.CANCELLED);
         assertThat(status(call)).isEqualTo(HoldStatus.CANCELLED);
-        verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON), any(), any());
+        verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON), org.mockito.ArgumentMatchers.isNull(), any(), any());
 
         // Pressed again: the store works now and is written, the reply is the normal one, and nothing is recorded twice.
         org.mockito.Mockito.reset(tasks);
@@ -678,7 +678,7 @@ class ApprovalServiceTest {
         assertThat(again.status()).isEqualTo(200);
         assertThat(again.body()).containsEntry("message", ApprovalService.STOPPED_NOW);
         verify(tasks).stop(eq(taskId), eq(TaskStore.STOP_PERSON), any());
-        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any());
+        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -691,7 +691,7 @@ class ApprovalServiceTest {
         ApprovalService.Reply r = service.stop(person, q.toString(), Instant.now());
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.body()).containsEntry("outcome", "stopped");
-        verify(audit, never()).auditIntentTaskStopped(any(), any(), any(), any(), any());
+        verify(audit, never()).auditIntentTaskStopped(any(), any(), any(), any(), any(), any());
     }
 
     /** A state source that puts every tenant in one state. */
@@ -1402,8 +1402,9 @@ class ApprovalServiceTest {
     }
 
     @Test
-    @DisplayName("M0b: a card of a request stopped for a step with checks off is withdrawn when answered, with that "
-            + "reason; one stopped by the person keeps its own words and isn't marked withdrawn")
+    @DisplayName("M0b + step 23: a card of a request stopped for a step with checks off is withdrawn when answered, "
+            + "with that reason; one stopped by the person or a limit says which (a limit with its number), keeps it, "
+            + "and isn't marked withdrawn")
     void requestEndedByOffStep() {
         UUID call = quoteHold();
         when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
@@ -1423,8 +1424,20 @@ class ApprovalServiceTest {
         when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
                 .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
                         new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_PERSON)));
-        assertThat(approve(other).body()).containsEntry("error", ApprovalService.STOPPED);
-        assertThat(service.status(person, other.toString(), Instant.now()).body()).doesNotContainKey("withdrawn");
+        assertThat(approve(other).body()).containsEntry("error", "You stopped this request, so this won't run.");
+        assertThat(rows.get(other).getStatusReason()).as("step 23: the card keeps what stopped it").isEqualTo("person");
+        assertThat(service.status(person, other.toString(), Instant.now()).body()).doesNotContainKey("withdrawn")
+                .containsEntry("message", "You stopped this request. It won't run.");
+
+        UUID third = hold(QUOTE, new HashMap<>(Map.of("symbol", "THIRD")), QUOTE_SCHEMA, facts("READ"),
+                chain("advisor", true), false, AGENT_ID, "admin-quotes");
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
+                        new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_LOOP)));
+        assertThat(approve(third).body()).containsEntry("error",
+                "This request was stopped because the same call was tried more than 5 times, so this won't run.");
+        assertThat(rows.get(third).getStatusReason()).as("the limit in force is kept with the card")
+                .isEqualTo("repeat-limit:5");
     }
 
     @Test
@@ -1451,15 +1464,45 @@ class ApprovalServiceTest {
         when(tasks.stop(eq(taskId), any(), any())).thenReturn(true, false);
         service.stop(person, q.toString(), Instant.now());
         service.stop(person, q.toString(), Instant.now());
-        verify(audit, times(1)).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON),
+        verify(audit, times(1)).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON), org.mockito.ArgumentMatchers.isNull(),
                 eq(new RunStamp(run, null)), any());
     }
 
+    /** Step 23: the person's words for a card a stop withdrew, by the reason it keeps. */
+    static String stoppedCard(String reason) {
+        return switch (reason) {
+            case "repeat-limit:5" -> "The request was stopped because the same call was tried more than 5 times. It won't run.";
+            case "refusal-limit:50" -> "The request was stopped because 50 of its steps were refused. It won't run.";
+            case "person", "the person stopped this request" -> "You stopped this request. It won't run.";
+            case "repeat-limit", "the request was stopped: a step repeated too often" ->
+                    "The request was stopped because the same call was tried too many times. It won't run.";
+            case "the request was stopped: too many steps were refused" ->
+                    "The request was stopped because too many of its steps were refused. It won't run.";
+            default -> "The request was stopped. It won't run.";
+        };
+    }
+
+    /** Step 23: the reply to the person's answer for a card a stop withdrew, by the reason it keeps. */
+    static String stoppedAnswer(String reason) {
+        return switch (reason) {
+            case "repeat-limit:5" -> "This request was stopped because the same call was tried more than 5 times, so this won't run.";
+            case "refusal-limit:50" -> "This request was stopped because 50 of its steps were refused, so this won't run.";
+            case "person", "the person stopped this request" -> "You stopped this request, so this won't run.";
+            case "repeat-limit", "the request was stopped: a step repeated too often" ->
+                    "This request was stopped because the same call was tried too many times, so this won't run.";
+            case "the request was stopped: too many steps were refused" ->
+                    "This request was stopped because too many of its steps were refused, so this won't run.";
+            default -> ApprovalService.STOPPED;
+        };
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {StoredHold.WITHDRAWN_INTENT_OFF, "loop", "person", "the person stopped this request",
-            "the request was stopped: a step repeated too often", "stopped", ""})
-    @DisplayName("M0b: a cancelled card's text is picked by its reason code on status, recent and an answer: only "
-            + "intent-off reads withdrawn")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {StoredHold.WITHDRAWN_INTENT_OFF, "repeat-limit:5", "refusal-limit:50", "person", "repeat-limit",
+            "the person stopped this request", "the request was stopped: a step repeated too often",
+            "the request was stopped: too many steps were refused", "loop", "stopped", "", "repeat-limit:x",
+            "repeat-limit:0", "person:3", "checks-off"})
+    @DisplayName("M0b + step 23: a cancelled card's text is picked by its reason on status, recent and an answer: only "
+            + "intent-off reads withdrawn, a limit is named with the number the card kept, older reasons still read")
     void cancelledTextByCode(String reason) {
         UUID call = quoteHold();
         rows.get(call).setStatus("CANCELLED");
@@ -1481,10 +1524,9 @@ class ApprovalServiceTest {
             assertThat(item).containsEntry("withdrawn", true).containsEntry("message", ApprovalService.WITHDRAWN_OFF);
             assertThat(answer.body()).containsEntry("error", ApprovalService.WITHDRAWN_OFF);
         } else {
-            assertThat(st).doesNotContainKey("withdrawn")
-                    .containsEntry("message", "The request was stopped. It won't run.");
-            assertThat(item).doesNotContainKey("withdrawn");
-            assertThat(answer.body()).containsEntry("error", ApprovalService.STOPPED);
+            assertThat(st).doesNotContainKey("withdrawn").containsEntry("message", stoppedCard(reason));
+            assertThat(item).doesNotContainKey("withdrawn").containsEntry("message", stoppedCard(reason));
+            assertThat(answer.body()).containsEntry("error", stoppedAnswer(reason));
         }
         verify(orchestrator, never()).runApproved(any(), any(), any());
     }

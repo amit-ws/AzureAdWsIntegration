@@ -299,7 +299,7 @@ public class ApprovalQueueService {
             case EXPIRED -> "Nobody answered in time.";
             case CANCELLED -> h.withdrawnForIntentOff()
                     ? "Withdrawn: its request took a step while task checks were off."
-                    : "Withdrawn: the request was stopped while it waited.";
+                    : StopCause.adminCard(StopCause.ofCard(h.statusReason()));
         };
     }
 

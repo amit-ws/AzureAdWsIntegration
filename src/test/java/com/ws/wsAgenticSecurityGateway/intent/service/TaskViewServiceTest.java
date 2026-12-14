@@ -150,7 +150,8 @@ class TaskViewServiceTest {
 
     @Test
     @DisplayName("body: task, steps, stepsDropped, approvals, in that order; the task has the summary plus status, "
-            + "why it fell back or stopped (step 19), and steps")
+            + "why it fell back or stopped (step 19), the stop's limit, steps, and what the person can do next "
+            + "(step 23)")
     void shape() {
         given(research("TSLA").build());
         known();
@@ -160,7 +161,7 @@ class TaskViewServiceTest {
         assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals");
         assertThat(map(r.body().get("task")).keySet()).containsExactly("kind", "companies", "moreCompanies", "open",
                 "openLimit", "fallback", "side", "quantity", "send", "createdAt", "expiresAt", "status", "readCause",
-                "stopCause", "steps");
+                "stopCause", "stopLimit", "steps", "nextStep");
     }
 
     @Test
@@ -468,9 +469,12 @@ class TaskViewServiceTest {
         }
 
         @ParameterizedTest
-        @org.junit.jupiter.params.provider.ValueSource(strings = {StoredHold.WITHDRAWN_INTENT_OFF, "loop", "person", "the person stopped this request",
-            "the request was stopped: a step repeated too often", "stopped", ""})
-        @DisplayName("M0b: a cancelled approval's text is picked by its reason code: only intent-off reads withdrawn")
+        @org.junit.jupiter.params.provider.ValueSource(strings = {StoredHold.WITHDRAWN_INTENT_OFF, "repeat-limit:5", "refusal-limit:50", "person", "repeat-limit",
+            "the person stopped this request", "the request was stopped: a step repeated too often",
+            "the request was stopped: too many steps were refused", "loop", "stopped", "", "repeat-limit:x",
+            "repeat-limit:0", "person:3", "checks-off"})
+        @DisplayName("M0b + step 23: a cancelled approval's text is picked by its reason: only intent-off reads "
+                + "withdrawn, a limit is named with its number")
         void cancelledTextByCode(String reason) {
             StoredHold base = hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.CANCELLED);
             StoredHold h = new StoredHold(base.id(), base.kind(), base.card(), base.status(), base.taskId(),
@@ -484,7 +488,7 @@ class TaskViewServiceTest {
                 assertThat(a).containsEntry("withdrawn", true).containsEntry("message", ApprovalService.WITHDRAWN_OFF);
             } else {
                 assertThat(a).doesNotContainKey("withdrawn")
-                        .containsEntry("message", "The request was stopped. It won't run.");
+                        .containsEntry("message", ApprovalServiceTest.stoppedCard(reason));
             }
         }
 
@@ -577,20 +581,48 @@ class TaskViewServiceTest {
     }
 
     @Test
-    @DisplayName("step 19: a request stopped because the checks were off when it started says so; no other stop does")
+    @DisplayName("step 23: every stopped request says what stopped it (a limit with the number it runs with), an "
+            + "ended one that its time ran out, and each what the person can do next; an open one says neither")
     void stopCause() {
         TaskEnvelope env = envelope(taskId, research("TSLA").build()).times(IAT, EXP).build();
         known();
-        when(tasks.findOwnTurn(TENANT, SUB, IDP, FRONT_DOOR, TURN)).thenReturn(Optional.of(
-                new StoredTask(taskId, env, STOPPED, "trace", TaskStore.STOP_INTENT_OFF, false)));
-        assertThat(task(DURING)).containsEntry("status", "stopped").containsEntry("stopCause", "checks-off");
-
-        when(tasks.findOwnTurn(TENANT, SUB, IDP, FRONT_DOOR, TURN)).thenReturn(Optional.of(
-                new StoredTask(taskId, env, STOPPED, "trace", TaskStore.STOP_PERSON, false)));
-        assertThat(task(DURING)).containsEntry("status", "stopped").containsEntry("stopCause", null);
+        Object[][] cases = {
+                {TaskStore.STOP_INTENT_OFF, "checks-off", null, "send-again"},
+                {TaskStore.STOP_PERSON, "person", null, "send-again"},
+                {TaskStore.STOP_LOOP, "repeat-limit", 5, "send-again"},
+                {TaskStore.STOP_REFUSALS, "refusal-limit", 50, "narrow-request"},
+                {"something else", null, null, "send-again"},
+                {null, null, null, "send-again"},
+        };
+        for (Object[] c : cases) {
+            when(tasks.findOwnTurn(TENANT, SUB, IDP, FRONT_DOOR, TURN)).thenReturn(Optional.of(
+                    new StoredTask(taskId, env, STOPPED, "trace", (String) c[0], false)));
+            assertThat(task(DURING)).as(String.valueOf(c[0])).containsEntry("status", "stopped")
+                    .containsEntry("stopCause", c[1]).containsEntry("stopLimit", c[2]).containsEntry("nextStep", c[3]);
+        }
 
         given(research("TSLA").build());
-        assertThat(task(DURING)).containsEntry("stopCause", null);
+        assertThat(task(DURING)).containsEntry("status", "active").containsEntry("stopCause", null)
+                .containsEntry("stopLimit", null).containsEntry("nextStep", null);
+        assertThat(task(Instant.ofEpochSecond(EXP))).containsEntry("status", "ended").containsEntry("stopCause", "time")
+                .containsEntry("stopLimit", null).containsEntry("nextStep", "send-again");
+    }
+
+    @Test
+    @DisplayName("step 23: the next step is to answer what still waits, unless the request was stopped (its cards were "
+            + "withdrawn); a request the refusal limit stopped is best sent again narrower")
+    void nextStep() {
+        List<Map<String, Object>> waiting = List.of(Map.of("status", "done"), Map.of("status", "waiting"));
+        List<Map<String, Object>> none = List.of(Map.of("status", "expired"));
+        assertThat(TaskViewService.nextStep("active", null, waiting)).isEqualTo("answer-waiting");
+        assertThat(TaskViewService.nextStep("ended", null, waiting)).isEqualTo("answer-waiting");
+        assertThat(TaskViewService.nextStep("stopped", StopCause.PERSON, waiting)).isEqualTo("send-again");
+        assertThat(TaskViewService.nextStep("active", null, none)).isNull();
+        assertThat(TaskViewService.nextStep("active", null, null)).isNull();
+        assertThat(TaskViewService.nextStep("ended", null, none)).isEqualTo("send-again");
+        assertThat(TaskViewService.nextStep("stopped", StopCause.REFUSAL_LIMIT, none)).isEqualTo("narrow-request");
+        assertThat(TaskViewService.nextStep("stopped", StopCause.REPEAT_LIMIT, none)).isEqualTo("send-again");
+        assertThat(TaskViewService.nextStep("stopped", null, none)).isEqualTo("send-again");
     }
 
     @Test

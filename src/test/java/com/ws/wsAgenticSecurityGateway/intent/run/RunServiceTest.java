@@ -375,7 +375,7 @@ class RunServiceTest {
             verify(store, times(1)).markOffStep(any(), any(), any());
             assertThat(state.isStopped()).isTrue();
             verify(holds).withdrawForRun(taskId, runId, TENANT, StoredHold.WITHDRAWN_INTENT_OFF, NOW, "OFF");
-            verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_INTENT_OFF),
+            verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_INTENT_OFF), org.mockito.ArgumentMatchers.isNull(),
                     eq(new RunStamp(runId, "OFF")), any());
             assertThat(runs.offSeenHere(runId)).isTrue();
         }
@@ -390,7 +390,7 @@ class RunServiceTest {
             runs.noteOffStep(offStep(runId), NOW);
 
             verify(holds).withdrawForRun(taskId, runId, TENANT, StoredHold.WITHDRAWN_INTENT_OFF, NOW, "OFF");
-            verify(audit, never()).auditIntentTaskStopped(any(), any(), any(), any(), any());
+            verify(audit, never()).auditIntentTaskStopped(any(), any(), any(), any(), any(), any());
         }
 
         @Test
@@ -544,7 +544,7 @@ class RunServiceTest {
 
             assertThat(runs.linkTask(onStep(runId), taskId, NOW)).isEqualTo(RunService.TaskLink.OFF_SEEN);
             verify(holds).withdrawForRun(taskId, runId, TENANT, StoredHold.WITHDRAWN_INTENT_OFF, NOW, "ON");
-            verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_INTENT_OFF), any(), any());
+            verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_INTENT_OFF), org.mockito.ArgumentMatchers.isNull(), any(), any());
         }
 
         @Test
@@ -579,7 +579,7 @@ class RunServiceTest {
 
             assertThat(runs.linkTask(onStep(runId), taskId, NOW)).isEqualTo(RunService.TaskLink.OFF_SEEN);
             verify(holds).withdrawForRun(taskId, runId, TENANT, StoredHold.WITHDRAWN_INTENT_OFF, NOW, "ON");
-            verify(audit, never()).auditIntentTaskStopped(any(), any(), any(), any(), any());
+            verify(audit, never()).auditIntentTaskStopped(any(), any(), any(), any(), any(), any());
         }
 
         @Test

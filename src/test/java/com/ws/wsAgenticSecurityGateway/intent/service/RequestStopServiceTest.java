@@ -109,7 +109,7 @@ class RequestStopServiceTest {
         order.verify(tasks).stop(eq(taskId), eq(TaskStore.STOP_PERSON), any());
         order.verify(holds).taskStopped(eq(taskId), eq(state()), eq(TaskStore.STOP_PERSON),
                 eq(RequestStopService.CARD_REASON), any());
-        order.verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON), any(), any());
+        order.verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON), org.mockito.ArgumentMatchers.isNull(), any(), any());
         assertThat(pending.size()).as("a Stop that found its request keeps nothing pending").isZero();
     }
 
@@ -126,7 +126,7 @@ class RequestStopServiceTest {
         assertThat(r.body()).containsEntry("error", RequestStopService.NOT_SAVED).containsEntry("tryAgain", true);
         assertThat(state().isStopped()).isTrue();
         verify(holds).taskStopped(eq(taskId), eq(state()), eq(TaskStore.STOP_PERSON), any(), any());
-        verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON), any(), any());
+        verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON), org.mockito.ArgumentMatchers.isNull(), any(), any());
     }
 
     @Test
@@ -139,7 +139,7 @@ class RequestStopServiceTest {
         ApprovalService.Reply again = stops.stopOwnTurn(PERSON, TURN, Instant.now());
         assertThat(again.status()).isEqualTo(200);
         assertThat(again.body()).containsEntry("message", RequestStopService.STOPPED_ON);
-        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any());
+        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any(), any());
 
         // A new gateway (no state in memory) and a request already stopped in the store: nothing new is recorded.
         TaskEnvelope other = envelope(UUID.randomUUID(), order("MSFT", "BUY", "10").build()).turn("turn-2").build();
@@ -147,7 +147,7 @@ class RequestStopServiceTest {
                 .thenReturn(Optional.of(stored(other, "STOPPED")));
         when(tasks.stop(eq(UUID.fromString(other.id())), any(), any())).thenReturn(false);
         assertThat(stops.stopOwnTurn(PERSON, "turn-2", Instant.now()).status()).isEqualTo(200);
-        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any());
+        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -162,7 +162,7 @@ class RequestStopServiceTest {
         assertThat(again.status()).isEqualTo(200);
         assertThat(again.body()).containsEntry("message", RequestStopService.STOPPED_ON);
         verify(tasks, org.mockito.Mockito.times(2)).stop(eq(taskId), eq(TaskStore.STOP_PERSON), any());
-        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any());
+        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any(), any());
 
         TaskStateRegistry otherGatewaysStates = new TaskStateRegistry(props);
         RequestStopService otherGateway = new RequestStopService(tasks, otherGatewaysStates, holds,
@@ -171,7 +171,7 @@ class RequestStopServiceTest {
         when(tasks.stop(eq(taskId), any(), any())).thenReturn(false);
         assertThat(otherGateway.stopOwnTurn(PERSON, TURN, Instant.now()).status()).isEqualTo(200);
         assertThat(otherGatewaysStates.size()).as("no state made for an ended request").isZero();
-        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any());
+        verify(audit, org.mockito.Mockito.times(1)).auditIntentTaskStopped(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -180,7 +180,7 @@ class RequestStopServiceTest {
         found(stored(env, "STOPPED"));
         when(tasks.stop(any(), any(), any())).thenThrow(new IllegalStateException("database down"));
         assertThat(stops.stopOwnTurn(PERSON, TURN, Instant.now()).status()).isEqualTo(200);
-        verify(audit, never()).auditIntentTaskStopped(any(), any(), any(), any(), any());
+        verify(audit, never()).auditIntentTaskStopped(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -231,7 +231,7 @@ class RequestStopServiceTest {
         assertThat(state().isStopped()).isTrue();
         verify(tasks).stop(eq(taskId), eq(TaskStore.STOP_PERSON), any());
         verify(holds).taskStopped(eq(taskId), any(), eq(TaskStore.STOP_PERSON), any(), any());
-        verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON), any(), any());
+        verify(audit).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_PERSON), org.mockito.ArgumentMatchers.isNull(), any(), any());
         assertThat(stops.applyPending(key, Instant.now())).as("taken once").isFalse();
     }
 

@@ -443,6 +443,84 @@ class RunReportServiceTest {
         assertThat(next.startedAt()).isEqualTo(b.getStartedAt());
     }
 
+    private static GatewayAuditLog taskStopped(UUID run, String json, String at) throws IOException {
+        return GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_TASK_STOPPED).module(AuditModule.INTENT).runId(run)
+                .requestPayload(JSON.readTree(json)).timestamp(LocalDateTime.parse(at)).build();
+    }
+
+    @Test
+    @DisplayName("step 23: the report says what stopped the run's request, with the limit the record kept; the stop is "
+            + "listed with the run's events in the same words")
+    @SuppressWarnings("unchecked")
+    void reportStop() throws IOException {
+        GatewayAuditLog stop = taskStopped(RUN, "{\"taskId\":\"t\",\"why\":\"loop\",\"limit\":5}",
+                "2026-12-13T05:21:00");
+        given(run("ON"), stored("on-lookup-sent"), stop);
+        Map<String, Object> report = service.report(run("ON"));
+        assertThat((Map<String, Object>) report.get("stop")).containsEntry("cause", "repeat-limit")
+                .containsEntry("limit", 5).containsEntry("text", "Stopped: the same call was tried more than 5 times");
+        List<Map<String, Object>> events = (List<Map<String, Object>>) report.get("events");
+        assertThat(events).extracting(e -> e.get("text"))
+                .contains("The request was stopped: the same call was tried more than 5 times");
+        assertThat(new ArrayList<>(report.keySet()).indexOf("stop"))
+                .isEqualTo(new ArrayList<>(report.keySet()).indexOf("request") + 1);
+    }
+
+    @Test
+    @DisplayName("step 23: a run nothing stopped has no stop; an older stop record without a limit still says what "
+            + "stopped it; one with a bad limit or cause doesn't make up a number or a cause")
+    @SuppressWarnings("unchecked")
+    void reportStopOlderAndNone() throws IOException {
+        given(run("ON"), stored("on-lookup-sent"));
+        assertThat(service.report(run("ON"))).containsEntry("stop", null);
+
+        given(run("ON"), stored("on-lookup-sent"), taskStopped(RUN, "{\"why\":\"too many steps were refused\"}",
+                "2026-12-13T05:21:00"));
+        assertThat((Map<String, Object>) service.report(run("ON")).get("stop")).containsEntry("cause", "refusal-limit")
+                .containsEntry("limit", null).containsEntry("text", "Stopped: too many of its steps were refused");
+
+        for (String bad : new String[]{"{\"why\":\"loop\",\"limit\":\"5\"}", "{\"why\":\"loop\",\"limit\":0}",
+                "{\"why\":\"loop\",\"limit\":-3}", "{\"why\":\"loop\",\"limit\":2.5}"}) {
+            given(run("ON"), stored("on-lookup-sent"), taskStopped(RUN, bad, "2026-12-13T05:21:00"));
+            assertThat((Map<String, Object>) service.report(run("ON")).get("stop")).as(bad)
+                    .containsEntry("cause", "repeat-limit").containsEntry("limit", null)
+                    .containsEntry("text", "Stopped: the same call was tried too many times");
+        }
+        given(run("ON"), stored("on-lookup-sent"), taskStopped(RUN, "{\"why\":\"<b>x</b>\",\"limit\":9}",
+                "2026-12-13T05:21:00"));
+        assertThat((Map<String, Object>) service.report(run("ON")).get("stop")).containsEntry("cause", null)
+                .containsEntry("text", "Stopped");
+    }
+
+    @Test
+    @DisplayName("step 23: the run list says what stopped each run, from the earliest stop record of that run only; a "
+            + "run nothing stopped has none")
+    @SuppressWarnings("unchecked")
+    void runListStop() throws IOException {
+        IntentRunEntity a = run("ON");
+        IntentRunEntity b = run("ON");
+        b.setId(UUID.fromString("00000000-0000-4000-8000-000000000002"));
+        b.setStartedAt(LocalDateTime.parse("2026-12-12T23:40:00"));
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b));
+        when(gateway.countRunSteps(eq(TENANT), any())).thenReturn(List.of());
+        when(gateway.findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_CREATED),
+                any())).thenReturn(List.of());
+        GatewayAuditLog first = taskStopped(RUN, "{\"why\":\"loop\",\"limit\":5}", "2026-12-13T05:21:00");
+        GatewayAuditLog later = taskStopped(RUN, "{\"why\":\"stopped by the person\"}", "2026-12-13T05:22:00");
+        for (List<GatewayAuditLog> stored : List.of(List.of(first, later), List.of(later, first))) {
+            when(gateway.findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_STOPPED),
+                    any())).thenReturn(stored);
+            Map<String, Object> page = service.page(TENANT, LocalDateTime.parse("2026-12-06T00:00:00"),
+                    LocalDateTime.parse("2026-12-13T00:00:00"), null, 2, null);
+            List<Map<String, Object>> rows = (List<Map<String, Object>>) page.get("runs");
+            assertThat(rows).hasSize(2);
+            assertThat((Map<String, Object>) rows.get(0).get("stop")).as("in either order")
+                    .containsEntry("text", "Stopped: the same call was tried more than 5 times");
+            assertThat(rows.get(1)).containsEntry("stop", null);
+        }
+    }
+
     @Test
     @DisplayName("the cursor: what it encodes comes back; anything else is refused")
     void cursor() {

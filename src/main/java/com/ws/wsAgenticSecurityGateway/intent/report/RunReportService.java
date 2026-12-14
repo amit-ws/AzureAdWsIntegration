@@ -115,6 +115,7 @@ public class RunReportService {
 
         Map<UUID, long[]> counts = new HashMap<>();
         Map<UUID, JsonNode> requests = new HashMap<>();
+        Map<UUID, GatewayAuditLog> stops = new HashMap<>();
         if (!ids.isEmpty()) {
             for (Object[] row : gatewayRows.countRunSteps(tenant, ids)) {
                 long[] c = new long[5];
@@ -127,11 +128,18 @@ public class RunReportService {
                     AuditEventType.INTENT_TASK_CREATED, ids)) {
                 requests.putIfAbsent(r.getRunId(), r.getRequestPayload());
             }
+            // Step 23: what stopped each run's request, from its stop record (the first, if there were more).
+            for (GatewayAuditLog r : gatewayRows.findByWsTenantNameAndEventTypeAndRunIdIn(tenant,
+                    AuditEventType.INTENT_TASK_STOPPED, ids)) {
+                stops.merge(r.getRunId(), r, (a, b) -> earlier(a, b));
+            }
         }
         List<Map<String, Object>> rows = new ArrayList<>();
         for (IntentRunEntity run : shown) {
             Map<String, Object> m = runHeader(run, null);
             m.put("request", requestView(run, requests.get(run.getId())));
+            GatewayAuditLog stop = stops.get(run.getId());
+            m.put("stop", stop != null ? RunTexts.stop(stop.getRequestPayload()) : null);
             long[] c = counts.getOrDefault(run.getId(), new long[5]);
             Map<String, Object> n = new LinkedHashMap<>();
             n.put("steps", c[0]);
@@ -238,6 +246,9 @@ public class RunReportService {
         String state = RunTexts.stateOfRun(run.getModeAtStart());
         out.put("heading", "off".equals(state) ? RunTexts.OFF_HEADING : null);
         out.put("request", requestView(run, request));
+        // Step 23: what stopped the request, if something did (its first stop record).
+        out.put("stop", byRun.stream().filter(r -> r.getEventType() == AuditEventType.INTENT_TASK_STOPPED).findFirst()
+                .map(r -> RunTexts.stop(r.getRequestPayload())).orElse(null));
 
         boolean watched = "watch".equals(state) || steps.stream().anyMatch(s -> "watch".equals(s.state()));
         if (watched) {
@@ -530,6 +541,14 @@ public class RunReportService {
             }
         }
         return out;
+    }
+
+    /** The earlier of two records (the first by time; the first given when the times are equal or missing). */
+    private static GatewayAuditLog earlier(GatewayAuditLog a, GatewayAuditLog b) {
+        if (a.getTimestamp() == null || b.getTimestamp() == null) {
+            return a;
+        }
+        return b.getTimestamp().isBefore(a.getTimestamp()) ? b : a;
     }
 
     private Instant instant(LocalDateTime auditTime) {

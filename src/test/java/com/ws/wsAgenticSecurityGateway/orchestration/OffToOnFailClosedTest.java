@@ -334,7 +334,7 @@ class OffToOnFailClosedTest {
         assertThat(states.find(task.id()).orElseThrow().isStopped()).as("in memory too").isTrue();
         verify(holds).withdrawForRun(eq(task.id()), eq(run), eq(TENANT), eq(StoredHold.WITHDRAWN_INTENT_OFF), any(),
                 eq("OFF"));
-        verify(auditService).auditIntentTaskStopped(eq(TENANT), eq(task.id()), eq(TaskStore.STOP_INTENT_OFF),
+        verify(auditService).auditIntentTaskStopped(eq(TENANT), eq(task.id()), eq(TaskStore.STOP_INTENT_OFF), org.mockito.ArgumentMatchers.isNull(),
                 eq(new RunStamp(run, "OFF")), any());
 
         mode.set(IntentMode.ON);

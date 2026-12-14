@@ -447,7 +447,7 @@ public class RunService {
             GatewayAuditService a = audit;
             if (a != null) {
                 try {
-                    a.auditIntentTaskStopped(tenant, taskId, TaskStore.STOP_INTENT_OFF, new RunStamp(runId, mode),
+                    a.auditIntentTaskStopped(tenant, taskId, TaskStore.STOP_INTENT_OFF, null, new RunStamp(runId, mode),
                             LocalDateTime.now());
                 } catch (RuntimeException e) {
                     log.warn("Run {}: couldn't record the stopped task ({})", runId, e.getClass().getSimpleName());

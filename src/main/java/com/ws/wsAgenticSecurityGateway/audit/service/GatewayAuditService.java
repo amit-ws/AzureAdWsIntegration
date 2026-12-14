@@ -16,6 +16,7 @@ import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.WouldHave;
+import com.ws.wsAgenticSecurityGateway.intent.service.StopCause;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.result.McpResultText;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
@@ -2306,16 +2307,20 @@ public class GatewayAuditService {
 
         /**
          * Intent engine M0b: a person's request was stopped, so nothing more runs for it. {@code code} says why:
-         * {@code loop} (a step repeated too often), {@code person} (the person's Stop) or {@code intent-off} (a step of
-         * the request ran while task checks were off). Filed under the request's run. The payload is the task id and the
-         * code only.
+         * {@code loop} (the repeat limit), {@code too many steps were refused} (the refusal limit), the person's Stop or
+         * {@code intent-off} (a step of the request ran while task checks were off). Filed under the request's run. The
+         * payload is the task id, the code and, for a limit, the limit in force when it stopped the request (build
+         * order step 23), so the record and the run reports name it even if the limit is changed later.
          */
         @Async("auditExecutor")
-        public void auditIntentTaskStopped(String tenant, java.util.UUID taskId, String code, RunStamp run,
-                        LocalDateTime firedAt) {
+        public void auditIntentTaskStopped(String tenant, java.util.UUID taskId, String code, Integer limit,
+                        RunStamp run, LocalDateTime firedAt) {
                 java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
                 payload.put("taskId", taskId != null ? taskId.toString() : null);
                 payload.put("why", code);
+                if (limit != null) {
+                        payload.put("limit", limit);
+                }
                 persistStamped(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.INTENT_TASK_STOPPED)
                                 .module(AuditModule.INTENT)
@@ -2327,25 +2332,9 @@ public class GatewayAuditService {
                                 .protocol("MCP")
                                 .protocolMethod("intent/task")
                                 .requestPayload(toJson(payload))
-                                .comment(stoppedComment(code))
+                                .comment(StopCause.recordLine(StopCause.ofTask(code), limit))
                                 .timestamp(firedAt)
                                 .build(), run);
-        }
-
-        private static String stoppedComment(String code) {
-                if (TaskStore.STOP_INTENT_OFF.equals(code)) {
-                        return "The request was stopped: one of its steps ran while task checks were off";
-                }
-                if (TaskStore.STOP_LOOP.equals(code)) {
-                        return "The request was stopped: a step repeated too often";
-                }
-                if (TaskStore.STOP_PERSON.equals(code)) {
-                        return "The request was stopped by the person";
-                }
-                if (TaskStore.STOP_REFUSALS.equals(code)) {
-                        return "The request was stopped: too many of its steps were refused";
-                }
-                return "The request was stopped";
         }
 
         /**

@@ -39,12 +39,22 @@ import java.util.Optional;
  * <p>Build order step 19: the view says why, in plain names only ({@link ReaderCauses}): why a request fell back to the
  * safe defaults ({@code readCause}), that it was stopped because the checks were off when it started
  * ({@code stopCause}), and, for a message that got no request, why not ({@code noRequest} on the "not found").
+ *
+ * <p>Build order step 23: every stopped or ended request says why and what the person can do next, by plain names the
+ * console words: {@code stopCause} is {@link StopCause#code()} (a limit, the person's Stop, checks off) or {@code time}
+ * for one that ended, {@code stopLimit} the limit's number as the gateway runs it, and {@code nextStep} one of
+ * {@code answer-waiting}, {@code send-again} or {@code narrow-request}.
  */
 @Slf4j
 @Service
 public class TaskViewService {
 
     static final String NOT_FOUND = "This request wasn't found.";
+    /** Step 23: why a request ended (its time ran out), and what the person can do next. */
+    static final String END_TIME = "time";
+    static final String NEXT_ANSWER = "answer-waiting";
+    static final String NEXT_SEND_AGAIN = "send-again";
+    static final String NEXT_NARROW = "narrow-request";
 
     private final TaskStore tasks;
     private final TaskStateRegistry states;
@@ -106,10 +116,14 @@ public class TaskViewService {
         Optional<TaskState> state = states.find(t.id()); // never created here
 
         Map<String, Object> task = summary(env);
-        task.put("status", !TaskStore.ACTIVE.equals(t.status()) ? "stopped"
-                : now.getEpochSecond() >= env.exp() ? "ended" : "active");
+        String status = !TaskStore.ACTIVE.equals(t.status()) ? "stopped"
+                : now.getEpochSecond() >= env.exp() ? "ended" : "active";
+        StopCause cause = "stopped".equals(status) ? StopCause.ofTask(t.stopCode()) : null;
+        task.put("status", status);
         task.put("readCause", readCause(env.task()));
-        task.put("stopCause", t.stoppedForIntentOff() ? ReaderCauses.CHECKS_OFF : null);
+        // Step 23: why it stopped or ended, and a limit's number (as the gateway runs it now).
+        task.put("stopCause", cause != null ? cause.code() : "ended".equals(status) ? END_TIME : null);
+        task.put("stopLimit", cause != null ? cause.limit(properties) : null);
         Map<String, Object> counts = new LinkedHashMap<>();
         if (state.isPresent() && state.get().isKnown()) {
             counts.put("used", state.get().stepsUsed());
@@ -138,8 +152,26 @@ public class TaskViewService {
         body.put("task", task);
         body.put("steps", steps);
         body.put("stepsDropped", state.map(TaskState::stepRowsDropped).orElse(0));
-        body.put("approvals", approvals(p, t, now));
+        List<Map<String, Object>> approvals = approvals(p, t, now);
+        task.put("nextStep", nextStep(status, cause, approvals));
+        body.put("approvals", approvals);
         return new ApprovalService.Reply(200, body, null);
+    }
+
+    /**
+     * What the person can do next (step 23), by its plain name; null for an open request with nothing waiting. An
+     * action or question still waiting comes first (a stopped request has none: its cards were withdrawn); a request
+     * the refusal limit stopped is best sent again narrower; anything else that stopped or ended, sent again.
+     */
+    static String nextStep(String status, StopCause cause, List<Map<String, Object>> approvals) {
+        boolean waiting = approvals != null && approvals.stream().anyMatch(a -> "waiting".equals(a.get("status")));
+        if (!"stopped".equals(status) && waiting) {
+            return NEXT_ANSWER;
+        }
+        if ("active".equals(status)) {
+            return null;
+        }
+        return cause == StopCause.REFUSAL_LIMIT ? NEXT_NARROW : NEXT_SEND_AGAIN;
     }
 
     /**

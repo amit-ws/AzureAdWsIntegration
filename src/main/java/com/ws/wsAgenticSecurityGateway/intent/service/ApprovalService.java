@@ -470,7 +470,7 @@ public class ApprovalService {
     /** The record of a request the person's Stop stopped, under its run. Never throws. */
     private void recordTaskStopped(Owned o, UUID taskId) {
         try {
-            audit.auditIntentTaskStopped(o.env().tenant(), taskId, TaskStore.STOP_PERSON, new RunStamp(runOf(o), null),
+            audit.auditIntentTaskStopped(o.env().tenant(), taskId, TaskStore.STOP_PERSON, null, new RunStamp(runOf(o), null),
                     LocalDateTime.now());
         } catch (RuntimeException e) {
             log.warn("Intent approval: couldn't record the stopped request ({})", e.getClass().getSimpleName());
@@ -688,9 +688,23 @@ public class ApprovalService {
             return error(503, BUSY, true, true);
         }
         if (claim == HoldService.Claim.STOPPED) {
-            return refused(p, o, answer, 409, "REQUEST_ENDED", STOPPED);
+            return refused(p, o, answer, 409, "REQUEST_ENDED", stoppedReply(o.hold().taskId()));
         }
         return afterLost(p, o, answer, now);
+    }
+
+    /**
+     * The reply to an answer that came after the request was stopped, naming what stopped it (build order step 23): a
+     * limit with its number, the person's own Stop, or checks off; the plain "stopped" when that isn't known here.
+     */
+    private String stoppedReply(UUID taskId) {
+        StopCause cause = taskId == null ? null
+                : states.find(taskId).map(TaskState::stopCode).map(StopCause::ofTask).orElse(null);
+        if (cause == StopCause.CHECKS_OFF) {
+            return WITHDRAWN_OFF;
+        }
+        return cause == null ? STOPPED
+                : StopCause.personAnswerRefused(new StopCause.Withdrawn(cause, cause.limit(properties)));
     }
 
     /** Another answer, or the expiry, won: say where the hold is now. */
@@ -740,7 +754,8 @@ public class ApprovalService {
                     "This was already answered and handled.");
             case REJECTED -> refused(p, o, answer, 409, "NOT_WAITING", "This was already declined.");
             case CANCELLED -> refused(p, o, answer, 409, "NOT_WAITING",
-                    h.withdrawnForIntentOff() ? WITHDRAWN_OFF : STOPPED);
+                    h.withdrawnForIntentOff() ? WITHDRAWN_OFF
+                            : StopCause.personAnswerRefused(StopCause.ofCard(h.statusReason())));
         };
     }
 
@@ -757,14 +772,19 @@ public class ApprovalService {
             // A request stopped because one of its steps ran with task checks off withdraws the card with that reason,
             // so every screen says why (M0b).
             boolean off = result == TaskCheck.Result.STOPPED && t.task() != null && t.task().stoppedForIntentOff();
+            // Step 23: the card keeps what stopped its request (a limit with its number, or the person's Stop).
+            StopCause cause = result == TaskCheck.Result.STOPPED && t.task() != null
+                    ? StopCause.ofTask(t.task().stopCode()) : null;
+            String reason = off ? StoredHold.WITHDRAWN_INTENT_OFF
+                    : cause != null ? cause.cardReason(cause.limit(properties)) : "the request was stopped";
             try {
-                store.close(o.check(), HoldStatus.CANCELLED,
-                        off ? StoredHold.WITHDRAWN_INTENT_OFF : "the request was stopped", now);
+                store.close(o.check(), HoldStatus.CANCELLED, reason, now);
             } catch (RuntimeException e) {
                 log.warn("Intent approval: couldn't withdraw hold {} of a stopped request ({})", o.hold().id(),
                         e.getClass().getSimpleName());
             }
-            return refused(p, o, answer, 409, "REQUEST_ENDED", off ? WITHDRAWN_OFF : STOPPED);
+            return refused(p, o, answer, 409, "REQUEST_ENDED",
+                    off ? WITHDRAWN_OFF : StopCause.personAnswerRefused(StopCause.ofCard(reason)));
         }
         return refusedWaiting(p, o, answer, 409, "REQUEST_ENDED", NOT_CHECKED);
     }
@@ -1079,7 +1099,9 @@ public class ApprovalService {
             case OUTCOME_UNKNOWN -> "Whether it ran is unknown. It won't run again.";
             case REJECTED -> "You declined it. It won't run.";
             case EXPIRED -> "Nobody answered in time. It won't run.";
-            case CANCELLED -> h.withdrawnForIntentOff() ? WITHDRAWN_OFF : "The request was stopped. It won't run.";
+            // Step 23: a card a limit withdrew names the limit, with the number it kept.
+            case CANCELLED -> h.withdrawnForIntentOff() ? WITHDRAWN_OFF
+                    : StopCause.personCard(StopCause.ofCard(h.statusReason()));
         };
     }
 

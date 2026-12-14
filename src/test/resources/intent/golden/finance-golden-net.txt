@@ -921,7 +921,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
   #7      DENY by intent-no-valid-task; not sent
           agent: [-33003] Policy decision: access denied: tool 'broker_news_sentiment' on server 'broker' — Policy violation: This step isn't part of a current request from the person (there is none, or it ended or was stopped), so it was not run.
-          reason: the task was stopped
+          reason: this request was stopped because the same call was tried more than 5 times
           facts: On=true SealOutcome=CARRIED TaskId=<task> TaskStatus=STOPPED TaskValid=false WordsOutcome=NONE
                  WordsWrongPlace=false
 end: request STOPPED (loop); steps used 7; unnamed companies looked up 0; extra allowances 0; outside content broker_news_sentiment; continue? question none
@@ -989,7 +989,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
   #7      DENY by intent-no-valid-task; not sent
           agent: [-33003] Policy decision: access denied: tool 'broker_market_data' on server 'broker' — Policy violation: This step isn't part of a current request from the person (there is none, or it ended or was stopped), so it was not run.
-          reason: the task was stopped
+          reason: this request was stopped because the same call was tried more than 5 times
           facts: On=true SealOutcome=CARRIED TaskId=<task> TaskStatus=STOPPED TaskValid=false WordsOutcome=NONE
                  WordsWrongPlace=false
 end: request STOPPED (loop); steps used 2; unnamed companies looked up 0; extra allowances 0; outside content none; continue? question none
@@ -1515,7 +1515,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; no send; ca
 3         news -> broker_news_sentiment {"sort":"LATEST-34","tickers":"TSLA"}
           DENY by intent-no-valid-task; not sent
           agent: [-33003] Policy decision: access denied: tool 'broker_news_sentiment' on server 'broker' — Policy violation: This step isn't part of a current request from the person (there is none, or it ended or was stopped), so it was not run.
-          reason: the task was stopped
+          reason: you stopped this request
           facts: On=true SealOutcome=CARRIED TaskId=<task> TaskStatus=STOPPED TaskValid=false WordsOutcome=NONE
                  WordsWrongPlace=false
 end: request STOPPED (stopped by the person); steps used 30; unnamed companies looked up 0; extra allowances 0; outside content broker_news_sentiment; continue? question none
@@ -2141,7 +2141,7 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
 3         advisor -> market-data.quote {"input":"Latest price for MSFT"}
           DENY by intent-no-valid-task; not sent
           agent: [-33003] Policy decision: access denied: skill 'market-data.quote' on server 'market-data' — Policy violation: This step isn't part of a current request from the person (there is none, or it ended or was stopped), so it was not run.
-          reason: the task was stopped
+          reason: you stopped this request
           facts: On=true SealOutcome=CARRIED TaskId=<task> TaskStatus=STOPPED TaskValid=false WordsOutcome=NONE
                  WordsWrongPlace=false
 3.1       market-data -> broker_market_data {"function":"GLOBAL_QUOTE","symbol":"MSFT"}

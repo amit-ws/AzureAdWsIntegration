@@ -1030,8 +1030,33 @@ class IntentFactsServiceTest {
         Hop sixth = tool(QUOTE, args("symbol", "TSLA"));
         facts(sixth);
         service.finish(sixth);
-        verify(holds).taskStopped(eq(taskId), eq(state()), eq(TaskStore.STOP_LOOP), any(), any());
+        verify(holds).taskStopped(eq(taskId), eq(state()), eq(TaskStore.STOP_LOOP), eq("repeat-limit:5"), any());
         assertThat(sixth.stoppedTheRequest()).isTrue();
+    }
+
+    @Test
+    @DisplayName("step 23: a stop keeps the limit in force when it stopped, so a changed limit reads back as the one "
+            + "that applied")
+    void loopStopKeepsTheLimitInForce() {
+        props.setLoopCap(3);
+        givenTask(research("TSLA"));
+        HoldService holds = org.mockito.Mockito.mock(HoldService.class);
+        service.setHoldService(holds);
+        com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
+                org.mockito.Mockito.mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
+        service.setAuditService(audit);
+        when(store.stop(any(), any(), any())).thenReturn(true);
+        for (int i = 0; i < 3; i++) {
+            sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
+        }
+        Hop fourth = tool(QUOTE, args("symbol", "TSLA"));
+        facts(fourth);
+        service.finish(fourth);
+        assertThat(fourth.stoppedTheRequest()).isTrue();
+        verify(holds).taskStopped(eq(taskId), eq(state()), eq(TaskStore.STOP_LOOP), eq("repeat-limit:3"), any());
+        verify(audit).auditIntentTaskStopped(any(), eq(taskId), eq(TaskStore.STOP_LOOP), eq(3), any(), any());
+        assertThat(facts(tool(QUOTE, args("symbol", "F")))).containsEntry(IntentFacts.REASON,
+                "this request was stopped because the same call was tried more than 3 times");
     }
 
     @Test
@@ -1371,8 +1396,8 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("M0b: a task stopped because its request ran a step with checks off says so; other stops keep their "
-            + "words")
+    @DisplayName("M0b + step 23: a task stopped because its request ran a step with checks off says so; a stored "
+            + "stop names its limit with the number, or the person's Stop; an unknown one keeps the old words")
     void stoppedForChecksOff() {
         TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
                 new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-1", "w", research("TSLA"),
@@ -1384,6 +1409,21 @@ class IntentFactsServiceTest {
 
         when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(new TaskCheck(
                 TaskCheck.Result.STOPPED, new StoredTask(taskId, env, "STOPPED", "trace", TaskStore.STOP_LOOP)));
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.REASON,
+                "this request was stopped because the same call was tried more than 5 times");
+
+        when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(new TaskCheck(
+                TaskCheck.Result.STOPPED, new StoredTask(taskId, env, "STOPPED", "trace", TaskStore.STOP_REFUSALS)));
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.REASON,
+                "this request was stopped because 50 of its steps were refused");
+
+        when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(new TaskCheck(
+                TaskCheck.Result.STOPPED, new StoredTask(taskId, env, "STOPPED", "trace", TaskStore.STOP_PERSON)));
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.REASON,
+                "you stopped this request");
+
+        when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(new TaskCheck(
+                TaskCheck.Result.STOPPED, new StoredTask(taskId, env, "STOPPED", "trace", "something else")));
         assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.REASON, "the task was stopped");
     }
 
@@ -1418,7 +1458,7 @@ class IntentFactsServiceTest {
         facts(seventh);
         service.finish(seventh);
 
-        verify(audit, times(1)).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_LOOP),
+        verify(audit, times(1)).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_LOOP), eq(5),
                 eq(new com.ws.wsAgenticSecurityGateway.audit.service.RunStamp(run, "ON")), any());
     }
     // ── Watch only (M0b step 7) ─────────────────────────────────────────────────────────────────────────
@@ -1544,7 +1584,8 @@ class IntentFactsServiceTest {
         Hop seventh = on(tool(QUOTE, args("symbol", "F")));
         assertThat(facts(seventh)).containsEntry(IntentFacts.TASK_VALID, false)
                 .containsEntry(IntentFacts.TASK_STATUS, "STOPPED")
-                .containsEntry(IntentFacts.REASON, "the task was stopped");
+                .containsEntry(IntentFacts.REASON, "this request was stopped because the same call was tried more than "
+                        + "5 times");
         assertThat(seventh.intentReservation()).isNull();
     }
 
@@ -1654,6 +1695,9 @@ class IntentFactsServiceTest {
     void variedRefusalsEndTheRequestAtTheLimit() {
         props.setRefusalCap(6);
         givenTask(research("TSLA"));
+        com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
+                org.mockito.Mockito.mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
+        service.setAuditService(audit);
         when(store.stop(any(), any(), any())).thenReturn(true);
         List<String> others = List.of("F", "GM", "TM", "HMC", "RIVN", "LCID");
         for (int i = 0; i < others.size(); i++) {
@@ -1663,7 +1707,10 @@ class IntentFactsServiceTest {
         }
         verify(store, times(1)).stop(eq(taskId), eq(TaskStore.STOP_REFUSALS), any());
         assertThat(state().stopCode()).isEqualTo(TaskStore.STOP_REFUSALS);
-        assertThat(facts(on(tool(QUOTE, args("symbol", "TSLA"))))).containsEntry(IntentFacts.TASK_STATUS, "STOPPED");
+        assertThat(facts(on(tool(QUOTE, args("symbol", "TSLA"))))).containsEntry(IntentFacts.TASK_STATUS, "STOPPED")
+                .containsEntry(IntentFacts.REASON, "this request was stopped because 6 of its steps were refused");
+        verify(audit, times(1)).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_REFUSALS), eq(6),
+                any(), any());
     }
 
     @Test
@@ -1735,7 +1782,7 @@ class IntentFactsServiceTest {
         Hop h = on(tool(QUOTE, args("symbol", "TSLA")));
         assertThat(facts(h)).containsEntry(IntentFacts.TASK_VALID, false)
                 .containsEntry(IntentFacts.TASK_STATUS, "STOPPED")
-                .containsEntry(IntentFacts.REASON, "the task was stopped");
+                .containsEntry(IntentFacts.REASON, "you stopped this request");
         assertThat(h.intentReservation()).isNull();
         assertThat(state().stepsUsed()).isZero();
 

@@ -48,7 +48,8 @@ public class RequestStopService {
     static final String NOT_SAVED = "Stopped for now, but it couldn't be saved. Press Stop again.";
     static final String NOT_FOUND = "This request wasn't found.";
     /** The reason kept on each card the person's Stop withdrew, as for the card Stop. */
-    static final String CARD_REASON = "the person stopped this request";
+    /** What each card the person's Stop withdrew keeps (step 23: the plain name; older cards kept a sentence). */
+    static final String CARD_REASON = StopCause.PERSON.cardReason(null);
 
     private final TaskStore tasks;
     private final TaskStateRegistry states;
@@ -183,7 +184,7 @@ public class RequestStopService {
         if (stoppedNow) {
             String tenant = env != null ? env.tenant() : null;
             try {
-                audit.auditIntentTaskStopped(tenant, taskId, TaskStore.STOP_PERSON, new RunStamp(runOf(tenant, taskId),
+                audit.auditIntentTaskStopped(tenant, taskId, TaskStore.STOP_PERSON, null, new RunStamp(runOf(tenant, taskId),
                         null), LocalDateTime.now());
             } catch (RuntimeException e) {
                 log.warn("Intent stop: couldn't record the stopped request ({})", e.getClass().getSimpleName());

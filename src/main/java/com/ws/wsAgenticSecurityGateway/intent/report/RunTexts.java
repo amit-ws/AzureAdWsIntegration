@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
+import com.ws.wsAgenticSecurityGateway.intent.service.StopCause;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -194,12 +195,29 @@ final class RunTexts {
                 ? p.get("allowance").asInt() : null;
     }
 
+    /** The limit a stop's record kept (step 23), or null: an older record, or a stop that wasn't a limit. */
+    static Integer stopLimit(JsonNode p) {
+        return p != null && p.path("limit").isInt() && p.get("limit").asInt() > 0 ? p.get("limit").asInt() : null;
+    }
+
+    /** What stopped a run's request, from its stop record, for admins (step 23): its plain name, limit and line. */
+    static Map<String, Object> stop(JsonNode p) {
+        StopCause cause = p != null ? StopCause.ofTask(p.path("why").asText(null)) : null;
+        Integer limit = stopLimit(p);
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("cause", cause != null ? cause.code() : null);
+        m.put("limit", limit);
+        m.put("text", StopCause.runLine(cause, limit));
+        return m;
+    }
+
     /** A request-level record of the run, in a line; null for kinds a report doesn't list. */
     static String event(AuditEventType type, JsonNode payload, String who) {
         String answer = payload != null ? payload.path("answer").asText("") : "";
         return switch (type) {
             case INTENT_TASK_CREATED -> "The request was read";
-            case INTENT_TASK_STOPPED -> "The request was stopped";
+            case INTENT_TASK_STOPPED -> StopCause.recordLine(
+                    StopCause.ofTask(payload != null ? payload.path("why").asText(null) : null), stopLimit(payload));
             case INTENT_HOLD_ANSWERED -> switch (answer) {
                 case "APPROVE" -> "The person approved a held step";
                 case "REJECT" -> "The person declined a held step";

@@ -1299,10 +1299,12 @@ class HoldServiceTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {StoredHold.WITHDRAWN_INTENT_OFF, "loop", "person", "the person stopped this request",
-            "the request was stopped: a step repeated too often", "stopped", ""})
-    @DisplayName("M0b: an agent asking again for a cancelled card's call gets the text picked by its reason code: only "
-            + "intent-off reads withdrawn")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {StoredHold.WITHDRAWN_INTENT_OFF, "repeat-limit:5", "refusal-limit:50", "person", "repeat-limit",
+            "the person stopped this request", "the request was stopped: a step repeated too often",
+            "the request was stopped: too many steps were refused", "loop", "stopped", "", "repeat-limit:x",
+            "repeat-limit:0", "person:3", "checks-off"})
+    @DisplayName("M0b + step 23: an agent asking again for a cancelled card's call gets the text picked by its reason: "
+            + "only intent-off reads withdrawn, a limit is named with its number")
     void cancelledTextByCode(String reason) {
         UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
         StoredHold r = store.rows.get(held);
@@ -1312,7 +1314,20 @@ class HoldServiceTest {
         HoldOutcome again = holdTool(QUOTE, args("symbol", "TSLA"));
 
         assertThat(again.result()).isEqualTo(HoldOutcome.Result.CANCELLED);
-        assertThat(again.detail()).isEqualTo(String.format(StoredHold.WITHDRAWN_INTENT_OFF.equals(reason)
-                ? HoldService.WITHDRAWN_OFF : HoldService.CANCELLED, held));
+        String text = switch (reason) {
+            case StoredHold.WITHDRAWN_INTENT_OFF -> HoldService.WITHDRAWN_OFF;
+            case "repeat-limit:5" -> "This request was stopped (ref %s) because the same call was tried more than 5 "
+                    + "times. This action was not run and won't be.";
+            case "refusal-limit:50" -> "This request was stopped (ref %s) because 50 of its steps were refused. This "
+                    + "action was not run and won't be.";
+            case "person", "the person stopped this request" ->
+                    "The person stopped this request (ref %s). This action was not run and won't be.";
+            case "repeat-limit", "the request was stopped: a step repeated too often" -> "This request was stopped "
+                    + "(ref %s) because the same call was tried too many times. This action was not run and won't be.";
+            case "the request was stopped: too many steps were refused" -> "This request was stopped (ref %s) because "
+                    + "too many of its steps were refused. This action was not run and won't be.";
+            default -> HoldService.CANCELLED;
+        };
+        assertThat(again.detail()).isEqualTo(String.format(text, held));
     }
 }

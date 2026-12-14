@@ -423,7 +423,7 @@ public class HoldService {
             }
             case CANCELLED -> {
                 return refusedRef(HoldOutcome.Result.CANCELLED, h.id(),
-                        h.withdrawnForIntentOff() ? WITHDRAWN_OFF : CANCELLED);
+                        h.withdrawnForIntentOff() ? WITHDRAWN_OFF : StopCause.agentReply(StopCause.ofCard(h.statusReason())));
             }
             default -> {
                 return refused(HoldOutcome.Result.NOT_HELD, NOT_HELD);

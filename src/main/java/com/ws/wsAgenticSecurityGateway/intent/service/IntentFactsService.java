@@ -342,30 +342,27 @@ public class IntentFactsService {
         if (!first && !stored) {
             return false;
         }
+        // Step 23: each card the limit withdrew keeps the limit's name and number, and so does the stop's record.
+        StopCause cause = StopCause.ofTask(code);
+        Integer limit = cause != null ? cause.limit(properties) : null;
         HoldService holds = holdService;
         if (holds != null) {
-            holds.taskStopped(r.taskId(), r.state(), code, cardReason(code), now);
+            holds.taskStopped(r.taskId(), r.state(), code, cause != null ? cause.cardReason(limit) : code, now);
         } else {
             r.state().clearQuestion();
         }
-        recordStop(hop, r.taskId(), code);
+        recordStop(hop, r.taskId(), code, limit);
         return true;
     }
 
-    /** The reason kept on each card a limit withdrew. */
-    private static String cardReason(String code) {
-        return TaskStore.STOP_REFUSALS.equals(code) ? "the request was stopped: too many steps were refused"
-                : "the request was stopped: a step repeated too often";
-    }
-
-    /** Records a request a limit stopped, under the step's run. Never throws. */
-    private void recordStop(Hop hop, UUID taskId, String code) {
+    /** Records a request a limit stopped, with the limit in force, under the step's run. Never throws. */
+    private void recordStop(Hop hop, UUID taskId, String code, Integer limit) {
         GatewayAuditService a = audit;
         if (a == null) {
             return;
         }
         try {
-            a.auditIntentTaskStopped(hop.stepMode().tenant(), taskId, code,
+            a.auditIntentTaskStopped(hop.stepMode().tenant(), taskId, code, limit,
                     new RunStamp(hop.runId(), hop.stepMode().mode().name()), LocalDateTime.now());
         } catch (RuntimeException e) {
             log.warn("Intent facts: couldn't record the stopped request ({})", e.getClass().getSimpleName());
@@ -470,9 +467,9 @@ public class IntentFactsService {
             if (result == TaskCheck.Result.EXPIRED && check.task() != null && check.task().envelope() != null) {
                 hop.setLapsedTask(check.task().envelope()); // the person's own task, past its lifetime (M0b, Watch only)
             }
-            boolean offStop = result == TaskCheck.Result.STOPPED && check.task() != null
-                    && check.task().stoppedForIntentOff();
-            return invalid(hop, result.name(), offStop ? OFF_STEP_REASON : statusReason(result), ref.id());
+            boolean stopped = result == TaskCheck.Result.STOPPED && check.task() != null;
+            return invalid(hop, result.name(), stopped ? stoppedReason(check.task().stopCode()) : statusReason(result),
+                    ref.id());
         }
         TaskEnvelope envelope = check.task().envelope();
         TaskSpec spec = envelope.task();
@@ -829,9 +826,16 @@ public class IntentFactsService {
         return "this step isn't part of a request from the console";
     }
 
-    /** Why a request stopped in this gateway is refused: as a stored stop with the same code would be. */
-    private static String stoppedReason(String code) {
-        return TaskStore.STOP_INTENT_OFF.equals(code) ? OFF_STEP_REASON : statusReason(TaskCheck.Result.STOPPED);
+    /**
+     * Why a step of a stopped request is refused, the same for a stop this gateway holds and a stored one: checks off
+     * as before, and since step 23 the limit (with its number) or the person's Stop that stopped it.
+     */
+    private String stoppedReason(String code) {
+        StopCause cause = StopCause.ofTask(code);
+        if (cause == StopCause.CHECKS_OFF) {
+            return OFF_STEP_REASON;
+        }
+        return cause != null ? cause.stepReason(cause.limit(properties)) : statusReason(TaskCheck.Result.STOPPED);
     }
 
     private static String statusReason(TaskCheck.Result result) {
