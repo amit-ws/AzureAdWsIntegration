@@ -25,6 +25,8 @@ import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.time.Duration;
+
 @Configuration
 @ConditionalOnProperty(name = "ws.gateway.transport", havingValue = "http", matchIfMissing = true)
 @Slf4j
@@ -51,21 +53,32 @@ public class HttpTransportConfig {
         log.info("Registered MCP data-plane routes for authentication: /mcp, /stateless/mcp");
     }
 
+    /**
+     * The session door's library. It pings every session down its open event stream at the configured interval
+     * (engine plan section 19, Step 49), so a quiet stream isn't cut by an idle limit along the way: the library ended
+     * the whole session when its next notice found the stream gone (features doc, "A session can end when a notice
+     * can't be delivered").
+     */
     @Bean
     public HttpServletStreamableServerTransportProvider mcpStreamableTransport(
             ObjectMapper objectMapper,
-            McpGatewayContextExtractor contextExtractor) {
+            McpGatewayContextExtractor contextExtractor,
+            SessionLifecycleProperties sessions) {
 
         ObjectMapper mcpObjectMapper = McpRequestReading.libraryMapper(objectMapper); // the doors read with the same
 
-        HttpServletStreamableServerTransportProvider transport =
+        HttpServletStreamableServerTransportProvider.Builder builder =
                 HttpServletStreamableServerTransportProvider.builder()
                         .objectMapper(mcpObjectMapper)
                         .mcpEndpoint("/mcp")
-                        .contextExtractor(contextExtractor)
-                        .build();
+                        .contextExtractor(contextExtractor);
+        if (sessions.getKeepAliveSeconds() > 0) {
+            builder.keepAliveInterval(Duration.ofSeconds(sessions.getKeepAliveSeconds()));
+        }
+        HttpServletStreamableServerTransportProvider transport = builder.build();
 
-        log.info("MCP HTTP Streamable transport provider created (endpoint: /mcp)");
+        log.info("MCP HTTP Streamable transport provider created (endpoint: /mcp, keep-alive: {})",
+                sessions.getKeepAliveSeconds() > 0 ? "every " + sessions.getKeepAliveSeconds() + " s" : "off");
         return transport;
     }
 
@@ -143,13 +156,17 @@ public class HttpTransportConfig {
             StsRevocationService revocationService,
             TenantResolver tenantResolver,
             AgentAssertionVerifier assertionVerifier,
-            ClientAddress clientAddress) {
+            ClientAddress clientAddress,
+            HttpServletStreamableServerTransportProvider mcpStreamableTransport) {
 
         FilterRegistrationBean<HttpMcpAuditFilter> registration = new FilterRegistrationBean<>();
-        registration.setFilter(new HttpMcpAuditFilter(
+        HttpMcpAuditFilter door = new HttpMcpAuditFilter(
                 agentRegistryService, capabilityFilterService, auditService,
                 objectMapper, tokenClassificationService, revocationService, tenantResolver, assertionVerifier,
-                clientAddress));
+                clientAddress);
+        // A session the door lets go is ended in the library behind it too (Step 49, see LibrarySessions).
+        door.endLibrarySessionsWith(new LibrarySessions(mcpStreamableTransport)::end);
+        registration.setFilter(door);
         registration.addUrlPatterns("/mcp/*");
         registration.setOrder(3); // after the token (1) and the run tag (2, M0b)
         registration.setName("mcpAuditFilter");

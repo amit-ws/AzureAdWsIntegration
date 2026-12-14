@@ -33,7 +33,9 @@ public enum GatewayErrorCode {
     TENANT_MISMATCH(-33017, "This sign-in doesn't match the tenant the request names."),
     TENANT_UNKNOWN(-33018, "The gateway doesn't know which tenant this sign-in belongs to."),
     SIGN_IN_NAMES_NO_ONE(-33019, "This sign-in doesn't say who it is, so the gateway can't open a session for it."),
-    APPROVAL_REQUIRED(-33020, "Waiting for approval");
+    APPROVAL_REQUIRED(-33020, "Waiting for approval"),
+    /** The protocol doors turn a request away while the gateway is starting, or after it stopped taking requests. */
+    GATEWAY_NOT_READY(-33021, "The gateway isn't taking requests yet");
 
     private final int code;
     private final String message;

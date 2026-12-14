@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionLifecycleProperties;
 import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.ProtocolRouteRegistry;
@@ -35,7 +36,7 @@ class HttpTransportConfigTest {
         ObjectMapper appMapper = new ObjectMapper();
         HttpServletStreamableServerTransportProvider transport = config.mcpStreamableTransport(
                 appMapper,
-                new McpGatewayContextExtractor(ClientAddress.loopbackOnly()));
+                new McpGatewayContextExtractor(ClientAddress.loopbackOnly()), noKeepAlive());
 
         String initializeParams = """
                 {
@@ -95,7 +96,7 @@ class HttpTransportConfigTest {
         ObjectMapper doors = McpRequestReading.libraryMapper(appMapper);
 
         ObjectMapper session = extractTransportMapper(config.mcpStreamableTransport(appMapper,
-                new McpGatewayContextExtractor(ClientAddress.loopbackOnly())));
+                new McpGatewayContextExtractor(ClientAddress.loopbackOnly()), noKeepAlive()));
         Field statelessField = io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport.class
                 .getDeclaredField("objectMapper");
         statelessField.setAccessible(true);
@@ -108,6 +109,41 @@ class HttpTransportConfigTest {
             assertThat(transport.getFactory().streamReadConstraints().getMaxNameLength())
                     .isEqualTo(doors.getFactory().streamReadConstraints().getMaxNameLength());
         }
+    }
+
+    /**
+     * The session door pings every session down its event stream at the configured interval (engine plan section 19,
+     * Step 49), so a quiet stream isn't cut by an idle limit along the way; 0 turns it off.
+     */
+    @Test
+    @DisplayName("the session door's library pings its sessions at the configured interval, and not at all at 0")
+    void keepAliveFollowsTheSetting() throws Exception {
+        HttpTransportConfig config = new HttpTransportConfig(new ProtocolRouteRegistry());
+        Field scheduler = HttpServletStreamableServerTransportProvider.class.getDeclaredField("keepAliveScheduler");
+        scheduler.setAccessible(true);
+        Field interval = io.modelcontextprotocol.util.KeepAliveScheduler.class.getDeclaredField("interval");
+        interval.setAccessible(true);
+
+        SessionLifecycleProperties every30 = new SessionLifecycleProperties();
+        assertThat(every30.getKeepAliveSeconds()).as("on by default").isEqualTo(30);
+        HttpServletStreamableServerTransportProvider pinging = config.mcpStreamableTransport(new ObjectMapper(),
+                new McpGatewayContextExtractor(ClientAddress.loopbackOnly()), every30);
+        try {
+            assertThat(scheduler.get(pinging)).isNotNull();
+            assertThat(interval.get(scheduler.get(pinging))).isEqualTo(java.time.Duration.ofSeconds(30));
+        } finally {
+            pinging.closeGracefully().block();
+        }
+
+        HttpServletStreamableServerTransportProvider quiet = config.mcpStreamableTransport(new ObjectMapper(),
+                new McpGatewayContextExtractor(ClientAddress.loopbackOnly()), noKeepAlive());
+        assertThat(scheduler.get(quiet)).isNull();
+    }
+
+    private static SessionLifecycleProperties noKeepAlive() {
+        SessionLifecycleProperties sessions = new SessionLifecycleProperties();
+        sessions.setKeepAliveSeconds(0);
+        return sessions;
     }
 
     private static ObjectMapper extractTransportMapper(HttpServletStreamableServerTransportProvider transport)

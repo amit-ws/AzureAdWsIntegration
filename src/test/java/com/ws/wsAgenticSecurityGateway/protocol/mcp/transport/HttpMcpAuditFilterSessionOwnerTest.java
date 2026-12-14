@@ -153,14 +153,15 @@ class HttpMcpAuditFilterSessionOwnerTest {
 
     @Test
     @DisplayName("a notification named initialize from another sign-in is refused like any other message on the "
-            + "session, with its record, and the session keeps its agent")
+            + "session, with its record and an error status (a notice, so 403: Step 49), and the session keeps its "
+            + "agent")
     void aNotificationNamedInitializeIsCheckedLikeAnyMessage() throws Exception {
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         filter.doFilter(on("POST", "{\"jsonrpc\":\"2.0\",\"method\":\"initialize\",\"params\":{}}", KC, "mallory-sub",
                 "news"), response, library(202));
 
-        assertRefusedAsAnotherSignIn(response, 200);
+        assertRefusedAsAnotherSignIn(response, 403);
     }
 
     @Test

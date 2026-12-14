@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.HumanUserService;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditQueryService;
+import com.ws.wsAgenticSecurityGateway.protocol.readiness.DoorReadiness;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.orchestration.InFlightRequestRegistry;
@@ -37,6 +38,7 @@ public class DashboardController {
     private final CustomAttributeService customAttributeService;
     private final PolicyLlmService policyLlmService;
     private final HumanUserService humanUserService;
+    private final DoorReadiness doorReadiness;
 
     public DashboardController(McpSessionManager sessionManager,
                                CapabilityRegistryService registryService,
@@ -46,7 +48,8 @@ public class DashboardController {
                                PolicyService policyService,
                                CustomAttributeService customAttributeService,
                                PolicyLlmService policyLlmService,
-                               HumanUserService humanUserService) {
+                               HumanUserService humanUserService,
+                               DoorReadiness doorReadiness) {
         this.sessionManager = sessionManager;
         this.registryService = registryService;
         this.auditQueryService = auditQueryService;
@@ -56,6 +59,7 @@ public class DashboardController {
         this.customAttributeService = customAttributeService;
         this.policyLlmService = policyLlmService;
         this.humanUserService = humanUserService;
+        this.doorReadiness = doorReadiness;
     }
 
     @GetMapping("/summary")
@@ -167,6 +171,8 @@ public class DashboardController {
  log.info("GET /api/admin/dashboard/health");
 
         Map<String, Object> health = new LinkedHashMap<>();
+        // Whether the protocol doors take requests yet (Step 49): "starting" until the gateway has finished starting.
+        health.put("doors", doorReadiness.describe());
         LocalDateTime last24h = LocalDateTime.now().minusHours(24);
         LocalDateTime last5min = LocalDateTime.now().minusMinutes(5);
 

@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 @Slf4j
 public class HttpMcpAuditFilter implements Filter {
@@ -77,6 +78,11 @@ public class HttpMcpAuditFilter implements Filter {
     /** When the door last saw a request naming each session it knows (see {@link #forgetIdleUnregistered}). */
     private final ConcurrentHashMap<String, Long> lastSeen = new ConcurrentHashMap<>();
     private volatile LongSupplier clock = System::currentTimeMillis;
+    /**
+     * Ends the library's copy of a session the door lets go (Step 49, see {@link LibrarySessions}); none until the
+     * transport configuration hands it over.
+     */
+    private volatile Predicate<String> endInLibrary = sessionId -> false;
 
     private static final Set<String> PROBE_NAMES = Set.of("mcp-remote-fallback-test");
 
@@ -189,8 +195,9 @@ public class HttpMcpAuditFilter implements Filter {
         String httpMethod = httpRequest.getMethod();
 
         String existingSessionId = httpRequest.getHeader("Mcp-Session-Id");
-        if (existingSessionId != null) {
-            // Only a session the door already knows: an id it doesn't know adds nothing.
+        if (existingSessionId != null && !"POST".equalsIgnoreCase(httpMethod)) {
+            // Only a session the door already knows: an id it doesn't know adds nothing. A message (POST) counts once
+            // it has been read, as only the client's own messages are use (see below).
             lastSeen.computeIfPresent(existingSessionId, (id, at) -> clock.getAsLong());
         }
 
@@ -252,6 +259,11 @@ public class HttpMcpAuditFilter implements Filter {
 
         String sessionId = wrappedRequest.getHeader("Mcp-Session-Id");
         boolean opening = reading.isRequestFor("initialize");
+        if (sessionId != null && !opening && reading.kind() != McpRequestReading.Kind.ANSWER) {
+            // The client's own requests and notifications are use of the session; its reply to the gateway's own
+            // request (the keep-alive ping, Step 49) isn't, so a session nobody uses is still forgotten when idle.
+            lastSeen.computeIfPresent(sessionId, (id, at) -> clock.getAsLong());
+        }
         // A request that runs something waits for an administrator's approval; a notification of the same name runs
         // nothing (M1: it was refused and recorded as a refused call).
         boolean runsSomething = reading.isRequest() && EXECUTION_METHODS.contains(protocolMethod);
@@ -259,7 +271,7 @@ public class HttpMcpAuditFilter implements Filter {
         // reads that header for it). So nothing about the named session is checked, told or recorded for it (M1 review:
         // the named session's checks ran, the answer told its state, and the refusal was recorded as its owner's).
         if (refused(wrappedRequest, opening ? null : sessionId, requestId, protocolMethod, runsSomething, false,
-                (code, message) -> rejectBlocked(httpResponse, requestIdRaw, code, message))) {
+                (code, message) -> refuseMessage(httpResponse, reading, code, message))) {
             return;
         }
 
@@ -733,7 +745,9 @@ public class HttpMcpAuditFilter implements Filter {
     /**
      * Refuses a request on an ended session, recording it when {@code audit} (a sign-in's first on it) as its
      * sender's. {@code reading} is the request as the library would read it, {@code null} for one with no body or one
-     * the library couldn't read.
+     * the library couldn't read. The status is 404, the protocol's answer for every message on a session that has
+     * ended, so the client opens a new one (Step 49: it was 200, and a client re-opening the session's event stream
+     * read the answer as a stream that had ended at once and opened it again, about once a second, for good).
      */
     private void rejectStaleSession(HttpServletRequest request, HttpServletResponse response,
                                     String existingSessionId, boolean audit, McpRequestReading reading)
@@ -744,11 +758,11 @@ public class HttpMcpAuditFilter implements Filter {
                     reading != null ? reading.json() : null, SESSION_ENDED, sender);
         }
 
-        response.setStatus(HttpServletResponse.SC_OK);
+        response.setStatus(HttpServletResponse.SC_NOT_FOUND);
         response.setContentType("application/json");
         response.getWriter().write(
                 "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32001,\"message\":\"" + SESSION_ENDED + "\"},\"id\":"
-                        + (reading != null ? reading.requestIdRaw() : "null") + "}");
+                        + (reading != null && reading.isRequest() ? reading.requestIdRaw() : "null") + "}");
     }
 
     /**
@@ -1032,7 +1046,9 @@ public class HttpMcpAuditFilter implements Filter {
     }
 
     private static void refuseOnSession(HttpServletResponse response, int code, String message) throws IOException {
-        response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+        // A session that has ended is answered 404 here too (Step 49), so its event stream isn't opened again.
+        response.setStatus(SESSION_ENDED.equals(message) ? HttpServletResponse.SC_NOT_FOUND
+                : HttpServletResponse.SC_FORBIDDEN);
         response.setContentType("application/json");
         response.getWriter().write("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":" + code + ",\"message\":\""
                 + escapeJson(message) + "\"},\"id\":null}");
@@ -1179,6 +1195,30 @@ public class HttpMcpAuditFilter implements Filter {
         response.getWriter().write("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":"
                 + GatewayErrorCode.SIGN_IN_NAMES_NO_ONE.getCode() + ",\"message\":\"" + escapeJson(NAMELESS_SIGN_IN)
                 + "\"},\"id\":" + requestIdRaw + "}");
+    }
+
+    /**
+     * Refuses a message that didn't pass the door's checks (engine plan section 19, Step 49). A request carries its
+     * error in the reply, with status 200, as always. A notification or a reply (as to the gateway's keep-alive ping)
+     * gets an error status, 403, as the protocol asks when such a message can't be accepted: it had 200, which says
+     * it was taken. Anything sent on a session that has ended gets 404, the protocol's answer for it, so the client
+     * opens a new session.
+     */
+    static void refuseMessage(HttpServletResponse response, McpRequestReading reading, GatewayErrorCode errorCode,
+                              String message) throws IOException {
+        response.setStatus(refusalStatus(reading, message));
+        response.setContentType("application/json");
+        response.getWriter().write("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":" + errorCode.getCode()
+                + ",\"message\":\"" + escapeJson(message) + "\"},\"id\":"
+                + (reading.isRequest() ? reading.requestIdRaw() : "null") + "}");
+    }
+
+    /** The HTTP status a refused message gets (see {@link #refuseMessage}). */
+    static int refusalStatus(McpRequestReading reading, String message) {
+        if (SESSION_ENDED.equals(message)) {
+            return HttpServletResponse.SC_NOT_FOUND;
+        }
+        return reading.isRequest() ? HttpServletResponse.SC_OK : HttpServletResponse.SC_FORBIDDEN;
     }
 
     static void rejectBlocked(HttpServletResponse response, String requestIdRaw,
@@ -1397,6 +1437,18 @@ public class HttpMcpAuditFilter implements Filter {
         tokenClassificationService.evictSession(sessionId);
         // The records still being written about it (its close among them) need its person and tenant for a while.
         auditService.evictSessionIdentityLater(sessionId);
+        // The library behind the door lets it go too: its event stream closes and nothing more is sent to it, the
+        // keep-alive included (Step 49). A call still running on it answers on its own connection.
+        try {
+            endInLibrary.test(sessionId);
+        } catch (RuntimeException e) {
+            log.warn("Couldn't end the MCP library's copy of session {}: {}", sessionId, e.getMessage());
+        }
+    }
+
+    /** Hands the door the way to end the library's copy of a session it lets go (Step 49, see LibrarySessions). */
+    void endLibrarySessionsWith(Predicate<String> ender) {
+        this.endInLibrary = ender != null ? ender : sessionId -> false;
     }
 
     private String resolveAgentName(String sessionId) {

@@ -142,6 +142,7 @@ ws:
       idle-timeout-minutes: 10         # Mark session DISCONNECTED after this idle duration (safe with response-completion activity updates)
       reaper-interval-seconds: 30      # How often the reaper runs (30s for faster zombie cleanup)
       reaper-enabled: true             # Master switch to disable reaper
+      keep-alive-seconds: 30           # How often the session door pings each session's open event stream, so a quiet stream isn't cut by a client or proxy idle limit (0 = off); a client's reply to it isn't use of the session, so the idle close above still applies
     southbound:
       health-check-interval-seconds: 120  # How often to check southbound server health
       health-check-enabled: true
