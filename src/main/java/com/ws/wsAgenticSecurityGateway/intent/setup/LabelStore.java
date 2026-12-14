@@ -396,6 +396,112 @@ public class LabelStore {
         return done;
     }
 
+    /**
+     * Writes the label an admin approved on the Intent setup page (build order step 37). With no label at the
+     * draft's address, a new label: DRAFTED by whoever wrote its content (the gateway's drafter, or the admin who
+     * edited it), then APPROVED by the admin. Otherwise a new version of the label there, whatever its state: EDITED
+     * with the approved content and version, then APPROVED, in one transaction, so the label never stops deciding in
+     * between. Runs in the caller's transaction when there is one, so the caller's own writes stand or fall with it.
+     *
+     * @param p               the approved content, bound to the draft's tool, address and version
+     * @param source          where it came from: "draft:{draft id}"
+     * @param seen            the kept tool or skill, at the version approved
+     * @param expectedId      the label at the address the admin saw, or null when they saw none
+     * @param expectedVersion its version as they saw it (required with expectedId)
+     * @param wroteContent    who wrote the content: the drafter's name (as SYSTEM) when approved as drafted, else null
+     *                        for the admin
+     * @return the approved label; empty, changing nothing, when the label at the address isn't the one the admin saw
+     */
+    public Optional<StoredLabel> review(String tenant, LabelPack.PackLabel p, String source,
+                                       IntentCapabilitySnapshotEntity seen, UUID expectedId, Integer expectedVersion,
+                                       String wroteContent, String actor, String reason, Instant now) {
+        if (seen == null || seen.getEndpointS256() == null || seen.getPublishedName() == null) {
+            throw new IllegalArgumentException("A label is written for one published tool or skill at one server or "
+                    + "agent address: name the kept tool or skill it is for.");
+        }
+        if (expectedId != null && expectedVersion == null) {
+            throw new IllegalArgumentException("Name the version of the label the admin saw.");
+        }
+        Optional<StoredLabel> out = inTx(() -> {
+            LocalDateTime at = utc(now);
+            String writer = wroteContent == null ? actor : wroteContent;
+            String writerKind = wroteContent == null ? ADMIN : SYSTEM;
+            if (expectedId == null) {
+                if (labels.findFirstByWsTenantNameAndProtocolAndOwnerNameAndKindAndUpstreamKeyS256AndEndpointS256(
+                        tenant, seen.getProtocol(), seen.getOwnerName(), seen.getKind(), keyS256(seen),
+                        seen.getEndpointS256()).isPresent()) {
+                    return Optional.<StoredLabel>empty(); // a label was written there since the admin looked
+                }
+                IntentLabelEntity e = IntentLabelEntity.builder()
+                        .id(UUID.randomUUID())
+                        .wsTenantName(tenant)
+                        .protocol(seen.getProtocol())
+                        .ownerName(seen.getOwnerName())
+                        .kind(seen.getKind())
+                        .upstreamKey(seen.getUpstreamKey())
+                        .upstreamKeyS256(keyS256(seen))
+                        .publishedName(seen.getPublishedName())
+                        .version(1)
+                        .status(LabelStatus.DRAFT.name())
+                        .source(source)
+                        .reason(reason)
+                        .createdAt(at)
+                        .updatedAt(at)
+                        .statusChangedAt(at)
+                        .endpointS256(seen.getEndpointS256())
+                        .endpointOrigin(seen.getEndpointOrigin())
+                        .build();
+                content(e, p);
+                record(e, DRAFTED, null, writer, writerKind, reason, seen.getPin(), at);
+                approveRow(e, actor, reason, seen.getPin(), at);
+                return Optional.ofNullable(stored(labels.saveAndFlush(e)));
+            }
+            Optional<IntentLabelEntity> found = labels.lockForChange(expectedId, tenant);
+            if (found.isEmpty()) {
+                return Optional.<StoredLabel>empty();
+            }
+            IntentLabelEntity e = found.get();
+            if (e.getVersion() != expectedVersion
+                    || !e.getEndpointS256().equals(seen.getEndpointS256())
+                    || !e.getProtocol().equals(seen.getProtocol()) || !e.getOwnerName().equals(seen.getOwnerName())
+                    || !e.getKind().equals(seen.getKind()) || !e.getUpstreamKeyS256().equals(keyS256(seen))) {
+                return Optional.<StoredLabel>empty();
+            }
+            String from = e.getStatus();
+            e.setVersion(e.getVersion() + 1);
+            content(e, p);
+            e.setPublishedName(seen.getPublishedName());
+            e.setSource(source);
+            e.setStatus(LabelStatus.DRAFT.name());
+            e.setApprovedBy(null);
+            e.setApprovedByKind(null);
+            e.setApprovedAt(null);
+            e.setReason(reason);
+            e.setUpdatedAt(at);
+            e.setStatusChangedAt(at);
+            record(e, EDITED, from, writer, writerKind, reason, seen.getPin(), at);
+            approveRow(e, actor, reason, seen.getPin(), at);
+            return Optional.ofNullable(stored(labels.saveAndFlush(e)));
+        });
+        forget(tenant);
+        return out;
+    }
+
+    /** Marks a draft row approved by an admin and records it. */
+    private void approveRow(IntentLabelEntity e, String actor, String reason, String seenPin, LocalDateTime at) {
+        e.setStatus(LabelStatus.APPROVED.name());
+        e.setApprovedBy(actor);
+        e.setApprovedByKind(ADMIN);
+        e.setApprovedAt(at);
+        e.setReason(reason);
+        e.setStatusChangedAt(at);
+        record(e, APPROVED, LabelStatus.DRAFT.name(), actor, ADMIN, reason, seenPin, at);
+    }
+
+    private static String keyS256(IntentCapabilitySnapshotEntity seen) {
+        return seen.getUpstreamKeyS256() != null ? seen.getUpstreamKeyS256() : Pins.s256(seen.getUpstreamKey());
+    }
+
     /** Retires a label: it decides nothing from then on. False, changing nothing, when it is retired already. */
     public boolean retire(String tenant, UUID id, int version, String actor, String actorKind, String reason,
                           String seenPin, Instant now) {

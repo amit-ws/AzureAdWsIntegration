@@ -36,9 +36,11 @@ import java.util.stream.Collectors;
  *       draft for this version, written by {@link LabelDrafter}; a draft for an older version, or by an older drafter
  *       or config pack, closes as drafted again.</li>
  * </ul>
- * An open draft for a tool no longer listed at its address closes as not listed. Nothing here changes a label: a draft
- * decides nothing until an admin approves it (build order step 37). Running it again changes nothing. One small
- * transaction per tool, so one failure stops nothing else; a draft another gateway copy wrote first stands.
+ * An open draft for a tool no longer listed at its address closes as not listed. A version an admin rejected the draft
+ * for gets no new draft until an admin puts it back for review or the tool changes (build order step 37). Nothing here
+ * changes a label: a draft decides nothing until an admin approves it (build order step 37). Running it again changes
+ * nothing. One small transaction per tool, so one failure stops nothing else; a draft another gateway copy wrote first
+ * stands, and a draft an admin closed while this ran is left for the next run to look at again.
  */
 @Slf4j
 @Service
@@ -51,6 +53,11 @@ public class SetupService {
     static final String REVIEWED = "REVIEWED";
     static final String REDRAFTED = "REDRAFTED";
     static final String NOT_LISTED = "NOT_LISTED";
+
+    /** An admin's review on the Intent setup page (build order step 37): approved as drafted, with changes, or not. */
+    public static final String APPROVED = "APPROVED";
+    public static final String EDITED = "EDITED";
+    public static final String REJECTED = "REJECTED";
 
     /** The unique keys the drafts rely on: one open draft per tool or skill per address. */
     static final int DRAFT_KEYS = 1;
@@ -84,8 +91,12 @@ public class SetupService {
         this.tx = transactions == null ? null : new TransactionTemplate(transactions);
     }
 
-    /** What one run did. */
-    public record Result(int drafted, int kept, int closed, int addressUnknown, int unreadable) {
+    /**
+     * What one run did: drafts written, kept as they were, and closed; tools and skills not drafted because their
+     * address isn't known yet, because their kept version isn't readable yet, or because an admin rejected the draft
+     * for the version they declare now.
+     */
+    public record Result(int drafted, int kept, int closed, int addressUnknown, int unreadable, int rejected) {
         public boolean changed() {
             return drafted + closed > 0;
         }
@@ -153,6 +164,8 @@ public class SetupService {
         int closed = 0;
         int addressUnknown = 0;
         int unreadable = 0;
+        int rejected = 0;
+        Map<String, Set<String>> heldBack = rejectedPins(tenant, one ? protocol : null, one ? owner : null);
         Set<String> listed = new HashSet<>();
         for (IntentCapabilitySnapshotEntity s : active) {
             if (s.getEndpointS256() == null) {
@@ -167,6 +180,10 @@ public class SetupService {
                 if (current != null && close(tenant, current, REVIEWED, now)) {
                     closed++;
                 }
+                continue;
+            }
+            if (current == null && heldBack.getOrDefault(k, Set.of()).contains(s.getPin())) {
+                rejected++; // an admin rejected the draft for this version: no new one until they put it back
                 continue;
             }
             IntentCapabilityDefinitionEntity def = defs.get(s.getId());
@@ -205,7 +222,26 @@ public class SetupService {
                 closed++;
             }
         }
-        return new Result(drafted, kept, closed, addressUnknown, unreadable);
+        return new Result(drafted, kept, closed, addressUnknown, unreadable, rejected);
+    }
+
+    /**
+     * The versions an admin rejected the draft for and hasn't put back for review, by place: one tenant's, or one
+     * server's or agent's when both are given.
+     */
+    Map<String, Set<String>> rejectedPins(String tenant, String protocol, String owner) {
+        List<IntentLabelDraftEntity> rows = protocol != null && owner != null
+                ? drafts.findByWsTenantNameAndStatusAndClosedWhyAndProtocolAndOwnerName(tenant,
+                IntentLabelDraftEntity.CLOSED, REJECTED, protocol, owner)
+                : drafts.findByWsTenantNameAndStatusAndClosedWhy(tenant, IntentLabelDraftEntity.CLOSED, REJECTED);
+        Map<String, Set<String>> out = new HashMap<>();
+        for (IntentLabelDraftEntity d : rows) {
+            if (d.getReopenedAt() == null) {
+                out.computeIfAbsent(at(d.getProtocol(), d.getOwnerName(), d.getKind(), d.getUpstreamKeyS256(),
+                        d.getEndpointS256()), x -> new HashSet<>()).add(d.getPin());
+            }
+        }
+        return out;
     }
 
     /** Reviewed for this version: an approved or stale label written for exactly it. */
@@ -272,11 +308,12 @@ public class SetupService {
                 .build();
         return Boolean.TRUE.equals(inTx(() -> {
             if (current != null) {
-                IntentLabelDraftEntity old = drafts.findById(current.getId()).orElse(null);
-                if (old != null && IntentLabelDraftEntity.OPEN.equals(old.getStatus())) {
-                    closeRow(old, REDRAFTED, now);
-                    drafts.saveAndFlush(old); // before the new open draft takes the one open place
+                IntentLabelDraftEntity old = drafts.lockForReview(current.getId(), tenant).orElse(null);
+                if (old == null || !IntentLabelDraftEntity.OPEN.equals(old.getStatus())) {
+                    return false; // an admin approved or rejected it while this ran: the next run looks again
                 }
+                closeRow(old, REDRAFTED, now);
+                drafts.saveAndFlush(old); // before the new open draft takes the one open place
             }
             drafts.saveAndFlush(row);
             return true;

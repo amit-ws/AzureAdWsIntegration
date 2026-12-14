@@ -101,7 +101,7 @@ class SetupServiceDbTest {
         assertThat(store.rows(tenant)).isEmpty();
 
         SetupService.Result first = setup.reconcile(tenant, null, null, Instant.now());
-        assertThat(first).isEqualTo(new SetupService.Result(16, 0, 0, 0, 0));
+        assertThat(first).isEqualTo(new SetupService.Result(16, 0, 0, 0, 0, 0));
         List<IntentLabelDraftEntity> open = open(tenant);
         assertThat(open).hasSize(16).allSatisfy(d -> {
             assertThat(d.getWhy()).isEqualTo("NEW");
@@ -122,7 +122,7 @@ class SetupServiceDbTest {
         assertThat(store.rows(tenant)).as("a draft decides nothing and writes no label").isEmpty();
 
         assertThat(setup.reconcile(tenant, null, null, Instant.now()))
-                .as("running it again changes nothing").isEqualTo(new SetupService.Result(0, 16, 0, 0, 0));
+                .as("running it again changes nothing").isEqualTo(new SetupService.Result(0, 16, 0, 0, 0, 0));
         assertThat(open(tenant)).extracting(IntentLabelDraftEntity::getId)
                 .containsExactlyInAnyOrderElementsOf(open.stream().map(IntentLabelDraftEntity::getId).toList());
     }
@@ -178,6 +178,13 @@ class SetupServiceDbTest {
         assertThat(back.closed()).isEqualTo(1);
         assertThat(drafts.findById(d.getId()).orElseThrow().getClosedWhy()).isEqualTo("REVIEWED");
         assertThat(open(tenant)).isEmpty();
+        // Closed, it can't be approved any more: it no longer says it would loosen the label in force (step 37).
+        Map<String, Object> closedView = view.draft(tenant, d.getId()).orElseThrow();
+        assertThat(closedView.get("status")).isEqualTo("CLOSED");
+        assertThat(closedView.get("looser")).isEqualTo(List.of());
+        assertThat(closedView.get("reasonNeeded")).isEqualTo(false);
+        assertThat(closedView.get("note")).isEqualTo("This draft is closed and decides nothing. What decides for it "
+                + "now is the label in force, if it has one.");
     }
 
     @Test

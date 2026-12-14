@@ -54,7 +54,7 @@ class IntentSetupListenerTest {
 
     private static SetupService service() {
         SetupService s = mock(SetupService.class);
-        when(s.reconcile(any(), any(), any(), any())).thenReturn(new SetupService.Result(0, 0, 0, 0, 0));
+        when(s.reconcile(any(), any(), any(), any())).thenReturn(new SetupService.Result(0, 0, 0, 0, 0, 0));
         return s;
     }
 

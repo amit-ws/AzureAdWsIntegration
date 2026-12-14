@@ -1,32 +1,51 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.service.SetupDraftView;
+import com.ws.wsAgenticSecurityGateway.intent.setup.SetupReviewService;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import jakarta.servlet.http.HttpServletRequest;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * The Intent setup page's reads (build order step 36): the labels the gateway drafted for new and changed tools and
- * skills, waiting for an admin. Read-only, behind the admin sign-in like every route under {@code /api/admin/intent},
- * and always for the tenant the admin's sign-in belongs to.
+ * The Intent setup page (build order steps 36 and 37): the labels the gateway drafted for new and changed tools and
+ * skills, and an admin's review of them. Behind the admin sign-in like every route under {@code /api/admin/intent},
+ * always for the tenant the admin's sign-in belongs to; every change also needs a recent sign-in (the admin filter).
  * <ul>
- *   <li>GET /api/admin/intent/setup/queues: per server or agent, what waits for review and what is reviewed;</li>
- *   <li>GET /api/admin/intent/setup/drafts?protocol=&amp;server=: one server's or agent's open drafts;</li>
- *   <li>GET /api/admin/intent/setup/drafts/{id}: one draft in full (404 for a draft of another tenant, or none).</li>
+ *   <li>GET /api/admin/intent/setup/queues: per server or agent, what waits for review, what was rejected and what is
+ *       reviewed;</li>
+ *   <li>GET /api/admin/intent/setup/drafts?protocol=&amp;server=&amp;status=: one server's or agent's open drafts, or
+ *       its rejected ones (status=rejected);</li>
+ *   <li>GET /api/admin/intent/setup/drafts/{id}: one draft in full (404 for a draft of another tenant, or none);</li>
+ *   <li>POST .../drafts/{id}/check: what approving it would do, changing nothing;</li>
+ *   <li>POST .../drafts/{id}/approve: approve it, as drafted or with changes (409 when it was reviewed already or
+ *       changed, 422 when the label breaks a rule or loosening it needs a reason);</li>
+ *   <li>POST .../drafts/{id}/reject and .../drafts/{id}/reopen: reject it, or put a rejected one back for review;</li>
+ *   <li>POST .../drafts/approve-many: approve, each on its own, the drafts the gateway is sure of that only read.</li>
  * </ul>
  */
+@Slf4j
 @RestController
 @RequestMapping("/api/admin/intent/setup")
 public class IntentDraftsController {
@@ -34,11 +53,24 @@ public class IntentDraftsController {
     private static final String NOT_SIGNED_IN = "Sign in as a gateway admin to use this page.";
     static final String NAME_SERVER = "Name a server or agent, and whether it's a tool server or an agent.";
     static final String NO_SUCH_DRAFT = "There is no such draft.";
+    static final String UNREADABLE = "The review couldn't be read. Reload the page and try again.";
+    static final String NOT_SAVED = "The review can't be saved right now. Try again shortly.";
+    static final String NAME_DRAFTS = "Choose 1 to " + SetupReviewService.MAX_BULK + " drafts from the list.";
+
+    /** A rejection, with an optional reason. */
+    public record RejectRequest(String reason) {
+    }
+
+    /** Drafts to approve together, by id, with an optional reason for all of them. */
+    public record ApproveManyRequest(List<String> ids, String reason) {
+    }
 
     private final SetupDraftView view;
+    private final SetupReviewService reviews;
 
-    public IntentDraftsController(SetupDraftView view) {
+    public IntentDraftsController(SetupDraftView view, SetupReviewService reviews) {
         this.view = view;
+        this.reviews = reviews;
     }
 
     @GetMapping("/queues")
@@ -53,16 +85,146 @@ public class IntentDraftsController {
     @GetMapping("/drafts")
     public ResponseEntity<?> drafts(HttpServletRequest request,
                                     @RequestParam(value = "protocol", required = false) String protocol,
-                                    @RequestParam(value = "server", required = false) String server) {
+                                    @RequestParam(value = "server", required = false) String server,
+                                    @RequestParam(value = "status", required = false) String status) {
         AdminActor admin = AdminActor.of(request);
         if (admin == null) {
             return notSignedIn();
         }
         if (protocol == null || protocol.isBlank() || server == null || server.isBlank()
-                || !("MCP".equals(protocol) || "A2A".equals(protocol))) {
+                || !("MCP".equals(protocol) || "A2A".equals(protocol))
+                || !(status == null || "open".equals(status) || "rejected".equals(status))) {
             return ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(Map.of("error", NAME_SERVER));
         }
+        if ("rejected".equals(status)) {
+            return read(() -> Map.of("drafts", view.rejected(admin.tenant(), protocol, server)));
+        }
         return read(() -> Map.of("drafts", view.drafts(admin.tenant(), protocol, server)));
+    }
+
+    @PostMapping("/drafts/{id}/check")
+    public ResponseEntity<?> check(@PathVariable("id") String id, HttpServletRequest request,
+                                   @RequestBody(required = false) SetupReviewService.ApproveRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID draftId = id(id);
+        if (draftId == null) {
+            return notFound();
+        }
+        return answer(() -> reviews.check(admin.tenant(), draftId, body));
+    }
+
+    @PostMapping("/drafts/{id}/approve")
+    public ResponseEntity<?> approve(@PathVariable("id") String id, HttpServletRequest request,
+                                     @RequestBody(required = false) SetupReviewService.ApproveRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID draftId = id(id);
+        if (draftId == null) {
+            return notFound();
+        }
+        return answer(() -> reviews.approve(admin.tenant(), draftId, body, admin.recordedName(), admin.sub(),
+                Instant.now()));
+    }
+
+    @PostMapping("/drafts/{id}/reject")
+    public ResponseEntity<?> reject(@PathVariable("id") String id, HttpServletRequest request,
+                                    @RequestBody(required = false) RejectRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID draftId = id(id);
+        if (draftId == null) {
+            return notFound();
+        }
+        return answer(() -> reviews.reject(admin.tenant(), draftId, body == null ? null : body.reason(),
+                admin.recordedName(), admin.sub(), Instant.now()));
+    }
+
+    @PostMapping("/drafts/{id}/reopen")
+    public ResponseEntity<?> reopen(@PathVariable("id") String id, HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID draftId = id(id);
+        if (draftId == null) {
+            return notFound();
+        }
+        return answer(() -> reviews.reopen(admin.tenant(), draftId, admin.recordedName(), Instant.now()));
+    }
+
+    @PostMapping("/drafts/approve-many")
+    public ResponseEntity<?> approveMany(HttpServletRequest request,
+                                         @RequestBody(required = false) ApproveManyRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        List<UUID> ids = new ArrayList<>();
+        if (body == null || body.ids() == null || body.ids().isEmpty()
+                || body.ids().size() > SetupReviewService.MAX_BULK) {
+            return error(HttpStatus.BAD_REQUEST, NAME_DRAFTS);
+        }
+        for (String raw : body.ids()) {
+            UUID one = raw == null ? null : id(raw);
+            if (one == null) {
+                return error(HttpStatus.BAD_REQUEST, NAME_DRAFTS);
+            }
+            ids.add(one);
+        }
+        return answer(() -> reviews.approveMany(admin.tenant(), ids, body.reason(), admin.recordedName(),
+                admin.sub(), Instant.now()));
+    }
+
+    /** A review whose body can't be read at all gets a plain answer, and changes nothing. */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, String>> unreadable(HttpMessageNotReadableException e) {
+        return error(HttpStatus.BAD_REQUEST, UNREADABLE);
+    }
+
+    /** A review's answer: what it did, or why it didn't with what the page shows; 503 when it couldn't be saved. */
+    private static ResponseEntity<?> answer(Supplier<SetupReviewService.Review> work) {
+        SetupReviewService.Review r;
+        try {
+            r = work.get();
+        } catch (RuntimeException e) {
+            log.warn("An Intent setup review couldn't be saved ({})", e.getClass().getSimpleName());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5")
+                    .cacheControl(CacheControl.noStore()).body(Map.of("error", NOT_SAVED));
+        }
+        HttpStatus status = switch (r.status()) {
+            case DONE -> HttpStatus.OK;
+            case NOT_FOUND -> HttpStatus.NOT_FOUND;
+            case CONFLICT -> HttpStatus.CONFLICT;
+            case NEEDS_INPUT -> HttpStatus.UNPROCESSABLE_ENTITY;
+            case BAD_REQUEST -> HttpStatus.BAD_REQUEST;
+        };
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (r.message() != null) {
+            body.put("error", r.message());
+        }
+        if (r.body() != null) {
+            body.putAll(r.body());
+        }
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(body);
+    }
+
+    private static UUID id(String raw) {
+        try {
+            return UUID.fromString(raw.trim());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static ResponseEntity<Map<String, String>> error(HttpStatus status, String text) {
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(Map.of("error", text));
     }
 
     @GetMapping("/drafts/{id}")

@@ -20,6 +20,11 @@ public interface IntentLabelRepository extends JpaRepository<IntentLabelEntity, 
 
     Optional<IntentLabelEntity> findByIdAndWsTenantName(UUID id, String wsTenantName);
 
+    /** The label of one tool or skill at one address, if any: there is one at most (uk_intent_label_key). */
+    Optional<IntentLabelEntity> findFirstByWsTenantNameAndProtocolAndOwnerNameAndKindAndUpstreamKeyS256AndEndpointS256(
+            String wsTenantName, String protocol, String ownerName, String kind, String upstreamKeyS256,
+            String endpointS256);
+
     /**
      * The label, locked until the transaction ends: two changes to one label run one after the other, so the second
      * reads what the first wrote (and its history entry gets the next number) instead of failing halfway.

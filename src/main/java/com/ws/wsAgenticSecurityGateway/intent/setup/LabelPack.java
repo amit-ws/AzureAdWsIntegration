@@ -124,8 +124,17 @@ public final class LabelPack {
         return displayName(source());
     }
 
-    /** A source's name for people: "Finance reference pack" for "pack:finance/1"; the text itself otherwise. */
+    /** How the source of a label an admin approved on the Intent setup page starts (build order step 37). */
+    public static final String REVIEWED_DRAFT = "draft:";
+
+    /**
+     * A source's name for people: "Finance reference pack" for "pack:finance/1", "Intent setup review" for a draft an
+     * admin approved there; the text itself otherwise.
+     */
     public static String displayName(String source) {
+        if (source != null && source.startsWith(REVIEWED_DRAFT)) {
+            return "Intent setup review";
+        }
         if (source == null || !source.startsWith("pack:")) {
             return source;
         }

@@ -14,31 +14,43 @@ import com.ws.wsAgenticSecurityGateway.intent.setup.IntentCapabilitySnapshotEnti
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentCapabilitySnapshotRepository;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentLabelDraftEntity;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentLabelDraftRepository;
+import com.ws.wsAgenticSecurityGateway.intent.setup.IntentLabelEntity;
+import com.ws.wsAgenticSecurityGateway.intent.setup.IntentLabelRepository;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelDraft;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPack;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStore;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStrictness;
+import com.ws.wsAgenticSecurityGateway.intent.setup.ReviewRules;
+import com.ws.wsAgenticSecurityGateway.intent.setup.SetupReviewService;
+import com.ws.wsAgenticSecurityGateway.intent.setup.SetupService;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 
 /**
- * What the dashboard's Intent setup page reads (build order step 36): read-only, always for one tenant.
+ * What the dashboard's Intent setup page reads (build order steps 36 and 37): read-only, always for one tenant.
  * <ul>
  *   <li>{@link #queues}: per server or agent, its tools and skills waiting for review, by how sure the draft is and why
- *       it was drafted, and how many are reviewed for the version they declare now;</li>
- *   <li>{@link #drafts}: one server's or agent's open drafts;</li>
+ *       it was drafted, how many an admin rejected the draft for, and how many are reviewed for the version they
+ *       declare now;</li>
+ *   <li>{@link #drafts}: one server's or agent's open drafts, each saying whether it can be approved with others;</li>
+ *   <li>{@link #rejected}: the drafts an admin rejected that still hold a tool back;</li>
  *   <li>{@link #draft}: one draft with its inputs' roles, the evidence behind it, the questions a person must answer,
- *       the label in force today, and what the tool declares, marked as written by the server and not verified.</li>
+ *       the label in force today, what keeps it from being approved as drafted, the tool's inputs for the role
+ *       picker, its review once reviewed, and what the tool declares, marked as written by the server and not
+ *       verified.</li>
  * </ul>
  */
 @Service
@@ -47,6 +59,8 @@ public class SetupDraftView {
     static final String NOT_VERIFIED = "Written by the server or agent. The gateway hasn't verified it.";
     static final String DRAFTS_DECIDE_NOTHING = "The gateway drafts these from what each tool or skill declares. A "
             + "draft decides nothing: nothing here applies until an admin approves it.";
+    static final String CLOSED_DECIDES_NOTHING = "This draft is closed and decides nothing. What decides for it now is "
+            + "the label in force, if it has one.";
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final TypeReference<List<Map<String, Object>>> ROWS = new TypeReference<>() {
@@ -58,13 +72,16 @@ public class SetupDraftView {
     private final IntentCapabilitySnapshotRepository snapshots;
     private final IntentCapabilityDefinitionRepository definitions;
     private final LabelStore labels;
+    private final IntentLabelRepository labelRows;
 
     public SetupDraftView(IntentLabelDraftRepository drafts, IntentCapabilitySnapshotRepository snapshots,
-                          IntentCapabilityDefinitionRepository definitions, LabelStore labels) {
+                          IntentCapabilityDefinitionRepository definitions, LabelStore labels,
+                          IntentLabelRepository labelRows) {
         this.drafts = drafts;
         this.snapshots = snapshots;
         this.definitions = definitions;
         this.labels = labels;
+        this.labelRows = labelRows;
     }
 
     /** The tenant's queues, one per server or agent, in name order. */
@@ -79,6 +96,8 @@ public class SetupDraftView {
         int listed = 0;
         int reviewed = 0;
         int unknownAddress = 0;
+        int rejected = 0;
+        Map<String, Set<String>> heldBack = heldBack(tenant, null, null);
         for (IntentCapabilitySnapshotEntity s : snapshots.findByWsTenantNameAndKindInAndStatus(tenant,
                 List.of("TOOL", "SKILL"), "ACTIVE")) {
             Map<String, Object> q = owner(byOwner, s.getProtocol(), s.getOwnerName());
@@ -94,6 +113,10 @@ public class SetupDraftView {
             if (l != null && s.getPin() != null && s.getPin().equals(l.pin())) {
                 reviewed++;
                 bump(q, "reviewed");
+            } else if (heldBack.getOrDefault(at(s.getProtocol(), s.getOwnerName(), s.getKind(), s.getUpstreamKey(),
+                    s.getEndpointS256()), Set.of()).contains(s.getPin())) {
+                rejected++;
+                bump(q, "rejected");
             }
         }
         int open = 0;
@@ -114,6 +137,7 @@ public class SetupDraftView {
         totals.put("listed", listed);
         totals.put("reviewed", reviewed);
         totals.put("open", open);
+        totals.put("rejected", rejected);
         totals.put("addressUnknown", unknownAddress);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("owners", new ArrayList<>(byOwner.values()));
@@ -129,9 +153,51 @@ public class SetupDraftView {
         rows.sort(Comparator.comparing((IntentLabelDraftEntity d) -> d.getQuestionCount() == 0)
                 .thenComparing(d -> confidenceRank(d.getConfidence()))
                 .thenComparing(IntentLabelDraftEntity::getUpstreamKey));
+        Map<String, StoredLabel> inForceAt = inForceAt(tenant);
         List<Map<String, Object>> out = new ArrayList<>();
         for (IntentLabelDraftEntity d : rows) {
-            out.add(row(d));
+            Map<String, Object> m = row(d);
+            StoredLabel inForce = inForceAt.get(at(d.getProtocol(), d.getOwnerName(), d.getKind(), d.getUpstreamKey(),
+                    d.getEndpointS256()));
+            // As far as the page can tell: the approval checks again, against the label in force then.
+            m.put("bulkReady", SetupReviewService.bulkCandidate(d) && (inForce == null || inForce.label() == null
+                    || LabelStrictness.looser(inForce.label(), inForce.riskTier(), asDraft(d)).isEmpty()));
+            out.add(m);
+        }
+        return out;
+    }
+
+    /**
+     * One server's or agent's drafts an admin rejected that still hold a tool back: the tool declares that version
+     * now and has no label for it. Newest first, each with who rejected it, when and why.
+     */
+    public List<Map<String, Object>> rejected(String tenant, String protocol, String owner) {
+        Map<String, String> currentPin = new HashMap<>();
+        for (IntentCapabilitySnapshotEntity s : snapshots.findByWsTenantNameAndKindInAndStatus(tenant,
+                List.of("TOOL", "SKILL"), "ACTIVE")) {
+            if (protocol.equals(s.getProtocol()) && owner.equals(s.getOwnerName()) && s.getEndpointS256() != null) {
+                currentPin.put(at(s.getProtocol(), s.getOwnerName(), s.getKind(), s.getUpstreamKey(),
+                        s.getEndpointS256()), s.getPin());
+            }
+        }
+        Map<String, StoredLabel> inForceAt = inForceAt(tenant);
+        List<IntentLabelDraftEntity> rows = new ArrayList<>();
+        for (IntentLabelDraftEntity d : drafts.findByWsTenantNameAndStatusAndClosedWhyAndProtocolAndOwnerName(tenant,
+                IntentLabelDraftEntity.CLOSED, SetupService.REJECTED, protocol, owner)) {
+            String k = at(d.getProtocol(), d.getOwnerName(), d.getKind(), d.getUpstreamKey(), d.getEndpointS256());
+            StoredLabel l = inForceAt.get(k);
+            boolean reviewedNow = l != null && d.getPin().equals(l.pin());
+            if (d.getReopenedAt() == null && d.getPin().equals(currentPin.get(k)) && !reviewedNow) {
+                rows.add(d);
+            }
+        }
+        rows.sort(Comparator.comparing(IntentLabelDraftEntity::getClosedAt,
+                Comparator.nullsLast(Comparator.reverseOrder())));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (IntentLabelDraftEntity d : rows) {
+            Map<String, Object> m = row(d);
+            m.put("review", review(d));
+            out.add(m);
         }
         return out;
     }
@@ -143,6 +209,9 @@ public class SetupDraftView {
             return Optional.empty();
         }
         IntentLabelDraftEntity d = found.get();
+        // Only an open draft can be approved: a closed one has nothing to loosen, nothing in its way and no reason to
+        // ask for.
+        boolean open = IntentLabelDraftEntity.OPEN.equals(d.getStatus());
         Map<String, Object> m = row(d);
         m.put("status", d.getStatus());
         m.put("closedWhy", d.getClosedWhy());
@@ -153,38 +222,117 @@ public class SetupDraftView {
         m.put("referenceSource", d.getReferenceSource() == null ? null : LabelPack.displayName(d.getReferenceSource()));
         m.put("drafterVersion", d.getDrafterVersion());
         m.put("item", d.getSnapshotId().toString());
-        // The label in force at this address today, read now: it keeps deciding until an admin approves a draft.
-        StoredLabel inForce = d.getLabelId() == null ? null : labels.find(tenant, d.getLabelId()).orElse(null);
+        // The label at this address today, read now, as an approval reads it: an approved or stale one keeps deciding
+        // until an admin approves a draft. Its version goes back with an approval, to say which one the admin saw.
+        IntentLabelEntity here = labelRows
+                .findFirstByWsTenantNameAndProtocolAndOwnerNameAndKindAndUpstreamKeyS256AndEndpointS256(tenant,
+                        d.getProtocol(), d.getOwnerName(), d.getKind(), d.getUpstreamKeyS256(), d.getEndpointS256())
+                .orElse(null);
+        StoredLabel inForce = here == null ? null : labels.find(tenant, here.getId()).orElse(null);
         Map<String, Object> current = inForce == null ? null : label(inForce);
         m.put("current", current);
+        m.put("inForceVersion", here == null ? null : here.getVersion());
+        boolean deciding = inForce != null && inForce.label() != null
+                && (inForce.status() == LabelStatus.APPROVED || inForce.status() == LabelStatus.STALE);
         // Where approving the draft as it stands would loosen the checks the label in force makes: a call it stops or
-        // asks about could pass. Empty when nothing would loosen, or with no label in force.
-        m.put("looser", inForce == null || inForce.label() == null ? List.of()
+        // asks about could pass. Empty when nothing would loosen, with no label in force, or for a closed draft.
+        m.put("looser", !open || !deciding ? List.of()
                 : LabelStrictness.looser(inForce.label(), inForce.riskTier(), asDraft(d)));
         // For a changed tool, the side-by-side of what it declared when its label was approved and what it declares.
-        m.put("compareLabel", "CHANGED".equals(d.getWhy()) && current != null ? d.getLabelId().toString() : null);
+        m.put("compareLabel", "CHANGED".equals(d.getWhy()) && current != null ? inForce.id().toString() : null);
+        // What an admin needs to approve it (build order step 37): the tool's inputs for the role picker, what keeps it
+        // from being approved as drafted, and whether approving it as drafted needs a reason.
+        String definition = definition(d);
+        List<Map<String, Object>> inputs = new ArrayList<>();
+        for (ReviewRules.Input i : ReviewRules.inputs(definition)) {
+            Map<String, Object> in = new LinkedHashMap<>();
+            in.put("name", i.name());
+            in.put("required", i.required());
+            inputs.add(in);
+        }
+        m.put("inputs", inputs);
+        m.put("problems", !open ? List.of() : ReviewRules.problems(CapabilityType.valueOf(d.getKind()),
+                ReviewRules.asDrafted(d), ReviewRules.inputNames(definition)));
+        m.put("reasonNeeded", !((List<?>) m.get("looser")).isEmpty());
+        m.put("review", review(d));
+        m.put("canReopen", SetupService.REJECTED.equals(d.getClosedWhy()) && d.getReopenedAt() == null);
         Map<String, Object> declared = new LinkedHashMap<>();
-        declared.put("text", declaredText(d));
+        declared.put("text", pretty(definition));
         declared.put("verified", false);
         declared.put("note", NOT_VERIFIED);
         m.put("declared", declared);
-        m.put("note", DRAFTS_DECIDE_NOTHING);
+        m.put("note", open ? DRAFTS_DECIDE_NOTHING : CLOSED_DECIDES_NOTHING);
         return Optional.of(m);
     }
 
-    private String declaredText(IntentLabelDraftEntity d) {
+    /** What the tool declared at the version the draft was written for, as kept. */
+    private String definition(IntentLabelDraftEntity d) {
         for (IntentCapabilityDefinitionEntity def : definitions.findBySnapshotIdOrderByFirstSeenAtAsc(
                 d.getSnapshotId())) {
             if (d.getPin().equals(def.getPin())) {
-                try {
-                    JsonNode node = JSON.readTree(def.getDefinitionText());
-                    return JSON.writerWithDefaultPrettyPrinter().writeValueAsString(node);
-                } catch (Exception e) {
-                    return def.getDefinitionText();
-                }
+                return def.getDefinitionText();
             }
         }
         return null;
+    }
+
+    private static String pretty(String definition) {
+        if (definition == null) {
+            return null;
+        }
+        try {
+            JsonNode node = JSON.readTree(definition);
+            return JSON.writerWithDefaultPrettyPrinter().writeValueAsString(node);
+        } catch (Exception e) {
+            return definition;
+        }
+    }
+
+    /** A reviewed draft's review, in the page's words; null while it's open or closed without one. */
+    private static Map<String, Object> review(IntentLabelDraftEntity d) {
+        String why = d.getClosedWhy();
+        if (!SetupService.APPROVED.equals(why) && !SetupService.EDITED.equals(why)
+                && !SetupService.REJECTED.equals(why)) {
+            return null;
+        }
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("outcome", SetupService.REJECTED.equals(why) ? "rejected"
+                : SetupService.EDITED.equals(why) ? "approved with changes" : "approved");
+        r.put("by", d.getReviewedBy());
+        r.put("reason", d.getReviewReason());
+        r.put("at", instant(d.getClosedAt()));
+        r.put("labelVersion", d.getReviewedLabelVersion());
+        r.put("reopenedBy", d.getReopenedBy());
+        r.put("reopenedAt", instant(d.getReopenedAt()));
+        return r;
+    }
+
+    /** The labels deciding today (approved or stale), by tool and address. */
+    private Map<String, StoredLabel> inForceAt(String tenant) {
+        Map<String, StoredLabel> out = new HashMap<>();
+        for (StoredLabel l : labels.all(tenant)) {
+            if (l.status() == LabelStatus.APPROVED || l.status() == LabelStatus.STALE) {
+                out.put(at(l.protocol(), l.owner(), l.label().type().name(), l.key(), l.endpointS256()), l);
+            }
+        }
+        return out;
+    }
+
+    /** The versions an admin rejected the draft for and hasn't put back for review, by tool and address. */
+    private Map<String, Set<String>> heldBack(String tenant, String protocol, String owner) {
+        List<IntentLabelDraftEntity> rows = protocol != null && owner != null
+                ? drafts.findByWsTenantNameAndStatusAndClosedWhyAndProtocolAndOwnerName(tenant,
+                IntentLabelDraftEntity.CLOSED, SetupService.REJECTED, protocol, owner)
+                : drafts.findByWsTenantNameAndStatusAndClosedWhy(tenant, IntentLabelDraftEntity.CLOSED,
+                SetupService.REJECTED);
+        Map<String, Set<String>> out = new HashMap<>();
+        for (IntentLabelDraftEntity d : rows) {
+            if (d.getReopenedAt() == null) {
+                out.computeIfAbsent(at(d.getProtocol(), d.getOwnerName(), d.getKind(), d.getUpstreamKey(),
+                        d.getEndpointS256()), x -> new HashSet<>()).add(d.getPin());
+            }
+        }
+        return out;
     }
 
     private static Map<String, Object> row(IntentLabelDraftEntity d) {
@@ -243,6 +391,7 @@ public class SetupDraftView {
             q.put("listed", 0);
             q.put("reviewed", 0);
             q.put("open", 0);
+            q.put("rejected", 0);
             q.put("addressUnknown", 0);
             q.put("highRisk", 0);
             q.put("withQuestions", 0);

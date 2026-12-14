@@ -1,0 +1,172 @@
+package com.ws.wsAgenticSecurityGateway.intent.setup;
+
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * What a label must meet before an admin approves it (build order step 37): a config pack's rules, in plain words, with
+ * the two differences an admin review has (a change may be marked low risk; each input named must be the tool's own).
+ */
+class ReviewRulesTest {
+
+    private static final Set<String> ORDER_INPUTS = Set.of("symbol", "side", "quantity", "notes");
+    private static final String PIN = "A".repeat(43);
+
+    private static ReviewRules.Proposed label(ToolEffect effect, LabelRiskTier tier, String target, String action,
+                                              String amount, String recipient) {
+        return new ReviewRules.Proposed(effect, target, false, action, amount, recipient, false, tier, null);
+    }
+
+    @Test
+    @DisplayName("a good label has no problems, and an admin may mark a change low risk")
+    void goodLabels() {
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, label(ToolEffect.READ, LabelRiskTier.NONE, "symbol",
+                null, null, null), ORDER_INPUTS)).isEmpty();
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, label(ToolEffect.WRITE, LabelRiskTier.LOW, "symbol",
+                "side", "quantity", null), ORDER_INPUTS)).isEmpty();
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, label(ToolEffect.SEND, LabelRiskTier.HIGH, null, null,
+                null, "notes"), ORDER_INPUTS)).isEmpty();
+        assertThat(ReviewRules.problems(CapabilityType.SKILL, label(ToolEffect.READ, LabelRiskTier.NONE, null, null,
+                null, null), Set.of())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("each problem is said in plain words, and every problem is listed, not just the first")
+    void problemsInPlainWords() {
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, label(null, null, null, null, null, null), ORDER_INPUTS))
+                .containsExactly("Choose what it does: reads only, changes something, or sends something.",
+                        "Choose its risk.");
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, label(ToolEffect.WRITE, LabelRiskTier.NONE, null, null,
+                null, "notes"), ORDER_INPUTS)).containsExactly(
+                "A tool that changes something has a risk: choose low, medium or high.",
+                "A tool that changes something must name the input it acts on.",
+                "A tool that changes something can't name who receives it: a tool that sends is a send.");
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, label(ToolEffect.READ, LabelRiskTier.HIGH, "account",
+                null, "symbol", null), ORDER_INPUTS)).containsExactly(
+                "A tool that only reads has no risk: choose None.",
+                "'account' isn't one of its inputs.",
+                "A tool that only reads can name only the input it acts on.");
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, label(ToolEffect.SEND, LabelRiskTier.MEDIUM, "symbol",
+                "symbol", "quantity", null), ORDER_INPUTS)).containsExactly(
+                "A tool that sends something is high risk.",
+                "'symbol' can play only one role.",
+                "A tool that sends something must name the input saying who receives it.",
+                "A tool that sends something can't name which way or how much.");
+        assertThat(ReviewRules.problems(CapabilityType.SKILL, label(ToolEffect.READ, LabelRiskTier.NONE, "symbol",
+                null, null, null), Set.of("symbol"))).containsExactly(
+                "A skill takes free text, so none of its inputs can have a role.");
+        ReviewRules.Proposed list = new ReviewRules.Proposed(ToolEffect.READ, null, true, null, null, null, false,
+                LabelRiskTier.NONE, "line one\nline two");
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, list, ORDER_INPUTS))
+                .containsExactly("Choose the input it acts on before marking it as a list.");
+        ReviewRules.Proposed longNote = new ReviewRules.Proposed(ToolEffect.READ, null, false, null, null, null,
+                false, LabelRiskTier.NONE, "x".repeat(301));
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, longNote, ORDER_INPUTS))
+                .containsExactly("Keep the note to 300 characters.");
+        ReviewRules.Proposed control = new ReviewRules.Proposed(ToolEffect.READ, null, false, null, null, null,
+                false, LabelRiskTier.NONE, "bell\u0007");
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, control, ORDER_INPUTS))
+                .containsExactly("The note can hold plain text and line breaks only.");
+        assertThat(ReviewRules.problems(CapabilityType.PROMPT, label(ToolEffect.READ, LabelRiskTier.NONE, null, null,
+                null, null), Set.of())).containsExactly("Only tools and skills get labels.");
+    }
+
+    @Test
+    @DisplayName("an input that isn't the tool's own is a problem, even one a config pack could name")
+    void onlyTheToolsOwnInputs() {
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, label(ToolEffect.READ, LabelRiskTier.NONE, "ticker",
+                null, null, null), ORDER_INPUTS)).containsExactly("'ticker' isn't one of its inputs.");
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, label(ToolEffect.READ, LabelRiskTier.NONE, "symbol",
+                null, null, null), null)).containsExactly("'symbol' isn't one of its inputs.");
+        // Blank roles count as none.
+        ReviewRules.Proposed blank = new ReviewRules.Proposed(ToolEffect.READ, " ", false, "", null, null, false,
+                LabelRiskTier.NONE, "  ");
+        assertThat(blank.targetArg()).isNull();
+        assertThat(blank.actionArg()).isNull();
+        assertThat(blank.note()).isNull();
+    }
+
+    @Test
+    @DisplayName("the rules agree with a config pack's on every combination, except that an admin may mark a change low")
+    void sameRulesAsAConfigPack() {
+        List<String> disagreements = new ArrayList<>();
+        String[] names = {null, "symbol", "side", "quantity", "notes"};
+        int combos = 0;
+        for (CapabilityType type : List.of(CapabilityType.TOOL, CapabilityType.SKILL)) {
+            for (ToolEffect effect : ToolEffect.values()) {
+                for (LabelRiskTier tier : LabelRiskTier.values()) {
+                    for (String target : names) {
+                        for (String action : names) {
+                            for (String amount : new String[]{null, "quantity"}) {
+                                for (String recipient : new String[]{null, "notes", "symbol"}) {
+                                    for (boolean asList : new boolean[]{false, true}) {
+                                        combos++;
+                                        ReviewRules.Proposed p = new ReviewRules.Proposed(effect, target, asList,
+                                                action, amount, recipient, false, tier, null);
+                                        boolean ours = ReviewRules.problems(type, p, ORDER_INPUTS).isEmpty();
+                                        boolean pack = LabelPack.check(raw(type, p)).isEmpty();
+                                        boolean adminLow = effect == ToolEffect.WRITE && tier == LabelRiskTier.LOW;
+                                        boolean expected = adminLow ? LabelPack.check(raw(type, new ReviewRules
+                                                .Proposed(effect, target, asList, action, amount, recipient, false,
+                                                LabelRiskTier.MEDIUM, null))).isEmpty() : pack;
+                                        if (ours != expected) {
+                                            disagreements.add(type + " " + effect + " " + tier + " t=" + target
+                                                    + " a=" + action + " q=" + amount + " r=" + recipient + " list="
+                                                    + asList + ": ours " + ours + ", pack " + pack);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertThat(combos).isGreaterThan(2000);
+        assertThat(disagreements).isEmpty();
+    }
+
+    private static LabelPack.RawLabel raw(CapabilityType type, ReviewRules.Proposed p) {
+        boolean tool = type == CapabilityType.TOOL;
+        return new LabelPack.RawLabel(type, tool ? "MCP" : "A2A", tool ? "broker" : "advisor",
+                tool ? "place_order" : "analyze", tool ? "broker_place_order" : publicSkill(),
+                tool ? "mcp.tool/1" : "a2a.skill/1", PIN, p.effect(), p.targetArg(), p.targetIsList(), p.actionArg(),
+                p.quantityArg(), p.recipientArg(), p.outsideContent(), p.riskTier(), p.note());
+    }
+
+    private static String publicSkill() {
+        return com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aCapabilityRegistrar.publicName("advisor",
+                "analyze");
+    }
+
+    @Test
+    @DisplayName("a tool's inputs are read from its input schema, in its order, with which are required")
+    void inputsFromTheDefinition() {
+        String def = "{\"name\":\"place_order\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"symbol\":{},"
+                + "\"side\":{},\"quantity\":{}},\"required\":[\"symbol\",\"quantity\"]}}";
+        assertThat(ReviewRules.inputs(def)).containsExactly(new ReviewRules.Input("symbol", true),
+                new ReviewRules.Input("side", false), new ReviewRules.Input("quantity", true));
+        assertThat(ReviewRules.inputNames(def)).containsExactly("symbol", "side", "quantity");
+        assertThat(ReviewRules.inputs("{\"name\":\"analyze\",\"description\":\"free text\"}")).isEmpty();
+        assertThat(ReviewRules.inputs("not json")).isEmpty();
+        assertThat(ReviewRules.inputs(null)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("where a label loosens is said in the page's words")
+    void looserInWords() {
+        assertThat(ReviewRules.words(List.of("risk"))).isEqualTo("its risk");
+        assertThat(ReviewRules.words(List.of("effect", "risk", "target")))
+                .isEqualTo("what it does, its risk and the input it acts on");
+        assertThat(ReviewRules.words(List.of())).isEmpty();
+    }
+}

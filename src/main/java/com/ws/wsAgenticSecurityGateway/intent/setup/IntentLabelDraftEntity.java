@@ -156,7 +156,11 @@ public class IntentLabelDraftEntity {
     @Column(name = "open_slot")
     private Integer openSlot;
 
-    /** REVIEWED, REDRAFTED or NOT_LISTED, once closed. */
+    /**
+     * Once closed: REVIEWED (a label was approved for this version another way), REDRAFTED, NOT_LISTED, or an admin's
+     * review on the Intent setup page (build order step 37): APPROVED (as drafted), EDITED (approved with changes) or
+     * REJECTED.
+     */
     @Column(name = "closed_why", length = 16)
     private String closedWhy;
 
@@ -165,4 +169,26 @@ public class IntentLabelDraftEntity {
 
     @Column(name = "closed_at")
     private LocalDateTime closedAt;
+
+    /** The admin who approved or rejected it (build order step 37), as the records show them, and their account. */
+    @Column(name = "reviewed_by")
+    private String reviewedBy;
+    @Column(name = "reviewed_by_sub")
+    private String reviewedBySub;
+
+    /** Why, in the admin's words: required when approving it loosens a label, optional otherwise. */
+    @Column(name = "review_reason", length = 500)
+    private String reviewReason;
+
+    /** The label and the version of it the review approved (APPROVED or EDITED). */
+    @Column(name = "reviewed_label_id")
+    private UUID reviewedLabelId;
+    @Column(name = "reviewed_label_version")
+    private Integer reviewedLabelVersion;
+
+    /** When an admin put a rejected draft back for review, and who: from then on the rejection holds nothing back. */
+    @Column(name = "reopened_at")
+    private LocalDateTime reopenedAt;
+    @Column(name = "reopened_by")
+    private String reopenedBy;
 }

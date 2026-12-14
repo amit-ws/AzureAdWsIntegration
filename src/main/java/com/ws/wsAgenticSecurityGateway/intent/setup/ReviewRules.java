@@ -1,0 +1,247 @@
+package com.ws.wsAgenticSecurityGateway.intent.setup;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * What a label must meet before an admin approves it on the Intent setup page (build order step 37), in plain words
+ * for the person approving. The rules are a config pack's (LabelPack checks the same, and a test keeps the two in
+ * step), except that an admin may mark a change low risk, and every input a label names must be one of the tool's own
+ * inputs. Also says where a label is looser than another one, in the same words the page uses. Plain code, no state.
+ */
+public final class ReviewRules {
+
+    private ReviewRules() {
+    }
+
+    /** The longest note a label may carry. */
+    static final int MAX_NOTE = 300;
+
+    /**
+     * A label as an admin approves it: what the checks read, its risk tier and an optional note.
+     *
+     * @param effect         what it does: read, change (WRITE) or send
+     * @param targetArg      the input naming what a call acts on, or null
+     * @param targetIsList   true when that input holds a comma-separated list
+     * @param actionArg      the input saying which way a change goes, or null
+     * @param quantityArg    the input with the amount of a change, or null
+     * @param recipientArg   the input naming who or where a send goes, or null
+     * @param outsideContent true when the result may carry text someone else wrote
+     * @param riskTier       none for a read, low, medium or high for a change, high for a send
+     * @param note           a note for people, or null
+     */
+    public record Proposed(ToolEffect effect, String targetArg, boolean targetIsList, String actionArg,
+                           String quantityArg, String recipientArg, boolean outsideContent, LabelRiskTier riskTier,
+                           String note) {
+
+        public Proposed {
+            targetArg = blankToNull(targetArg);
+            actionArg = blankToNull(actionArg);
+            quantityArg = blankToNull(quantityArg);
+            recipientArg = blankToNull(recipientArg);
+            note = blankToNull(note);
+        }
+
+        /** As the strictness check reads a draft. */
+        LabelDraft asDraft() {
+            return new LabelDraft(effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg,
+                    outsideContent, riskTier, null, null, null, null, null, null);
+        }
+
+        /** As a label of this kind, published under this name. */
+        ToolLabel asLabel(CapabilityType type, String publishedName) {
+            return new ToolLabel(type, publishedName, effect, targetArg, targetIsList, actionArg, quantityArg,
+                    recipientArg, outsideContent, note);
+        }
+    }
+
+    /** The draft's own label, as an admin would approve it unchanged (with no note). */
+    public static Proposed asDrafted(IntentLabelDraftEntity d) {
+        return new Proposed(d.getEffect() == null ? null : ToolEffect.valueOf(d.getEffect()), d.getTargetArg(),
+                d.isTargetIsList(), d.getActionArg(), d.getQuantityArg(), d.getRecipientArg(), d.isOutsideContent(),
+                d.getRiskTier() == null ? null : LabelRiskTier.valueOf(d.getRiskTier()), null);
+    }
+
+    /**
+     * Every reason this label can't be approved for a tool or skill with these inputs, in plain words; empty when it
+     * can be.
+     */
+    public static List<String> problems(CapabilityType type, Proposed p, Set<String> inputs) {
+        List<String> out = new ArrayList<>();
+        if (p.effect() == null) {
+            out.add("Choose what it does: reads only, changes something, or sends something.");
+        }
+        if (p.riskTier() == null) {
+            out.add("Choose its risk.");
+        } else if (p.effect() != null) {
+            switch (p.effect()) {
+                case READ -> {
+                    if (p.riskTier() != LabelRiskTier.NONE) {
+                        out.add("A tool that only reads has no risk: choose None.");
+                    }
+                }
+                case WRITE -> {
+                    if (p.riskTier() == LabelRiskTier.NONE) {
+                        out.add("A tool that changes something has a risk: choose low, medium or high.");
+                    }
+                }
+                case SEND -> {
+                    if (p.riskTier() != LabelRiskTier.HIGH) {
+                        out.add("A tool that sends something is high risk.");
+                    }
+                }
+            }
+        }
+
+        // Each input named is one of the tool's own, and plays one role.
+        Set<String> used = new HashSet<>();
+        Map<String, String> named = new LinkedHashMap<>();
+        named.put("target", p.targetArg());
+        named.put("action", p.actionArg());
+        named.put("amount", p.quantityArg());
+        named.put("recipient", p.recipientArg());
+        for (String input : named.values()) {
+            if (input == null) {
+                continue;
+            }
+            if (inputs == null || !inputs.contains(input)) {
+                out.add("'" + input + "' isn't one of its inputs.");
+            } else if (!used.add(input)) {
+                out.add("'" + input + "' can play only one role.");
+            }
+        }
+        if (p.targetIsList() && p.targetArg() == null) {
+            out.add("Choose the input it acts on before marking it as a list.");
+        }
+
+        // Roles must make sense for what it is and does.
+        boolean anyRole = p.targetArg() != null || p.actionArg() != null || p.quantityArg() != null
+                || p.recipientArg() != null || p.targetIsList();
+        if (type == CapabilityType.SKILL) {
+            if (anyRole) {
+                out.add("A skill takes free text, so none of its inputs can have a role.");
+            }
+        } else if (type == CapabilityType.TOOL && p.effect() != null) {
+            switch (p.effect()) {
+                case READ -> {
+                    if (p.actionArg() != null || p.quantityArg() != null || p.recipientArg() != null) {
+                        out.add("A tool that only reads can name only the input it acts on.");
+                    }
+                }
+                case WRITE -> {
+                    if (p.targetArg() == null) {
+                        out.add("A tool that changes something must name the input it acts on.");
+                    }
+                    if (p.recipientArg() != null) {
+                        out.add("A tool that changes something can't name who receives it: a tool that sends is "
+                                + "a send.");
+                    }
+                }
+                case SEND -> {
+                    if (p.recipientArg() == null) {
+                        out.add("A tool that sends something must name the input saying who receives it.");
+                    }
+                    if (p.actionArg() != null || p.quantityArg() != null) {
+                        out.add("A tool that sends something can't name which way or how much.");
+                    }
+                }
+            }
+        } else if (type != CapabilityType.TOOL && type != CapabilityType.SKILL) {
+            out.add("Only tools and skills get labels.");
+        }
+
+        if (p.note() != null) {
+            if (p.note().length() > MAX_NOTE) {
+                out.add("Keep the note to " + MAX_NOTE + " characters.");
+            } else if (p.note().chars().anyMatch(c -> Character.isISOControl(c) && c != '\n')) {
+                out.add("The note can hold plain text and line breaks only.");
+            }
+        }
+        return out;
+    }
+
+    /** The words for each part where one label is looser than another, as the page shows them. */
+    static final Map<String, String> LOOSER_WORDS = Map.of(
+            "effect", "what it does",
+            "outside content", "whether it brings in outside content",
+            "risk", "its risk",
+            "target", "the input it acts on",
+            "list", "whether that input is a list",
+            "action", "the input saying which way the change goes",
+            "amount", "the input with the amount",
+            "recipient", "the input naming who receives it");
+
+    /** The parts in words, joined: "its risk and the input it acts on". */
+    static String words(List<String> parts) {
+        List<String> w = new ArrayList<>();
+        for (String p : parts) {
+            w.add(LOOSER_WORDS.getOrDefault(p, p));
+        }
+        if (w.size() <= 1) {
+            return w.isEmpty() ? "" : w.get(0);
+        }
+        return String.join(", ", w.subList(0, w.size() - 1)) + " and " + w.get(w.size() - 1);
+    }
+
+    /** One input a tool declares: its name and whether the tool requires it. */
+    public record Input(String name, boolean required) {
+    }
+
+    /**
+     * The inputs a tool declares, in its own order, from its kept definition (its input schema's properties); none
+     * for a skill, which takes free text, or for a definition that can't be read.
+     */
+    public static List<Input> inputs(String definitionText) {
+        List<Input> out = new ArrayList<>();
+        if (definitionText == null) {
+            return out;
+        }
+        try {
+            JsonNode def = JSON.readTree(definitionText);
+            JsonNode schema = def == null ? null : def.get("inputSchema");
+            JsonNode props = schema == null ? null : schema.get("properties");
+            Set<String> required = new HashSet<>();
+            JsonNode req = schema == null ? null : schema.get("required");
+            if (req != null && req.isArray()) {
+                req.forEach(r -> {
+                    if (r.isTextual()) {
+                        required.add(r.asText());
+                    }
+                });
+            }
+            if (props != null && props.isObject()) {
+                props.fieldNames().forEachRemaining(n -> out.add(new Input(n, required.contains(n))));
+            }
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
+        return out;
+    }
+
+    /** The names of the inputs a tool declares. */
+    public static Set<String> inputNames(String definitionText) {
+        Set<String> out = new LinkedHashSet<>();
+        for (Input i : inputs(definitionText)) {
+            out.add(i.name());
+        }
+        return out;
+    }
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s;
+    }
+}
