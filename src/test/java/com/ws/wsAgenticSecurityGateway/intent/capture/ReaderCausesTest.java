@@ -1,0 +1,67 @@
+package com.ws.wsAgenticSecurityGateway.intent.capture;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Build order step 19: every recorded capture cause reads as one plain reason, for the person (three reasons, each with
+ * its own advice) and for admins (finer). A cause this version doesn't know never reads as the reader being down.
+ */
+class ReaderCausesTest {
+
+    @Test
+    @DisplayName("the person's reason: unavailable, slow or unsure, for every cause the gateway records")
+    void forThePerson() {
+        assertThat(ReaderCauses.forPerson("model-down")).isEqualTo(ReaderCauses.READER_UNAVAILABLE);
+        assertThat(ReaderCauses.forPerson("not-configured")).isEqualTo(ReaderCauses.READER_UNAVAILABLE);
+        assertThat(ReaderCauses.forPerson("interrupted")).isEqualTo(ReaderCauses.READER_UNAVAILABLE);
+        assertThat(ReaderCauses.forPerson("model-mismatch")).isEqualTo(ReaderCauses.READER_UNAVAILABLE);
+        assertThat(ReaderCauses.forPerson("model-error")).isEqualTo(ReaderCauses.READER_UNAVAILABLE);
+        assertThat(ReaderCauses.forPerson("timeout")).isEqualTo(ReaderCauses.READER_SLOW);
+        assertThat(ReaderCauses.forPerson("unsure")).isEqualTo(ReaderCauses.UNSURE);
+        assertThat(ReaderCauses.forPerson("invalid-output")).isEqualTo(ReaderCauses.UNSURE);
+    }
+
+    @Test
+    @DisplayName("a cause this version doesn't know (or none) reads as unsure, the wording every fallback had before")
+    void unknownCause() {
+        assertThat(ReaderCauses.forPerson("something-new")).isEqualTo(ReaderCauses.UNSURE);
+        assertThat(ReaderCauses.forPerson(null)).isEqualTo(ReaderCauses.UNSURE);
+        assertThat(ReaderCauses.forPerson("")).isEqualTo(ReaderCauses.UNSURE);
+        assertThat(ReaderCauses.reason("something-new")).isEqualTo(ReaderCauses.OTHER);
+        assertThat(ReaderCauses.reason(null)).isEqualTo(ReaderCauses.OTHER);
+    }
+
+    @Test
+    @DisplayName("the admin's reason keeps apart what the person's doesn't: another model, a failure, an answer that "
+            + "didn't fit")
+    void forAdmins() {
+        assertThat(ReaderCauses.reason("model-down").code()).isEqualTo("unavailable");
+        assertThat(ReaderCauses.reason("model-mismatch").code()).isEqualTo("wrong-model");
+        assertThat(ReaderCauses.reason("model-error").code()).isEqualTo("error");
+        assertThat(ReaderCauses.reason("timeout").code()).isEqualTo("slow");
+        assertThat(ReaderCauses.reason("invalid-output").code()).isEqualTo("didnt-fit");
+        assertThat(ReaderCauses.reason("unsure").code()).isEqualTo("unsure");
+        assertThat(ReaderCauses.REASONS).extracting(ReaderCauses.Reason::label)
+                .doesNotHaveDuplicates().allSatisfy(l -> assertThat(l).doesNotContain("model-").doesNotContain("—"));
+    }
+
+    @Test
+    @DisplayName("only a refused connection (or no address) means the reader can't be reached")
+    void unreachable() {
+        assertThat(ReaderCauses.unreachable("model-down")).isTrue();
+        assertThat(ReaderCauses.unreachable("not-configured")).isTrue();
+        assertThat(ReaderCauses.unreachable("timeout")).isFalse();
+        assertThat(ReaderCauses.unreachable("model-error")).isFalse();
+        assertThat(ReaderCauses.unreachable(null)).isFalse();
+    }
+
+    @Test
+    @DisplayName("the reasons a message can get no request are exactly the three the person is told about")
+    void noRequestReasons() {
+        assertThat(ReaderCauses.NO_REQUEST).containsExactly(ReaderCauses.TOO_MANY_MESSAGES, ReaderCauses.CHECKS_OFF,
+                ReaderCauses.NOT_SAVED);
+    }
+}

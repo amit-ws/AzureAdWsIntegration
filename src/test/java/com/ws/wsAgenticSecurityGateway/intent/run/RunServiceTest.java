@@ -604,4 +604,51 @@ class RunServiceTest {
             verifyNoInteractions(store);
         }
     }
+
+    @Nested
+    @DisplayName("why a message got no request (build order step 19)")
+    class NoRequestNote {
+
+        private Hop withRun(IntentMode mode, UUID id) {
+            Hop h = hop(consoleAttrs(), mode);
+            h.setRun(id, RunOrigin.CONSOLE);
+            return h;
+        }
+
+        @Test
+        @DisplayName("noted on the step's run with the step's state, once per run on this gateway")
+        void notedOnce() {
+            UUID id = UUID.randomUUID();
+            runs.noteNoTask(withRun(IntentMode.ON, id), TENANT, "too-many-messages", NOW);
+            runs.noteNoTask(withRun(IntentMode.ON, id), TENANT, "not-saved", NOW);
+            org.mockito.Mockito.verify(store).noteNoTask(id, TENANT, "too-many-messages", "ON", NOW);
+            org.mockito.Mockito.verifyNoMoreInteractions(store);
+
+            UUID watched = UUID.randomUUID();
+            runs.noteNoTask(withRun(IntentMode.WATCH, watched), TENANT, "too-many-messages", NOW);
+            org.mockito.Mockito.verify(store).noteNoTask(watched, TENANT, "too-many-messages", "WATCH", NOW);
+        }
+
+        @Test
+        @DisplayName("a step with the checks off, or with no run, notes nothing")
+        void offOrNoRun() {
+            runs.noteNoTask(withRun(IntentMode.OFF, UUID.randomUUID()), TENANT, "checks-off", NOW);
+            runs.noteNoTask(hop(consoleAttrs(), IntentMode.ON), TENANT, "checks-off", NOW);
+            runs.noteNoTask(null, TENANT, "checks-off", NOW);
+            runs.noteNoTask(withRun(IntentMode.ON, UUID.randomUUID()), null, "checks-off", NOW);
+            org.mockito.Mockito.verifyNoInteractions(store);
+        }
+
+        @Test
+        @DisplayName("a write that fails never throws, and a later step of the same message may note it")
+        void failedWriteRetried() {
+            UUID id = UUID.randomUUID();
+            org.mockito.Mockito.doThrow(new IllegalStateException("db down")).doReturn(true).when(store)
+                    .noteNoTask(eq(id), eq(TENANT), anyString(), anyString(), any());
+            runs.noteNoTask(withRun(IntentMode.ON, id), TENANT, "not-saved", NOW);
+            runs.noteNoTask(withRun(IntentMode.ON, id), TENANT, "not-saved", NOW);
+            org.mockito.Mockito.verify(store, org.mockito.Mockito.times(2)).noteNoTask(id, TENANT, "not-saved", "ON",
+                    NOW);
+        }
+    }
 }

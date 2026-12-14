@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
@@ -185,6 +186,7 @@ public class FrontDoorTaskBinder {
             // The turn already ran a step with task checks off (M0b): no task is captured or used for it.
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STARTED_OFF, null));
             log.info("Front door: turn {} already ran a step with task checks off; no task", words.turnId());
+            noteNoTask(hop, tenant, ReaderCauses.CHECKS_OFF);
             return;
         }
 
@@ -212,6 +214,7 @@ public class FrontDoorTaskBinder {
                         "too many new messages in the last minute"));
                 log.warn("Front door: too many new messages from one person in the last minute; turn {} gets no task",
                         words.turnId());
+                noteNoTask(hop, tenant, ReaderCauses.TOO_MANY_MESSAGES);
                 return;
             }
             long captureStart = System.nanoTime();
@@ -247,13 +250,27 @@ public class FrontDoorTaskBinder {
         } catch (TaskStore.TaskConflictException e) {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.CONFLICT, "different words in the same turn"));
             log.warn("Front door: turn {} already has a task for different words; no task", words.turnId());
+            noteNoTask(hop, tenant, ReaderCauses.NOT_SAVED);
         } catch (IllegalArgumentException e) {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.REFUSED, "the task store refused the task"));
             log.warn("Front door: the task store refused the task for turn {}", words.turnId());
+            noteNoTask(hop, tenant, ReaderCauses.NOT_SAVED);
         } catch (RuntimeException e) {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STORE_ERROR, e.getClass().getSimpleName()));
             log.warn("Front door: storing the task for turn {} failed ({})", words.turnId(),
                     e.getClass().getSimpleName());
+            noteNoTask(hop, tenant, ReaderCauses.NOT_SAVED);
+        }
+    }
+
+    /**
+     * Build order step 19: notes on the turn's run why the message got no request, so the person is told the real
+     * reason (an On step's note only) and admins can count the per-person limit's hits. Never throws.
+     */
+    private void noteNoTask(Hop hop, String tenant, String cause) {
+        RunService r = runs;
+        if (r != null) {
+            r.noteNoTask(hop, tenant, cause, Instant.now());
         }
     }
 

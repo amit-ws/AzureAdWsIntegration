@@ -31,7 +31,10 @@ import java.util.UUID;
 @Table(name = "intent_task", schema = "ws_agentic_security",
         uniqueConstraints = @UniqueConstraint(name = "uk_intent_task_turn",
                 columnNames = {"ws_tenant_name", "owner_sub", "front_door_azp", "turn_id"}),
-        indexes = @Index(name = "idx_intent_task_expires_at", columnList = "expires_at"))
+        indexes = {
+                @Index(name = "idx_intent_task_expires_at", columnList = "expires_at"),
+                // Build order step 19: a tenant's requests over a time window, for the Request reader card.
+                @Index(name = "idx_intent_task_tenant_created", columnList = "ws_tenant_name, created_at")})
 @Data
 @NoArgsConstructor
 @AllArgsConstructor

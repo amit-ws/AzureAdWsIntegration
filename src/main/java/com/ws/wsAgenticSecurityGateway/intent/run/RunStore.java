@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.run;
 
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import jakarta.annotation.PostConstruct;
@@ -158,6 +159,40 @@ public class RunStore {
             return Optional.empty();
         }
         return runs.findIdByTask(tenant, taskId);
+    }
+
+    /**
+     * Build order step 19: notes why the run's console message got no request, with the state of the step that found
+     * it. The first note stays. True when this call wrote it.
+     */
+    @Transactional(timeout = 2)
+    public boolean noteNoTask(UUID runId, String tenant, String cause, String mode, Instant now) {
+        if (runId == null || tenant == null || !ReaderCauses.NO_REQUEST.contains(cause)) {
+            return false;
+        }
+        return runs.noteNoTask(runId, tenant, cause, mode, utc(now)) > 0;
+    }
+
+    /**
+     * Build order step 19: why one person's console message got no request, as an On step noted it; empty when no On
+     * step noted a reason (a Watch only step's note stays off the person's screens, as Watch only's requests do).
+     */
+    @Transactional(readOnly = true, timeout = 2)
+    public Optional<String> noTaskCause(RunKey key) {
+        if (key == null || key.tenant() == null || key.sub() == null || key.azp() == null || key.turnId() == null) {
+            return Optional.empty();
+        }
+        return runs.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(key.tenant(), key.sub(), key.azp(),
+                        key.turnId())
+                .filter(r -> "ON".equals(r.getNoTaskMode()))
+                .map(IntentRunEntity::getNoTaskCause)
+                .filter(ReaderCauses.NO_REQUEST::contains);
+    }
+
+    /** Build order step 19: how many of a tenant's runs started since then got no request for this reason. */
+    @Transactional(readOnly = true, timeout = 2)
+    public long countNoTask(String tenant, Instant from, String cause) {
+        return runs.countNoTask(tenant, utc(from), cause);
     }
 
     /** One run, only in its own tenant. */

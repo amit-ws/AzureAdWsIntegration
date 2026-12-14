@@ -82,4 +82,20 @@ public class IntentRunEntity {
     /** The run's task, set once. */
     @Column(name = "task_id")
     private UUID taskId;
+
+    /**
+     * Build order step 19: why the run's console message got no request ({@code too-many-messages},
+     * {@code checks-off} or {@code not-saved}, see ReaderCauses), set once by the first step that found it. Null when
+     * the message got a request, or nothing kept it from getting one.
+     */
+    @Column(name = "no_task_cause", length = 24)
+    private String noTaskCause;
+
+    /** The state of the step that set {@link #noTaskCause}: WATCH or ON. The person's screens show only On's. */
+    @Column(name = "no_task_mode", length = 8)
+    private String noTaskMode;
+
+    /** When {@link #noTaskCause} was set. */
+    @Column(name = "no_task_at")
+    private LocalDateTime noTaskAt;
 }

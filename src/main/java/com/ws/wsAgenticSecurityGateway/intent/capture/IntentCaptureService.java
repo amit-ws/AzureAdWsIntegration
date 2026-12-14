@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 
@@ -25,9 +26,14 @@ import java.util.regex.PatternSyntaxException;
  * and code checks every value against the words. Whatever happens, the result is a task the task store accepts: the
  * model's checked task, or the safe fallback.
  *
- * <p><b>Fallback</b> (model down, too slow, an error, an answer that doesn't fit, or the model can't tell): read only,
- * open (reads of a limited number of companies), no send, no side or quantity, marked with the cause. Changes then
- * ask a person, sends are refused.
+ * <p><b>Fallback</b> (model down, too slow, an error, another model than the approved one, an answer that doesn't fit,
+ * or the model can't tell): read only, open (reads of a limited number of companies, within the open-request limit),
+ * no send, no side or quantity, marked with the cause. Every change and every send is then refused, never widened and
+ * never offered to the person as a card (IntentFactsService). Screens show the cause only by its plain name
+ * ({@link ReaderCauses}).
+ *
+ * <p><b>Health.</b> Every read tells {@link ReaderHealth} how it went (answered, unreachable, read or fell back), so
+ * the Request reader card shows the reader as the requests found it.
  *
  * <p><b>Loading.</b> The instructions and the output form are loaded at startup in every intent state, since a step
  * may run in On whatever state the gateway started in; if either is broken the gateway refuses to start. Capture is
@@ -65,6 +71,13 @@ public class IntentCaptureService {
     private final String promptVersion;
     private final CaptureModelClient client;
     private final CaptureValidator validator;
+    private volatile ReaderHealth health;
+
+    /** Step 19: every read tells the reader's health how it went. Optional, so tests can leave it out. */
+    @Autowired(required = false)
+    public void setReaderHealth(ReaderHealth health) {
+        this.health = health;
+    }
 
     public IntentCaptureService(IntentProperties properties) {
         this.properties = properties;
@@ -114,12 +127,29 @@ public class IntentCaptureService {
      * Writes the task for these words. Never throws, and always returns a task the task store accepts.
      */
     public CaptureResult capture(String words) {
+        CaptureResult r = read(words);
+        ReaderHealth h = health;
+        if (h != null) {
+            h.outcome(r.outcome());
+        }
+        return r;
+    }
+
+    private CaptureResult read(String words) {
         long t0 = System.nanoTime();
         if (words == null || words.isBlank()) {
             return fallback("no-words", t0, List.of(), Map.of());
         }
         try {
             CaptureModelClient.Answer answer = client.ask(systemPrompt, words, schemaJson);
+            ReaderHealth h = health;
+            if (h != null) {
+                if (answer.ok()) {
+                    h.answered(answer.servedModel());
+                } else {
+                    h.failed(answer.cause());
+                }
+            }
             if (!answer.ok()) {
                 return fallback(answer.cause(), t0, List.of(), answer.timings());
             }
@@ -176,8 +206,13 @@ public class IntentCaptureService {
         return r;
     }
 
-    private void warmUp() {
-        CaptureResult r = capture(WARM_UP_WORDS);
+    /**
+     * Loads the model before the first person's message. Its answer tells the reader's health whether the reader is up
+     * and which model it runs, but it isn't a person's message: it is never counted as a message read or fallen back
+     * (step 19).
+     */
+    void warmUp() {
+        CaptureResult r = read(WARM_UP_WORDS);
         if ("MODEL".equals(r.outcome())) {
             log.info("Capture warm-up done in {} ms {}", r.latencyMs(), timingSummary(r.timings()));
         } else {

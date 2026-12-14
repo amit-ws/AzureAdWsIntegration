@@ -6,6 +6,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunService;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
@@ -846,5 +847,83 @@ class FrontDoorTaskBinderTest {
         Hop noRun = hop(consoleAttrs());
         binder.bind(noRun, humanRoot(SUB, true), "amitdev.local");
         assertThat(noRun.taskRef()).isEqualTo(ref);
+    }
+
+    // ── Why a message got no request (build order step 19) ──────────────────────────────────────────
+
+    @Test
+    @DisplayName("step 19: the per-person limit's refusal is noted on the message's run; a message that gets its request "
+            + "notes nothing")
+    void limitRefusalNoted() {
+        RunService runs = mock(RunService.class);
+        binder.setRunService(runs);
+        when(runs.linkTask(any(), any(), any())).thenReturn(RunService.TaskLink.LINKED);
+        props.getCapture().setMaxNewTasksPerPersonPerMinute(1);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"), true));
+
+        assertThat(bind(consoleAttrs()).outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+        verify(runs, never()).noteNoTask(any(), any(), any(), any());
+
+        Map<String, Object> secondTurn = consoleAttrs();
+        secondTurn.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "turn-2"));
+        Hop h = hop(secondTurn);
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REFUSED);
+        verify(runs).noteNoTask(eq(h), eq("amitdev.local"), eq(ReaderCauses.TOO_MANY_MESSAGES), any());
+    }
+
+    @Test
+    @DisplayName("step 19: a message whose request already took a step with the checks off is noted as such")
+    void startedOffNoted() {
+        RunService runs = mock(RunService.class);
+        binder.setRunService(runs);
+        Hop h = hop(consoleAttrs());
+        h.markRunOffSeen();
+
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.STARTED_OFF);
+        verify(runs).noteNoTask(eq(h), eq("amitdev.local"), eq(ReaderCauses.CHECKS_OFF), any());
+        verifyNoInteractions(store, capture);
+    }
+
+    @Test
+    @DisplayName("step 19: a request that couldn't be saved is noted as not saved, each way saving fails")
+    void notSavedNoted() {
+        RunService runs = mock(RunService.class);
+        binder.setRunService(runs);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        doThrow(new IllegalStateException("db down")).when(store).createTask(any(), any());
+        Hop down = hop(consoleAttrs());
+        binder.bind(down, humanRoot(SUB, true), "amitdev.local");
+        assertThat(down.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.STORE_ERROR);
+        verify(runs).noteNoTask(eq(down), eq("amitdev.local"), eq(ReaderCauses.NOT_SAVED), any());
+
+        doThrow(new IllegalArgumentException("refused")).when(store).createTask(any(), any());
+        Hop refused = hop(consoleAttrs());
+        binder.bind(refused, humanRoot(SUB, true), "amitdev.local");
+        assertThat(refused.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REFUSED);
+        verify(runs).noteNoTask(eq(refused), eq("amitdev.local"), eq(ReaderCauses.NOT_SAVED), any());
+
+        doThrow(new TaskStore.TaskConflictException("other words")).when(store).createTask(any(), any());
+        Hop conflict = hop(consoleAttrs());
+        binder.bind(conflict, humanRoot(SUB, true), "amitdev.local");
+        assertThat(conflict.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.CONFLICT);
+        verify(runs).noteNoTask(eq(conflict), eq("amitdev.local"), eq(ReaderCauses.NOT_SAVED), any());
+    }
+
+    @Test
+    @DisplayName("step 19: without runs (as in tests) a refusal still says why on the step and never throws")
+    void noRunsNoNote() {
+        props.getCapture().setMaxNewTasksPerPersonPerMinute(1);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"), true));
+        bind(consoleAttrs());
+        Map<String, Object> secondTurn = consoleAttrs();
+        secondTurn.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "turn-2"));
+        assertThat(bind(secondTurn).detail()).contains("too many new messages");
     }
 }

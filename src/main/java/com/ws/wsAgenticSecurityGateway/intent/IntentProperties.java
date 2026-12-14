@@ -162,6 +162,15 @@ public class IntentProperties {
          * the single local model busy and push others into the fallback. Zero or less = no limit.
          */
         private int maxNewTasksPerPersonPerMinute = 10;
+
+        /**
+         * How often, in milliseconds, a gateway that runs background jobs checks that the reader is up and runs the
+         * approved model (build order step 19). The scheduled check reads the same key.
+         */
+        private long healthCheckMs = 20_000L;
+
+        /** How long one of those checks may take before the reader counts as down. */
+        private Duration healthCheckTimeout = Duration.ofSeconds(3);
     }
 
     /**

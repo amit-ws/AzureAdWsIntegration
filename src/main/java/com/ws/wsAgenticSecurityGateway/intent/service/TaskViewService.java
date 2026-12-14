@@ -1,13 +1,20 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunKey;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -28,6 +35,10 @@ import java.util.Optional;
  * address, argument values, results, rule ids or fact names. Only the person's own task: it is found by a key that
  * includes the person, its bytes are verified, and every approval is verified and checked to be theirs. Anything else
  * gets the same "not found".
+ *
+ * <p>Build order step 19: the view says why, in plain names only ({@link ReaderCauses}): why a request fell back to the
+ * safe defaults ({@code readCause}), that it was stopped because the checks were off when it started
+ * ({@code stopCause}), and, for a message that got no request, why not ({@code noRequest} on the "not found").
  */
 @Slf4j
 @Service
@@ -40,6 +51,13 @@ public class TaskViewService {
     private final HoldStore holds;
     private final IntentFactsService facts;
     private final IntentProperties properties;
+    private volatile RunStore runs;
+
+    /** Step 19: why a message got no request is kept with its run. Optional, so tests can leave it out. */
+    @Autowired(required = false)
+    public void setRunStore(RunStore runs) {
+        this.runs = runs;
+    }
 
     public TaskViewService(TaskStore tasks, TaskStateRegistry states, HoldStore holds, IntentFactsService facts,
                            IntentProperties properties) {
@@ -55,9 +73,21 @@ public class TaskViewService {
      * view for this turn (Off keeps no requests; one that isn't the person's gets the same answer).
      */
     static ApprovalService.Reply notFound() {
+        return notFound(null);
+    }
+
+    /**
+     * The same 404, saying why the person's own message got no request when an On step noted why (step 19):
+     * {@code "noRequest"} is one of {@link ReaderCauses#NO_REQUEST}. {@code "intent": "off"} still means only that
+     * there is no request view for this turn.
+     */
+    static ApprovalService.Reply notFound(String noRequest) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", NOT_FOUND);
         body.put("intent", "off");
+        if (noRequest != null) {
+            body.put("noRequest", noRequest);
+        }
         return new ApprovalService.Reply(404, body, null);
     }
 
@@ -65,7 +95,10 @@ public class TaskViewService {
     public ApprovalService.Reply forTurn(ApprovalGuard.Person p, String turnId, Instant now) {
         Optional<StoredTask> found = tasks.findOwnTurn(p.tenant(), p.sub(), p.iss(), properties.getFrontDoorAzp(),
                 turnId);
-        if (found.isEmpty() || found.get().watchOnly()) {
+        if (found.isEmpty()) {
+            return notFound(noRequestCause(p, turnId));
+        }
+        if (found.get().watchOnly()) {
             return notFound(); // a request captured in Watch only shows as Off shows it: none (M0b)
         }
         StoredTask t = found.get();
@@ -75,6 +108,8 @@ public class TaskViewService {
         Map<String, Object> task = summary(env);
         task.put("status", !TaskStore.ACTIVE.equals(t.status()) ? "stopped"
                 : now.getEpochSecond() >= env.exp() ? "ended" : "active");
+        task.put("readCause", readCause(env.task()));
+        task.put("stopCause", t.stoppedForIntentOff() ? ReaderCauses.CHECKS_OFF : null);
         Map<String, Object> counts = new LinkedHashMap<>();
         if (state.isPresent() && state.get().isKnown()) {
             counts.put("used", state.get().stepsUsed());
@@ -105,6 +140,34 @@ public class TaskViewService {
         body.put("stepsDropped", state.map(TaskState::stepRowsDropped).orElse(0));
         body.put("approvals", approvals(p, t, now));
         return new ApprovalService.Reply(200, body, null);
+    }
+
+    /**
+     * Why a request fell back to the safe defaults, by its plain name for the person (step 19); null when the reader
+     * read it.
+     */
+    static String readCause(TaskSpec spec) {
+        if (spec == null || spec.capture() == null || spec.capture().method() != CaptureMethod.FALLBACK) {
+            return null;
+        }
+        return ReaderCauses.forPerson(spec.capture().fallbackCause());
+    }
+
+    /**
+     * Why the person's own message got no request, as an On step noted it on the message's run (step 19); null when
+     * none was noted, the turn id isn't one, or the note can't be read.
+     */
+    private String noRequestCause(ApprovalGuard.Person p, String turnId) {
+        RunStore r = runs;
+        if (r == null || !TurnWords.validTurnId(turnId)) {
+            return null;
+        }
+        try {
+            return r.noTaskCause(new RunKey(p.tenant(), p.sub(), properties.getFrontDoorAzp(), turnId)).orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Turn view: couldn't read why a message got no request ({})", e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     /**

@@ -13,6 +13,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunKey;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -42,6 +44,8 @@ import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.resear
 import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.stored;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -145,8 +149,8 @@ class TaskViewServiceTest {
     // ── The request ──────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("body: task, steps, stepsDropped, approvals, in that order; the task has the summary plus status "
-            + "and steps")
+    @DisplayName("body: task, steps, stepsDropped, approvals, in that order; the task has the summary plus status, "
+            + "why it fell back or stopped (step 19), and steps")
     void shape() {
         given(research("TSLA").build());
         known();
@@ -155,7 +159,8 @@ class TaskViewServiceTest {
         assertThat(r.retryAfter()).isNull();
         assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals");
         assertThat(map(r.body().get("task")).keySet()).containsExactly("kind", "companies", "moreCompanies", "open",
-                "openLimit", "fallback", "side", "quantity", "send", "createdAt", "expiresAt", "status", "steps");
+                "openLimit", "fallback", "side", "quantity", "send", "createdAt", "expiresAt", "status", "readCause",
+                "stopCause", "steps");
     }
 
     @Test
@@ -536,5 +541,105 @@ class TaskViewServiceTest {
             when(holds.verify(older.id())).thenThrow(new IllegalStateException("db down"));
             assertThat(approvals(DURING)).extracting(m -> m.get("id")).containsExactly(newer.id().toString());
         }
+    }
+
+    // ── Why, in plain names (build order step 19) ────────────────────────────────────────────────────
+
+    private static final Map<String, Object> PLAIN_404 = Map.of("error", "This request wasn't found.", "intent", "off");
+
+    @Test
+    @DisplayName("step 19: a request that fell back says why in the person's plain name; the recorded cause never "
+            + "leaves the gateway")
+    void readCause() throws Exception {
+        Map<String, String> expected = new java.util.LinkedHashMap<>();
+        expected.put("model-down", "reader-unavailable");
+        expected.put("model-mismatch", "reader-unavailable");
+        expected.put("model-error", "reader-unavailable");
+        expected.put("not-configured", "reader-unavailable");
+        expected.put("timeout", "reader-slow");
+        expected.put("unsure", "unsure");
+        expected.put("invalid-output", "unsure");
+        expected.put("something-new", "unsure");
+        known();
+        for (Map.Entry<String, String> e : expected.entrySet()) {
+            given(fallback(e.getKey()));
+            ApprovalService.Reply r = reply(DURING);
+            Map<String, Object> task = map(r.body().get("task"));
+            assertThat(task.get("fallback")).as(e.getKey()).isEqualTo(true);
+            assertThat(task.get("readCause")).as(e.getKey()).isEqualTo(e.getValue());
+            if (!e.getKey().equals(e.getValue())) {
+                String json = new ObjectMapper().writeValueAsString(r.body());
+                assertThat(json).as(e.getKey()).doesNotContain("\"" + e.getKey() + "\"");
+            }
+        }
+        given(research("TSLA").build());
+        assertThat(task(DURING)).containsEntry("readCause", null).containsEntry("fallback", false);
+    }
+
+    @Test
+    @DisplayName("step 19: a request stopped because the checks were off when it started says so; no other stop does")
+    void stopCause() {
+        TaskEnvelope env = envelope(taskId, research("TSLA").build()).times(IAT, EXP).build();
+        known();
+        when(tasks.findOwnTurn(TENANT, SUB, IDP, FRONT_DOOR, TURN)).thenReturn(Optional.of(
+                new StoredTask(taskId, env, STOPPED, "trace", TaskStore.STOP_INTENT_OFF, false)));
+        assertThat(task(DURING)).containsEntry("status", "stopped").containsEntry("stopCause", "checks-off");
+
+        when(tasks.findOwnTurn(TENANT, SUB, IDP, FRONT_DOOR, TURN)).thenReturn(Optional.of(
+                new StoredTask(taskId, env, STOPPED, "trace", TaskStore.STOP_PERSON, false)));
+        assertThat(task(DURING)).containsEntry("status", "stopped").containsEntry("stopCause", null);
+
+        given(research("TSLA").build());
+        assertThat(task(DURING)).containsEntry("stopCause", null);
+    }
+
+    @Test
+    @DisplayName("step 19: a message that got no request says why, as an On step noted it on the message's own run")
+    void noRequestCause() {
+        RunStore runs = mock(RunStore.class);
+        view.setRunStore(runs);
+        when(runs.noTaskCause(new RunKey(TENANT, SUB, FRONT_DOOR, TURN))).thenReturn(Optional.of("too-many-messages"));
+
+        ApprovalService.Reply r = reply(DURING);
+
+        assertThat(r.status()).isEqualTo(404);
+        assertThat(r.body()).isEqualTo(Map.of("error", "This request wasn't found.", "intent", "off",
+                "noRequest", "too-many-messages"));
+    }
+
+    @Test
+    @DisplayName("step 19: nothing noted, a note that can't be read, or no runs kept: the same plain 404")
+    void noRequestCauseMissing() {
+        assertThat(reply(DURING).body()).isEqualTo(PLAIN_404);
+
+        RunStore runs = mock(RunStore.class);
+        view.setRunStore(runs);
+        when(runs.noTaskCause(any())).thenReturn(Optional.empty());
+        assertThat(reply(DURING).body()).isEqualTo(PLAIN_404);
+
+        when(runs.noTaskCause(any())).thenThrow(new IllegalStateException("db down"));
+        assertThat(reply(DURING).body()).isEqualTo(PLAIN_404);
+    }
+
+    @Test
+    @DisplayName("step 19: only the asking person's own message is looked up, a turn id that isn't one isn't, and a "
+            + "Watch only request stays the plain 404 without reading its run")
+    void ownMessageOnly() {
+        RunStore runs = mock(RunStore.class);
+        view.setRunStore(runs);
+        when(runs.noTaskCause(new RunKey(TENANT, "someone-else", FRONT_DOOR, TURN)))
+                .thenReturn(Optional.of("too-many-messages"));
+        when(runs.noTaskCause(new RunKey(TENANT, SUB, FRONT_DOOR, TURN))).thenReturn(Optional.empty());
+        assertThat(reply(DURING).body()).isEqualTo(PLAIN_404);
+
+        assertThat(view.forTurn(person, "not a turn", DURING).body()).isEqualTo(PLAIN_404);
+        verify(runs, never()).noTaskCause(new RunKey(TENANT, SUB, FRONT_DOOR, "not a turn"));
+
+        TaskEnvelope env = envelope(taskId, research("TSLA").build()).times(IAT, EXP).build();
+        when(tasks.findOwnTurn(TENANT, SUB, IDP, FRONT_DOOR, TURN)).thenReturn(Optional.of(
+                new StoredTask(taskId, env, "ACTIVE", "trace", null, true)));
+        org.mockito.Mockito.clearInvocations(runs);
+        assertThat(reply(DURING).body()).isEqualTo(PLAIN_404);
+        verifyNoInteractions(runs);
     }
 }

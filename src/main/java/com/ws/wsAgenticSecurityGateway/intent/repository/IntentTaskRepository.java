@@ -8,6 +8,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -37,6 +38,26 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
 
         String getCaptureMode();
     }
+
+    /**
+     * Build order step 19: how a tenant's messages since then were read, one row per outcome: {@code MODEL} (the
+     * reader read it) or the fallback's recorded cause (empty when a fallback names none). Each row: outcome, how many,
+     * how many have a reading time, and the median and 95th percentile of those times in milliseconds (null when none
+     * has one). Requests captured in Watch only count too: the reader read them all the same. Only the reader's two
+     * outcomes are counted, so a request written another way never reads as one the reader read.
+     */
+    @Query(value = "SELECT x.outcome, COUNT(*), COUNT(x.capture_ms), "
+            + "percentile_cont(0.5) WITHIN GROUP (ORDER BY x.capture_ms), "
+            + "percentile_cont(0.95) WITHIN GROUP (ORDER BY x.capture_ms) "
+            + "FROM (SELECT CASE WHEN m.method = 'FALLBACK' THEN COALESCE(m.cause, '') ELSE 'MODEL' END AS outcome, "
+            + "m.capture_ms "
+            + "FROM (SELECT CAST(t.task_json AS jsonb) -> 'task' -> 'capture' ->> 'method' AS method, "
+            + "CAST(t.task_json AS jsonb) -> 'task' -> 'capture' ->> 'fallbackCause' AS cause, t.capture_ms "
+            + "FROM ws_agentic_security.intent_task t "
+            + "WHERE t.ws_tenant_name = :tenant AND t.created_at >= :from) m "
+            + "WHERE m.method IN ('MODEL', 'FALLBACK')) x "
+            + "GROUP BY x.outcome", nativeQuery = true)
+    List<Object[]> readerOutcomes(@Param("tenant") String tenant, @Param("from") LocalDateTime from);
 
     /** Intent engine M0b step 10: the capture time and state of one tenant's task. */
     @Query("SELECT t.captureMs AS captureMs, t.captureMode AS captureMode FROM IntentTaskEntity t "

@@ -210,4 +210,71 @@ class IntentCaptureServiceTest {
         assertThat(r.spec().quantity()).isNull();
         assertThat(r.spec().recipient()).isNull();
     }
+
+    // ── The reader's health (build order step 19) ──────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("step 19: every read tells the reader's health how it went: read, unsure, another model")
+    void readsFeedTheHealth() throws IOException {
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        ReaderHealth health = new ReaderHealth(p);
+        svc.setReaderHealth(health);
+
+        nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
+                + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        assertThat(svc.capture("share me tesla stock news").outcome()).isEqualTo("MODEL");
+        assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.UP);
+        assertThat(health.snapshot().lastSuccessAt()).isNotNull();
+        assertThat(health.snapshot().runningModel()).isEqualTo("qwen3.5-4b-q4km");
+        assertThat(health.snapshot().lastFallbackAt()).isNull();
+
+        nextContent = "{\"mode\":\"UNCLEAR\",\"targets\":[],\"unnamedTargets\":false,\"side\":null,"
+                + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        assertThat(svc.capture("hmm, what about that thing").outcome()).isEqualTo("unsure");
+        assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.UP);
+        assertThat(health.snapshot().lastFallbackCause()).isEqualTo("unsure");
+
+        servedModel = "some-other-model";
+        assertThat(svc.capture("hmm, what about that thing").outcome()).isEqualTo("model-mismatch");
+        assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.WRONG_MODEL);
+        assertThat(health.snapshot().runningModel()).isEqualTo("some-other-model");
+    }
+
+    @Test
+    @DisplayName("step 19: a read that can't reach the reader marks it down at once")
+    void downReadMarksDown() {
+        IntentProperties p = enabledProps("http://127.0.0.1:1");
+        IntentCaptureService svc = new IntentCaptureService(p);
+        ReaderHealth health = new ReaderHealth(p);
+        svc.setReaderHealth(health);
+        assertFallback(svc.capture("share me tesla news"), "model-down");
+        assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.DOWN);
+        assertThat(health.snapshot().lastFallbackCause()).isEqualTo("model-down");
+        assertThat(health.snapshot().lastSuccessAt()).isNull();
+    }
+
+    @Test
+    @DisplayName("step 19: the startup warm-up tells the health whether the reader is up, but never counts as a "
+            + "message read or fallen back")
+    void warmUpIsNotAMessage() throws IOException {
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        ReaderHealth health = new ReaderHealth(p);
+        svc.setReaderHealth(health);
+        nextContent = "{\"mode\":\"READ\",\"targets\":[],\"unnamedTargets\":true,\"side\":null,"
+                + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        svc.warmUp();
+        assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.UP);
+        assertThat(health.snapshot().lastSuccessAt()).isNull();
+        assertThat(health.snapshot().lastFallbackAt()).isNull();
+
+        IntentProperties downProps = enabledProps("http://127.0.0.1:1");
+        IntentCaptureService down = new IntentCaptureService(downProps);
+        ReaderHealth downHealth = new ReaderHealth(downProps);
+        down.setReaderHealth(downHealth);
+        down.warmUp();
+        assertThat(downHealth.snapshot().state()).isEqualTo(ReaderHealth.State.DOWN);
+        assertThat(downHealth.snapshot().lastFallbackAt()).isNull();
+    }
 }

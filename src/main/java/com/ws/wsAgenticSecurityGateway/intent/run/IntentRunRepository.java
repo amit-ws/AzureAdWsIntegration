@@ -47,6 +47,19 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
     @Query("select r.id from IntentRunEntity r where r.wsTenantName = :tenant and r.taskId = :taskId")
     Optional<UUID> findIdByTask(@Param("tenant") String tenant, @Param("taskId") UUID taskId);
 
+    /** Build order step 19: why the run's console message got no request. The first note stays. 1 when written. */
+    @Modifying
+    @Query(value = "update ws_agentic_security.intent_run set no_task_cause = :cause, no_task_mode = :mode, "
+            + "no_task_at = :at where id = :id and ws_tenant_name = :tenant and no_task_cause is null",
+            nativeQuery = true)
+    int noteNoTask(@Param("id") UUID id, @Param("tenant") String tenant, @Param("cause") String cause,
+                   @Param("mode") String mode, @Param("at") LocalDateTime at);
+
+    /** Build order step 19: how many of a tenant's runs started since then got no request for this reason. */
+    @Query(value = "select count(*) from ws_agentic_security.intent_run where ws_tenant_name = :tenant "
+            + "and started_at >= :from and no_task_cause = :cause", nativeQuery = true)
+    long countNoTask(@Param("tenant") String tenant, @Param("from") LocalDateTime from, @Param("cause") String cause);
+
     /** How many of the two unique keys exist (2 when the table was created correctly). */
     @Query(value = "select count(*) from pg_constraint where conname in ('uk_intent_run_turn','uk_intent_run_task') "
             + "and conrelid = to_regclass('ws_agentic_security.intent_run')", nativeQuery = true)

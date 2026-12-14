@@ -1,0 +1,196 @@
+package com.ws.wsAgenticSecurityGateway.intent.report;
+
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderHealth;
+import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Build order step 19: the Request reader card. Whether this gateway's reader (the local model that reads each
+ * person's message) is up and runs the approved model, and, for the admin's tenant over the last days: how many
+ * messages it read, how many fell back to the safe defaults and why, how long a successful read took (median and 95th
+ * percentile), and how often the per-person limit kept a message from getting a request.
+ *
+ * <p>The reader's state is this gateway copy's (each copy has its own reader); the counts are the tenant's, from the
+ * stored requests and runs, so they survive restarts and agree across copies. Nothing here reads a person's words.
+ */
+@Service
+public class ReaderReportService {
+
+    /** The window shown when none is asked for: the last 24 hours. */
+    public static final int DEFAULT_DAYS = 1;
+    /** The longest window. */
+    public static final int MAX_DAYS = 30;
+
+    static final String NOTE = "The reader's state is this gateway's. The counts are your tenant's messages, and a "
+            + "message the reader couldn't read is handled with safe defaults: reads only, no changes or sends.";
+
+    private final ReaderHealth health;
+    private final IntentTaskRepository tasks;
+    private final RunStore runs;
+    private final IntentProperties properties;
+    private final Clock clock;
+
+    @Autowired
+    public ReaderReportService(ReaderHealth health, IntentTaskRepository tasks, RunStore runs,
+                               IntentProperties properties) {
+        this(health, tasks, runs, properties, Clock.systemUTC());
+    }
+
+    ReaderReportService(ReaderHealth health, IntentTaskRepository tasks, RunStore runs, IntentProperties properties,
+                        Clock clock) {
+        this.health = health;
+        this.tasks = tasks;
+        this.runs = runs;
+        this.properties = properties;
+        this.clock = clock;
+    }
+
+    /** Days asked for, kept between 1 and {@link #MAX_DAYS}. */
+    public static int days(int asked) {
+        return Math.max(1, Math.min(MAX_DAYS, asked));
+    }
+
+    /** The card for one tenant over the last {@code days} days (1 to 30). */
+    public Map<String, Object> report(String tenant, int days) {
+        Instant now = clock.instant();
+        Instant from = now.minus(Duration.ofDays(days(days)));
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("reader", reader(fresh(now)));
+        Map<String, Object> window = new LinkedHashMap<>();
+        window.put("days", days(days));
+        window.put("from", from.toString());
+        window.put("to", now.toString());
+        out.put("window", window);
+        out.put("reads", reads(tasks.readerOutcomes(tenant, utc(from))));
+        Map<String, Object> limit = new LinkedHashMap<>();
+        int perMinute = properties.getCapture().getMaxNewTasksPerPersonPerMinute();
+        limit.put("perMinute", perMinute > 0 ? perMinute : null);
+        limit.put("hits", runs.countNoTask(tenant, from, ReaderCauses.TOO_MANY_MESSAGES));
+        out.put("limit", limit);
+        out.put("note", NOTE);
+        return out;
+    }
+
+    /**
+     * The reader as last seen, checked again now when no check is recent (a gateway that runs no background jobs, or
+     * one whose checks stopped).
+     */
+    private ReaderHealth.Snapshot fresh(Instant now) {
+        ReaderHealth.Snapshot s = health.snapshot();
+        long everyMs = Math.max(30_000L, 2 * properties.getCapture().getHealthCheckMs());
+        if (s.state() != ReaderHealth.State.NOT_SET_UP
+                && (s.checkedAt() == null || s.checkedAt().isBefore(now.minusMillis(everyMs)))) {
+            return health.check();
+        }
+        return s;
+    }
+
+    static Map<String, Object> reader(ReaderHealth.Snapshot s) {
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("state", s.state().name().toLowerCase(Locale.ROOT).replace('_', '-'));
+        r.put("since", iso(s.since()));
+        r.put("checkedAt", iso(s.checkedAt()));
+        r.put("detail", s.detail());
+        Map<String, Object> model = new LinkedHashMap<>();
+        model.put("approved", s.approvedModel());
+        model.put("running", s.runningModel());
+        model.put("check", s.modelCheck().name().toLowerCase(Locale.ROOT));
+        r.put("model", model);
+        r.put("lastSuccessAt", iso(s.lastSuccessAt()));
+        if (s.lastFallbackAt() != null) {
+            ReaderCauses.Reason why = ReaderCauses.reason(s.lastFallbackCause());
+            Map<String, Object> last = new LinkedHashMap<>();
+            last.put("at", iso(s.lastFallbackAt()));
+            last.put("code", why.code());
+            last.put("label", why.label());
+            r.put("lastFallback", last);
+        } else {
+            r.put("lastFallback", null);
+        }
+        r.put("checkEverySeconds", s.checkEverySeconds());
+        r.put("readTimeoutMs", s.readTimeoutMs());
+        return r;
+    }
+
+    /**
+     * The tenant's messages by outcome: rows of [outcome, count, timed count, p50, p95] (see
+     * {@link IntentTaskRepository#readerOutcomes}). Reading time is for messages the reader read: a fallback's time is
+     * mostly the time limit itself.
+     */
+    static Map<String, Object> reads(List<Object[]> rows) {
+        long total = 0;
+        long read = 0;
+        long timed = 0;
+        Double p50 = null;
+        Double p95 = null;
+        Map<ReaderCauses.Reason, Long> byReason = new LinkedHashMap<>();
+        for (Object[] row : rows) {
+            String outcome = row[0] == null ? "" : row[0].toString();
+            long count = num(row[1]);
+            total += count;
+            if ("MODEL".equals(outcome)) {
+                read += count;
+                timed = num(row[2]);
+                p50 = dbl(row[3]);
+                p95 = dbl(row[4]);
+            } else {
+                byReason.merge(ReaderCauses.reason(outcome), count, Long::sum);
+            }
+        }
+        List<Map<String, Object>> reasons = new ArrayList<>();
+        for (ReaderCauses.Reason reason : ReaderCauses.REASONS) {
+            Long n = byReason.get(reason);
+            if (n != null && n > 0) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("code", reason.code());
+                m.put("label", reason.label());
+                m.put("count", n);
+                reasons.add(m);
+            }
+        }
+        Map<String, Object> time = new LinkedHashMap<>();
+        time.put("p50Ms", timed > 0 && p50 != null ? Math.round(p50) : null);
+        time.put("p95Ms", timed > 0 && p95 != null ? Math.round(p95) : null);
+        time.put("of", timed);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("total", total);
+        out.put("read", read);
+        out.put("fellBack", total - read);
+        out.put("byReason", reasons);
+        out.put("readTime", time);
+        return out;
+    }
+
+    private static long num(Object o) {
+        return o instanceof Number n ? n.longValue() : 0L;
+    }
+
+    private static Double dbl(Object o) {
+        return o instanceof Number n ? n.doubleValue() : null;
+    }
+
+    private static String iso(Instant at) {
+        return at == null ? null : at.toString();
+    }
+
+    private static LocalDateTime utc(Instant at) {
+        return LocalDateTime.ofEpochSecond(at.getEpochSecond(), 0, ZoneOffset.UTC);
+    }
+}

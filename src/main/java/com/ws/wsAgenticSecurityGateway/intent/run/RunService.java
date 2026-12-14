@@ -97,6 +97,8 @@ public class RunService {
     private final LinkedHashMap<RunKey, UUID> byKey = lru();
     /** What this gateway knows about a run, by its id. */
     private final LinkedHashMap<UUID, Cached> byId = lru();
+    /** Runs this gateway already noted a no-request reason for (bounded; the store keeps the first note). */
+    private final LinkedHashMap<UUID, Boolean> noTaskNoted = lru();
     /** Runs this gateway marked with an Off step (bounded; the store keeps the mark for good). */
     private final LinkedHashMap<UUID, Boolean> offSeen = lru();
     /** Off marks not yet written to the store, retried every few seconds (oldest first). */
@@ -451,6 +453,32 @@ public class RunService {
                     log.warn("Run {}: couldn't record the stopped task ({})", runId, e.getClass().getSimpleName());
                 }
             }
+        }
+    }
+
+    /**
+     * Build order step 19: notes on the step's run why its console message got no request (the first note stays), so
+     * the person can be told the real reason and admins can count the per-person limit's hits. Only for a step that
+     * reads the request (Watch only or On), and only once per run on this gateway. Never throws.
+     */
+    public void noteNoTask(Hop hop, String tenant, String cause, Instant at) {
+        UUID runId = hop != null ? hop.runId() : null;
+        if (runId == null || tenant == null || !hop.stepMode().mode().readsRequest()) {
+            return;
+        }
+        synchronized (lock) {
+            if (noTaskNoted.containsKey(runId)) {
+                return;
+            }
+            noTaskNoted.put(runId, Boolean.TRUE);
+        }
+        try {
+            store.noteNoTask(runId, tenant, cause, hop.stepMode().mode().name(), at);
+        } catch (RuntimeException e) {
+            synchronized (lock) {
+                noTaskNoted.remove(runId); // a later step of the same message may note it
+            }
+            log.warn("Run: couldn't note why run {} got no request ({})", runId, e.getClass().getSimpleName());
         }
     }
 
