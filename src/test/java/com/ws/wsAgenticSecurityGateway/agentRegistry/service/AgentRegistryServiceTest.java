@@ -13,6 +13,8 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegi
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
 
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -194,5 +196,115 @@ class AgentRegistryServiceTest {
         cache.clear();
         assertThat(service.listStanding("market-data", "t1").agentId()).as("the saved row, when there's no copy")
                 .isEqualTo(id);
+    }
+
+    // ── A reconnect replaces only the sessions that opened before it ───────────────────────────────────────────
+    // Two sessions of the same person with the same agent opening at the same moment used to end each other.
+
+    private static final LocalDateTime T0 = LocalDateTime.of(2026, 12, 14, 8, 0, 0);
+
+    private static GatewayAgentSessionEntity opened(String sessionId, LocalDateTime at, UUID rowId) {
+        return GatewayAgentSessionEntity.builder()
+                .id(rowId).sessionId(sessionId).connectedAt(at).status("CONNECTED").build();
+    }
+
+    @Test
+    void reconnect_replacesASessionThatOpenedEarlier() {
+        UUID agentId = UUID.randomUUID();
+        UUID person = UUID.randomUUID();
+        GatewayAgentSessionEntity older = opened("old", T0, UUID.randomUUID());
+        GatewayAgentSessionEntity opening = opened("new", T0.plusSeconds(1), UUID.randomUUID());
+        when(sessionRepository.findActiveSessionsForAgentAndHumanUser(agentId, person, "new"))
+                .thenReturn(List.of(older));
+        when(sessionRepository.findBySessionId("new")).thenReturn(Optional.of(opening));
+
+        List<String> replaced = service.disconnectExistingSessionsForIdentity(agentId, person, null, "sub", "new");
+
+        assertThat(replaced).containsExactly("old");
+        verify(sessionRepository).markDisconnected("old");
+        verify(auditService).auditServerSessionDisconnectedSync(eq("old"), any());
+    }
+
+    @Test
+    void reconnect_leavesASessionThatOpenedLaterAlone() {
+        UUID agentId = UUID.randomUUID();
+        UUID person = UUID.randomUUID();
+        GatewayAgentSessionEntity opening = opened("first", T0, UUID.randomUUID());
+        GatewayAgentSessionEntity later = opened("second", T0.plusNanos(1_000), UUID.randomUUID());
+        when(sessionRepository.findActiveSessionsForAgentAndHumanUser(agentId, person, "first"))
+                .thenReturn(List.of(later));
+        when(sessionRepository.findBySessionId("first")).thenReturn(Optional.of(opening));
+
+        List<String> replaced = service.disconnectExistingSessionsForIdentity(agentId, person, null, "sub", "first");
+
+        assertThat(replaced).isEmpty();
+        verify(sessionRepository, never()).markDisconnected("second");
+        verify(auditService, never()).auditServerSessionDisconnectedSync(eq("second"), any());
+    }
+
+    @Test
+    void twoSessionsOpeningAtTheSameMoment_exactlyOneIsReplaced_theOneWithTheLowerId() {
+        UUID agentId = UUID.randomUUID();
+        UUID person = UUID.randomUUID();
+        GatewayAgentSessionEntity a = opened("a", T0, new UUID(0, 2));
+        GatewayAgentSessionEntity b = opened("b", T0, new UUID(0, 1));
+        when(sessionRepository.findActiveSessionsForAgentAndHumanUser(agentId, person, "a")).thenReturn(List.of(b));
+        when(sessionRepository.findActiveSessionsForAgentAndHumanUser(agentId, person, "b")).thenReturn(List.of(a));
+        when(sessionRepository.findBySessionId("a")).thenReturn(Optional.of(a));
+        when(sessionRepository.findBySessionId("b")).thenReturn(Optional.of(b));
+
+        List<String> all = new ArrayList<>();
+        all.addAll(service.disconnectExistingSessionsForIdentity(agentId, person, null, "sub", "a"));
+        all.addAll(service.disconnectExistingSessionsForIdentity(agentId, person, null, "sub", "b"));
+
+        assertThat(all).containsExactly("b");
+        verify(sessionRepository).markDisconnected("b");
+        verify(sessionRepository, never()).markDisconnected("a");
+    }
+
+    @Test
+    void theSameRuleHoldsForAServiceIdentityAndForASignInWithNoPersonOrService() {
+        UUID agentId = UUID.randomUUID();
+        UUID nhi = UUID.randomUUID();
+        GatewayAgentSessionEntity opening = opened("first", T0, UUID.randomUUID());
+        GatewayAgentSessionEntity later = opened("second", T0.plusSeconds(2), UUID.randomUUID());
+        when(sessionRepository.findBySessionId("first")).thenReturn(Optional.of(opening));
+        when(sessionRepository.findActiveSessionsForAgentAndNhi(agentId, nhi, "first")).thenReturn(List.of(later));
+        when(sessionRepository.findActiveSessionsForAgentAndAuthIdentity(agentId, "sub", "first"))
+                .thenReturn(List.of(later));
+
+        assertThat(service.disconnectExistingSessionsForIdentity(agentId, null, nhi, "sub", "first")).isEmpty();
+        assertThat(service.disconnectExistingSessionsForIdentity(agentId, null, null, "sub", "first")).isEmpty();
+        verify(sessionRepository, never()).markDisconnected("second");
+    }
+
+    @Test
+    void openingSessionNotReadable_everyOtherSessionIsReplacedAsBefore() {
+        UUID agentId = UUID.randomUUID();
+        UUID person = UUID.randomUUID();
+        GatewayAgentSessionEntity x = opened("x", T0.plusSeconds(5), UUID.randomUUID());
+        GatewayAgentSessionEntity y = opened("y", T0.minusSeconds(5), UUID.randomUUID());
+        when(sessionRepository.findActiveSessionsForAgentAndHumanUser(agentId, person, "new"))
+                .thenReturn(List.of(x, y));
+        when(sessionRepository.findBySessionId("new")).thenReturn(Optional.empty());
+
+        assertThat(service.disconnectExistingSessionsForIdentity(agentId, person, null, "sub", "new"))
+                .containsExactly("x", "y");
+
+        when(sessionRepository.findBySessionId("new")).thenThrow(new IllegalStateException("two rows"));
+        assertThat(service.disconnectExistingSessionsForIdentity(agentId, person, null, "sub", "new"))
+                .containsExactly("x", "y");
+    }
+
+    @Test
+    void openedBefore_isATotalOrder() {
+        GatewayAgentSessionEntity early = opened("e", T0, new UUID(0, 9));
+        GatewayAgentSessionEntity late = opened("l", T0.plusNanos(1_000), new UUID(0, 1));
+        GatewayAgentSessionEntity twin = opened("t", T0, new UUID(0, 10));
+        assertThat(AgentRegistryService.openedBefore(early, late)).isTrue();
+        assertThat(AgentRegistryService.openedBefore(late, early)).isFalse();
+        assertThat(AgentRegistryService.openedBefore(early, twin)).isTrue();
+        assertThat(AgentRegistryService.openedBefore(twin, early)).isFalse();
+        assertThat(AgentRegistryService.openedBefore(early, early)).isFalse();
     }
 }

@@ -437,8 +437,13 @@ public class AgentRegistryService {
     }
 
     /**
-     * Disconnect the identity's other active sessions with this agent (a reconnect replaces them) and return their
-     * ids, so the session door can forget exactly those and leave other people's sessions with the agent alone.
+     * Disconnect the identity's other active sessions with this agent that opened before this one (a reconnect
+     * replaces them) and return their ids, so the session door can forget exactly those and leave other people's
+     * sessions with the agent alone. A session that opened after this one is left alone: two sessions opening at the
+     * same moment for the same identity used to end each other, so neither could be used; now the later one stays and
+     * the earlier one is replaced. "Earlier" is the opening time, then the record id, so both sides agree. If the later
+     * one looks before the earlier one's record is saved, both stay open until the next reconnect or the idle clean-up;
+     * nothing looks a session up by identity and agent, so that only delays the tidy-up.
      */
     @Transactional
     public List<String> disconnectExistingSessionsForIdentity(UUID agentId, UUID humanUserId, UUID nhiId,
@@ -456,6 +461,10 @@ public class AgentRegistryService {
         } else {
             staleSessions = sessionRepository.findActiveSessionsForAgentExcluding(agentId, excludeSessionId);
         }
+        GatewayAgentSessionEntity opening = openingSession(excludeSessionId);
+        if (opening != null) {
+            staleSessions = staleSessions.stream().filter(s -> openedBefore(s, opening)).toList();
+        }
 
         for (GatewayAgentSessionEntity stale : staleSessions) {
             String staleSessionId = stale.getSessionId();
@@ -468,6 +477,33 @@ public class AgentRegistryService {
                     staleSessions.size(), humanUserId, nhiId, authIdentity, agentId);
         }
         return staleSessions.stream().map(GatewayAgentSessionEntity::getSessionId).toList();
+    }
+
+    /** The session being opened, read back as stored; null when it can't be read (then every other one is replaced). */
+    private GatewayAgentSessionEntity openingSession(String sessionId) {
+        if (sessionId == null) {
+            return null;
+        }
+        try {
+            GatewayAgentSessionEntity s = sessionRepository.findBySessionId(sessionId).orElse(null);
+            return s != null && s.getConnectedAt() != null ? s : null;
+        } catch (RuntimeException e) {
+            log.warn("Couldn't read the opening session back ({}); replacing every other session as before",
+                    e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** Whether {@code a} opened before {@code b}: by opening time, then by record id (an order both sides share). */
+    static boolean openedBefore(GatewayAgentSessionEntity a, GatewayAgentSessionEntity b) {
+        if (a.getConnectedAt() == null) {
+            return true; // no time kept: treated as older, as every session was before
+        }
+        int byTime = a.getConnectedAt().compareTo(b.getConnectedAt());
+        if (byTime != 0) {
+            return byTime < 0;
+        }
+        return a.getId() != null && b.getId() != null && a.getId().compareTo(b.getId()) < 0;
     }
 
     @Async("auditExecutor")
