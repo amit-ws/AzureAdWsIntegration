@@ -24,8 +24,9 @@ import java.util.Set;
  * <ul>
  *   <li>the tenant is the one the sign-in's identity provider belongs to; a request naming another tenant is
  *       refused, and one naming none gets the sign-in's;</li>
- *   <li>an account the gateway recorded as anything but active (pending or blocked, in any tenant) is refused, read
- *       by the account's subject exactly as the data plane reads it; an account with no record at all is allowed;</li>
+ *   <li>an account the gateway recorded as blocked, in any tenant, is refused, and so is a record with no status or one
+ *       the gateway doesn't know (fail closed), read by the account's subject exactly as the data plane reads it; an
+ *       account with no record at all, or one still waiting for approval, is allowed (see {@link #mayAdminister});</li>
  *   <li>a change (anything but a read) needs a sign-in younger than the allowed age, else the caller is asked to sign
  *       in again (RFC 9470).</li>
  * </ul>
@@ -79,7 +80,7 @@ public class AdminRequestFilter extends OncePerRequestFilter {
             responses.refuse(request, response, AdminRefusal.KEYS_UNAVAILABLE, tenant);
             return;
         }
-        if (statuses != null && statuses.stream().anyMatch(s -> s == null || !"ACTIVE".equalsIgnoreCase(s.trim()))) {
+        if (statuses != null && statuses.stream().anyMatch(s -> !mayAdminister(s))) {
             responses.refuse(request, response, AdminRefusal.ACCOUNT_NOT_ACTIVE, tenant);
             return;
         }
@@ -94,5 +95,21 @@ public class AdminRequestFilter extends OncePerRequestFilter {
         request.setAttribute(AdminActor.ATTR,
                 new AdminActor(jwt.getSubject(), jwt.getClaimAsString("preferred_username"), tenant));
         chain.doFilter(request, response);
+    }
+
+    /**
+     * Whether a person record with this status leaves its owner able to use the admin routes. Active and waiting for
+     * approval do; blocked doesn't, and neither does a missing or unknown status (fail closed). A record waiting for
+     * approval says no more against the person than having no record, which is allowed: it only means the gateway has
+     * met them, say through an agent console, and no admin has yet let them act through agents. Refusing it locked out
+     * any admin who had once signed in to a console, and since approving people is itself an admin change, it left a
+     * lone admin no way back. Approval still governs what the person may run through agents, which is checked there.
+     */
+    static boolean mayAdminister(String status) {
+        if (status == null) {
+            return false;
+        }
+        String s = status.trim();
+        return "ACTIVE".equalsIgnoreCase(s) || "PENDING".equalsIgnoreCase(s);
     }
 }

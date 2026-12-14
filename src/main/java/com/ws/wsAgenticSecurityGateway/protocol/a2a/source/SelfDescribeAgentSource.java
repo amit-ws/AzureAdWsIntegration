@@ -11,7 +11,8 @@ import java.util.List;
  * Unified Agent Model (#2) these live on the one canonical agent ({@code gateway_agent} rows flagged
  * {@code speaks_a2a}), so this reads them from {@link AgentRegistryService} — there is no separate A2A table.
  * Each agent describes itself via its Agent Card, so {@code AgentSourceReconciler} re-activates each on startup
- * from its <em>current</em> card. Tenant-agnostic at reconcile time (endpoints + skills are keyed by name).
+ * from its <em>current</em> card. Endpoints and skills are keyed by name, as today; each agent's tenant and id travel
+ * with it, so what it declares is kept for the tenant it belongs to.
  */
 @Component
 public class SelfDescribeAgentSource implements AgentSource {
@@ -35,6 +36,7 @@ public class SelfDescribeAgentSource implements AgentSource {
     }
 
     private DiscoveredAgent toDiscovered(GatewayAgentEntity agent) {
-        return new DiscoveredAgent(agent.getAgentName(), agent.getA2aBaseUrl(), name());
+        return new DiscoveredAgent(agent.getWsTenantName(), agent.getId() == null ? null : agent.getId().toString(),
+                agent.getAgentName(), agent.getA2aBaseUrl(), name());
     }
 }

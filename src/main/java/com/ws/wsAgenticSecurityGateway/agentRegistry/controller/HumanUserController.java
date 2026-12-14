@@ -2,6 +2,8 @@ package com.ws.wsAgenticSecurityGateway.agentRegistry.controller;
 
 import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
+import com.ws.wsAgenticSecurityGateway.security.admin.AdminRefusal;
+import com.ws.wsAgenticSecurityGateway.security.admin.AdminRefusalRecorder;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentSessionEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.HumanUserService;
@@ -20,10 +22,13 @@ public class HumanUserController {
 
     private final HumanUserService humanUserService;
     private final ClientAddress clientAddress;
+    private final AdminRefusalRecorder refusals;
 
-    public HumanUserController(HumanUserService humanUserService, ClientAddress clientAddress) {
+    public HumanUserController(HumanUserService humanUserService, ClientAddress clientAddress,
+                               AdminRefusalRecorder refusals) {
         this.humanUserService = humanUserService;
         this.clientAddress = clientAddress;
+        this.refusals = refusals;
     }
 
     @GetMapping
@@ -96,6 +101,10 @@ public class HumanUserController {
     @PostMapping("/{id}/approve")
     public ResponseEntity<Map<String, Object>> approveHuman(@PathVariable UUID id,
                                                               HttpServletRequest request) {
+        ResponseEntity<Map<String, Object>> own = refuseOwnAccount(id, request);
+        if (own != null) {
+            return own;
+        }
         try {
             GatewayHumanUserEntity human = humanUserService.approveHumanUser(
                     id, resolveAdminActor(request), resolveAdminIp(request));
@@ -113,6 +122,10 @@ public class HumanUserController {
     public ResponseEntity<Map<String, Object>> blockHuman(
             @PathVariable UUID id, @RequestBody(required = false) Map<String, String> body,
             HttpServletRequest request) {
+        ResponseEntity<Map<String, Object>> own = refuseOwnAccount(id, request);
+        if (own != null) {
+            return own;
+        }
         try {
             String reason = body != null ? body.get("reason") : null;
             HumanUserService.BlockResult blockResult = humanUserService.blockHumanUser(
@@ -133,6 +146,10 @@ public class HumanUserController {
     @PostMapping("/{id}/unblock")
     public ResponseEntity<Map<String, Object>> unblockHuman(@PathVariable UUID id,
                                                              HttpServletRequest request) {
+        ResponseEntity<Map<String, Object>> own = refuseOwnAccount(id, request);
+        if (own != null) {
+            return own;
+        }
         try {
             GatewayHumanUserEntity human = humanUserService.unblockHumanUser(
                     id, resolveAdminActor(request), resolveAdminIp(request));
@@ -145,6 +162,30 @@ public class HumanUserController {
         } catch (NoSuchElementException e) {
             return ResponseEntity.notFound().build();
         }
+    }
+
+    /**
+     * An admin can't approve, block or unblock their own account (separation of duties): approving themselves would let
+     * an account waiting for approval give itself the right to act through agents, and blocking themselves could leave
+     * a lone admin locked out. The account is matched by the sign-in's subject, the way the admin check reads it, in
+     * the admin's own tenant. The refusal is counted with the other refused admin calls. Null when the change may go on.
+     */
+    private ResponseEntity<Map<String, Object>> refuseOwnAccount(UUID id, HttpServletRequest request) {
+        AdminActor actor = AdminActor.of(request);
+        if (actor == null || actor.sub() == null || actor.sub().isBlank()) {
+            return null;
+        }
+        boolean own = humanUserService.findById(id)
+                .map(human -> actor.sub().equals(human.getIdpSubject()))
+                .orElse(false);
+        if (!own) {
+            return null;
+        }
+        refusals.refused(AdminRefusal.OWN_ACCOUNT, clientAddress.of(request), actor.tenant());
+        log.warn("Refused: admin '{}' tried to change their own account's status", actor.recordedName());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", AdminRefusal.OWN_ACCOUNT.message());
+        return ResponseEntity.status(AdminRefusal.OWN_ACCOUNT.status()).header("Cache-Control", "no-store").body(body);
     }
 
     /** The admin making the change, from the verified admin sign-in (never a header). */

@@ -61,7 +61,7 @@ public class AgentSourceReconciler {
             }
             for (DiscoveredAgent agent : agents) {
                 try {
-                    ingestionService.activate(agent.name(), agent.baseUrl());
+                    ingestionService.activate(agent.tenant(), agent.agentId(), agent.name(), agent.baseUrl());
                     activated++;
                 } catch (Exception e) {
                     log.warn("AgentSource '{}': could not activate agent '{}' at {} — {} (skipped)",

@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.protocol.a2a.capability;
 
+import org.springframework.context.ApplicationEventPublisher;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
@@ -34,7 +36,11 @@ class A2aAgentIngestionServiceTest {
     private final AgentCard card = mock(AgentCard.class);
 
     private final A2aAgentIngestionService service =
-            new A2aAgentIngestionService(directory, registrar, agentRegistryService, auditService);
+            new A2aAgentIngestionService(directory, registrar, agentRegistryService, auditService,
+                    mock(AgentCardFetcher.class), mock(ApplicationEventPublisher.class));
+    private final A2aAgentIngestionService.PostedCard posted =
+            new A2aAgentIngestionService.PostedCard(JsonNodeFactory.instance.objectNode().put("name", "market-data"),
+                    false);
 
     @BeforeEach
     void setUp() {
@@ -47,7 +53,7 @@ class A2aAgentIngestionServiceTest {
         when(agentRegistryService.getA2aAgentByUrl("http://md")).thenReturn(Optional.empty());
         when(agentRegistryService.getA2aAgent("market-data")).thenReturn(Optional.empty());   // not yet registered
 
-        A2aAgentIngestionService.IngestResult r = service.ingestFromCard("market-data", "http://md", card);
+        A2aAgentIngestionService.IngestResult r = service.ingestFromCard("market-data", "http://md", card, posted);
 
         assertThatSkills(r);
         verify(registrar).register("market-data", card);
@@ -61,7 +67,7 @@ class A2aAgentIngestionServiceTest {
         when(agentRegistryService.getA2aAgentByUrl("http://md")).thenReturn(Optional.of(same));   // same name = ok
         when(agentRegistryService.getA2aAgent("market-data")).thenReturn(Optional.of(same));      // already exists
 
-        service.ingestFromCard("market-data", "http://md", card);
+        service.ingestFromCard("market-data", "http://md", card, posted);
 
         verify(auditService).auditAgentRegistered("market-data", "http://md", "market-data", 3, false);   // refresh
     }
@@ -71,7 +77,7 @@ class A2aAgentIngestionServiceTest {
         GatewayAgentEntity other = GatewayAgentEntity.builder().agentName("other-agent").build();
         when(agentRegistryService.getA2aAgentByUrl("http://md")).thenReturn(Optional.of(other));
 
-        assertThatThrownBy(() -> service.ingestFromCard("market-data", "http://md", card))
+        assertThatThrownBy(() -> service.ingestFromCard("market-data", "http://md", card, posted))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("already registered to agent 'other-agent'");
 

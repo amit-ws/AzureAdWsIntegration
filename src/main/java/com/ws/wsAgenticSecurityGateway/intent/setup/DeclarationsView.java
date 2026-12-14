@@ -198,6 +198,8 @@ public class DeclarationsView {
         m.put("trigger", s.getTrigger());
         m.put("outcomes", outcomes(s.getOutcomes()));
         m.put("agreedVersion", s.getAgreedVersion());
+        m.put("declaredVersion", s.getDeclaredVersion());
+        m.put("signatureStatus", s.getSignatureStatus());
         m.put("endpointOrigin", s.getEndpointOrigin());
         m.put("notes", s.getNotes() == null ? List.of() : List.of(s.getNotes().split("; ")));
         return m;

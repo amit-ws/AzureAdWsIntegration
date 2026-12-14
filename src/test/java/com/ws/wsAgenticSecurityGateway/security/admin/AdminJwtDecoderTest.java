@@ -256,7 +256,7 @@ class AdminJwtDecoderTest {
             assertThat(r.recorded()).as(r.name()).isNotBlank();
             switch (r) {
                 case KEYS_UNAVAILABLE -> assertThat(r.status()).isEqualTo(503);
-                case NOT_ADMIN, OTHER_TENANT, ACCOUNT_NOT_ACTIVE -> assertThat(r.status()).isEqualTo(403);
+                case NOT_ADMIN, OTHER_TENANT, ACCOUNT_NOT_ACTIVE, OWN_ACCOUNT -> assertThat(r.status()).isEqualTo(403);
                 default -> assertThat(r.status()).as(r.name()).isEqualTo(401);
             }
         }

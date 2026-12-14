@@ -26,19 +26,19 @@ class AgentSourceReconcilerTest {
     @Test
     void reconcile_activatesEveryAgentFromEverySource() {
         AgentSource selfDescribe = source("self-describe",
-                new DiscoveredAgent("billing", "http://billing/a2a", "self-describe"),
-                new DiscoveredAgent("support", "http://support/a2a", "self-describe"));
+                new DiscoveredAgent("t1", "id-billing", "billing", "http://billing/a2a", "self-describe"),
+                new DiscoveredAgent("t1", "id-support", "support", "http://support/a2a", "self-describe"));
         AgentSource platform = source("kore-platform",
-                new DiscoveredAgent("triage", "http://triage/a2a", "kore-platform"));
+                new DiscoveredAgent("t1", "id-triage", "triage", "http://triage/a2a", "kore-platform"));
 
         AgentSourceReconciler reconciler = new AgentSourceReconciler(List.of(selfDescribe, platform), ingestion);
 
         int activated = reconciler.reconcile();
 
         assertThat(activated).isEqualTo(3);
-        verify(ingestion).activate("billing", "http://billing/a2a");
-        verify(ingestion).activate("support", "http://support/a2a");
-        verify(ingestion).activate("triage", "http://triage/a2a");
+        verify(ingestion).activate("t1", "id-billing", "billing", "http://billing/a2a");
+        verify(ingestion).activate("t1", "id-support", "support", "http://support/a2a");
+        verify(ingestion).activate("t1", "id-triage", "triage", "http://triage/a2a");
     }
 
     @Test
@@ -47,29 +47,30 @@ class AgentSourceReconcilerTest {
         when(broken.name()).thenReturn("broken");
         when(broken.discover()).thenThrow(new IllegalStateException("control plane unreachable"));
         AgentSource healthy = source("self-describe",
-                new DiscoveredAgent("billing", "http://billing/a2a", "self-describe"));
+                new DiscoveredAgent("t1", "id-billing", "billing", "http://billing/a2a", "self-describe"));
 
         AgentSourceReconciler reconciler = new AgentSourceReconciler(List.of(broken, healthy), ingestion);
 
         int activated = reconciler.reconcile();
 
         assertThat(activated).isEqualTo(1);
-        verify(ingestion).activate("billing", "http://billing/a2a");
+        verify(ingestion).activate("t1", "id-billing", "billing", "http://billing/a2a");
     }
 
     @Test
     void reconcile_skipsAgentThatFailsToActivate_andStillProcessesTheRest() {
         AgentSource selfDescribe = source("self-describe",
-                new DiscoveredAgent("flaky", "http://flaky/a2a", "self-describe"),
-                new DiscoveredAgent("billing", "http://billing/a2a", "self-describe"));
-        doThrow(new IllegalStateException("boom")).when(ingestion).activate(eq("flaky"), eq("http://flaky/a2a"));
+                new DiscoveredAgent("t1", "id-flaky", "flaky", "http://flaky/a2a", "self-describe"),
+                new DiscoveredAgent("t1", "id-billing", "billing", "http://billing/a2a", "self-describe"));
+        doThrow(new IllegalStateException("boom")).when(ingestion).activate(eq("t1"), eq("id-flaky"), eq("flaky"),
+                eq("http://flaky/a2a"));
 
         AgentSourceReconciler reconciler = new AgentSourceReconciler(List.of(selfDescribe), ingestion);
 
         int activated = reconciler.reconcile();
 
         assertThat(activated).isEqualTo(1);
-        verify(ingestion).activate("billing", "http://billing/a2a");
+        verify(ingestion).activate("t1", "id-billing", "billing", "http://billing/a2a");
     }
 
     @Test
@@ -77,8 +78,8 @@ class AgentSourceReconcilerTest {
         AgentSourceReconciler reconciler = new AgentSourceReconciler(List.of(), ingestion);
 
         assertThat(reconciler.reconcile()).isZero();
-        verify(ingestion, never()).activate(org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.anyString());
+        verify(ingestion, never()).activate(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
     }
 
     private static AgentSource source(String name, DiscoveredAgent... agents) {

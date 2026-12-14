@@ -23,7 +23,9 @@ public enum AdminRefusal {
     OTHER_TENANT(403, "This sign-in belongs to another tenant.",
             "the request named a tenant other than the sign-in's"),
     ACCOUNT_NOT_ACTIVE(403, "Your account isn't active on the gateway, so you can't make admin changes.",
-            "the account is pending or blocked on the gateway"),
+            "the account is blocked on the gateway, or its record has no status the gateway knows"),
+    OWN_ACCOUNT(403, "You can't change your own account's status. Another admin has to do it.",
+            "an admin tried to approve, block or unblock their own account"),
     SIGN_IN_TOO_OLD(401, "A recent sign-in is required for this change. Sign in again.",
             "a change was sent with a sign-in older than allowed");
 

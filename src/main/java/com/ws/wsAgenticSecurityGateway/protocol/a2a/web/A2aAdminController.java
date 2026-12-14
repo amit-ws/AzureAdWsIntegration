@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.protocol.a2a.web;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -9,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aAgentIngestionService;
+import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.AgentCardFetcher;
 import lombok.extern.slf4j.Slf4j;
 import org.a2aproject.sdk.jsonrpc.common.json.JsonUtil;
 import org.a2aproject.sdk.spec.AgentCard;
@@ -21,7 +24,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +89,9 @@ public class A2aAdminController {
      * Register one or many downstream agents from Agent Card JSON supplied directly (no fetch) — the body is either
      * a single Agent Card object or an array of them, the shape agents publish at {@code /.well-known/agent-card.json}.
      * Each card's own {@code url} is its endpoint. Returns a per-card result so a partial bulk failure is legible.
+     * A card over 256 KiB (measured on its own) gets its own refusal and the others go on. What each card declares
+     * is fingerprinted as posted, before defaults are filled in; a card in which some object names a member twice is
+     * registered but not fingerprinted.
      */
     @PostMapping("/agents/import")
     public ResponseEntity<Map<String, Object>> importCards(@RequestBody String body) {
@@ -93,24 +104,31 @@ public class A2aAdminController {
             return ResponseEntity.badRequest().body(Map.of("error", "Body is not valid JSON."));
         }
         log.info("POST /api/admin/a2a/agents/import ({} card(s))", nodes.size());
+        List<Boolean> repeated = namesRepeated(body);
 
         List<Map<String, Object>> results = new ArrayList<>();
         int registered = 0;
-        for (JsonNode node : nodes) {
+        for (int i = 0; i < nodes.size(); i++) {
+            JsonNode node = nodes.get(i);
             Map<String, Object> r = new LinkedHashMap<>();
             try {
                 if (node == null || !node.isObject()) {
                     throw new IllegalArgumentException("each entry must be an Agent Card object");
                 }
                 ObjectNode c = (ObjectNode) node;
+                if (c.toString().getBytes(StandardCharsets.UTF_8).length > AgentCardFetcher.MOST_BYTES) {
+                    throw new IllegalArgumentException(AgentCardFetcher.TOO_LARGE);
+                }
                 String name = c.path("name").asText("").trim();
                 String url = c.path("url").asText("").trim();
                 if (name.isEmpty() || url.isEmpty()) {
                     throw new IllegalArgumentException("an Agent Card must have a 'name' and a 'url'");
                 }
+                ObjectNode asPosted = c.deepCopy();   // what the admin posted, before any default
                 fillSpecDefaults(c);   // supply the A2A-spec fields the SDK requires, so a minimal card is accepted
                 AgentCard card = JsonUtil.fromJson(c.toString(), AgentCard.class);
-                A2aAgentIngestionService.IngestResult res = ingestionService.ingestFromCard(name, url, card);
+                A2aAgentIngestionService.IngestResult res = ingestionService.ingestFromCard(name, url, card,
+                        new A2aAgentIngestionService.PostedCard(asPosted, i < repeated.size() && repeated.get(i)));
                 r.put("agent", res.agentName());
                 r.put("cardName", res.cardName());
                 r.put("skillsRegistered", res.skillsRegistered());
@@ -131,6 +149,53 @@ public class A2aAdminController {
         out.put("registered", registered);
         out.put("results", results);
         return ResponseEntity.ok(out);
+    }
+
+    /**
+     * For each entry of a posted body (the one object, or each element of an array), whether some object within it
+     * names a member twice. The tree the body was read into keeps only the last of such members, so this walks the
+     * body's own tokens.
+     */
+    static List<Boolean> namesRepeated(String body) {
+        List<Boolean> out = new ArrayList<>();
+        if (body == null || body.isBlank()) {
+            return out;
+        }
+        try (JsonParser p = MAPPER.getFactory().createParser(body)) {
+            JsonToken first = p.nextToken();
+            if (first == JsonToken.START_ARRAY) {
+                for (JsonToken t = p.nextToken(); t != null && t != JsonToken.END_ARRAY; t = p.nextToken()) {
+                    out.add(repeats(p, t));
+                }
+            } else if (first != null) {
+                out.add(repeats(p, first));
+            }
+        } catch (IOException e) {
+            log.debug("A2A import: the body's names couldn't be walked: {}", e.getMessage());
+        }
+        return out;
+    }
+
+    /** Walks one value from its first token to its end; true when some object within it names a member twice. */
+    private static boolean repeats(JsonParser p, JsonToken start) throws IOException {
+        if (start != JsonToken.START_OBJECT && start != JsonToken.START_ARRAY) {
+            return false;
+        }
+        boolean repeated = false;
+        Deque<Set<String>> open = new ArrayDeque<>();
+        for (JsonToken t = start; t != null; t = p.nextToken()) {
+            if (t == JsonToken.START_OBJECT || t == JsonToken.START_ARRAY) {
+                open.push(new HashSet<>());
+            } else if (t == JsonToken.END_OBJECT || t == JsonToken.END_ARRAY) {
+                open.pop();
+                if (open.isEmpty()) {
+                    break;
+                }
+            } else if (t == JsonToken.FIELD_NAME && !open.peek().add(p.currentName())) {
+                repeated = true;
+            }
+        }
+        return repeated;
     }
 
     /**
@@ -176,7 +241,10 @@ public class A2aAdminController {
         return ResponseEntity.ok(out);
     }
 
-    /** One agent's detail: its persisted config, live card name/reachability, and its registered skills. */
+    /**
+     * One agent's detail: its persisted config, live card name/reachability, and its registered skills. When the card
+     * can't be read, {@code cardProblem} says why in plain words (fetched with the same limits as every other read).
+     */
     @GetMapping("/agents/{name}")
     public ResponseEntity<Map<String, Object>> detail(@PathVariable String name) {
         log.info("GET /api/admin/a2a/agents/{}", name);
@@ -185,7 +253,8 @@ public class A2aAdminController {
             return ResponseEntity.notFound().build();
         }
         GatewayAgentEntity a = agent.get();
-        Optional<AgentCard> card = ingestionService.tryFetchCard(a.getA2aBaseUrl());
+        A2aAgentIngestionService.CardRead read = ingestionService.readCard(a.getA2aBaseUrl());
+        Optional<AgentCard> card = read.card();
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("name", a.getAgentName());
@@ -194,21 +263,24 @@ public class A2aAdminController {
         out.put("tenant", a.getWsTenantName());
         out.put("cardName", card.map(AgentCard::name).orElse(null));
         out.put("reachable", card.isPresent());
+        out.put("cardProblem", read.problem());
         out.put("skills", skillsOf(name).stream().map(A2aAdminController::skillView).toList());
         return ResponseEntity.ok(out);
     }
 
-    /** Reachability check: can the agent's card be fetched right now? */
+    /** Reachability check: can the agent's card be fetched right now? If not, {@code cardProblem} says why. */
     @GetMapping("/agents/{name}/health")
     public ResponseEntity<Map<String, Object>> health(@PathVariable String name) {
         Optional<GatewayAgentEntity> agent = agentRegistryService.getA2aAgent(name);
         if (agent.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
-        Optional<AgentCard> card = ingestionService.tryFetchCard(agent.get().getA2aBaseUrl());
+        A2aAgentIngestionService.CardRead read = ingestionService.readCard(agent.get().getA2aBaseUrl());
+        Optional<AgentCard> card = read.card();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("reachable", card.isPresent());
         out.put("cardName", card.map(AgentCard::name).orElse(null));
+        out.put("cardProblem", read.problem());
         return ResponseEntity.ok(out);
     }
 

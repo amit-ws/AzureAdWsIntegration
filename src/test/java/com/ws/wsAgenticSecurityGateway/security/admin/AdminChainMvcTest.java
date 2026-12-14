@@ -45,6 +45,7 @@ import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -444,11 +445,12 @@ class AdminChainMvcTest {
     }
 
     @Test
-    @DisplayName("an admin whose account is pending or blocked anywhere, in any tenant: 403")
+    @DisplayName("an admin blocked anywhere, in any tenant, or with a record whose status is missing or unknown: 403")
     void accountNotActive() throws Exception {
         MockMvc mvc = mvc();
         GatewayHumanUserRepository people = bean(GatewayHumanUserRepository.class);
-        for (List<String> statuses : List.of(List.of("PENDING"), List.of("BLOCKED"), List.of("ACTIVE", "BLOCKED"))) {
+        for (List<String> statuses : List.of(List.of("BLOCKED"), List.of("blocked "), List.of("ACTIVE", "BLOCKED"),
+                List.of("PENDING", "BLOCKED"), List.of("SUSPENDED"), List.of(""), Arrays.asList("ACTIVE", null))) {
             when(people.findStatusesByIdpSubject(TestTokens.SUB)).thenReturn(statuses);
             mvc.perform(bearer(get(MODE), admin()))
                     .andExpect(status().isForbidden())
@@ -458,11 +460,13 @@ class AdminChainMvcTest {
     }
 
     @Test
-    @DisplayName("an active account, or no record at all yet: allowed; the account can't be read: 503, not allowed")
+    @DisplayName("an active account, one still waiting for approval (the gateway met them, say through a console), or no "
+            + "record at all yet: allowed; the account can't be read: 503, not allowed")
     void accountActive() throws Exception {
         MockMvc mvc = mvc();
         GatewayHumanUserRepository people = bean(GatewayHumanUserRepository.class);
-        for (List<String> statuses : List.of(List.<String>of(), List.of("ACTIVE"), List.of("ACTIVE", "active"))) {
+        for (List<String> statuses : List.of(List.<String>of(), List.of("ACTIVE"), List.of("ACTIVE", "active"),
+                List.of("PENDING"), List.of(" pending"), List.of("ACTIVE", "PENDING"))) {
             when(people.findStatusesByIdpSubject(TestTokens.SUB)).thenReturn(statuses);
             mvc.perform(bearer(get(MODE), admin())).andExpect(status().isOk());
         }

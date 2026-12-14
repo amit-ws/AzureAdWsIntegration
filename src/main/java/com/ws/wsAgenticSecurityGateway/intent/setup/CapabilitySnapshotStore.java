@@ -186,7 +186,9 @@ public class CapabilitySnapshotStore {
 
     /**
      * The texts kept for one item: its standard form (none past 1 MiB) and, for a server, its name, title, version
-     * and instructions (cut to 64 KiB), each with every configured credential removed. The notes say what was done.
+     * and instructions (cut to 64 KiB); for an agent's card, its definition with the version and the signatures' headers
+     * beside it, so a new version reads as such; each with every configured credential removed. The notes say what was
+     * done. A card's signature headers and status are also kept on their own.
      */
     static SnapshotDiff.Declared prepare(DeclaredCapability item, Set<String> notes) {
         String text = item.definitionText();
@@ -200,14 +202,41 @@ public class CapabilitySnapshotStore {
             }
         }
         String declaredText = null;
+        String signatureSummary = null;
         if ("SERVER".equals(item.kind())) {
             String raw = serverText(item, notes);
             declaredText = KnownSecrets.mask(raw);
             if (!declaredText.equals(raw)) {
                 notes.add(CREDENTIAL_REMOVED);
             }
+        } else if ("CARD".equals(item.kind()) && item.recorded() != null) {
+            String raw = cardText(item);
+            if (utf8Length(raw) <= MAX_DEFINITION_BYTES) {
+                declaredText = KnownSecrets.mask(raw);
+                if (!declaredText.equals(raw)) {
+                    notes.add(CREDENTIAL_REMOVED);
+                }
+            }
+            signatureSummary = KnownSecrets.mask(signatureSummary(item));
         }
-        return new SnapshotDiff.Declared(item, kept, declaredText, null);
+        return new SnapshotDiff.Declared(item, kept, declaredText, signatureSummary);
+    }
+
+    /** An agent's card as an admin reads it: its definition, then its version and its signatures' headers. */
+    private static String cardText(DeclaredCapability item) {
+        ObjectNode t = item.definition().deepCopy();
+        copy(t, "version", item.recorded().get("version"));
+        copy(t, "signatureStatus", item.recorded().get("signatureStatus"));
+        copy(t, "signatures", item.recorded().get("signatures"));
+        return t.toString();
+    }
+
+    /** A card's signature status and each signature's protected header (alg, kid, typ, jku); nothing verified. */
+    private static String signatureSummary(DeclaredCapability item) {
+        ObjectNode t = JSON.createObjectNode();
+        copy(t, "signatureStatus", item.recorded().get("signatureStatus"));
+        copy(t, "signatures", item.recorded().get("signatures"));
+        return t.toString();
     }
 
     /** A server's declaration as an admin reads it: name, title, version and instructions (cut to 64 KiB). */

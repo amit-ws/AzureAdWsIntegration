@@ -116,6 +116,24 @@ class SnapshotDiffTest {
     }
 
     @Test
+    void aNewCardVersionIsRedeclaredNamingTheVersionAndKeepsTheSignatureSummary() {
+        List<IntentCapabilitySnapshotEntity> rows = keep(apply(List.of(), a2a(outcomes("CARD",
+                ListingOutcome.completed(1)), card("1.0.0")), T0));
+
+        SnapshotDiff.Result r = apply(rows, a2a(outcomes("CARD", ListingOutcome.completed(1)), card("1.1.0")), T1);
+
+        assertThat(r.events).hasSize(1);
+        IntentCapabilityEventEntity e = r.events.get(0);
+        assertThat(e.getEventType()).isEqualTo("REDECLARED");
+        assertThat(e.getKind()).isEqualTo("CARD");
+        assertThat(e.getChangedMembers()).isEqualTo("version");
+        assertThat(r.definitions).hasSize(1);
+        SnapshotDiff.Declared kept = r.definitions.get(0).declared();
+        assertThat(kept.declaredText()).contains("\"version\":\"1.1.0\"").contains("\"name\":\"Ticket desk\"");
+        assertThat(kept.signatureSummary()).isEqualTo("{\"signatureStatus\":\"UNSIGNED\"}");
+    }
+
+    @Test
     void onlyAKindWhoseListingCompletedMarksItsMissingRowsGone() {
         List<IntentCapabilitySnapshotEntity> rows = keep(apply(List.of(), listing(
                 outcomes("TOOL", ListingOutcome.completed(1), "PROMPT", ListingOutcome.completed(1),
@@ -315,6 +333,17 @@ class SnapshotDiffTest {
         ObjectNode recorded = NODES.objectNode();
         recorded.set("serverInfo", NODES.objectNode().put("version", version));
         return DeclaredCapability.of(PinFormat.MCP_SERVER, "server", null, d, recorded);
+    }
+
+    private static DeclaredCapability card(String version) {
+        ObjectNode d = NODES.objectNode().put("name", "Ticket desk").put("description", "Answers about tickets.");
+        ObjectNode recorded = NODES.objectNode().put("version", version).put("signatureStatus", "UNSIGNED");
+        return DeclaredCapability.of(PinFormat.A2A_CARD, "card", null, d, recorded);
+    }
+
+    private static SnapshotDiff.Listing a2a(Map<String, ListingOutcome> outcomes, DeclaredCapability... items) {
+        return new SnapshotDiff.Listing(T, "A2A", OWNER, outcomes, declared(items), List.of(), "e1",
+                "https://one.example");
     }
 
     private static DeclaredCapability prompt(String name) {
