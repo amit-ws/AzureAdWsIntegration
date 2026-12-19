@@ -168,6 +168,25 @@ public class PolicyController {
         ));
     }
 
+    /**
+     * The intent values a policy may use (build order step 20): each one's name as a policy writes it, its kind, its
+     * fixed words and its meaning, with how to write them. Read-only and the same in Off, Watch only and On.
+     */
+    @GetMapping("/intent-values")
+    public ResponseEntity<Map<String, Object>> intentValues() {
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("values", com.ws.wsAgenticSecurityGateway.intent.service.IntentValueCatalog.entries().stream()
+                .map(com.ws.wsAgenticSecurityGateway.intent.service.IntentValueCatalog.Entry::toMap).toList());
+        resp.put("howTo", com.ws.wsAgenticSecurityGateway.intent.service.IntentValueCatalog.HOW_TO);
+        resp.put("askHowTo", ASK_HOW_TO);
+        return ResponseEntity.ok(resp);
+    }
+
+    /** How a policy asks the person (build order step 20), said with the intent values and on the Policies page. */
+    static final String ASK_HOW_TO = "To ask the person instead of blocking, write a forbid policy marked "
+            + "@outcome(\"approval\"), and add @reason(\"...\") with the words they will read on the card. It asks only "
+            + "when a permit also allows the step; without one, the step is blocked.";
+
     @GetMapping("/stats")
     public ResponseEntity<Map<String, Object>> getStats() {
         Map<String, Object> stats = policyService.getStats();
@@ -572,6 +591,9 @@ public class PolicyController {
         map.put("cedarPolicyId", entity.getCedarPolicyId());
         map.put("policyText", entity.getPolicyText());
         map.put("effect", entity.getEffect());
+        // Build order step 20: an ask policy (a forbid marked for approval) and the reason the person reads.
+        map.put("asks", CedarPolicyEngine.asksThePerson(entity.getPolicyText()));
+        map.put("personReason", CedarPolicyEngine.personReason(entity.getPolicyText()));
         map.put("enabled", entity.getEnabled());
         map.put("priority", entity.getPriority());
         map.put("tags", entity.getTags());

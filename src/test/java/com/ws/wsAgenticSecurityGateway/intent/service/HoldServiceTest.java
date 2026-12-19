@@ -550,6 +550,54 @@ class HoldServiceTest {
         assertThat(state.budgetQuestionPending()).isFalse();
     }
 
+    // ── Build order step 20: the admin's own reason on an ask policy's card ──
+
+    @Test
+    @DisplayName("an approval-rule card carries the reason of the first asking policy that has one, in listed order")
+    void policyCardCarriesAdminReason() {
+        Map<String, String> reasons = Map.of("b-orders", "Orders need your OK this week.", "c-later", "Not this one.",
+                IntentRules.CALL_BUDGET, "Never read from an intent rule.");
+        List<String> tenants = new ArrayList<>();
+        service.setAskReasons((tenant, ref) -> {
+            tenants.add(tenant);
+            return Optional.ofNullable(reasons.get(ref));
+        });
+        service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts(),
+                "c-later", "a-no-reason", "b-orders"));
+        assertThat(lastCreated().card()).isEqualTo(HoldCard.POLICY);
+        assertThat(lastCreated().reason()).isEqualTo("Orders need your OK this week.");
+        assertThat(tenants).isNotEmpty().allMatch(TENANT::equals);
+        assertThat(HoldService.adminReason(HoldCard.POLICY, lastCreated().reason())).isTrue();
+
+        // An intent rule is never asked for a reason, even when it is the only one listed with the budget not reached.
+        newTask();
+        service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "MSFT")), facts(), IntentRules.CALL_BUDGET));
+        assertThat(lastCreated().card()).isEqualTo(HoldCard.POLICY);
+        assertThat(lastCreated().reason()).isEqualTo(HoldService.POLICY_REASON);
+        assertThat(HoldService.adminReason(HoldCard.POLICY, lastCreated().reason())).isFalse();
+    }
+
+    @Test
+    @DisplayName("no reason, a blank reason or no reason source: the fixed sentence; an intent card keeps its own reason")
+    void policyCardFallsBack() {
+        service.setAskReasons((tenant, ref) -> Optional.of("   "));
+        service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts(), "admin-quote-rule"));
+        assertThat(lastCreated().reason()).isEqualTo(HoldService.POLICY_REASON);
+
+        newTask();
+        service.setAskReasons(null);
+        service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "AAPL")), facts(), "admin-quote-rule"));
+        assertThat(lastCreated().reason()).isEqualTo(HoldService.POLICY_REASON);
+
+        newTask();
+        service.setAskReasons((tenant, ref) -> Optional.of("Orders need your OK this week."));
+        holdTool(SEARCH, args("q", "x", "n", 7), new String[]{IntentFacts.ANY_SEND});
+        assertThat(lastCreated().card()).isEqualTo(HoldCard.SEND);
+        assertThat(lastCreated().reason()).isNotEqualTo("Orders need your OK this week.");
+        assertThat(HoldService.adminReason(HoldCard.SEND, "Orders need your OK this week.")).isFalse();
+        assertThat(HoldService.adminReason(HoldCard.POLICY, null)).isFalse();
+    }
+
     @Test
     @DisplayName("over the allowance but another rule (an administrator's or another intent rule) asked: its own card")
     void otherRuleOverBudget() {

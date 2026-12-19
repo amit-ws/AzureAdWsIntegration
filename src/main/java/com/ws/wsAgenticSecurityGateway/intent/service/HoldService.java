@@ -138,6 +138,14 @@ public class HoldService {
         this.runs = runs;
     }
 
+    /** The admins' own reasons on ask policies, for the card a policy raises (build order step 20). Optional, for tests. */
+    private volatile com.ws.wsAgenticSecurityGateway.pdp.service.AskReasons askReasons;
+
+    @Autowired(required = false)
+    public void setAskReasons(com.ws.wsAgenticSecurityGateway.pdp.service.AskReasons askReasons) {
+        this.askReasons = askReasons;
+    }
+
     public HoldService(IntentProperties properties, HoldStore store, HoldKeys keys, TaskStateRegistry states,
                        ToolLabelCatalog labels, GatewayAuditService audit) {
         this.properties = properties;
@@ -512,7 +520,7 @@ public class HoldService {
                 isTrue(f, IntentFacts.FALLBACK), isTrue(f, IntentFacts.BUDGET_REACHED),
                 isTrue(f, IntentFacts.LABEL_BROKEN),
                 f.get(IntentFacts.EFFECT) instanceof String effect ? effect : null);
-        String reason = card == HoldCard.POLICY ? POLICY_REASON : card == HoldCard.BUDGET ? BUDGET_REASON
+        String reason = card == HoldCard.POLICY ? policyReason(task.tenant(), askedBy) : card == HoldCard.BUDGET ? BUDGET_REASON
                 : f.get(IntentFacts.REASON) instanceof String s ? s : null;
         return new NewHold(task.tenant(), ref.id(), ref.s256(), task.owner().sub(), task.owner().idp(), kind, card,
                 asks.stream().map(Enum::name).toList(), askedBy, hop.capabilityType().name(), hop.publicName(),
@@ -521,6 +529,31 @@ public class HoldService {
                 argsJson, hasCall ? new String(CanonicalJson.bytes(q.pdpRequest()), StandardCharsets.UTF_8) : null,
                 flags, checkedWith(hop, task.tenant()), hasCall ? retypeArg(hop, task.tenant()) : null, reason,
                 q.correlationId(), hop.traceId());
+    }
+
+    /**
+     * What a card raised by an admin's ask policy tells the person (build order step 20): the reason the first asking
+     * policy that has one gives, in the order the policies are listed on the card; else the fixed sentence.
+     */
+    String policyReason(String tenant, List<String> askedBy) {
+        com.ws.wsAgenticSecurityGateway.pdp.service.AskReasons r = askReasons;
+        if (r != null && askedBy != null) {
+            for (String ref : askedBy) {
+                if (ref == null || IntentRules.isIntentRule(ref)) {
+                    continue;
+                }
+                Optional<String> why = r.reasonFor(tenant, ref);
+                if (why.isPresent() && !why.get().isBlank()) {
+                    return why.get();
+                }
+            }
+        }
+        return POLICY_REASON;
+    }
+
+    /** Whether a card's reason is an admin's own words from an ask policy, not one of the gateway's sentences. */
+    static boolean adminReason(HoldCard card, String reason) {
+        return card == HoldCard.POLICY && reason != null && !reason.isBlank() && !POLICY_REASON.equals(reason);
     }
 
     /**

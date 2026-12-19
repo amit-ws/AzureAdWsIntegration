@@ -18,7 +18,8 @@ import java.util.Set;
  *
  * <pre>
  * policy     = annotation* effect "(" head ")" clause? clause? ";"?        nothing after it
- * annotation = @id("TEXT") | @outcome("approval") | @name("TEXT")        id and outcome at most once each
+ * annotation = @id("TEXT") | @outcome("approval") | @name("TEXT") | @reason("TEXT")   id, outcome, reason once each
+ *              (a reason is what the person reads on the approval card: only on an ask policy, in plain words)
  * effect     = permit | forbid
  * head       = principal "," action "," resource
  * principal  = principal | principal == Agent::"TEXT" | principal is Agent
@@ -64,6 +65,13 @@ public final class PolicyReadCheck {
     static final String R2 = "The words \"permit\" and \"forbid\" can only start the policy itself, not appear in its id "
             + "or anything before it.";
     static final String R3 = "Only a blocking (forbid) policy can ask for approval.";
+    /** Build order step 20: a reason for the person belongs to a policy that asks the person. */
+    static final String R27 = "Only a policy that asks the person can carry a reason for them. Mark the forbid with "
+            + "@outcome(\"approval\"), or remove the reason.";
+    static final String R28 = "A policy can have one reason for the person.";
+    static final String R29 = "Write the reason for the person in a few words.";
+    /** The longest reason for the person, in characters (the card's reason line, like the gateway's own reasons). */
+    public static final int REASON_MAX = 200;
     static final String R4 = "The only outcome a policy can ask for is \"approval\".";
     static final String R5 = "A policy can have one id and one approval mark.";
     static final String R6 = "The first part must name principal, then action, then resource.";
@@ -239,6 +247,72 @@ public final class PolicyReadCheck {
                 + "Switch it on first.";
     }
 
+    static String r30(int length) {
+        return "Keep the reason for the person to " + REASON_MAX + " characters; this one has " + length + ".";
+    }
+
+    static String r31(String token) {
+        return "The reason for the person can't include \"" + cut(token) + "\": it reads like an internal id, a rule "
+                + "name or policy text. Say it in plain words, like \"Changes need your OK this week.\"";
+    }
+
+    // ── The reason for the person (build order step 20) ──
+
+    private static final java.util.regex.Pattern UUID_LIKE =
+            java.util.regex.Pattern.compile("(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b");
+    private static final java.util.regex.Pattern HEX_RUN = java.util.regex.Pattern.compile("(?i)\\b[0-9a-f]{12,}\\b");
+    private static final java.util.regex.Pattern DATE = java.util.regex.Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
+    private static final java.util.regex.Pattern INTENT_NAME = java.util.regex.Pattern.compile("^(?:intent[A-Z]|(?i:intent)[_\\-]).*");
+    private static final java.util.regex.Pattern DIGIT_SLUG = java.util.regex.Pattern.compile("^(?=.*\\d)[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}$");
+    private static final java.util.regex.Pattern POLICY_NAME_PREFIX =
+            java.util.regex.Pattern.compile("^(?i:context|principal|resource)\\..*");
+
+    /**
+     * What is wrong with a reason for the person, or null when it reads as plain words: what the person reads on the
+     * approval card must not carry ids, rule names or policy text (and the engine finds a policy's effect by the first
+     * "permit" or "forbid" in its text, which the caller checks apart). Only the admin's own text is quoted back.
+     */
+    static String reasonProblem(String reason, String ownId, String ownName) {
+        String r = reason == null ? "" : reason.strip();
+        if (r.isEmpty()) {
+            return R29;
+        }
+        if (r.length() > REASON_MAX) {
+            return r30(r.length());
+        }
+        java.util.regex.Matcher m = UUID_LIKE.matcher(r);
+        if (m.find()) {
+            return r31(m.group());
+        }
+        m = HEX_RUN.matcher(r);
+        while (m.find()) {
+            if (m.group().chars().anyMatch(Character::isDigit)) {
+                return r31(m.group());
+            }
+        }
+        for (String mark : List.of("{", "@", "::", "==")) {
+            if (r.contains(mark)) {
+                return r31(mark);
+            }
+        }
+        for (String raw : r.split("[\\s,;:!?()\\[\\]\"'`]+")) {
+            String token = raw.replaceAll("^[.]+|[.]+$", "");
+            if (token.isEmpty()) {
+                continue;
+            }
+            boolean ownMark = (ownId != null && ownId.length() >= 3 && token.equalsIgnoreCase(ownId))
+                    || (ownName != null && ownName.length() >= 3 && !ownName.contains(" ") && token.equalsIgnoreCase(ownName));
+            boolean camelName = (CedarPolicyEngine.CONTEXT_NAMES.contains(token)
+                    || CedarPolicyEngine.AGENT_DETAILS.contains(token) || CedarPolicyEngine.RESOURCE_DETAILS.contains(token))
+                    && !token.equals(token.toLowerCase(Locale.ROOT));
+            if (token.contains("_") || INTENT_NAME.matcher(token).matches() || POLICY_NAME_PREFIX.matcher(token).matches()
+                    || camelName || ownMark || (DIGIT_SLUG.matcher(token).matches() && !DATE.matcher(token).matches())) {
+                return r31(token);
+            }
+        }
+        return null;
+    }
+
     static String cut(String part) {
         String p = part == null ? "" : part.strip();
         return p.length() <= PART_MAX ? p : p.substring(0, PART_MAX) + "...";
@@ -272,6 +346,9 @@ public final class PolicyReadCheck {
         String effect;
         boolean approval;
         String id;
+        String name;
+        String reason;
+        String reasonPart;
         String principalType;
         String principalId;
         String actionId;
@@ -444,6 +521,16 @@ public final class PolicyReadCheck {
                 problem("@outcome(\"approval\")", R3);
                 approval = false;
             }
+            if (reasonPart != null) {
+                if (!approval) {
+                    problem(reasonPart, R27);
+                } else {
+                    String why = reasonProblem(reason, id, name);
+                    if (why != null) {
+                        problem(reasonPart, why);
+                    }
+                }
+            }
             ws();
             if (peek() != '(') {
                 throw unreadable(i);
@@ -481,6 +568,7 @@ public final class PolicyReadCheck {
         void annotations() {
             boolean sawId = false;
             boolean sawOutcome = false;
+            boolean sawReason = false;
             while (true) {
                 ws();
                 if (peek() != '@') {
@@ -519,7 +607,21 @@ public final class PolicyReadCheck {
                             approval = true;
                         }
                     }
-                    case "name" -> effectWordIn(part, value);
+                    case "name" -> {
+                        name = name == null ? value : name;
+                        effectWordIn(part, value);
+                    }
+                    case "reason" -> {
+                        if (sawReason) {
+                            problem(part, R28);
+                        }
+                        sawReason = true;
+                        if (reasonPart == null) {
+                            reason = value;
+                            reasonPart = part;
+                        }
+                        effectWordIn(part, value);
+                    }
                     default -> throw unreadable(start);
                 }
             }

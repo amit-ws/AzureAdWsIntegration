@@ -950,6 +950,21 @@ class ApprovalServiceTest {
     // ── Reading ────────────────────────────────────────────────────────────────────────────────────────────
 
     @Test
+    @DisplayName("build order step 20: a card raised by an ask policy shows the admin's reason, marked as theirs")
+    void listShowsAdminReason() {
+        holds.setAskReasons((tenant, ref) -> "admin-quotes".equals(ref)
+                ? java.util.Optional.of("Quotes need your OK while we test the new data feed.") : java.util.Optional.empty());
+        UUID call = quoteHold();
+        ApprovalService.Reply r = service.list(person, Instant.now());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> cards = (List<Map<String, Object>>) r.body().get("approvals");
+        assertThat(cards).extracting(c -> c.get("id")).containsExactly(call.toString());
+        assertThat(cards.get(0)).containsEntry("title", "An approval rule asks you to confirm this action")
+                .containsEntry("reason", "Quotes need your OK while we test the new data feed.")
+                .containsEntry("reasonBy", "admin");
+    }
+
+    @Test
     @DisplayName("the list shows only this person's waiting actions, in plain words with every exact value, and never "
             + "rule ids or internal names")
     void list() throws Exception {
@@ -968,6 +983,7 @@ class ApprovalServiceTest {
         assertThat(card).containsEntry("kind", "action")
                 .containsEntry("title", "An approval rule asks you to confirm this action")
                 .containsEntry("reason", "An approval rule asked for this action.")
+                .containsEntry("reasonBy", null)
                 .containsEntry("values", Map.of("symbol", SECRET_VALUE))
                 .containsEntry("retype", null)
                 .containsEntry("answers", List.of("approve", "reject"))

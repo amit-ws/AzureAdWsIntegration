@@ -20,7 +20,7 @@ import java.util.stream.Collectors;
 
 @Component
 @Slf4j
-public class CedarPolicyEngine {
+public class CedarPolicyEngine implements AskReasons {
 
     private static class ParsedPolicy {
         String id;
@@ -28,6 +28,8 @@ public class CedarPolicyEngine {
         String effect;
         /** A {@code forbid} marked {@code @outcome("approval")}: an "ask" rule, not a hard deny. */
         boolean requiresApproval;
+        /** An ask rule's {@code @reason("...")}: what the person reads on its card (build order step 20). */
+        String reason;
 
         String principalType;
         String principalEntityId;
@@ -98,6 +100,9 @@ public class CedarPolicyEngine {
     /** Marks a forbid as an "ask" rule (REQUIRE_APPROVAL), the design's annotation (intent-authz-design §6.3). */
     private static final Pattern OUTCOME_APPROVAL_ANNOTATION =
             Pattern.compile("@outcome\\s*\\(\\s*\"approval\"\\s*\\)");
+
+    /** An ask rule's reason for the person (build order step 20); read only on a forbid marked for approval. */
+    private static final Pattern REASON_ANNOTATION = Pattern.compile("@reason\\s*\\(\\s*\"([^\"]*)\"\\s*\\)");
 
     private static final Pattern WHEN_BLOCK = Pattern.compile("(?s)when\\s*\\{(.+?)\\}");
 
@@ -573,6 +578,42 @@ public class CedarPolicyEngine {
         return out;
     }
 
+    /** Whether {@code text} is an ask policy: a forbid marked {@code @outcome("approval")}, read the engine's way. */
+    public static boolean asksThePerson(String text) {
+        ParsedPolicy p = parsePolicy(text, null);
+        return p != null && p.requiresApproval;
+    }
+
+    /** An ask policy's reason for the person, read the engine's way; null for any other policy or none written. */
+    public static String personReason(String text) {
+        ParsedPolicy p = parsePolicy(text, null);
+        return p != null ? p.reason : null;
+    }
+
+    private static String reasonIn(String clean) {
+        Matcher m = REASON_ANNOTATION.matcher(clean);
+        if (!m.find()) {
+            return null;
+        }
+        String r = m.group(1).strip();
+        return r.isEmpty() ? null : r;
+    }
+
+    @Override
+    public Optional<String> reasonFor(String tenant, String policyRef) {
+        if (policyRef == null) {
+            return Optional.empty();
+        }
+        for (ParsedPolicy p : resolvePolicies(tenant).full()) {
+            String ref = p.id != null ? p.id : p.name;
+            if (policyRef.equals(ref) && p.requiresApproval && p.reason != null
+                    && PolicyReadCheck.reasonProblem(p.reason, p.id, p.name) == null) {
+                return Optional.of(p.reason);
+            }
+        }
+        return Optional.empty();
+    }
+
     private static ParsedPolicy parsePolicy(String policyText, String name) {
         if (policyText == null || policyText.isBlank()) return null;
 
@@ -600,6 +641,7 @@ public class CedarPolicyEngine {
 
         // @outcome("approval") only has meaning on a forbid; on a permit it is ignored.
         pp.requiresApproval = "forbid".equals(pp.effect) && OUTCOME_APPROVAL_ANNOTATION.matcher(clean).find();
+        pp.reason = pp.requiresApproval ? reasonIn(clean) : null;
 
         int effectStart = "forbid".equals(pp.effect) ? forbidIdx : permitIdx;
         int parenStart = clean.indexOf('(', effectStart);

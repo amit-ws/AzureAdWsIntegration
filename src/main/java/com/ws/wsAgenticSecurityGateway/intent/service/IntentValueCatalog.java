@@ -1,0 +1,118 @@
+package com.ws.wsAgenticSecurityGateway.intent.service;
+
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
+import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The intent values a policy may use, for admins writing policies (build order step 20): each value's name as a policy
+ * writes it ({@code context.NAME}), its kind, its possible words where it has a fixed set, and what it means in plain
+ * words. Every value the gateway works out is listed (a test holds this list to {@link IntentFacts#names()}).
+ */
+public final class IntentValueCatalog {
+
+    /** One value: its name, kind (yes/no, number or text), its fixed words (or none) and its meaning. */
+    public record Entry(String name, String kind, List<String> words, String meaning) {
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", name);
+            m.put("writeAs", "context." + name);
+            m.put("kind", kind);
+            m.put("words", words);
+            m.put("meaning", meaning);
+            return m;
+        }
+    }
+
+    static final String YES_NO = "yes/no";
+    static final String NUMBER = "number";
+    static final String TEXT = "text";
+
+    /** Said with the list: how the values are written, and when they are there. */
+    public static final String HOW_TO = "Write a value as context.NAME, like context.intentOffTask == true or "
+            + "context.intentStepsUsed > 20. The gateway works these out from the person's request for each step, so "
+            + "they are there only while intent checks are on, and test runs (which have no request) count a "
+            + "condition on them as false.";
+
+    private static final List<Entry> ENTRIES = build();
+
+    private IntentValueCatalog() {
+    }
+
+    /** Every value, in the order an admin reads them: the request, the step, then the counts. */
+    public static List<Entry> entries() {
+        return ENTRIES;
+    }
+
+    private static List<Entry> build() {
+        List<Entry> e = new ArrayList<>();
+        e.add(yesNo(IntentFacts.ON, "The task checks were on for this step."));
+        e.add(yesNo(IntentFacts.TASK_VALID, "The step belongs to a valid request, so every other intent value was worked out."));
+        e.add(new Entry(IntentFacts.TASK_STATUS, TEXT, words(TaskCheck.Result.values(), IntentFacts.Values.STATUS_ERROR),
+                "What the gateway found for the step's request, such as VALID, STOPPED or EXPIRED."));
+        e.add(new Entry(IntentFacts.TASK_ID, TEXT, List.of(), "The request's own reference, when the step has one."));
+        e.add(new Entry(IntentFacts.TASK_MODE, TEXT, words(TaskMode.values(), IntentFacts.Values.UNKNOWN),
+                "Whether the person asked only to read and look things up (READ) or for a change (WRITE)."));
+        e.add(yesNo(IntentFacts.OPEN_TASK, "The person's request named no target, or one was dropped."));
+        e.add(yesNo(IntentFacts.FALLBACK, "The request couldn't be read with confidence, so a safe default was used."));
+        e.add(new Entry(IntentFacts.WORDS_OUTCOME, TEXT, words(WordsOutcome.Outcome.values(), IntentFacts.Values.UNKNOWN),
+                "What happened to the person's words where the request came in."));
+        e.add(new Entry(IntentFacts.SEAL_OUTCOME, TEXT, words(SealOutcome.Outcome.values(), IntentFacts.Values.UNKNOWN),
+                "What the gateway found sealed into the caller's sign-in for this request."));
+        e.add(yesNo(IntentFacts.WORDS_WRONG_PLACE,
+                "The person's words came in on a call other than the one meant for them."));
+        e.add(new Entry(IntentFacts.EFFECT, TEXT, words(ToolEffect.values(), IntentFacts.Values.UNKNOWN),
+                "What this step does: reads, changes something, sends, or unknown."));
+        e.add(new Entry(IntentFacts.REASON, TEXT, List.of(),
+                "The gateway's short reason for this step, in plain words; \"" + IntentFacts.Values.ON_TASK
+                        + "\" when nothing is wrong."));
+        e.add(yesNo(IntentFacts.OFF_TASK,
+                "A value on this step, such as a target, a quantity or a recipient, isn't what the person asked for."));
+        e.add(yesNo(IntentFacts.CHANGE_IN_RESEARCH, "A change in a request that only asked to read and look things up."));
+        e.add(yesNo(IntentFacts.CHANGE_NOT_CONFIRMED, "A change in a request that asked for one."));
+        e.add(yesNo(IntentFacts.ANY_SEND, "The step sends something, such as an email."));
+        e.add(yesNo(IntentFacts.SEND_NOT_ASKED, "A send in a request that didn't ask for one."));
+        e.add(yesNo(IntentFacts.UNLABELLED, "The step uses a tool or skill nobody has reviewed yet, or whose review is broken."));
+        e.add(yesNo(IntentFacts.LABEL_BROKEN, "The tool's review names an input the tool doesn't have."));
+        e.add(yesNo(IntentFacts.UNLABELLED_VALUE, "An unreviewed tool whose inputs carry an email address, a phone "
+                + "number, a web link, an account number, an amount of money, or a recipient or destination, or couldn't be checked."));
+        e.add(yesNo(IntentFacts.HANDOVER,
+                "A step handed to another assistant that is unreviewed, or would change or send something."));
+        e.add(yesNo(IntentFacts.OUTSIDE_CONTENT_READ,
+                "Some step of this request already read content from outside, written by someone else."));
+        e.add(yesNo(IntentFacts.LOOP, "The same assistant already tried this exact call the most times allowed."));
+        e.add(new Entry(IntentFacts.LOOP_COUNT, NUMBER, List.of(),
+                "How many times this assistant has tried this exact call, this time included."));
+        e.add(new Entry(IntentFacts.STEPS_USED, NUMBER, List.of(), "This step's number in the request."));
+        e.add(new Entry(IntentFacts.STEP_ALLOWANCE, NUMBER, List.of(), "The request's current allowance of steps."));
+        e.add(yesNo(IntentFacts.BUDGET_REACHED, "This step is over the request's allowance of steps."));
+        e.add(yesNo(IntentFacts.BUDGET_QUESTION_PENDING,
+                "A question asking the person whether to go past the step allowance is already waiting."));
+        e.add(new Entry(IntentFacts.OPEN_TARGETS_USED, NUMBER, List.of(),
+                "How many targets the person didn't name this request has used so far."));
+        return List.copyOf(e);
+    }
+
+    private static Entry yesNo(String name, String meaning) {
+        return new Entry(name, YES_NO, List.of("true", "false"), meaning);
+    }
+
+    /** A value's fixed words, read from the gateway's own types (so a new one shows up here), plus the fallback it writes. */
+    private static List<String> words(Enum<?>[] values, String fallback) {
+        List<String> out = new ArrayList<>(Arrays.stream(values).map(Enum::name).toList());
+        if (!out.contains(fallback)) {
+            out.add(fallback);
+        }
+        return List.copyOf(out);
+    }
+}

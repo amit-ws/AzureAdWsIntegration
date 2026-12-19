@@ -961,6 +961,8 @@ public class ApprovalService {
         card.put("kind", question ? "continue" : "action");
         card.put("title", title(h.card()));
         card.put("reason", sentence(env.reason()));
+        // Build order step 20: the reason came from an admin's ask policy, so the page can say whose words they are.
+        card.put("reasonBy", HoldService.adminReason(h.card(), env.reason()) ? "admin" : null);
         card.put("tool", tool);
         Map<String, Object> values = r != null && r.args() != null ? r.args() : shownValues(o);
         card.put("values", values);

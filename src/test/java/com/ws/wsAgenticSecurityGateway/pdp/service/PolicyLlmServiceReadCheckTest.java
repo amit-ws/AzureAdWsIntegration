@@ -124,4 +124,21 @@ class PolicyLlmServiceReadCheckTest {
             assertThat(PolicyReadCheck.check(example, PolicyReadCheck.Names.BUILT_IN)).as(example).isEmpty();
         }
     }
+
+    @Test
+    @DisplayName("build order step 20: the instructions list every intent value and show how a policy asks the person")
+    void knowsIntentValuesAndAsk() {
+        String schema = assistant.buildStaticSchema();
+        for (String name : com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts.names()) {
+            assertThat(schema).as(name).contains("`context." + name + "`");
+        }
+        assertThat(schema).doesNotContain("%INTENT_VALUES%").contains("@outcome(\"approval\")").contains("@reason(\"");
+        List<String> asks = PolicyLlmService.codeBlocks(schema).stream()
+                .filter(b -> b.contains("@outcome(\"approval\")") && b.contains("@reason(")).toList();
+        assertThat(asks).isNotEmpty();
+        for (String ask : asks) {
+            assertThat(CedarPolicyEngine.asksThePerson(ask)).isTrue();
+            assertThat(CedarPolicyEngine.personReason(ask)).isNotBlank();
+        }
+    }
 }

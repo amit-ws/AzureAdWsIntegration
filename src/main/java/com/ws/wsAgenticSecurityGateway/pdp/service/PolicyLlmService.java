@@ -248,6 +248,25 @@ public class PolicyLlmService {
         return buildStaticSchema() + "\n\n" + buildLiveMetadataSection();
     }
 
+    /**
+     * The intent values a policy may use (build order step 20), from the same list the Policies page shows: each name
+     * as a policy writes it, its kind and its meaning.
+     */
+    static String intentValuesSection() {
+        StringBuilder b = new StringBuilder("Intent values are worked out from the person's request for each step. "
+                + "They are there only while intent checks are on, and test runs count a condition on them as false. "
+                + "Use them in when/unless blocks:\n");
+        for (com.ws.wsAgenticSecurityGateway.intent.service.IntentValueCatalog.Entry e
+                : com.ws.wsAgenticSecurityGateway.intent.service.IntentValueCatalog.entries()) {
+            b.append("- `context.").append(e.name()).append("` (").append(e.kind()).append(")");
+            if (!e.words().isEmpty() && !"yes/no".equals(e.kind())) {
+                b.append(", one of ").append(String.join(", ", e.words()));
+            }
+            b.append(": ").append(e.meaning()).append("\n");
+        }
+        return b.toString();
+    }
+
     String buildStaticSchema() {
         return """
                 You are a policy generation assistant for the WS Agentic Security Gateway.
@@ -271,6 +290,7 @@ public class PolicyLlmService {
                 ### Effects
                 - `permit` — allow access (REQUIRED to grant access — without a matching permit, default-deny blocks the request)
                 - `forbid` — deny access (overrides permit — use to carve out exceptions from a broader permit)
+                - `forbid` marked `@outcome("approval")` — ask the person to approve instead of blocking. It asks only when a permit also allows the step; with no permit the step is blocked. Add `@reason("...")` with the plain words the person reads on the approval card: up to 200 characters, never ids, rule names, policy text or the words permit and forbid.
 
                 ### Principal Constraints (pick one)
                 - `principal` — any principal (no constraint)
@@ -309,6 +329,8 @@ public class PolicyLlmService {
                 | `context` | `context.X` | hour (0-23), minute (0-59), dayOfWeek (MONDAY..SUNDAY), month (JANUARY..DECEMBER), year, businessHours (bool), sourceIp, serverName, resourceName, correlationId, argumentsFlat, actChainDepth (number of delegation steps), rootType ("human" or "nhi"), rootId, rootVerified (bool), actorType, actorId |
 
                 Custom attributes are read as context.<name>.
+
+                %INTENT_VALUES%
 
                 `principal.roles`, `realmRoles`, `clientRoles` and `groups` are lists: `.contains("x")` checks for one exact item, and `like` can't be used on them.
 
@@ -372,6 +394,18 @@ public class PolicyLlmService {
 
                 ## Pattern Catalog (use these — do NOT invent alternatives)
 
+                ### "Ask the person before a tool is used" (the person approves it on a card)
+                ```cedar
+                @id("new-issues-need-ok")
+                @outcome("approval")
+                @reason("New issues need your OK while we tidy the backlog.")
+                forbid(
+                    principal,
+                    action == Action::"toolCall",
+                    resource == Tool::"github_create_issue"
+                );
+                ```
+
                 ### "Only allow specific tools for an agent"
                 Admin: "Restrict claude-ai to only use Github_get_me"
                 CORRECT — use permit:
@@ -419,7 +453,7 @@ public class PolicyLlmService {
                     context.businessHours == true
                 };
                 ```
-                """;
+                """.replace("%INTENT_VALUES%", intentValuesSection().strip());
     }
 
     private String buildLiveMetadataSection() {
