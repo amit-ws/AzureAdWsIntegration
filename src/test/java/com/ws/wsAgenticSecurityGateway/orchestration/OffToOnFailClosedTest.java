@@ -135,6 +135,7 @@ class OffToOnFailClosedTest {
     private MemoryRunStore store;
     private RunService runs;
     private HopOrchestrator orchestrator;
+    private InFlightRequestRegistry inFlight;
 
     @BeforeEach
     void setUp() {
@@ -142,7 +143,8 @@ class OffToOnFailClosedTest {
         ActChainBuilder chains = mock(ActChainBuilder.class);
         when(chains.fromTransportContext(any(), any()))
                 .thenReturn(new ActChain(List.of(Principal.human(SUB, "person", IDP, true))));
-        orchestrator = new HopOrchestrator(registryService, auditService, mock(InFlightRequestRegistry.class),
+        inFlight = mock(InFlightRequestRegistry.class);
+        orchestrator = new HopOrchestrator(registryService, auditService, inFlight,
                 new ObjectMapper(), mock(AgentRegistryService.class), mock(AgentCapabilityFilterService.class), engine,
                 policyContextBuilder, List.of(new McpAdapter(mcpClientService, mcpSessionManager)),
                 mock(HopTokenMinter.class), chains,
@@ -315,6 +317,11 @@ class OffToOnFailClosedTest {
         assertThat(lastResult.error()).as("a new message is a new request").isFalse();
         assertThat(again.runId()).isNotEqualTo(run);
         ran(2);
+        // step 13: each running call names its run on In-Flight, so an admin can end that request from there
+        org.mockito.Mockito.verify(inFlight).updateRun(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(run.toString()));
+        org.mockito.Mockito.verify(inFlight).updateRun(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(again.runId().toString()));
         assertThat(runInLogContext).containsExactly(run.toString(), again.runId().toString());
         assertThat(MDC.get("wsRunId")).as("nothing left on the thread").isNull();
     }

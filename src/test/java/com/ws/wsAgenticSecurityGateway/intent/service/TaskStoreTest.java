@@ -591,6 +591,44 @@ class TaskStoreTest {
         }
 
         @Test
+        @DisplayName("step 13, findInTenant: an admin's tenant's request, read from verified bytes, whatever its status")
+        void inTenant() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            Optional<com.ws.wsAgenticSecurityGateway.intent.model.StoredTask> t = store.findInTenant("tenant-a", ref.id());
+            assertThat(t).isPresent();
+            assertThat(t.get().id()).isEqualTo(ref.id());
+            assertThat(t.get().status()).isEqualTo("ACTIVE");
+            assertThat(t.get().envelope().task().targets().get(0).value()).isEqualTo("AAA");
+            store.stop(ref.id(), TaskStore.STOP_ADMIN, NOW);
+            assertThat(store.findInTenant("tenant-a", ref.id()))
+                    .hasValueSatisfying(s -> assertThat(s.status()).isNotEqualTo("ACTIVE"));
+        }
+
+        @Test
+        @DisplayName("step 13, findInTenant: nothing for another tenant (by the column or by the bytes), an unknown id, "
+                + "or changed bytes")
+        void notInTenant() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            assertThat(store.findInTenant("tenant-b", ref.id())).isEmpty();
+            assertThat(store.findInTenant(null, ref.id())).isEmpty();
+            assertThat(store.findInTenant(" ", ref.id())).isEmpty();
+            assertThat(store.findInTenant("tenant-a", UUID.randomUUID())).isEmpty();
+            assertThat(store.findInTenant("tenant-a", null)).isEmpty();
+
+            IntentTaskEntity row = rows.get(ref.id());
+            row.setWsTenantName("tenant-b");
+            assertThat(store.findInTenant("tenant-b", ref.id())).as("the bytes still say tenant-a").isEmpty();
+            assertThat(store.findInTenant("tenant-a", ref.id())).as("the row says tenant-b").isEmpty();
+            row.setWsTenantName("tenant-a");
+
+            row.setTaskJson(row.getTaskJson().replace("AAA", "BBB"));
+            assertThat(store.findInTenant("tenant-a", ref.id())).as("changed bytes").isEmpty();
+            row.setTaskJson(row.getTaskJson().replace("tenant-a", "tenant-c"));
+            row.setTaskS256(CanonicalJson.s256(row.getTaskJson()));
+            assertThat(store.findInTenant("tenant-a", ref.id())).as("re-fingerprinted bytes of another tenant").isEmpty();
+        }
+
+        @Test
         @DisplayName("step 24, findOwnTurns: the person's own requests for several turns at once, by turn, each checked "
                 + "as findOwnTurn checks one; a changed one is left out")
         void ownTurns() {

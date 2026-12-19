@@ -71,6 +71,8 @@ public class TaskStore {
     public static final String STOP_PERSON = "stopped by the person";
     /** Too many of the request's steps were refused, whatever they were (M1): the refusal limit. */
     public static final String STOP_REFUSALS = "too many steps were refused";
+    /** A gateway admin ended the request (build order step 13). */
+    public static final String STOP_ADMIN = "ended by an administrator";
 
     /**
      * Fixed wrapper put around the words before encrypting. The crypto helper skips text that already looks
@@ -371,6 +373,39 @@ public class TaskStore {
             }
         }
         return out;
+    }
+
+    /**
+     * A task in an admin's tenant, for the admin's End (build order step 13). Like {@link #findOwnTurn} it never allows
+     * anything, because ending only takes authority away. The row's bytes are re-hashed and read strictly, and the
+     * tenant is compared on the row and in the verified bytes. Empty for anything else: no such task, another tenant's,
+     * or changed bytes.
+     */
+    public Optional<StoredTask> findInTenant(String tenant, UUID taskId) {
+        if (isBlank(tenant) || taskId == null) {
+            return Optional.empty();
+        }
+        return repository.findById(taskId).flatMap(row -> verifiedInTenant(row, tenant));
+    }
+
+    private static Optional<StoredTask> verifiedInTenant(IntentTaskEntity row, String tenant) {
+        String json = row.getTaskJson();
+        if (!tenant.equals(row.getWsTenantName()) || json == null || row.getTaskS256() == null
+                || !CanonicalJson.s256(json).equals(row.getTaskS256())) {
+            return Optional.empty();
+        }
+        TaskEnvelope env;
+        try {
+            env = READER.readValue(json, TaskEnvelope.class);
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+        if (env.v() != FORMAT_VERSION || row.getId() == null || !row.getId().toString().equals(env.id())
+                || env.owner() == null || env.task() == null || !tenant.equals(env.tenant())) {
+            return Optional.empty();
+        }
+        return Optional.of(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint(),
+                row.getStatusReason(), row.isWatchOnly()));
     }
 
     /** The row's task when its bytes are intact and it is this person's, through this door, for this turn. */

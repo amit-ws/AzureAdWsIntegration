@@ -98,6 +98,32 @@ class TaskStoreDatabaseTest {
     }
 
     @Test
+    @DisplayName("step 13: an admin's tenant finds its request, and whether it still runs, in the database; another "
+            + "tenant finds neither; an admin's End is kept as ended by an administrator")
+    void adminTenantReads() {
+        Instant now = Instant.now();
+        TaskRef ref = store.create(newTask("db-turn-13"), now);
+        created.add(ref.id());
+
+        assertThat(store.findInTenant(tenant, ref.id())).hasValueSatisfying(t -> {
+            assertThat(t.id()).isEqualTo(ref.id());
+            assertThat(t.status()).isEqualTo(TaskStore.ACTIVE);
+        });
+        assertThat(store.findInTenant("other-" + tenant, ref.id())).isEmpty();
+        assertThat(repository.findOpen(ref.id(), tenant)).hasValueSatisfying(v -> {
+            assertThat(v.getStatus()).isEqualTo(TaskStore.ACTIVE);
+            assertThat(v.getExpiresAt()).isAfter(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
+        });
+        assertThat(repository.findOpen(ref.id(), "other-" + tenant)).isEmpty();
+
+        assertThat(store.stop(ref.id(), TaskStore.STOP_ADMIN, now)).isTrue();
+        assertThat(repository.findOpen(ref.id(), tenant)).hasValueSatisfying(v ->
+                assertThat(v.getStatus()).isNotEqualTo(TaskStore.ACTIVE));
+        assertThat(store.findInTenant(tenant, ref.id())).hasValueSatisfying(t ->
+                assertThat(t.stopCode()).isEqualTo(TaskStore.STOP_ADMIN));
+    }
+
+    @Test
     @DisplayName("stopping works once, and the task then checks as STOPPED")
     void stop() {
         Instant now = Instant.now();

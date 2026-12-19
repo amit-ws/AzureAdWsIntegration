@@ -117,7 +117,10 @@ public class RunReportController {
         if (!recorded(AuditEventType.INTENT_RUN_REPORT_VIEWED, admin, run.get(), requestId)) {
             return error(HttpStatus.SERVICE_UNAVAILABLE, RunTexts.VIEW_NOT_RECORDED);
         }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(reports.report(run.get()));
+        // Step 13: the run's page also says whether its request can still be ended (not part of the record or export).
+        Map<String, Object> body = new LinkedHashMap<>(reports.report(run.get()));
+        body.put("canEnd", reports.canEnd(run.get()));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
 
     @GetMapping("/{runId}/export")

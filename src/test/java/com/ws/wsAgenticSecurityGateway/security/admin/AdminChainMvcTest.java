@@ -256,6 +256,12 @@ class AdminChainMvcTest {
             return seen(request);
         }
 
+        @PostMapping({"/api/admin/intent/runs/{id}/end", "/api/admin/intent/approvals/{id}/end-request",
+                "/api/admin/intent/approvals/{id}/withdraw"})
+        Map<String, Object> intervene(HttpServletRequest request) {
+            return seen(request);
+        }
+
         @PostMapping("/api/admin/intent/drafts/{id}/approve")
         Map<String, Object> draftApprove(@PathVariable String id, HttpServletRequest request) {
             return seen(request);
@@ -609,6 +615,11 @@ class AdminChainMvcTest {
         mvc.perform(bearer(get("/api/admin/auth-config/probe"), pass)).andExpect(status().isForbidden());
         mvc.perform(bearer(post("/api/admin/human-users/u-1/block"), pass)).andExpect(status().isForbidden());
         mvc.perform(bearer(delete("/api/admin/agents/a-1"), pass)).andExpect(status().isForbidden());
+        // step 13: ending people's requests or withdrawing their cards is for a person who is an admin
+        mvc.perform(bearer(post("/api/admin/intent/runs/r-1/end"), pass)).andExpect(status().isForbidden());
+        mvc.perform(bearer(post("/api/admin/intent/approvals/c-1/withdraw"), pass)).andExpect(status().isForbidden());
+        mvc.perform(bearer(post("/api/admin/intent/approvals/c-1/end-request"), pass))
+                .andExpect(status().isForbidden());
         verify(bean(GatewayAuditService.class), never()).auditAdminMachineSignedIn(any(), any(), any(), any(), any(),
                 any(), any(), any());
     }
@@ -862,6 +873,16 @@ class AdminChainMvcTest {
         mvc.perform(bearer(post("/api/admin/intent/drafts/d-1/check"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/mcp-servers/test"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/mcp-servers/broker/test"), stale)).andExpect(status().isOk());
+        // step 13: ending a request or withdrawing a card only takes authority away, like the person's own Stop
+        mvc.perform(bearer(post("/api/admin/intent/runs/r-1/end"), stale)).andExpect(status().isOk());
+        mvc.perform(bearer(post("/api/admin/intent/approvals/c-1/end-request"), stale)).andExpect(status().isOk());
+        mvc.perform(bearer(post("/api/admin/intent/approvals/c-1/withdraw"), stale)).andExpect(status().isOk());
+        for (var change : java.util.List.of(post("/api/admin/intent/runs/r-1/end/"),
+                post("/api/admin/intent/runs/r-1/x/end"), put("/api/admin/intent/approvals/c-1/withdraw"),
+                post("/api/admin/intent/approvals/c-1/withdraw/x"), post("/api/admin/intent/runs/end"))) {
+            mvc.perform(bearer(change, stale)).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
+        }
         for (var change : java.util.List.of(post("/api/admin/policies"), post("/api/admin/policies/chat/save"),
                 post("/api/admin/intent/drafts/d-1/approve"), put("/api/admin/capability-profiles/p-1"),
                 post("/api/admin/custom-attributes"), post("/api/admin/policies/validate/"),
@@ -1105,10 +1126,12 @@ class AdminChainMvcTest {
                 .andExpect(status().isForbidden());
         org.mockito.Mockito.verifyNoInteractions(reports());
         verify(bean(GatewayAuditService.class), never()).recordRunReportAccess(any(), any(), any(), any(), any(), any());
+        when(reports().canEnd(any())).thenReturn(true);
         mvc.perform(bearer(get(RUNS + "/" + RUN_ID), admin()).header("X-Request-Id", "req-view-1"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
-                .andExpect(jsonPath("$.steps").isArray());
+                .andExpect(jsonPath("$.steps").isArray())
+                .andExpect(jsonPath("$.canEnd").value(true));
         org.mockito.InOrder order = inOrder(bean(GatewayAuditService.class), reports());
         order.verify(bean(GatewayAuditService.class)).recordRunReportAccess(
                 com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType.INTENT_RUN_REPORT_VIEWED,
@@ -1160,7 +1183,8 @@ class AdminChainMvcTest {
                 .andExpect(jsonPath("$.saved.run").value(RUN_ID.toString()))
                 .andExpect(jsonPath("$.saved.tenant").value(TestTokens.TENANT))
                 .andExpect(jsonPath("$.saved.savedBy").value("gw-admin"))
-                .andExpect(jsonPath("$.saved.savedAt").isString());
+                .andExpect(jsonPath("$.saved.savedAt").isString())
+                .andExpect(jsonPath("$.canEnd").doesNotExist()); // step 13: a page hint, never in the saved record
         org.mockito.InOrder order = inOrder(bean(GatewayAuditService.class), reports());
         order.verify(bean(GatewayAuditService.class)).recordRunReportAccess(
                 eq(com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType.INTENT_RUN_REPORT_SAVED),

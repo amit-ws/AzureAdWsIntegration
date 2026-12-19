@@ -83,4 +83,27 @@ class GatewayAuditServiceTaskStoppedTest {
         r = stopped("something else", null);
         assertThat(r.getComment()).isEqualTo("The request was stopped");
     }
+
+    @Test
+    @DisplayName("step 13: an admin's End keeps the admin and their reason, names the admin in its line, and is a "
+            + "warning on the request's run")
+    void adminEnd() {
+        reset(repository);
+        audit.auditIntentTaskEndedByAdmin(TENANT, TASK, new RunStamp(RUN, null),
+                LocalDateTime.parse("2026-12-19T08:00:00"), "admin.one", "Wrong account");
+        ArgumentCaptor<GatewayAuditLog> row = ArgumentCaptor.forClass(GatewayAuditLog.class);
+        verify(repository).save(row.capture());
+        GatewayAuditLog r = row.getValue();
+        assertThat(r.getEventType()).isEqualTo(AuditEventType.INTENT_TASK_STOPPED);
+        assertThat(r.getSeverity()).isEqualTo(AuditSeverity.WARN);
+        assertThat(r.getRunId()).isEqualTo(RUN);
+        assertThat(r.getWsTenantName()).isEqualTo(TENANT);
+        assertThat(r.getRequestPayload().toString()).isEqualTo("{\"taskId\":\"" + TASK
+                + "\",\"why\":\"ended by an administrator\",\"by\":\"admin.one\",\"reason\":\"Wrong account\"}");
+        assertThat(r.getComment()).isEqualTo("The request was ended by an administrator (admin.one)");
+
+        GatewayAuditLog person = stopped(TaskStore.STOP_PERSON, null);
+        assertThat(person.getRequestPayload().has("by")).as("the person's own Stop names nobody else").isFalse();
+        assertThat(person.getRequestPayload().has("reason")).isFalse();
+    }
 }

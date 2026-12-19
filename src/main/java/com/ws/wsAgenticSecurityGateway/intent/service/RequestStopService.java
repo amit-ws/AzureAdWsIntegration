@@ -51,6 +51,47 @@ public class RequestStopService {
     /** What each card the person's Stop withdrew keeps (step 23: the plain name; older cards kept a sentence). */
     static final String CARD_REASON = StopCause.PERSON.cardReason(null);
 
+    // Build order step 13: a gateway admin ends a request.
+    static final String ENDED_ON = "Ended. Nothing more runs for this request, and its waiting approvals were "
+            + "withdrawn.";
+    static final String ENDED_NOT_ON = "Ended. Nothing new starts for this request, but task checks are off right now, "
+            + "so work it already handed to other agents may still finish.";
+    static final String ALREADY_STOPPED = "This request had already stopped.";
+    static final String ALREADY_ENDED = "This request had already ended: its time ran out.";
+    static final String END_NOT_SAVED = "Ended in this gateway for now, but it couldn't be saved. Press End again.";
+    /** What each card an admin's End withdrew keeps: the plain name. */
+    static final String ADMIN_CARD_REASON = StopCause.ADMIN.cardReason(null);
+    /** The longest reason an admin may give for ending a request or withdrawing a card (step 13). */
+    public static final int MAX_ADMIN_REASON = 500;
+
+    /**
+     * The reason an admin gave, as it is kept: a string with its control characters and runs of spaces made single
+     * spaces, trimmed; null when it isn't a string, is empty, or is longer than {@link #MAX_ADMIN_REASON}.
+     */
+    public static String adminReason(Object given) {
+        if (!(given instanceof String text)) {
+            return null;
+        }
+        String clean = text.replaceAll("[\\p{Cntrl}\\s]+", " ").trim();
+        return clean.isEmpty() || clean.length() > MAX_ADMIN_REASON ? null : clean;
+    }
+
+    /**
+     * Who stopped a request, and how that is kept: the stored stop code, what each withdrawn card keeps, and for an
+     * admin's End the admin's recorded name and the reason they gave (step 13).
+     */
+    record Stopper(String code, String cardReason, String by, String reason) {
+        static final Stopper PERSON = new Stopper(TaskStore.STOP_PERSON, CARD_REASON, null, null);
+
+        static Stopper admin(String by, String reason) {
+            return new Stopper(TaskStore.STOP_ADMIN, ADMIN_CARD_REASON, by, reason);
+        }
+
+        boolean isAdmin() {
+            return TaskStore.STOP_ADMIN.equals(code);
+        }
+    }
+
     private final TaskStore tasks;
     private final TaskStateRegistry states;
     private final HoldService holds;
@@ -138,6 +179,38 @@ public class RequestStopService {
         }
     }
 
+    /**
+     * A gateway admin ends a request in their own tenant (build order step 13): the same stop in the same order as the
+     * person's Stop (in memory, stored, its waiting cards withdrawn, recorded), kept as ended by an administrator, with
+     * the admin's name and reason in its record. Safe to repeat: a request that already stopped or ran out of time says
+     * so. 404 for a request that isn't in the admin's tenant; 503 when the stop couldn't be saved.
+     */
+    public ApprovalService.Reply endForAdmin(String tenant, UUID taskId, String by, String reason, Instant now) {
+        Optional<StoredTask> found = taskId == null ? Optional.empty() : tasks.findInTenant(tenant, taskId);
+        if (found.isEmpty()) {
+            return ApprovalService.error(404, NOT_FOUND);
+        }
+        StoredTask t = found.get();
+        if (!TaskStore.ACTIVE.equals(t.status())) {
+            return reply("already-stopped", ALREADY_STOPPED);
+        }
+        if (t.envelope() == null || !now.isBefore(Instant.ofEpochSecond(t.envelope().exp()))) {
+            return reply("already-ended", ALREADY_ENDED);
+        }
+        Outcome o = stop(t, now, Stopper.admin(by, reason));
+        if (!o.saved()) {
+            return ApprovalService.error(503, END_NOT_SAVED, false, true);
+        }
+        return reply("ended", checksOn(tenant) ? ENDED_ON : ENDED_NOT_ON);
+    }
+
+    private static ApprovalService.Reply reply(String outcome, String message) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", outcome);
+        body.put("message", message);
+        return new ApprovalService.Reply(200, body, null);
+    }
+
     /** Records a Stop the person check refused, when the token itself verified (so the refusal is someone's). */
     public void recordRefusedSignIn(ApprovalGuard.Refusal refusal, String turnId) {
         if (refusal == null || refusal.seen() == null) {
@@ -161,6 +234,11 @@ public class RequestStopService {
 
     /** Stops one request in the shared order: in memory, stored, cards, record ({@link #recordsTheStop}). */
     Outcome stop(StoredTask t, Instant now) {
+        return stop(t, now, Stopper.PERSON);
+    }
+
+    /** The shared stop, for the person's Stop or an admin's End (step 13). */
+    Outcome stop(StoredTask t, Instant now, Stopper by) {
         UUID taskId = t.id();
         TaskEnvelope env = t.envelope();
         // A running request gets in-memory state if this gateway has none yet (after a restart), so the stop holds here
@@ -168,29 +246,35 @@ public class RequestStopService {
         TaskState state = env != null && TaskStore.ACTIVE.equals(t.status())
                 ? states.get(taskId, Instant.ofEpochSecond(env.exp()))
                 : states.find(taskId).orElse(null);
-        boolean first = state != null && state.markStopped(TaskStore.STOP_PERSON);
+        boolean first = state != null && state.markStopped(by.code());
         boolean stored = false;
         boolean saved;
         try {
-            stored = tasks.stop(taskId, TaskStore.STOP_PERSON, now);
+            stored = tasks.stop(taskId, by.code(), now);
             saved = true;
         } catch (RuntimeException e) {
             saved = false;
             log.warn("Intent stop: request {} is stopped in this gateway, but the stop couldn't be saved ({}); its "
                     + "later steps here are refused", taskId, e.getClass().getSimpleName());
         }
-        holds.taskStopped(taskId, state, TaskStore.STOP_PERSON, CARD_REASON, now);
-        boolean stoppedNow = recordsTheStop(TaskStore.ACTIVE.equals(t.status()), first, saved, stored, state);
+        holds.taskStopped(taskId, state, by.code(), by.cardReason(), now);
+        boolean stoppedNow = recordsTheStop(TaskStore.ACTIVE.equals(t.status()), first, saved, stored, state,
+                by.code());
         if (stoppedNow) {
             String tenant = env != null ? env.tenant() : null;
             try {
-                audit.auditIntentTaskStopped(tenant, taskId, TaskStore.STOP_PERSON, null, new RunStamp(runOf(tenant, taskId),
-                        null), LocalDateTime.now());
+                RunStamp run = new RunStamp(runOf(tenant, taskId), null);
+                if (by.isAdmin()) {
+                    audit.auditIntentTaskEndedByAdmin(tenant, taskId, run, LocalDateTime.now(), by.by(), by.reason());
+                } else {
+                    audit.auditIntentTaskStopped(tenant, taskId, by.code(), null, run, LocalDateTime.now());
+                }
             } catch (RuntimeException e) {
                 log.warn("Intent stop: couldn't record the stopped request ({})", e.getClass().getSimpleName());
             }
         }
-        log.info("Intent stop: request {} stopped by the person{}", taskId, stoppedNow ? "" : " (already stopped)");
+        log.info("Intent stop: request {} stopped by {}{}", taskId, by.isAdmin() ? "an administrator" : "the person",
+                stoppedNow ? "" : " (already stopped)");
         return new Outcome(stoppedNow, saved);
     }
 
@@ -204,13 +288,19 @@ public class RequestStopService {
      * @param wasActive whether the store showed the request running when it was read for this Stop
      */
     static boolean recordsTheStop(boolean wasActive, boolean first, boolean saved, boolean stored, TaskState state) {
+        return recordsTheStop(wasActive, first, saved, stored, state, TaskStore.STOP_PERSON);
+    }
+
+    /** The same rule for any stopper (step 13): "the person's own earlier Stop" reads as this stopper's own. */
+    static boolean recordsTheStop(boolean wasActive, boolean first, boolean saved, boolean stored, TaskState state,
+                                  String code) {
         if (!wasActive) {
             return false;
         }
         if (!saved) {
             return first;
         }
-        return stored && (first || state == null || !TaskStore.STOP_PERSON.equals(state.stopCode()));
+        return stored && (first || state == null || !code.equals(state.stopCode()));
     }
 
     private Optional<StoredTask> findOwn(PendingTurnStops.Key key) {

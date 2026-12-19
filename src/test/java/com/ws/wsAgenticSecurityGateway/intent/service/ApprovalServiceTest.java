@@ -1566,6 +1566,53 @@ class ApprovalServiceTest {
     }
 
     @Test
+    @DisplayName("step 13: a card an administrator withdrew can't be approved; its status and the person's list say "
+            + "an administrator withdrew it, marked withdrawn by an administrator")
+    void adminWithdrawnCard() {
+        UUID call = quoteHold();
+        assertThat(holds.withdrawForAdmin(TENANT, call, "admin.one", "Wrong account", Instant.now()))
+                .isEqualTo(HoldService.AdminWithdrawal.WITHDRAWN);
+
+        ApprovalService.Reply r = approve(call);
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(r.body()).containsEntry("error", "An administrator withdrew this approval, so this won't run.");
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+
+        ApprovalService.Reply st = service.status(person, call.toString(), Instant.now());
+        assertThat(st.body()).containsEntry("message", "An administrator withdrew this approval. It won't run.")
+                .containsEntry("withdrawnBy", "admin").containsEntry("status", "cancelled")
+                .doesNotContainKey("withdrawn");
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> recent = (List<Map<String, Object>>) service.list(person, Instant.now()).body()
+                .get("recent");
+        assertThat(recent).anySatisfy(item -> assertThat(item).containsEntry("id", call.toString())
+                .containsEntry("withdrawnBy", "admin")
+                .containsEntry("message", "An administrator withdrew this approval. It won't run."));
+    }
+
+    @Test
+    @DisplayName("step 13: a card of a request an administrator ended is withdrawn when answered, says so, and is "
+            + "marked withdrawn by an administrator")
+    void requestEndedByAdmin() {
+        UUID call = quoteHold();
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
+                        new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_ADMIN)));
+
+        ApprovalService.Reply r = approve(call);
+
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(r.body()).containsEntry("error", "An administrator ended this request, so this won't run.");
+        assertThat(status(call)).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(rows.get(call).getStatusReason()).isEqualTo("admin");
+        assertThat(service.status(person, call.toString(), Instant.now()).body())
+                .containsEntry("message", "An administrator ended this request. It won't run.")
+                .containsEntry("withdrawnBy", "admin").doesNotContainKey("withdrawn");
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+    }
+
+    @Test
     @DisplayName("M0b + step 23: a card of a request stopped for a step with checks off is withdrawn when answered, "
             + "with that reason; one stopped by the person or a limit says which (a limit with its number), keeps it, "
             + "and isn't marked withdrawn")
@@ -1642,6 +1689,8 @@ class ApprovalServiceTest {
                     "The request was stopped because the same call was tried too many times. It won't run.";
             case "the request was stopped: too many steps were refused" ->
                     "The request was stopped because too many of its steps were refused. It won't run.";
+            case "admin" -> "An administrator ended this request. It won't run.";
+            case StoredHold.WITHDRAWN_BY_ADMIN -> "An administrator withdrew this approval. It won't run.";
             default -> "The request was stopped. It won't run.";
         };
     }

@@ -226,6 +226,38 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("step 13: an admin can end the run's request only while it runs and its time isn't up; unsure means "
+            + "no; the report itself (and so its export) never says")
+    void canEnd() throws IOException {
+        given(run("ON"), stored("on-lookup-sent"));
+        assertThat(service.report(run("ON"))).doesNotContainKey("canEnd");
+        IntentTaskRepository.OpenView open = mock(IntentTaskRepository.OpenView.class);
+        when(tasks.findOpen(TASK, TENANT)).thenReturn(Optional.of(open));
+
+        when(open.getStatus()).thenReturn("ACTIVE");
+        when(open.getExpiresAt()).thenReturn(LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(10));
+        assertThat(service.canEnd(run("ON"))).isTrue();
+
+        when(open.getExpiresAt()).thenReturn(LocalDateTime.now(java.time.ZoneOffset.UTC).minusSeconds(1));
+        assertThat(service.canEnd(run("ON"))).as("its time is up").isFalse();
+
+        when(open.getExpiresAt()).thenReturn(LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(10));
+        when(open.getStatus()).thenReturn("STOPPED");
+        assertThat(service.canEnd(run("ON"))).as("already stopped").isFalse();
+
+        when(tasks.findOpen(TASK, TENANT)).thenReturn(Optional.empty());
+        assertThat(service.canEnd(run("ON"))).as("not this tenant's").isFalse();
+
+        when(tasks.findOpen(TASK, TENANT)).thenThrow(new IllegalStateException("db down"));
+        assertThat(service.canEnd(run("ON"))).as("unsure").isFalse();
+
+        IntentRunEntity noRequest = run("OFF");
+        noRequest.setTaskId(null);
+        given(noRequest, stored("off-skill-sent"));
+        assertThat(service.canEnd(noRequest)).as("nothing to end").isFalse();
+    }
+
+    @Test
     @DisplayName("an Off run is headed \"Intent off: request not read\" and still lists its steps and decisions")
     void offRun() throws IOException {
         given(run("OFF"), stored("off-skill-sent"));
@@ -492,6 +524,54 @@ class RunReportServiceTest {
                 .contains("The request was stopped: the same call was tried more than 5 times");
         assertThat(new ArrayList<>(report.keySet()).indexOf("stop"))
                 .isEqualTo(new ArrayList<>(report.keySet()).indexOf("request") + 1);
+    }
+
+    @Test
+    @DisplayName("step 13: a request an admin ended says which admin and why, on the report and in its events; a card "
+            + "an admin withdrew is listed as theirs, not as a step with the checks off")
+    @SuppressWarnings("unchecked")
+    void reportAdminEnd() throws IOException {
+        GatewayAuditLog stop = taskStopped(RUN, "{\"taskId\":\"t\",\"why\":\"ended by an administrator\","
+                + "\"by\":\"admin.one\",\"reason\":\"Wrong account\"}", "2026-12-13T05:21:00");
+        GatewayAuditLog withdrawn = GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_HOLD_WITHDRAWN).module(AuditModule.INTENT).runId(RUN)
+                .requestPayload(JSON.readTree("{\"holdId\":\"h\",\"outcome\":\"WITHDRAWN\",\"by\":\"admin.two\","
+                        + "\"reason\":\"Not this one\"}"))
+                .timestamp(LocalDateTime.parse("2026-12-13T05:20:30")).build();
+        GatewayAuditLog offWithdrawn = GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_HOLD_WITHDRAWN).module(AuditModule.INTENT).runId(RUN)
+                .requestPayload(JSON.readTree("{\"holdId\":\"h2\",\"outcome\":\"WITHDRAWN\"}"))
+                .timestamp(LocalDateTime.parse("2026-12-13T05:20:40")).build();
+        given(run("ON"), stored("on-lookup-sent"), withdrawn, offWithdrawn, stop);
+
+        Map<String, Object> report = service.report(run("ON"));
+
+        assertThat((Map<String, Object>) report.get("stop")).containsEntry("cause", "admin")
+                .containsEntry("text", "Ended by an administrator (admin.one)").containsEntry("by", "admin.one")
+                .containsEntry("reason", "Wrong account");
+        List<Map<String, Object>> events = (List<Map<String, Object>>) report.get("events");
+        assertThat(events).extracting(e -> e.get("text")).contains(
+                "The request was ended by an administrator (admin.one). Reason: Wrong account",
+                "A waiting card was withdrawn by an administrator (admin.two). Reason: Not this one",
+                "A waiting question was withdrawn: the request ran a step while the checks were off");
+    }
+
+    @Test
+    @DisplayName("step 13: other stops name no admin, and a record's names are read as text only")
+    @SuppressWarnings("unchecked")
+    void otherStopsNameNoAdmin() throws IOException {
+        given(run("ON"), stored("on-lookup-sent"), taskStopped(RUN,
+                "{\"taskId\":\"t\",\"why\":\"stopped by the person\",\"by\":\"someone\"}", "2026-12-13T05:21:00"));
+        Map<String, Object> stop = (Map<String, Object>) service.report(run("ON")).get("stop");
+        assertThat(stop).containsEntry("cause", "person").containsEntry("text", "Stopped by the person")
+                .doesNotContainKey("by").doesNotContainKey("reason");
+
+        given(run("ON"), stored("on-lookup-sent"), taskStopped(RUN,
+                "{\"taskId\":\"t\",\"why\":\"ended by an administrator\",\"by\":{\"x\":1},\"reason\":7}",
+                "2026-12-13T05:21:00"));
+        stop = (Map<String, Object>) service.report(run("ON")).get("stop");
+        assertThat(stop).containsEntry("text", "Ended by an administrator").containsEntry("by", null)
+                .containsEntry("reason", null);
     }
 
     @Test

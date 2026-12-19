@@ -282,6 +282,9 @@ public class ApprovalService {
                 if (withdrawn(o.hold())) {
                     item.put("withdrawn", true);
                 }
+                if (withdrawnByAdmin(o.hold())) {
+                    item.put("withdrawnBy", WITHDRAWN_BY_ADMIN);
+                }
                 item.put("heldAt", Instant.ofEpochSecond(o.env().iat()).toString());
                 out.add(item);
             }
@@ -305,6 +308,9 @@ public class ApprovalService {
         body.put("message", statusMessage(o, now));
         if (withdrawn(o.hold())) {
             body.put("withdrawn", true);
+        }
+        if (withdrawnByAdmin(o.hold())) {
+            body.put("withdrawnBy", WITHDRAWN_BY_ADMIN);
         }
         return ok(body);
     }
@@ -1180,6 +1186,18 @@ public class ApprovalService {
     /** Whether a card ended because it was withdrawn (its request took a step while task checks were off). */
     static boolean withdrawn(StoredHold h) {
         return h != null && h.withdrawnForIntentOff();
+    }
+
+    /** {@code withdrawnBy}'s value for a card an administrator withdrew, alone or by ending its request (step 13). */
+    static final String WITHDRAWN_BY_ADMIN = "admin";
+
+    /** Whether an administrator withdrew the card: on its own, or by ending its request (step 13). */
+    static boolean withdrawnByAdmin(StoredHold h) {
+        if (h == null || h.status() != HoldStatus.CANCELLED) {
+            return false;
+        }
+        StopCause.Withdrawn w = StopCause.ofCard(h.statusReason());
+        return w != null && w.cause() == StopCause.ADMIN;
     }
 
     // ── Records ──────────────────────────────────────────────────────────────────────────────────────────

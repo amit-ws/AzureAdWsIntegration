@@ -45,6 +45,14 @@ public class InFlightRequestRegistry {
         }
     }
 
+    /** The run of the person's request a running call belongs to, so an admin can end that request (step 13). */
+    public void updateRun(String correlationId, String runId) {
+        InFlightEntry entry = registry.get(correlationId);
+        if (entry != null) {
+            entry.setRunId(runId);
+        }
+    }
+
     public void updateClientSession(String correlationId, String clientSessionId) {
         InFlightEntry entry = registry.get(correlationId);
         if (entry != null) {
@@ -141,6 +149,8 @@ public class InFlightRequestRegistry {
 
         @lombok.Setter private volatile String tokenMode;
         @lombok.Setter private volatile String clientSessionId;
+        /** The run of the person's request this call belongs to, when it has one (build order step 13). */
+        @lombok.Setter private volatile String runId;
         @lombok.Setter private volatile String requestArgs;
         @lombok.Setter private volatile String responseSummary;
         @lombok.Setter private volatile int responseContentCount;

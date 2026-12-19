@@ -27,7 +27,8 @@ import java.util.Set;
  *   <li>an account the gateway recorded as blocked, in any tenant, is refused, and so is a record with no status or one
  *       the gateway doesn't know (fail closed), read by the account's subject exactly as the data plane reads it; an
  *       account with no record at all, or one still waiting for approval, is allowed (see {@link #mayAdminister});</li>
- *   <li>a change (anything but a read, or a check or draft that changes nothing, {@link AdminRoutes#CHECKS_ONLY})
+ *   <li>a change (anything but a read, a check or draft that changes nothing, {@link AdminRoutes#CHECKS_ONLY}, or a
+ *       call that only takes authority away from a request, {@link AdminRoutes#TAKES_AWAY_ONLY})
  *       needs a sign-in younger than the allowed age, else the caller is asked to sign in again (RFC 9470).</li>
  * </ul>
  * When all pass, the request carries its tenant and its {@link AdminActor}. A call with no sign-in passes through
@@ -96,7 +97,7 @@ public class AdminRequestFilter extends OncePerRequestFilter {
             responses.refuse(request, response, AdminRefusal.ACCOUNT_NOT_ACTIVE, tenant);
             return;
         }
-        if (CHANGES.contains(request.getMethod()) && !AdminRoutes.CHECKS_ONLY.matches(request)) {
+        if (CHANGES.contains(request.getMethod()) && !AdminRoutes.NO_RECENT_SIGN_IN.matches(request)) {
             Instant signedInAt = AdminJwtDecoder.signInTime(jwt, properties);
             if (signedInAt == null || signedInAt.plus(properties.getMaxSignInAge()).isBefore(clock.instant())) {
                 responses.refuse(request, response, AdminRefusal.SIGN_IN_TOO_OLD, tenant);

@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -30,6 +31,9 @@ public class FakeHoldStore extends HoldStore {
     public volatile RuntimeException failFind;
     public volatile RuntimeException failChange;
     public volatile int restartMarks;
+    /** Cards whose stored bytes a test changed: {@link #verify} reads them as edited (step 13). */
+    public final Set<UUID> edited = ConcurrentHashMap.newKeySet();
+    public volatile RuntimeException failVerify;
     private final IntentProperties properties;
 
     public FakeHoldStore(IntentProperties properties) {
@@ -206,6 +210,28 @@ public class FakeHoldStore extends HoldStore {
         }
         rows.put(r.id(), with(r, to, r.expiresAt()));
         return true;
+    }
+
+    /**
+     * Test switch: a changed card's check carries its row too, so a test shows that a caller refuses it for being
+     * changed and not only for having no row (the real store returns none; nothing may rely on that alone).
+     */
+    public volatile boolean editedCarriesRow;
+
+    /** Like the real check of one card's stored bytes: none, edited (as a test marked it), or the intact card. */
+    @Override
+    public HoldCheck verify(UUID id) {
+        if (failVerify != null) {
+            throw failVerify;
+        }
+        StoredHold r = id == null ? null : rows.get(id);
+        if (r == null) {
+            return HoldCheck.of(HoldCheck.Result.NONE);
+        }
+        if (edited.contains(id)) {
+            return editedCarriesRow ? new HoldCheck(HoldCheck.Result.EDITED, r) : HoldCheck.of(HoldCheck.Result.EDITED);
+        }
+        return new HoldCheck(HoldCheck.Result.VALID, r);
     }
 
     /** Test helper: change a hold's status (and optionally its expiry). */

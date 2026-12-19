@@ -55,6 +55,8 @@ public class TaskViewService {
     static final String NEXT_ANSWER = "answer-waiting";
     static final String NEXT_SEND_AGAIN = "send-again";
     static final String NEXT_NARROW = "narrow-request";
+    /** Step 13: an administrator ended the request, so the person asks them before sending it again. */
+    static final String NEXT_ASK_ADMIN = "ask-admin";
 
     private final TaskStore tasks;
     private final TaskStateRegistry states;
@@ -161,7 +163,8 @@ public class TaskViewService {
     /**
      * What the person can do next (step 23), by its plain name; null for an open request with nothing waiting. An
      * action or question still waiting comes first (a stopped request has none: its cards were withdrawn); a request
-     * the refusal limit stopped is best sent again narrower; anything else that stopped or ended, sent again.
+     * the refusal limit stopped is best sent again narrower; one an administrator ended, asked about first (step 13);
+     * anything else that stopped or ended, sent again.
      */
     static String nextStep(String status, StopCause cause, List<Map<String, Object>> approvals) {
         boolean waiting = approvals != null && approvals.stream().anyMatch(a -> "waiting".equals(a.get("status")));
@@ -170,6 +173,9 @@ public class TaskViewService {
         }
         if ("active".equals(status)) {
             return null;
+        }
+        if (cause == StopCause.ADMIN) {
+            return NEXT_ASK_ADMIN;
         }
         return cause == StopCause.REFUSAL_LIMIT ? NEXT_NARROW : NEXT_SEND_AGAIN;
     }
@@ -247,6 +253,9 @@ public class TaskViewService {
                 a.put("message", ApprovalService.statusMessage(o, now));
                 if (ApprovalService.withdrawn(o.hold())) {
                     a.put("withdrawn", true);
+                }
+                if (ApprovalService.withdrawnByAdmin(o.hold())) {
+                    a.put("withdrawnBy", ApprovalService.WITHDRAWN_BY_ADMIN);
                 }
                 a.put("carriesCall", o.env().call() != null);
                 a.put("expiresAt", Instant.ofEpochSecond(o.env().exp()).toString());

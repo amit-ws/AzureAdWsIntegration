@@ -116,6 +116,7 @@ public class DashboardController {
             map.put("agentSessionId", entry.getAgentSessionId());
             map.put("clientSessionId", entry.getClientSessionId());
             map.put("requestId", entry.getRequestId());
+            map.put("runId", entry.getRunId());
             map.put("startedAt", entry.getStartedAt().toString());
             map.put("elapsedMs", now.toEpochMilli() - entry.getStartedAt().toEpochMilli());
             map.put("agentName", entry.getAgentName());

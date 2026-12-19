@@ -64,6 +64,17 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
             + "GROUP BY x.outcome", nativeQuery = true)
     List<Object[]> readerOutcomes(@Param("tenant") String tenant, @Param("from") LocalDateTime from);
 
+    /** Build order step 13: a tenant's task's status and expiry, for whether an admin can still end it. */
+    interface OpenView {
+        String getStatus();
+
+        LocalDateTime getExpiresAt();
+    }
+
+    @Query("SELECT t.status AS status, t.expiresAt AS expiresAt FROM IntentTaskEntity t "
+            + "WHERE t.id = :id AND t.wsTenantName = :tenant")
+    Optional<OpenView> findOpen(@Param("id") UUID id, @Param("tenant") String tenant);
+
     /** Intent engine M0b step 10: the capture time and state of one tenant's task. */
     @Query("SELECT t.captureMs AS captureMs, t.captureMode AS captureMode FROM IntentTaskEntity t "
             + "WHERE t.id = :id AND t.wsTenantName = :tenant")

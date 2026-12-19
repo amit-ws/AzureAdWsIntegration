@@ -308,6 +308,24 @@ public class RunReportService {
         return m;
     }
 
+    /**
+     * Build order step 13: whether the run's request still runs and its time isn't up, so an admin may end it. False
+     * when unsure (the End itself checks again). Read for the run's page only, never kept in an export: it changes.
+     */
+    public boolean canEnd(IntentRunEntity run) {
+        String tenant = run != null ? run.getWsTenantName() : null;
+        if (run == null || run.getTaskId() == null || tenant == null) {
+            return false;
+        }
+        try {
+            LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            return tasks.findOpen(run.getTaskId(), tenant).map(v -> "ACTIVE".equals(v.getStatus())
+                    && v.getExpiresAt() != null && v.getExpiresAt().isAfter(now)).orElse(false);
+        } catch (RuntimeException e) {
+            return false; // the End button stays hidden; the End itself still checks the request
+        }
+    }
+
     /** The request as the gateway read it: the safe summary recorded when it was read (the dashboard words it), its
      *  step allowance, or, when it wasn't read, why. */
     private static Map<String, Object> requestView(IntentRunEntity run, JsonNode recorded) {

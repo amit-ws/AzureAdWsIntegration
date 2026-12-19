@@ -804,8 +804,98 @@ public class HoldService {
         return withdrawn;
     }
 
+    // ── An admin withdraws one card (build order step 13) ────────────────────────────────────────────────
+
+    /** How an admin's withdrawal of one card went. */
+    public enum AdminWithdrawal {
+        /** Withdrawn now. */
+        WITHDRAWN,
+        /** No such card in the admin's tenant. */
+        NOT_FOUND,
+        /** The card's stored bytes were changed, so it is read no further (it can't run either). */
+        CHANGED,
+        /** Answered, expired or withdrawn already. */
+        NOT_WAITING,
+        /** The store couldn't be read or written. */
+        FAILED
+    }
+
+    /**
+     * A gateway admin withdraws one waiting card in their own tenant: it won't run, the person reads that an
+     * administrator withdrew it, the agent asking again is told so, and the request goes on. Done under the request's
+     * lock like every withdrawal, and recorded with the admin's name and reason. Never throws.
+     */
+    public AdminWithdrawal withdrawForAdmin(String tenant, UUID cardId, String by, String reason, Instant now) {
+        StoredHold h;
+        try {
+            HoldCheck check = cardId == null ? null : store.verify(cardId);
+            if (check == null || check.result() == HoldCheck.Result.NONE) {
+                return AdminWithdrawal.NOT_FOUND;
+            }
+            if (!check.isValid() || check.hold() == null) {
+                return AdminWithdrawal.CHANGED;
+            }
+            h = check.hold();
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: an admin's withdrawal couldn't read card {} ({})", cardId,
+                    e.getClass().getSimpleName());
+            return AdminWithdrawal.FAILED;
+        }
+        if (tenant == null || !tenant.equals(h.tenant())) {
+            return AdminWithdrawal.NOT_FOUND;
+        }
+        if (!h.pendingAt(now)) {
+            return AdminWithdrawal.NOT_WAITING;
+        }
+        TaskState state = h.taskId() != null ? states.find(h.taskId()).orElse(null) : null;
+        ReentrantLock lock = state != null ? state.holdLock() : null;
+        boolean locked = lock != null && tryLock(lock);
+        try {
+            if (!store.withdraw(h.id(), StoredHold.WITHDRAWN_BY_ADMIN, now)) {
+                return AdminWithdrawal.NOT_WAITING; // answered or expired meanwhile
+            }
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: an admin's withdrawal of card {} couldn't be saved ({})", h.id(),
+                    e.getClass().getSimpleName());
+            return AdminWithdrawal.FAILED;
+        } finally {
+            if (locked) {
+                lock.unlock();
+            }
+        }
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put("by", by);
+        extra.put("reason", reason);
+        withdrawnRecord(h, runOf(h), tenant, null, extra,
+                "Withdrawn by an administrator" + (by != null ? " (" + by + ")" : ""));
+        log.info("Intent hold: card {} withdrawn by an administrator", h.id());
+        return AdminWithdrawal.WITHDRAWN;
+    }
+
+    /**
+     * The request an intact card in the admin's tenant belongs to, so the admin can end it from the card (step 13).
+     * Empty for no such card, another tenant's, or a card whose stored bytes were changed (its request is found on
+     * Runs instead).
+     */
+    public Optional<UUID> taskOfCard(String tenant, UUID cardId) {
+        if (tenant == null || cardId == null) {
+            return Optional.empty();
+        }
+        HoldCheck check = store.verify(cardId);
+        if (check == null || !check.isValid() || check.hold() == null || !tenant.equals(check.hold().tenant())) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(check.hold().taskId());
+    }
+
     /** Records one withdrawn card under its held step's trace and the request's run. Never throws. */
     private void withdrawnRecord(StoredHold h, UUID runId, String tenant, String mode) {
+        withdrawnRecord(h, runId, tenant, mode, null, "Withdrawn: the request ran a step " + ranIn(mode));
+    }
+
+    /** The same record with extra payload fields and its own line (step 13: the admin and their reason). */
+    private void withdrawnRecord(StoredHold h, UUID runId, String tenant, String mode, Map<String, Object> extra,
+                                 String line) {
         try {
             if (h.kind() == HoldKind.BUDGET) {
                 states.find(h.taskId()).ifPresent(st -> st.questionClosed(h.id()));
@@ -829,10 +919,12 @@ public class HoldService {
             payload.put("kind", h.kind().name());
             payload.put("card", h.card() != null ? h.card().name() : null);
             payload.put("taskId", h.taskId() != null ? h.taskId().toString() : null);
+            if (extra != null) {
+                payload.putAll(extra);
+            }
             audit.auditIntentHold(AuditEventType.INTENT_HOLD_WITHDRAWN, h.tenant() != null ? h.tenant() : tenant,
                     traceId, corr, null, null, h.publicName(), null, null, null, null, payload,
-                    "Withdrawn: the request ran a step " + ranIn(mode), LocalDateTime.now(), null,
-                    new RunStamp(runId, mode));
+                    line, LocalDateTime.now(), null, new RunStamp(runId, mode));
         } catch (RuntimeException e) {
             log.warn("Intent hold: couldn't record the withdrawal of hold {} ({})", h.id(),
                     e.getClass().getSimpleName());

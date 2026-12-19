@@ -26,6 +26,9 @@ public record StoredHold(
     /** Why a card was withdrawn because its request took a step while task checks were off (M0b). */
     public static final String WITHDRAWN_INTENT_OFF = "intent-off";
 
+    /** Why a card was withdrawn because a gateway admin withdrew that one card (build order step 13). */
+    public static final String WITHDRAWN_BY_ADMIN = "admin-withdrawn";
+
     /** A hold whose reason for its status isn't known (or doesn't matter to the caller). */
     public StoredHold(UUID id, HoldKind kind, HoldCard card, HoldStatus status, UUID taskId, String callMac,
                       String publicName, String tenant, Instant expiresAt, HoldEnvelope envelope) {

@@ -472,9 +472,9 @@ class TaskViewServiceTest {
         @org.junit.jupiter.params.provider.ValueSource(strings = {StoredHold.WITHDRAWN_INTENT_OFF, "repeat-limit:5", "refusal-limit:50", "person", "repeat-limit",
             "the person stopped this request", "the request was stopped: a step repeated too often",
             "the request was stopped: too many steps were refused", "loop", "stopped", "", "repeat-limit:x",
-            "repeat-limit:0", "person:3", "checks-off"})
+            "repeat-limit:0", "person:3", "checks-off", "admin", StoredHold.WITHDRAWN_BY_ADMIN, "admin:2"})
         @DisplayName("M0b + step 23: a cancelled approval's text is picked by its reason: only intent-off reads "
-                + "withdrawn, a limit is named with its number")
+                + "withdrawn, a limit is named with its number; step 13: an administrator's are marked as theirs")
         void cancelledTextByCode(String reason) {
             StoredHold base = hold(HoldKind.CALL, HoldCard.SEND, HoldStatus.CANCELLED);
             StoredHold h = new StoredHold(base.id(), base.kind(), base.card(), base.status(), base.taskId(),
@@ -486,6 +486,9 @@ class TaskViewServiceTest {
 
             if (StoredHold.WITHDRAWN_INTENT_OFF.equals(reason)) {
                 assertThat(a).containsEntry("withdrawn", true).containsEntry("message", ApprovalService.WITHDRAWN_OFF);
+            } else if ("admin".equals(reason) || StoredHold.WITHDRAWN_BY_ADMIN.equals(reason)) {
+                assertThat(a).doesNotContainKey("withdrawn").containsEntry("withdrawnBy", "admin")
+                        .containsEntry("message", ApprovalServiceTest.stoppedCard(reason));
             } else {
                 assertThat(a).doesNotContainKey("withdrawn")
                         .containsEntry("message", ApprovalServiceTest.stoppedCard(reason));
@@ -623,6 +626,10 @@ class TaskViewServiceTest {
         assertThat(TaskViewService.nextStep("stopped", StopCause.REFUSAL_LIMIT, none)).isEqualTo("narrow-request");
         assertThat(TaskViewService.nextStep("stopped", StopCause.REPEAT_LIMIT, none)).isEqualTo("send-again");
         assertThat(TaskViewService.nextStep("stopped", null, none)).isEqualTo("send-again");
+        // step 13: a request an administrator ended: ask them before sending it again
+        assertThat(TaskViewService.nextStep("stopped", StopCause.ADMIN, none)).isEqualTo("ask-admin");
+        assertThat(TaskViewService.nextStep("stopped", StopCause.ADMIN, waiting))
+                .as("its cards were withdrawn").isEqualTo("ask-admin");
     }
 
     @Test

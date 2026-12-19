@@ -1087,6 +1087,9 @@ public class HopOrchestrator {
         } catch (Exception ignored) {}
         inFlightRegistry.register(correlationId, publicName, serverName, originalName,
                 sessionId, requestId, agentName, agentVersion);
+        if (hop.runId() != null) {
+            inFlightRegistry.updateRun(correlationId, hop.runId().toString());
+        }
         if (clientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, clientSessionId);
         }
@@ -1483,6 +1486,9 @@ public class HopOrchestrator {
 
         inFlightRegistry.register(correlationId, publicName, serverName, originalName, sessionId, requestId,
                 clientName, "");
+        if (hop.runId() != null) {
+            inFlightRegistry.updateRun(correlationId, hop.runId().toString());
+        }
         String clientSessionId = adapter.downstreamSessionId(serverName);
         if (clientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, clientSessionId);
@@ -1803,6 +1809,9 @@ public class HopOrchestrator {
         } catch (Exception ignored) {}
         inFlightRegistry.register(correlationId, publicName, serverName, originalName,
                 sessionId, requestId, agentName, agentVersion);
+        if (hop.runId() != null) {
+            inFlightRegistry.updateRun(correlationId, hop.runId().toString());
+        }
         if (clientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, clientSessionId);
         }
@@ -2123,6 +2132,9 @@ public class HopOrchestrator {
         } catch (Exception ignored) {}
         inFlightRegistry.register(correlationId, publicName, serverName, originalName,
                 sessionId, requestId, pAgentName, pAgentVersion);
+        if (hop.runId() != null) {
+            inFlightRegistry.updateRun(correlationId, hop.runId().toString());
+        }
         if (pClientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, pClientSessionId);
         }
@@ -2420,6 +2432,9 @@ public class HopOrchestrator {
         } catch (Exception ignored) {}
         inFlightRegistry.register(correlationId, publicName, serverName, originalUri,
                 sessionId, requestId, rAgentName, rAgentVersion);
+        if (hop.runId() != null) {
+            inFlightRegistry.updateRun(correlationId, hop.runId().toString());
+        }
         if (rClientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, rClientSessionId);
         }

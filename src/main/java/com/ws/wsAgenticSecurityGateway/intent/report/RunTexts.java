@@ -208,8 +208,30 @@ final class RunTexts {
         Map<String, Object> m = new java.util.LinkedHashMap<>();
         m.put("cause", cause != null ? cause.code() : null);
         m.put("limit", limit);
-        m.put("text", StopCause.runLine(cause, limit));
+        String by = cause == StopCause.ADMIN ? adminText(p, "by") : null;
+        m.put("text", StopCause.runLine(cause, limit) + (by != null ? " (" + by + ")" : ""));
+        if (cause == StopCause.ADMIN) {
+            // Step 13: which admin ended it and why, as they wrote it (the person's own screens never show these).
+            m.put("by", by);
+            m.put("reason", adminText(p, "reason"));
+        }
         return m;
+    }
+
+    /** An admin's name or reason kept on a record (step 13): text only, null when missing or blank. */
+    static String adminText(JsonNode p, String field) {
+        JsonNode v = p != null ? p.get(field) : null;
+        if (v == null || !v.isTextual() || v.asText().isBlank()) {
+            return null;
+        }
+        return v.asText().strip();
+    }
+
+    /** " (name). Reason: why" for an admin's step-in, as much of it as the record kept. */
+    private static String byAdmin(JsonNode p) {
+        String by = adminText(p, "by");
+        String reason = adminText(p, "reason");
+        return (by != null ? " (" + by + ")" : "") + (reason != null ? ". Reason: " + reason : "");
     }
 
     /** A request-level record of the run, in a line; null for kinds a report doesn't list. */
@@ -217,8 +239,10 @@ final class RunTexts {
         String answer = payload != null ? payload.path("answer").asText("") : "";
         return switch (type) {
             case INTENT_TASK_CREATED -> "The request was read";
-            case INTENT_TASK_STOPPED -> StopCause.recordLine(
-                    StopCause.ofTask(payload != null ? payload.path("why").asText(null) : null), stopLimit(payload));
+            case INTENT_TASK_STOPPED -> {
+                StopCause cause = StopCause.ofTask(payload != null ? payload.path("why").asText(null) : null);
+                yield StopCause.recordLine(cause, stopLimit(payload)) + (cause == StopCause.ADMIN ? byAdmin(payload) : "");
+            }
             case INTENT_HOLD_ANSWERED -> switch (answer) {
                 case "APPROVE" -> "The person approved a held step";
                 case "REJECT" -> "The person declined a held step";
@@ -229,8 +253,9 @@ final class RunTexts {
             case INTENT_HOLD_ANSWER_REFUSED -> "An answer from the person wasn't accepted";
             case INTENT_HOLD_RUN -> "An approved step ran once";
             case INTENT_HOLD_EXPIRED -> "A held step expired: nobody answered in time";
-            case INTENT_HOLD_WITHDRAWN -> "A waiting question was withdrawn: the request ran a step while the checks "
-                    + "were off";
+            case INTENT_HOLD_WITHDRAWN -> adminText(payload, "by") != null || adminText(payload, "reason") != null
+                    ? "A waiting card was withdrawn by an administrator" + byAdmin(payload) // step 13
+                    : "A waiting question was withdrawn: the request ran a step while the checks were off";
             case INTENT_SIDE_DOOR_REFUSED -> "A direct call from the dashboard was refused";
             case INTENT_SIDE_DOOR_WATCHED -> "A direct call from the dashboard would have been refused (Watch only)";
             case NHI_CONNECTION_REJECTED -> "An agent's connection was refused at the door";

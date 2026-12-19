@@ -23,7 +23,12 @@ public enum StopCause {
     /** The person stopped it: their Stop, or Stop on the "continue?" question. */
     PERSON("person"),
     /** One of its steps ran while task checks were off, so it can't go on once they're on (M0b). */
-    CHECKS_OFF(ReaderCauses.CHECKS_OFF);
+    CHECKS_OFF(ReaderCauses.CHECKS_OFF),
+    /**
+     * A gateway admin ended it (build order step 13). A card kept as withdrawn by an admin on its own (the request goes
+     * on) reads with this cause too, marked {@link Withdrawn#onlyThisCard}.
+     */
+    ADMIN("admin");
 
     /** Cards withdrawn before step 23 kept these sentences. */
     static final String OLD_REPEAT_CARD = "the request was stopped: a step repeated too often";
@@ -51,6 +56,7 @@ public enum StopCause {
             case TaskStore.STOP_REFUSALS -> REFUSAL_LIMIT;
             case TaskStore.STOP_PERSON -> PERSON;
             case TaskStore.STOP_INTENT_OFF -> CHECKS_OFF;
+            case TaskStore.STOP_ADMIN -> ADMIN;
             default -> null;
         };
     }
@@ -75,8 +81,14 @@ public enum StopCause {
         return limit != null && (this == REPEAT_LIMIT || this == REFUSAL_LIMIT) ? code + ":" + limit : code;
     }
 
-    /** A cause with the limit it named, as a withdrawn card keeps them. */
-    public record Withdrawn(StopCause cause, Integer limit) {
+    /**
+     * A cause with the limit it named, as a withdrawn card keeps them. {@code onlyThisCard}: an admin withdrew this one
+     * card and the request went on (build order step 13).
+     */
+    public record Withdrawn(StopCause cause, Integer limit, boolean onlyThisCard) {
+        public Withdrawn(StopCause cause, Integer limit) {
+            this(cause, limit, false);
+        }
     }
 
     /** Why a card was withdrawn, from the reason it keeps; null when no stop named one (or it isn't a stop's). */
@@ -93,6 +105,8 @@ public enum StopCause {
                 return new Withdrawn(PERSON, null);
             case StoredHold.WITHDRAWN_INTENT_OFF:
                 return new Withdrawn(CHECKS_OFF, null);
+            case StoredHold.WITHDRAWN_BY_ADMIN:
+                return new Withdrawn(ADMIN, null, true);
             default:
                 break;
         }
@@ -129,6 +143,7 @@ public enum StopCause {
                     : "too many of its steps were refused";
             case PERSON -> "the person stopped it";
             case CHECKS_OFF -> "one of its steps ran while task checks were off";
+            case ADMIN -> "an administrator ended it";
         };
     }
 
@@ -142,6 +157,10 @@ public enum StopCause {
         if (w.cause() == PERSON) {
             return "You stopped this request. It won't run.";
         }
+        if (w.cause() == ADMIN) {
+            return w.onlyThisCard() ? "An administrator withdrew this approval. It won't run."
+                    : "An administrator ended this request. It won't run.";
+        }
         return "The request was stopped because " + w.cause().because(w.limit()) + ". It won't run.";
     }
 
@@ -152,6 +171,10 @@ public enum StopCause {
         }
         if (w.cause() == PERSON) {
             return "You stopped this request, so this won't run.";
+        }
+        if (w.cause() == ADMIN) {
+            return w.onlyThisCard() ? "An administrator withdrew this approval, so this won't run."
+                    : "An administrator ended this request, so this won't run.";
         }
         return "This request was stopped because " + w.cause().because(w.limit()) + ", so this won't run.";
     }
@@ -164,6 +187,10 @@ public enum StopCause {
         if (w.cause() == PERSON) {
             return "Withdrawn: the person stopped the request while it waited.";
         }
+        if (w.cause() == ADMIN) {
+            return w.onlyThisCard() ? "Withdrawn by an administrator."
+                    : "Withdrawn: an administrator ended the request while it waited.";
+        }
         return "Withdrawn: the request was stopped because " + w.cause().because(w.limit()) + ".";
     }
 
@@ -175,6 +202,10 @@ public enum StopCause {
         if (w.cause() == PERSON) {
             return "The person stopped this request (ref %s). This action was not run and won't be.";
         }
+        if (w.cause() == ADMIN) {
+            return w.onlyThisCard() ? "An administrator withdrew this action (ref %s). It was not run and won't be."
+                    : "An administrator ended this request (ref %s). This action was not run and won't be.";
+        }
         return "This request was stopped (ref %s) because " + w.cause().because(w.limit())
                 + ". This action was not run and won't be.";
     }
@@ -183,6 +214,7 @@ public enum StopCause {
     public String stepReason(Integer limit) {
         return switch (this) {
             case PERSON -> "you stopped this request";
+            case ADMIN -> "an administrator ended this request";
             default -> "this request was stopped because " + because(limit);
         };
     }
@@ -195,6 +227,9 @@ public enum StopCause {
         if (cause == PERSON) {
             return "The request was stopped by the person";
         }
+        if (cause == ADMIN) {
+            return "The request was ended by an administrator";
+        }
         return "The request was stopped: " + cause.because(limit);
     }
 
@@ -205,6 +240,9 @@ public enum StopCause {
         }
         if (cause == PERSON) {
             return "Stopped by the person";
+        }
+        if (cause == ADMIN) {
+            return "Ended by an administrator";
         }
         return "Stopped: " + cause.because(limit);
     }

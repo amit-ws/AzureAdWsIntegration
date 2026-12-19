@@ -1289,6 +1289,113 @@ class HoldServiceTest {
                 .contains("task checks were switched off").doesNotContain("intent-");
     }
 
+    // ── Build order step 13: an admin withdraws one card ──────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("step 13: an admin withdraws one waiting card: kept as withdrawn by an administrator, recorded with "
+            + "their name and reason under its trace; the request goes on, and the agent asking again is told why")
+    @SuppressWarnings("unchecked")
+    void adminWithdrawsOneCard() {
+        UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        UUID other = holdTool(QUOTE, args("symbol", "GM")).holdId();
+
+        HoldService.AdminWithdrawal w = service.withdrawForAdmin(TENANT, held, "admin.one", "Wrong account",
+                Instant.now());
+
+        assertThat(w).isEqualTo(HoldService.AdminWithdrawal.WITHDRAWN);
+        assertThat(store.rows.get(held).status()).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(store.rows.get(held).statusReason()).isEqualTo(StoredHold.WITHDRAWN_BY_ADMIN);
+        assertThat(store.rows.get(other).status()).as("only that card").isEqualTo(HoldStatus.PENDING);
+        assertThat(state.isStopped()).as("the request goes on").isFalse();
+        org.mockito.ArgumentCaptor<Map<String, Object>> payload = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_WITHDRAWN), eq(TENANT), any(), any(), any(), any(),
+                eq(QUOTE), any(), any(), any(), any(), payload.capture(),
+                eq("Withdrawn by an administrator (admin.one)"), any(), any(), any());
+        assertThat(payload.getValue()).containsEntry("holdId", held.toString()).containsEntry("outcome", "WITHDRAWN")
+                .containsEntry("by", "admin.one").containsEntry("reason", "Wrong account");
+
+        HoldOutcome again = holdTool(QUOTE, args("symbol", "TSLA"));
+        assertThat(again.result()).isEqualTo(HoldOutcome.Result.CANCELLED);
+        assertThat(again.detail()).isEqualTo(String.format(
+                "An administrator withdrew this action (ref %s). It was not run and won't be.", held));
+    }
+
+    @Test
+    @DisplayName("step 13: an admin's withdrawal of the budget question closes it, so the request can ask again")
+    void adminWithdrawsTheQuestion() {
+        UUID question = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F")).holdId();
+        assertThat(state.budgetQuestionPending()).isTrue();
+
+        assertThat(service.withdrawForAdmin(TENANT, question, "admin.one", "Not now", Instant.now()))
+                .isEqualTo(HoldService.AdminWithdrawal.WITHDRAWN);
+
+        assertThat(state.budgetQuestionPending()).isFalse();
+        assertThat(state.isStopped()).isFalse();
+    }
+
+    @Test
+    @DisplayName("step 13: an admin withdraws only a waiting card of their own tenant: others are not found, answered "
+            + "or withdrawn ones are not waiting, changed ones are refused, and a failing store says so")
+    void adminWithdrawalRefusals() {
+        UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        Instant now = Instant.now();
+
+        assertThat(service.withdrawForAdmin("other.tenant", held, "a", "r", now))
+                .isEqualTo(HoldService.AdminWithdrawal.NOT_FOUND);
+        assertThat(service.withdrawForAdmin(null, held, "a", "r", now)).isEqualTo(HoldService.AdminWithdrawal.NOT_FOUND);
+        assertThat(service.withdrawForAdmin(TENANT, UUID.randomUUID(), "a", "r", now))
+                .isEqualTo(HoldService.AdminWithdrawal.NOT_FOUND);
+        assertThat(service.withdrawForAdmin(TENANT, null, "a", "r", now))
+                .isEqualTo(HoldService.AdminWithdrawal.NOT_FOUND);
+        assertThat(store.rows.get(held).status()).isEqualTo(HoldStatus.PENDING);
+
+        store.edited.add(held);
+        assertThat(service.withdrawForAdmin(TENANT, held, "a", "r", now)).isEqualTo(HoldService.AdminWithdrawal.CHANGED);
+        store.editedCarriesRow = true; // refused for being changed, not only for having no row
+        assertThat(service.withdrawForAdmin(TENANT, held, "a", "r", now)).isEqualTo(HoldService.AdminWithdrawal.CHANGED);
+        store.editedCarriesRow = false;
+        store.edited.clear();
+
+        store.failVerify = new IllegalStateException("db down");
+        assertThat(service.withdrawForAdmin(TENANT, held, "a", "r", now)).isEqualTo(HoldService.AdminWithdrawal.FAILED);
+        store.failVerify = null;
+        store.failChange = new IllegalStateException("db down");
+        assertThat(service.withdrawForAdmin(TENANT, held, "a", "r", now)).isEqualTo(HoldService.AdminWithdrawal.FAILED);
+        store.failChange = null;
+        assertThat(store.rows.get(held).status()).isEqualTo(HoldStatus.PENDING);
+
+        assertThat(service.withdrawForAdmin(TENANT, held, "a", "r", now))
+                .isEqualTo(HoldService.AdminWithdrawal.WITHDRAWN);
+        assertThat(service.withdrawForAdmin(TENANT, held, "a", "r", now))
+                .as("a second withdrawal finds nothing waiting").isEqualTo(HoldService.AdminWithdrawal.NOT_WAITING);
+
+        UUID answered = holdTool(QUOTE, args("symbol", "GM")).holdId();
+        store.set(answered, HoldStatus.DONE, null);
+        assertThat(service.withdrawForAdmin(TENANT, answered, "a", "r", now))
+                .isEqualTo(HoldService.AdminWithdrawal.NOT_WAITING);
+        UUID late = holdTool(QUOTE, args("symbol", "F")).holdId();
+        store.set(late, HoldStatus.PENDING, now.minusSeconds(1));
+        assertThat(service.withdrawForAdmin(TENANT, late, "a", "r", now))
+                .as("past its expiry").isEqualTo(HoldService.AdminWithdrawal.NOT_WAITING);
+        verify(audit, times(1)).auditIntentHold(eq(AuditEventType.INTENT_HOLD_WITHDRAWN), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("step 13: a card's request, for ending it from the card: only an intact card of the admin's tenant")
+    void taskOfCard() {
+        UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        assertThat(service.taskOfCard(TENANT, held)).contains(taskId);
+        assertThat(service.taskOfCard("other.tenant", held)).isEmpty();
+        assertThat(service.taskOfCard(TENANT, UUID.randomUUID())).isEmpty();
+        assertThat(service.taskOfCard(null, held)).isEmpty();
+        assertThat(service.taskOfCard(TENANT, null)).isEmpty();
+        store.edited.add(held);
+        assertThat(service.taskOfCard(TENANT, held)).isEmpty();
+        store.editedCarriesRow = true; // refused for being changed, not only for having no row
+        assertThat(service.taskOfCard(TENANT, held)).isEmpty();
+    }
+
     @Test
     @DisplayName("M0b: withdrawing never throws: a store that fails leaves the task stopped, so nothing it held can run")
     void withdrawNeverThrows() {

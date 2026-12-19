@@ -281,6 +281,120 @@ class RequestStopServiceTest {
         assertThat(state().isStopped()).isTrue();
     }
 
+    // ── Build order step 13: an admin ends a request ───────────────────────────────────────────────────────
+
+    private void inTenant(StoredTask t) {
+        when(tasks.findInTenant(TENANT, taskId)).thenReturn(Optional.of(t));
+    }
+
+    @Test
+    @DisplayName("step 13: an admin's End is the person's Stop in the same order, kept as ended by an administrator "
+            + "and recorded with the admin's name and reason")
+    void adminEndsInTheSharedOrder() {
+        inTenant(stored(env));
+        List<Boolean> stoppedInMemoryWhenStored = new ArrayList<>();
+        when(tasks.stop(eq(taskId), eq(TaskStore.STOP_ADMIN), any())).thenAnswer(inv -> {
+            stoppedInMemoryWhenStored.add(state().isStopped());
+            return true;
+        });
+
+        ApprovalService.Reply r = stops.endForAdmin(TENANT, taskId, "admin.one", "Wrong account", Instant.now());
+
+        assertThat(r.status()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("outcome", "ended").containsEntry("message", RequestStopService.ENDED_ON);
+        assertThat(stoppedInMemoryWhenStored).containsExactly(true);
+        assertThat(state().stopCode()).isEqualTo(TaskStore.STOP_ADMIN);
+        InOrder order = inOrder(tasks, holds, audit);
+        order.verify(tasks).stop(eq(taskId), eq(TaskStore.STOP_ADMIN), any());
+        order.verify(holds).taskStopped(eq(taskId), eq(state()), eq(TaskStore.STOP_ADMIN),
+                eq(RequestStopService.ADMIN_CARD_REASON), any());
+        order.verify(audit).auditIntentTaskEndedByAdmin(eq(TENANT), eq(taskId), any(), any(), eq("admin.one"),
+                eq("Wrong account"));
+        verify(audit, never()).auditIntentTaskStopped(any(), any(), any(), any(), any(), any());
+        assertThat(StopCause.ofCard(RequestStopService.ADMIN_CARD_REASON))
+                .isEqualTo(new StopCause.Withdrawn(StopCause.ADMIN, null, false));
+    }
+
+    @Test
+    @DisplayName("step 13: with task checks off the End still holds, and says work already handed on may finish")
+    void adminEndWithChecksOff() {
+        mode = IntentMode.OFF;
+        inTenant(stored(env));
+        when(tasks.stop(eq(taskId), any(), any())).thenReturn(true);
+
+        ApprovalService.Reply r = stops.endForAdmin(TENANT, taskId, "admin.one", "Wrong account", Instant.now());
+
+        assertThat(r.status()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("outcome", "ended").containsEntry("message", RequestStopService.ENDED_NOT_ON);
+        assertThat(state().isStopped()).isTrue();
+    }
+
+    @Test
+    @DisplayName("step 13: a request that isn't in the admin's tenant is not found, and nothing is stopped")
+    void adminEndNotFound() {
+        assertThat(stops.endForAdmin(TENANT, taskId, "a", "r", Instant.now()).status()).isEqualTo(404);
+        assertThat(stops.endForAdmin("other.tenant", taskId, "a", "r", Instant.now()).status()).isEqualTo(404);
+        assertThat(stops.endForAdmin(TENANT, null, "a", "r", Instant.now()).status()).isEqualTo(404);
+        verify(tasks, never()).stop(any(), any(), any());
+        verify(holds, never()).taskStopped(any(), any(), any(), any(), any());
+        verify(audit, never()).auditIntentTaskEndedByAdmin(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("step 13: a request that already stopped, or whose time ran out, says so and is left alone")
+    void adminEndAlreadyOver() {
+        inTenant(stored(env, TaskStore.REVOKED));
+        ApprovalService.Reply stopped = stops.endForAdmin(TENANT, taskId, "a", "r", Instant.now());
+        assertThat(stopped.status()).isEqualTo(200);
+        assertThat(stopped.body()).containsEntry("outcome", "already-stopped")
+                .containsEntry("message", RequestStopService.ALREADY_STOPPED);
+
+        inTenant(stored(env));
+        ApprovalService.Reply over = stops.endForAdmin(TENANT, taskId, "a", "r",
+                Instant.ofEpochSecond(env.exp()).plusSeconds(1));
+        assertThat(over.status()).isEqualTo(200);
+        assertThat(over.body()).containsEntry("outcome", "already-ended")
+                .containsEntry("message", RequestStopService.ALREADY_ENDED);
+        verify(tasks, never()).stop(any(), any(), any());
+        verify(audit, never()).auditIntentTaskEndedByAdmin(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("step 13: a store failure keeps the End in this gateway, withdraws the cards, records it, and asks "
+            + "the admin to press End again (503); a repeated End records nothing more")
+    void adminEndStoreFailureAndRepeat() {
+        inTenant(stored(env));
+        when(tasks.stop(any(), any(), any())).thenThrow(new IllegalStateException("database down"));
+
+        ApprovalService.Reply r = stops.endForAdmin(TENANT, taskId, "admin.one", "Wrong account", Instant.now());
+
+        assertThat(r.status()).isEqualTo(503);
+        assertThat(r.body()).containsEntry("error", RequestStopService.END_NOT_SAVED).containsEntry("tryAgain", true);
+        assertThat(state().isStopped()).isTrue();
+        verify(holds).taskStopped(eq(taskId), eq(state()), eq(TaskStore.STOP_ADMIN), any(), any());
+        verify(audit).auditIntentTaskEndedByAdmin(eq(TENANT), eq(taskId), any(), any(), eq("admin.one"),
+                eq("Wrong account"));
+
+        org.mockito.Mockito.reset(tasks);
+        inTenant(stored(env));
+        when(tasks.stop(eq(taskId), eq(TaskStore.STOP_ADMIN), any())).thenReturn(true, false);
+        assertThat(stops.endForAdmin(TENANT, taskId, "admin.one", "again", Instant.now()).status())
+                .as("the second press saves it").isEqualTo(200);
+        assertThat(stops.endForAdmin(TENANT, taskId, "admin.one", "again", Instant.now()).status()).isEqualTo(200);
+        verify(audit).auditIntentTaskEndedByAdmin(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("step 13: an admin's reason is kept as one trimmed line of up to 500 characters; anything else is "
+            + "refused")
+    void adminReason() {
+        assertThat(RequestStopService.adminReason("  Wrong\n account\t\u0000now  ")).isEqualTo("Wrong account now");
+        assertThat(RequestStopService.adminReason("x".repeat(500))).hasSize(500);
+        for (Object bad : new Object[]{null, "", "   ", "\n\t", "x".repeat(501), 42, java.util.List.of("a")}) {
+            assertThat(RequestStopService.adminReason(bad)).as(String.valueOf(bad)).isNull();
+        }
+    }
+
     @Test
     @DisplayName("a refused sign-in is recorded only when the token itself verified, with the turn id only if it's "
             + "well formed")

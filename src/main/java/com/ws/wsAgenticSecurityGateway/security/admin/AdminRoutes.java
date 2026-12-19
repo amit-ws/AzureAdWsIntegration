@@ -87,6 +87,19 @@ public final class AdminRoutes {
             new AntPathRequestMatcher("/api/admin/mcp-servers/test", "POST"),
             new AntPathRequestMatcher("/api/admin/mcp-servers/*/test", "POST"));
 
+    /**
+     * Calls that only take authority away from a person's request (build order step 13): ending a request, or
+     * withdrawing one waiting card. Like the person's own Stop, they need a gateway admin but not a recent sign-in, so an
+     * admin stepping in on a request going wrong isn't sent to sign in again first.
+     */
+    public static final RequestMatcher TAKES_AWAY_ONLY = new OrRequestMatcher(
+            new AntPathRequestMatcher("/api/admin/intent/runs/*/end", "POST"),
+            new AntPathRequestMatcher("/api/admin/intent/approvals/*/end-request", "POST"),
+            new AntPathRequestMatcher("/api/admin/intent/approvals/*/withdraw", "POST"));
+
+    /** Changes that need a gateway admin but not a recent sign-in: checks and drafts, and calls that take away. */
+    public static final RequestMatcher NO_RECENT_SIGN_IN = new OrRequestMatcher(CHECKS_ONLY, TAKES_AWAY_ONLY);
+
     /** Everything the admin chain guards. */
     public static final RequestMatcher ALL =
             new OrRequestMatcher(INTENT_ROUTES, POLICY_ROUTES, OPERATIONS_ROUTES, AUTH_CONFIG_WRITES);

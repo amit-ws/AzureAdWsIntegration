@@ -2483,24 +2483,48 @@ public class GatewayAuditService {
         @Async("auditExecutor")
         public void auditIntentTaskStopped(String tenant, java.util.UUID taskId, String code, Integer limit,
                         RunStamp run, LocalDateTime firedAt) {
+                writeIntentTaskStopped(tenant, taskId, code, limit, run, firedAt, null, null);
+        }
+
+        /**
+         * Build order step 13: a gateway admin ended a person's request. The same record as any stop, plus the admin's
+         * recorded name ({@code by}) and the reason they gave ({@code reason}), at warning level, the admin named in the
+         * line.
+         */
+        @Async("auditExecutor")
+        public void auditIntentTaskEndedByAdmin(String tenant, java.util.UUID taskId, RunStamp run,
+                        LocalDateTime firedAt, String by, String reason) {
+                writeIntentTaskStopped(tenant, taskId, TaskStore.STOP_ADMIN, null, run, firedAt, by, reason);
+        }
+
+        private void writeIntentTaskStopped(String tenant, java.util.UUID taskId, String code, Integer limit,
+                        RunStamp run, LocalDateTime firedAt, String by, String reason) {
                 java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
                 payload.put("taskId", taskId != null ? taskId.toString() : null);
                 payload.put("why", code);
                 if (limit != null) {
                         payload.put("limit", limit);
                 }
+                if (by != null) {
+                        payload.put("by", by);
+                }
+                if (reason != null) {
+                        payload.put("reason", reason);
+                }
+                String line = StopCause.recordLine(StopCause.ofTask(code), limit);
                 persistStamped(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.INTENT_TASK_STOPPED)
                                 .module(AuditModule.INTENT)
                                 .status(AuditStatus.SUCCESS)
                                 .severity(TaskStore.STOP_LOOP.equals(code) || TaskStore.STOP_REFUSALS.equals(code)
+                                                || TaskStore.STOP_ADMIN.equals(code)
                                                 ? AuditSeverity.WARN : AuditSeverity.INFO)
                                 .wsTenantName(tenant)
                                 .correlationId(generateCorrelationId())
                                 .protocol("MCP")
                                 .protocolMethod("intent/task")
                                 .requestPayload(toJson(payload))
-                                .comment(StopCause.recordLine(StopCause.ofTask(code), limit))
+                                .comment(by != null ? line + " (" + by + ")" : line)
                                 .timestamp(firedAt)
                                 .build(), run);
         }

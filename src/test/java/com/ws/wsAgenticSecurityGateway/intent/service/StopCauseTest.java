@@ -39,7 +39,7 @@ class StopCauseTest {
     @DisplayName("the plain names the screens get; checks off keeps the name step 19 gave it")
     void codes() {
         assertThat(Arrays.stream(StopCause.values()).map(StopCause::code))
-                .containsExactly("repeat-limit", "refusal-limit", "person", "checks-off");
+                .containsExactly("repeat-limit", "refusal-limit", "person", "checks-off", "admin");
         assertThat(StopCause.CHECKS_OFF.code()).isEqualTo(ReaderCauses.CHECKS_OFF);
     }
 
@@ -53,6 +53,7 @@ class StopCauseTest {
         assertThat(StopCause.REFUSAL_LIMIT.limit(p)).isEqualTo(40);
         assertThat(StopCause.PERSON.limit(p)).isNull();
         assertThat(StopCause.CHECKS_OFF.limit(p)).isNull();
+        assertThat(StopCause.ADMIN.limit(p)).isNull();
         assertThat(StopCause.REPEAT_LIMIT.limit(null)).isNull();
     }
 
@@ -65,6 +66,12 @@ class StopCauseTest {
         assertThat(StopCause.REPEAT_LIMIT.cardReason(null)).isEqualTo("repeat-limit");
         assertThat(StopCause.PERSON.cardReason(3)).as("the person's Stop has no limit").isEqualTo("person");
         assertThat(StopCause.CHECKS_OFF.cardReason(null)).isEqualTo(StoredHold.WITHDRAWN_INTENT_OFF);
+        assertThat(StopCause.ADMIN.cardReason(4)).as("an admin's End has no limit").isEqualTo("admin");
+        assertThat(StopCause.ofCard("admin")).as("a card withdrawn because an admin ended its request")
+                .isEqualTo(new StopCause.Withdrawn(StopCause.ADMIN, null, false));
+        assertThat(StopCause.ofCard(StoredHold.WITHDRAWN_BY_ADMIN)).as("a card an admin withdrew on its own")
+                .isEqualTo(new StopCause.Withdrawn(StopCause.ADMIN, null, true));
+        assertThat(StopCause.ofTask(TaskStore.STOP_ADMIN)).isEqualTo(StopCause.ADMIN);
         for (StopCause c : StopCause.values()) {
             for (Integer limit : new Integer[]{null, 1, 5, 50, 1000}) {
                 String kept = c.cardReason(limit);
@@ -92,7 +99,8 @@ class StopCauseTest {
                 .isEqualTo(new StopCause.Withdrawn(StopCause.CHECKS_OFF, null));
         for (String bad : new String[]{null, "", " ", "loop", "stopped", "the request was stopped", "checks-off",
                 "repeat-limit:", "repeat-limit:x", "repeat-limit:0", "repeat-limit:-5", "repeat-limit:5:6",
-                "repeat-limit:99999999999", "person:3", "checks-off:2", "REPEAT-LIMIT:5", "repeat-limit :5"}) {
+                "repeat-limit:99999999999", "person:3", "checks-off:2", "REPEAT-LIMIT:5", "repeat-limit :5",
+                "admin:3", "admin-withdrawn:2", "ADMIN", "administrator"}) {
             assertThat(StopCause.ofCard(bad)).as(String.valueOf(bad)).isNull();
         }
     }
@@ -106,6 +114,30 @@ class StopCauseTest {
         assertThat(StopCause.REFUSAL_LIMIT.because(null)).isEqualTo("too many of its steps were refused");
         assertThat(StopCause.PERSON.because(null)).isEqualTo("the person stopped it");
         assertThat(StopCause.CHECKS_OFF.because(null)).isEqualTo("one of its steps ran while task checks were off");
+        assertThat(StopCause.ADMIN.because(null)).isEqualTo("an administrator ended it");
+    }
+
+    @Test
+    @DisplayName("step 13: an administrator's words in each place: the request ended, or one approval withdrawn")
+    void adminWords() {
+        StopCause.Withdrawn ended = new StopCause.Withdrawn(StopCause.ADMIN, null);
+        StopCause.Withdrawn one = new StopCause.Withdrawn(StopCause.ADMIN, null, true);
+        assertThat(StopCause.personCard(ended)).isEqualTo("An administrator ended this request. It won't run.");
+        assertThat(StopCause.personCard(one)).isEqualTo("An administrator withdrew this approval. It won't run.");
+        assertThat(StopCause.personAnswerRefused(ended))
+                .isEqualTo("An administrator ended this request, so this won't run.");
+        assertThat(StopCause.personAnswerRefused(one))
+                .isEqualTo("An administrator withdrew this approval, so this won't run.");
+        assertThat(StopCause.adminCard(ended))
+                .isEqualTo("Withdrawn: an administrator ended the request while it waited.");
+        assertThat(StopCause.adminCard(one)).isEqualTo("Withdrawn by an administrator.");
+        assertThat(String.format(StopCause.agentReply(ended), "abc")).isEqualTo(
+                "An administrator ended this request (ref abc). This action was not run and won't be.");
+        assertThat(String.format(StopCause.agentReply(one), "abc"))
+                .isEqualTo("An administrator withdrew this action (ref abc). It was not run and won't be.");
+        assertThat(StopCause.ADMIN.stepReason(null)).isEqualTo("an administrator ended this request");
+        assertThat(StopCause.recordLine(StopCause.ADMIN, null)).isEqualTo("The request was ended by an administrator");
+        assertThat(StopCause.runLine(StopCause.ADMIN, null)).isEqualTo("Ended by an administrator");
     }
 
     @Test
@@ -156,6 +188,8 @@ class StopCauseTest {
         List<StopCause.Withdrawn> all = new ArrayList<>(List.of(REPEAT_5, REFUSAL_50, PERSON));
         all.add(new StopCause.Withdrawn(StopCause.REPEAT_LIMIT, null));
         all.add(new StopCause.Withdrawn(StopCause.CHECKS_OFF, null));
+        all.add(new StopCause.Withdrawn(StopCause.ADMIN, null));
+        all.add(new StopCause.Withdrawn(StopCause.ADMIN, null, true));
         all.add(null);
         for (StopCause.Withdrawn w : all) {
             words.add(StopCause.personCard(w));
@@ -176,7 +210,7 @@ class StopCauseTest {
         for (String w : words) {
             // The stored codes that are plain English ("stopped by the person") may read as English; the names may not.
             for (String code : new String[]{"repeat-limit", "refusal-limit", "checks-off", "intent-off", "loop", "cap",
-                    "null"}) {
+                    "null", "admin-withdrawn"}) {
                 assertThat(w).as(w).doesNotContain(code);
             }
             assertThat(w).as(w).doesNotContain("—"); // no em dash in new words
