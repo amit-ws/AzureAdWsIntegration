@@ -6,8 +6,11 @@ import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -23,6 +26,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -42,7 +46,13 @@ import java.util.function.Supplier;
  *       admin puts it back for review, or the tool changes;</li>
  *   <li><b>approve many</b> at once: only drafts the gateway is sure of that only read, with no questions, no problems
  *       and nothing looser than the label in force; each one stands alone, so one that changed is skipped, not the
- *       rest.</li>
+ *       rest;</li>
+ *   <li>a <b>second admin</b> (build order step 38; engine plan section 6): an approval that loosens the label of a
+ *       tool that moves money, sends, or changes privileges doesn't apply when the first admin approves it. It waits
+ *       as a change for another admin to approve or decline, and the asker may withdraw it; until then the stricter
+ *       label stays, so a one-admin tenant keeps it. The second approval runs every check again on the change as it
+ *       was asked, and applies it only if nothing moved in between (SOX segregation of duties; no self-review, as in
+ *       GitHub environments).</li>
  * </ul>
  * Each review is one transaction holding the draft (and the label in force) locked, so two admins reviewing the same
  * draft act one after the other and the second is told it was already reviewed. Every label change is in the label's
@@ -72,9 +82,31 @@ public class SetupReviewService {
     static final String BAD_REASON = "Give a reason of 10 to 500 characters, in plain text.";
     static final String NOT_REJECTED = "Only a rejected draft can be put back for review.";
     static final String BULK_SIZE = "Choose 1 to " + MAX_BULK + " drafts.";
+    static final String WAITS = "This loosens the label of a tool that %s, so a second admin must approve it. Until "
+            + "then nothing changes.";
+    static final String ALREADY_WAITING = "A change to this draft already waits for a second admin, asked by %s. "
+            + "Withdraw it, or wait for the decision.";
+    static final String NO_SUCH_CHANGE = "There is no such change.";
+    static final String NOT_WAITING = "This change isn't waiting any more: %s.";
+    static final String OWN_CHANGE = "A second admin must approve this: you asked for it.";
+    static final String OWN_DECLINE = "Another admin must decide this: you asked for it. To take it back, withdraw it.";
+    static final String NOT_YOURS = "Only the admin who asked for this change can withdraw it. Decline it instead.";
+    static final String EXPIRED_NOW = "Nobody approved this change within " + IntentPendingChangeEntity.WAIT_DAYS
+            + " days, so it expired. Nothing changed.";
+    static final String STALE_NOW = "This change no longer applies as it was asked. %s Nothing changed; ask again "
+            + "from the draft.";
+    static final String DRAFT_MOVED = "The draft was reviewed another way, or replaced.";
+    static final String LABEL_MOVED = "The label in force changed since the change was asked for.";
+    static final String BAD_NOTE = "Keep the note to 500 characters, in plain text.";
+    static final String BAD_STATE = "Show changes that are waiting, approved, declined, withdrawn, expired or stale.";
+
+    /** The most changes one list shows. */
+    static final int MAX_CHANGES = 200;
+
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     /** How a review ended, for the route to answer with. */
-    public enum Status { DONE, NOT_FOUND, CONFLICT, NEEDS_INPUT, BAD_REQUEST }
+    public enum Status { DONE, NOT_FOUND, CONFLICT, NEEDS_INPUT, BAD_REQUEST, WAITING, FORBIDDEN }
 
     /**
      * What a review did or why it didn't: a plain message for people (none when done) and what the page shows.
@@ -90,6 +122,10 @@ public class SetupReviewService {
 
         static Review refused(Status status, String message, Map<String, Object> details) {
             return new Review(status, message, details);
+        }
+
+        static Review waiting(String message, Map<String, Object> body) {
+            return new Review(Status.WAITING, message, body);
         }
     }
 
@@ -118,11 +154,14 @@ public class SetupReviewService {
     private final IntentLabelRepository labelRows;
     private final LabelStore labels;
     private final SetupService setup;
+    private final IntentPendingChangeRepository changes;
     private final TransactionTemplate tx;
 
     public SetupReviewService(IntentLabelDraftRepository drafts, IntentCapabilitySnapshotRepository snapshots,
                               IntentCapabilityDefinitionRepository definitions, IntentLabelRepository labelRows,
-                              LabelStore labels, SetupService setup, PlatformTransactionManager transactions) {
+                              LabelStore labels, SetupService setup, IntentPendingChangeRepository changes,
+                              PlatformTransactionManager transactions) {
+        this.changes = changes;
         this.drafts = drafts;
         this.snapshots = snapshots;
         this.definitions = definitions;
@@ -148,6 +187,8 @@ public class SetupReviewService {
         if (a.refusal() != null && a.refusal().status() != Status.NEEDS_INPUT) {
             return a.refusal();
         }
+        changes.findFirstByWsTenantNameAndKindAndSubjectIdAndStatus(tenant, IntentPendingChangeEntity.LABEL_LOOSEN,
+                d.getId(), IntentPendingChangeEntity.WAITING).ifPresent(c -> a.summary().put("waiting", brief(c)));
         return Review.done(a.summary());
     }
 
@@ -181,13 +222,22 @@ public class SetupReviewService {
         if (a.refusal() != null) {
             return a.refusal();
         }
+        if (Boolean.TRUE.equals(a.summary().get("secondAdminNeeded"))) {
+            return bulk ? Review.refused(Status.CONFLICT, BULK_LOOSENS) : ask(tenant, d, a, request, actor, actorSub, now);
+        }
+        return apply(tenant, d, a, actor, actorSub, null, now);
+    }
+
+    /** Applies an approval that passed every check: the label written and the draft closed, in this transaction. */
+    private Review apply(String tenant, IntentLabelDraftEntity d, Assessment a, String actor, String actorSub,
+                         String requester, Instant now) {
         ToolLabel label = a.proposed().asLabel(a.type(), a.seen().getPublishedName());
         LabelPack.PackLabel content = new LabelPack.PackLabel(d.getProtocol(), d.getOwnerName(), d.getUpstreamKey(),
                 d.getPinFormat(), d.getPin(), a.proposed().riskTier(), label);
         IntentLabelEntity inForce = a.inForce();
         Optional<StoredLabel> stored = labels.review(tenant, content, LabelPack.REVIEWED_DRAFT + d.getId(), a.seen(),
                 inForce == null ? null : inForce.getId(), inForce == null ? null : inForce.getVersion(),
-                a.edited() ? null : DRAFTER, actor, a.reason(), now);
+                a.edited() ? null : DRAFTER, actor, requester, a.reason(), now);
         if (stored.isEmpty()) {
             return Review.refused(Status.CONFLICT, LABEL_CHANGED);
         }
@@ -196,9 +246,13 @@ public class SetupReviewService {
         d.setReviewedLabelId(stored.get().id());
         d.setReviewedLabelVersion(stored.get().version());
         drafts.saveAndFlush(d);
-        log.info("An admin approved the drafted label for {} '{}' of '{}' ({}{})", d.getKind().toLowerCase(Locale.ROOT),
-                d.getUpstreamKey(), d.getOwnerName(), a.edited() ? "with changes" : "as drafted",
-                a.reason() == null ? "" : ", with a reason");
+        if (requester == null) {
+            staleWaiting(tenant, d.getId(), DRAFT_MOVED, now); // approved another way: a change waiting on it is moot
+        }
+        log.info("An admin approved the drafted label for {} '{}' of '{}' ({}{}{})",
+                d.getKind().toLowerCase(Locale.ROOT), d.getUpstreamKey(), d.getOwnerName(),
+                a.edited() ? "with changes" : "as drafted", a.reason() == null ? "" : ", with a reason",
+                requester == null ? "" : ", as a second admin");
         Map<String, Object> body = a.summary();
         body.put("closedWhy", why);
         body.put("label", Map.of("id", stored.get().id().toString(), "version", stored.get().version(),
@@ -264,6 +318,9 @@ public class SetupReviewService {
         String looserText = looserText(looserThanInForce, looserThanDraft);
         summary.put("reasonNeeded", looserText != null);
         summary.put("looserText", looserText);
+        String secondAdminText = looserText == null ? null : secondAdminText(d, inForce, proposed);
+        summary.put("secondAdminNeeded", secondAdminText != null);
+        summary.put("secondAdminText", secondAdminText);
         summary.put("inForceVersion", inForce == null ? null : inForce.getVersion());
 
         String reason = request == null || request.reason() == null ? null : request.reason().strip();
@@ -301,6 +358,11 @@ public class SetupReviewService {
      * words; null when it doesn't.
      */
     static String looserText(List<String> thanInForce, List<String> thanDraft) {
+        return looserText(thanInForce, thanDraft, "your changes");
+    }
+
+    /** The same, naming the admin's edits as {@code changes} ("the changes asked for", for a second admin). */
+    static String looserText(List<String> thanInForce, List<String> thanDraft, String changes) {
         if (thanInForce.isEmpty() && thanDraft.isEmpty()) {
             return null;
         }
@@ -308,10 +370,11 @@ public class SetupReviewService {
             return "Approving this is looser than the label in force on " + ReviewRules.words(thanInForce) + ".";
         }
         if (thanInForce.isEmpty()) {
-            return "Your changes are looser than the draft on " + ReviewRules.words(thanDraft) + ".";
+            return Character.toUpperCase(changes.charAt(0)) + changes.substring(1) + " are looser than the draft on "
+                    + ReviewRules.words(thanDraft) + ".";
         }
         return "Approving this is looser than the label in force on " + ReviewRules.words(thanInForce)
-                + ", and your changes are looser than the draft on " + ReviewRules.words(thanDraft) + ".";
+                + ", and " + changes + " are looser than the draft on " + ReviewRules.words(thanDraft) + ".";
     }
 
     /**
@@ -369,6 +432,378 @@ public class SetupReviewService {
                 in.note());
     }
 
+    // ── A second admin (build order step 38) ─────────────────────────────────────────────────────────────────────
+
+    /**
+     * What makes loosening this label need a second admin, in plain words; empty when one admin may. The tool moves
+     * money or changes privileges by the drafter's flags (read only from its names and typed inputs), or it sends by
+     * the label in force, the draft or the admin's version of it.
+     */
+    /**
+     * For a label that loosens the one in force or the draft: why a second admin must approve it, in plain words, or
+     * null when one admin may (the tool moves no money, sends nothing and changes no privileges).
+     */
+    public static String secondAdminText(IntentLabelDraftEntity d, IntentLabelEntity inForce,
+                                         ReviewRules.Proposed proposed) {
+        List<String> why = secondAdminWhy(d, inForce, proposed);
+        return why.isEmpty() ? null : String.format(WAITS, ReviewRules.words(why));
+    }
+
+    static List<String> secondAdminWhy(IntentLabelDraftEntity d, IntentLabelEntity inForce,
+                                       ReviewRules.Proposed proposed) {
+        Set<String> flags = new TreeSet<>();
+        if (d.getFlags() != null) {
+            for (String f : d.getFlags().split(",")) {
+                flags.add(f.strip());
+            }
+        }
+        List<String> out = new ArrayList<>();
+        if (flags.contains(Lexicon.Flag.MONEY.name())) {
+            out.add("moves money");
+        }
+        boolean sends = ToolEffect.SEND.name().equals(d.getEffect())
+                || (proposed != null && proposed.effect() == ToolEffect.SEND)
+                || (inForce != null && ToolEffect.SEND.name().equals(inForce.getEffect()));
+        if (sends) {
+            out.add("sends");
+        }
+        if (flags.contains(Lexicon.Flag.PRIVILEGE.name())) {
+            out.add("changes privileges");
+        }
+        return out;
+    }
+
+    /** Keeps an approval that needs a second admin as a waiting change: nothing applies, the draft stays open. */
+    private Review ask(String tenant, IntentLabelDraftEntity d, Assessment a, ApproveRequest request, String actor,
+                       String actorSub, Instant now) {
+        Optional<IntentPendingChangeEntity> waiting = changes.findFirstByWsTenantNameAndKindAndSubjectIdAndStatus(
+                tenant, IntentPendingChangeEntity.LABEL_LOOSEN, d.getId(), IntentPendingChangeEntity.WAITING);
+        if (waiting.isPresent()) {
+            return Review.refused(Status.CONFLICT, String.format(ALREADY_WAITING, waiting.get().getRequestedBy()));
+        }
+        Map<String, Object> summary = new LinkedHashMap<>(a.summary());
+        summary.put("tool", toolOf(d));
+        summary.put("label", labelOf(a.proposed(), d)); // exactly what a second admin's approval applies
+        @SuppressWarnings("unchecked")
+        String forReviewer = looserText((List<String>) a.summary().get("looserThanInForce"),
+                (List<String>) a.summary().get("looserThanDraft"), "the changes asked for");
+        summary.put("looserText", forReviewer); // read by another admin: not "your changes"
+        LocalDateTime at = utc(now);
+        IntentPendingChangeEntity c = IntentPendingChangeEntity.builder()
+                .id(UUID.randomUUID())
+                .wsTenantName(tenant)
+                .kind(IntentPendingChangeEntity.LABEL_LOOSEN)
+                .subjectId(d.getId())
+                .requestJson(json(new ApproveRequest(request == null ? null : request.label(),
+                        request == null ? null : request.inForceVersion(), a.reason())))
+                .summaryJson(json(summary))
+                .status(IntentPendingChangeEntity.WAITING)
+                .waitingSlot(1)
+                .requestedBy(actor)
+                .requestedBySub(actorSub)
+                .reason(a.reason())
+                .requestedAt(at)
+                .expiresAt(at.plusDays(IntentPendingChangeEntity.WAIT_DAYS))
+                .build();
+        changes.saveAndFlush(c);
+        log.info("An admin asked to loosen the label for {} '{}' of '{}'; it waits for a second admin",
+                d.getKind().toLowerCase(Locale.ROOT), d.getUpstreamKey(), d.getOwnerName());
+        Map<String, Object> body = new LinkedHashMap<>(a.summary());
+        body.put("waiting", brief(c));
+        return Review.waiting((String) a.summary().get("secondAdminText"), body);
+    }
+
+    /** Marks the change waiting on a draft stale: the draft was reviewed another way or replaced. */
+    private void staleWaiting(String tenant, UUID draftId, String what, Instant now) {
+        changes.findFirstByWsTenantNameAndKindAndSubjectIdAndStatus(tenant, IntentPendingChangeEntity.LABEL_LOOSEN,
+                draftId, IntentPendingChangeEntity.WAITING).ifPresent(c -> {
+                    IntentPendingChangeEntity held = changes.lockForDecision(c.getId(), tenant).orElse(null);
+                    if (held != null && IntentPendingChangeEntity.WAITING.equals(held.getStatus())) {
+                        decide(held, IntentPendingChangeEntity.STALE, null, null, what, now);
+                        changes.saveAndFlush(held);
+                    }
+                });
+    }
+
+    /**
+     * The tenant's changes in one state (all when null), newest first. A waiting one past its time is marked expired,
+     * and one whose draft was reviewed another way is marked stale, before they are shown.
+     */
+    public Review changes(String tenant, String state, String actorSub, Instant now) {
+        String status = state == null || state.isBlank() ? null : state.strip().toUpperCase(Locale.ROOT);
+        if (status != null && !List.of(IntentPendingChangeEntity.WAITING, IntentPendingChangeEntity.APPROVED,
+                IntentPendingChangeEntity.DECLINED, IntentPendingChangeEntity.WITHDRAWN,
+                IntentPendingChangeEntity.EXPIRED, IntentPendingChangeEntity.STALE).contains(status)) {
+            return Review.refused(Status.BAD_REQUEST, BAD_STATE);
+        }
+        settleWaiting(tenant, now);
+        PageRequest page = PageRequest.of(0, MAX_CHANGES);
+        List<IntentPendingChangeEntity> rows = status == null
+                ? changes.findByWsTenantNameOrderByRequestedAtDesc(tenant, page)
+                : changes.findByWsTenantNameAndStatusOrderByRequestedAtDesc(tenant, status, page);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (IntentPendingChangeEntity c : rows) {
+            Map<String, Object> one = view(c);
+            one.put("mine", c.getRequestedBySub().equals(actorSub)); // the asker withdraws; another admin decides
+            out.add(one);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("changes", out);
+        body.put("waitDays", IntentPendingChangeEntity.WAIT_DAYS);
+        return Review.done(body);
+    }
+
+    /** Expires the waiting changes past their time and marks stale the ones whose draft moved. */
+    private void settleWaiting(String tenant, Instant now) {
+        LocalDateTime at = utc(now);
+        for (IntentPendingChangeEntity c : changes.findByWsTenantNameAndStatusOrderByRequestedAtDesc(tenant,
+                IntentPendingChangeEntity.WAITING, PageRequest.of(0, MAX_CHANGES))) {
+            boolean late = !c.getExpiresAt().isAfter(at);
+            boolean moved = !late && drafts.findByIdAndWsTenantName(c.getSubjectId(), tenant)
+                    .map(d -> !IntentLabelDraftEntity.OPEN.equals(d.getStatus())).orElse(true);
+            if (late || moved) {
+                inTx(() -> {
+                    IntentPendingChangeEntity held = changes.lockForDecision(c.getId(), tenant).orElse(null);
+                    if (held != null && IntentPendingChangeEntity.WAITING.equals(held.getStatus())) {
+                        decide(held, late ? IntentPendingChangeEntity.EXPIRED : IntentPendingChangeEntity.STALE,
+                                null, null, late ? null : DRAFT_MOVED, now);
+                        changes.saveAndFlush(held);
+                    }
+                    return null;
+                });
+            }
+        }
+    }
+
+    /**
+     * A second admin approves a waiting change: every check runs again on the change exactly as it was asked, with the
+     * draft and the label in force held, and it applies only if nothing moved; else it is marked stale and nothing
+     * changes. The admin who asked can't approve it.
+     */
+    public Review approveChange(String tenant, UUID changeId, String note, String actor, String actorSub,
+                                Instant now) {
+        String given = note == null || note.isBlank() ? null : note.strip();
+        if (given != null && !validNote(given)) {
+            return Review.refused(Status.BAD_REQUEST, BAD_NOTE);
+        }
+        Review out;
+        try {
+            out = inTx(() -> {
+                IntentPendingChangeEntity c = changes.lockForDecision(changeId, tenant).orElse(null);
+                Review refused = decidable(c, now);
+                if (refused != null) {
+                    return refused;
+                }
+                if (c.getRequestedBySub().equals(actorSub)) {
+                    return Review.refused(Status.FORBIDDEN, OWN_CHANGE);
+                }
+                IntentLabelDraftEntity d = drafts.lockForReview(c.getSubjectId(), tenant).orElse(null);
+                if (d == null) {
+                    return stale(c, DRAFT_MOVED, now);
+                }
+                ApproveRequest asked = request(c);
+                Assessment a = assess(tenant, d, asked);
+                if (a.refusal() != null) {
+                    return stale(c, forSecondAdmin(a.refusal().message()), now);
+                }
+                Review applied = apply(tenant, d, a, actor, actorSub, c.getRequestedBy(), now);
+                if (applied.status() != Status.DONE) {
+                    return stale(c, forSecondAdmin(applied.message()), now);
+                }
+                decide(c, IntentPendingChangeEntity.APPROVED, actor, actorSub, given, now);
+                @SuppressWarnings("unchecked")
+                Map<String, Object> label = (Map<String, Object>) applied.body().get("label");
+                c.setAppliedLabelId(UUID.fromString((String) label.get("id")));
+                c.setAppliedLabelVersion((Integer) label.get("version"));
+                changes.saveAndFlush(c);
+                log.info("A second admin approved the waiting change to the label for {} '{}' of '{}'",
+                        d.getKind().toLowerCase(Locale.ROOT), d.getUpstreamKey(), d.getOwnerName());
+                Map<String, Object> body = new LinkedHashMap<>(applied.body());
+                body.put("change", view(c));
+                return Review.done(body);
+            });
+        } catch (DataIntegrityViolationException e) {
+            out = Review.refused(Status.CONFLICT, LABEL_CHANGED); // another approval wrote a label there first
+        }
+        labels.forget(tenant);
+        return out;
+    }
+
+    /** Another admin declines a waiting change, saying why: nothing changes, and the draft stays open. */
+    public Review declineChange(String tenant, UUID changeId, String reason, String actor, String actorSub,
+                                Instant now) {
+        String why = reason == null ? null : reason.strip();
+        if (why == null || !validReason(why)) {
+            return Review.refused(Status.BAD_REQUEST, BAD_REASON);
+        }
+        return inTx(() -> {
+            IntentPendingChangeEntity c = changes.lockForDecision(changeId, tenant).orElse(null);
+            Review refused = decidable(c, now);
+            if (refused != null) {
+                return refused;
+            }
+            if (c.getRequestedBySub().equals(actorSub)) {
+                return Review.refused(Status.FORBIDDEN, OWN_DECLINE);
+            }
+            decide(c, IntentPendingChangeEntity.DECLINED, actor, actorSub, why, now);
+            changes.saveAndFlush(c);
+            log.info("A second admin declined a waiting change to a label");
+            return Review.done(Map.of("change", view(c)));
+        });
+    }
+
+    /** The admin who asked takes a waiting change back: nothing changes, and the draft stays open. */
+    public Review withdrawChange(String tenant, UUID changeId, String actor, String actorSub, Instant now) {
+        return inTx(() -> {
+            IntentPendingChangeEntity c = changes.lockForDecision(changeId, tenant).orElse(null);
+            Review refused = decidable(c, now);
+            if (refused != null) {
+                return refused;
+            }
+            if (!c.getRequestedBySub().equals(actorSub)) {
+                return Review.refused(Status.FORBIDDEN, NOT_YOURS);
+            }
+            decide(c, IntentPendingChangeEntity.WITHDRAWN, actor, actorSub, null, now);
+            changes.saveAndFlush(c);
+            log.info("An admin withdrew their waiting change to a label");
+            return Review.done(Map.of("change", view(c)));
+        });
+    }
+
+    /** Why a change can't be decided now, or null when it can; one past its time is marked expired here. */
+    private Review decidable(IntentPendingChangeEntity c, Instant now) {
+        if (c == null) {
+            return Review.refused(Status.NOT_FOUND, NO_SUCH_CHANGE);
+        }
+        if (!IntentPendingChangeEntity.WAITING.equals(c.getStatus())) {
+            return Review.refused(Status.CONFLICT, notWaiting(c.getStatus()));
+        }
+        if (!c.getExpiresAt().isAfter(utc(now))) {
+            decide(c, IntentPendingChangeEntity.EXPIRED, null, null, null, now);
+            changes.saveAndFlush(c);
+            return Review.refused(Status.CONFLICT, EXPIRED_NOW);
+        }
+        return null;
+    }
+
+    /** Why a change can't be decided any more, by what became of it. */
+    static String notWaiting(String status) {
+        return String.format(NOT_WAITING, switch (status) {
+            case IntentPendingChangeEntity.APPROVED -> "it was approved";
+            case IntentPendingChangeEntity.DECLINED -> "it was declined";
+            case IntentPendingChangeEntity.WITHDRAWN -> "it was withdrawn";
+            case IntentPendingChangeEntity.EXPIRED -> "it expired";
+            default -> "it no longer applies as it was asked";
+        });
+    }
+
+    /** A refusal written for the admin reviewing a draft, as the second admin reads it about a change asked for. */
+    private static String forSecondAdmin(String message) {
+        return LABEL_CHANGED.equals(message) ? LABEL_MOVED : message;
+    }
+
+    private Review stale(IntentPendingChangeEntity c, String what, Instant now) {
+        String said = what == null ? DRAFT_MOVED : what;
+        decide(c, IntentPendingChangeEntity.STALE, null, null, said, now);
+        changes.saveAndFlush(c);
+        return Review.refused(Status.CONFLICT, String.format(STALE_NOW, said));
+    }
+
+    private static void decide(IntentPendingChangeEntity c, String status, String actor, String actorSub, String note,
+                               Instant now) {
+        c.setStatus(status);
+        c.setWaitingSlot(null);
+        c.setDecidedBy(actor);
+        c.setDecidedBySub(actorSub);
+        c.setDecidedAt(utc(now));
+        c.setDecisionNote(note == null ? null : note.length() > REASON_MAX ? note.substring(0, REASON_MAX) : note);
+    }
+
+    private static boolean validNote(String note) {
+        return note.codePointCount(0, note.length()) <= REASON_MAX
+                && note.codePoints().noneMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t');
+    }
+
+    private static ApproveRequest request(IntentPendingChangeEntity c) {
+        try {
+            return JSON.readValue(c.getRequestJson(), ApproveRequest.class);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("A waiting change can't be read back", e);
+        }
+    }
+
+    /** A change as the inbox lists it: who asked, when, why, what it loosens, and how it was decided. */
+    static Map<String, Object> view(IntentPendingChangeEntity c) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", c.getId().toString());
+        m.put("kind", c.getKind());
+        m.put("draft", c.getSubjectId().toString());
+        m.put("status", c.getStatus().toLowerCase(Locale.ROOT));
+        m.put("requestedBy", c.getRequestedBy());
+        m.put("requestedAt", c.getRequestedAt().toString() + "Z");
+        m.put("expiresAt", c.getExpiresAt().toString() + "Z");
+        m.put("reason", c.getReason());
+        m.put("summary", summaryOf(c));
+        m.put("decidedBy", c.getDecidedBy());
+        m.put("decidedAt", c.getDecidedAt() == null ? null : c.getDecidedAt().toString() + "Z");
+        m.put("note", c.getDecisionNote());
+        m.put("appliedLabelVersion", c.getAppliedLabelVersion());
+        return m;
+    }
+
+    private static Map<String, Object> brief(IntentPendingChangeEntity c) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", c.getId().toString());
+        m.put("requestedBy", c.getRequestedBy());
+        m.put("requestedAt", c.getRequestedAt().toString() + "Z");
+        m.put("expiresAt", c.getExpiresAt().toString() + "Z");
+        return m;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> summaryOf(IntentPendingChangeEntity c) {
+        try {
+            return JSON.readValue(c.getSummaryJson(), LinkedHashMap.class);
+        } catch (JsonProcessingException e) {
+            return Map.of();
+        }
+    }
+
+    /** The label a waiting change applies, as the draft view shows a label, with the tool's flags. */
+    private static Map<String, Object> labelOf(ReviewRules.Proposed p, IntentLabelDraftEntity d) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("effect", p.effect() == null ? null : p.effect().name().toLowerCase(Locale.ROOT));
+        m.put("targetArg", p.targetArg());
+        m.put("targetIsList", p.targetIsList());
+        m.put("actionArg", p.actionArg());
+        m.put("quantityArg", p.quantityArg());
+        m.put("recipientArg", p.recipientArg());
+        m.put("outsideContent", p.outsideContent());
+        m.put("riskTier", p.riskTier() == null ? null : p.riskTier().name().toLowerCase(Locale.ROOT));
+        m.put("note", p.note());
+        m.put("flags", d.getFlags() == null || d.getFlags().isBlank() ? List.of()
+                : List.of(d.getFlags().toLowerCase(Locale.ROOT).split(",")));
+        return m;
+    }
+
+    private static Map<String, Object> toolOf(IntentLabelDraftEntity d) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("protocol", d.getProtocol());
+        m.put("kind", d.getKind().toLowerCase(Locale.ROOT));
+        m.put("name", d.getPublishedName());
+        m.put("owner", d.getOwnerName());
+        m.put("key", d.getUpstreamKey());
+        return m;
+    }
+
+    private static String json(Object value) {
+        try {
+            return JSON.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("A waiting change can't be written", e);
+        }
+    }
+
     // ── Reject, and put back for review ──────────────────────────────────────────────────────────────────────────
 
     /** Rejects a draft: nothing changes in force, and its version gets no new draft until it's put back for review. */
@@ -391,6 +826,7 @@ public class SetupReviewService {
             }
             close(d, SetupService.REJECTED, actor, actorSub, given, now);
             drafts.saveAndFlush(d);
+            staleWaiting(tenant, d.getId(), DRAFT_MOVED, now);
             log.info("An admin rejected the drafted label for {} '{}' of '{}'", d.getKind().toLowerCase(Locale.ROOT),
                     d.getUpstreamKey(), d.getOwnerName());
             Map<String, Object> body = new LinkedHashMap<>();

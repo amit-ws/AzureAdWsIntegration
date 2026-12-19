@@ -140,6 +140,13 @@ public class IntentLabelEntity {
     @Column(name = "approved_at")
     private LocalDateTime approvedAt;
 
+    /**
+     * For a version a second admin approved (build order step 38): the admin who asked for it, while
+     * {@link #approvedBy} approved it. Null when one admin approved it.
+     */
+    @Column(name = "requested_by")
+    private String requestedBy;
+
     /** Why the label stands where it stands: the approval's reason, or a draft's note. */
     @Column(name = "reason", columnDefinition = "text")
     private String reason;

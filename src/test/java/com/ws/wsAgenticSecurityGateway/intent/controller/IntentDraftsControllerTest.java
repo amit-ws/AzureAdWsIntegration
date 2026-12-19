@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.service.SetupDraftView;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelTransfer;
 import com.ws.wsAgenticSecurityGateway.intent.setup.SetupReviewService;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import org.junit.jupiter.api.DisplayName;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -16,6 +18,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -31,7 +34,8 @@ class IntentDraftsControllerTest {
 
     private final SetupDraftView view = mock(SetupDraftView.class);
     private final SetupReviewService reviews = mock(SetupReviewService.class);
-    private final IntentDraftsController controller = new IntentDraftsController(view, reviews);
+    private final LabelTransfer transfer = mock(LabelTransfer.class);
+    private final IntentDraftsController controller = new IntentDraftsController(view, reviews, transfer);
 
     private static MockHttpServletRequest signedIn(String tenant) {
         MockHttpServletRequest r = new MockHttpServletRequest();
@@ -58,7 +62,13 @@ class IntentDraftsControllerTest {
         assertThat(controller.reopen(id, none).getStatusCode().value()).isEqualTo(401);
         assertThat(controller.approveMany(none, new IntentDraftsController.ApproveManyRequest(List.of(id), null))
                 .getStatusCode().value()).isEqualTo(401);
-        verifyNoInteractions(view, reviews);
+        assertThat(controller.changes(none, null).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.approveChange(id, none, null).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.declineChange(id, none, null).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.withdrawChange(id, none).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.exportLabels(none).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.importLabels(none).getStatusCode().value()).isEqualTo(401);
+        verifyNoInteractions(view, reviews, transfer);
     }
 
     @Test
@@ -131,7 +141,7 @@ class IntentDraftsControllerTest {
 
         Map<SetupReviewService.Status, Integer> codes = Map.of(SetupReviewService.Status.NOT_FOUND, 404,
                 SetupReviewService.Status.CONFLICT, 409, SetupReviewService.Status.NEEDS_INPUT, 422,
-                SetupReviewService.Status.BAD_REQUEST, 400);
+                SetupReviewService.Status.BAD_REQUEST, 400, SetupReviewService.Status.FORBIDDEN, 403);
         for (Map.Entry<SetupReviewService.Status, Integer> c : codes.entrySet()) {
             when(reviews.reject(eq("acme.example"), eq(id), any(), any(), any(), any()))
                     .thenReturn(new SetupReviewService.Review(c.getKey(), "Plain words.", Map.of("problems",
@@ -154,6 +164,160 @@ class IntentDraftsControllerTest {
                 SetupReviewService.Status.DONE, null, Map.of("reasonNeeded", true)));
         assertThat(body(controller.check(id.toString(), signedIn("acme.example"), req)))
                 .containsEntry("reasonNeeded", true);
+
+        // step 38: an approval that waits for a second admin is accepted, not done: 202 with what happens next
+        when(reviews.approve(eq("acme.example"), eq(id), eq(req), eq("gw-admin"), eq("sub-1"), any()))
+                .thenReturn(new SetupReviewService.Review(SetupReviewService.Status.WAITING, "A second admin must "
+                        + "approve it.", Map.of("waiting", Map.of("id", "c-1"))));
+        ResponseEntity<?> waits = controller.approve(id.toString(), signedIn("acme.example"), req);
+        assertThat(waits.getStatusCode().value()).isEqualTo(202);
+        assertThat(body(waits)).containsEntry("message", "A second admin must approve it.").containsKey("waiting")
+                .doesNotContainKey("error");
+    }
+
+    @Test
+    @DisplayName("step 38: a waiting change is listed, approved, declined or withdrawn for the admin's tenant, as the "
+            + "admin signed in; a malformed id is no such change")
+    void changes() {
+        UUID id = UUID.fromString("00000000-0000-0000-0000-0000000000d4");
+        when(reviews.changes(eq("acme.example"), eq("waiting"), eq("sub-1"), any())).thenReturn(new SetupReviewService.Review(
+                SetupReviewService.Status.DONE, null, Map.of("changes", List.of())));
+        ResponseEntity<?> list = controller.changes(signedIn("acme.example"), "waiting");
+        assertThat(list.getStatusCode().value()).isEqualTo(200);
+        assertThat(list.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(body(list)).containsKey("changes");
+
+        when(reviews.approveChange(eq("acme.example"), eq(id), eq("Checked with finance."), eq("gw-admin"),
+                eq("sub-1"), any())).thenReturn(new SetupReviewService.Review(SetupReviewService.Status.FORBIDDEN,
+                "You asked for it.", null));
+        ResponseEntity<?> own = controller.approveChange(id.toString(), signedIn("acme.example"),
+                new IntentDraftsController.DecisionRequest("Checked with finance.", null));
+        assertThat(own.getStatusCode().value()).isEqualTo(403);
+        assertThat(body(own)).containsEntry("error", "You asked for it.");
+
+        when(reviews.declineChange(eq("acme.example"), eq(id), eq("Not without the owner's word."), eq("gw-admin"),
+                eq("sub-1"), any())).thenReturn(new SetupReviewService.Review(SetupReviewService.Status.DONE, null,
+                Map.of("change", Map.of("status", "declined"))));
+        assertThat(controller.declineChange(id.toString(), signedIn("acme.example"),
+                new IntentDraftsController.DecisionRequest(null, "Not without the owner's word."))
+                .getStatusCode().value()).isEqualTo(200);
+        when(reviews.declineChange(eq("acme.example"), eq(id), isNull(), any(), any(), any())).thenReturn(
+                new SetupReviewService.Review(SetupReviewService.Status.BAD_REQUEST, "Say why.", null));
+        assertThat(controller.declineChange(id.toString(), signedIn("acme.example"), null).getStatusCode().value())
+                .isEqualTo(400);
+
+        when(reviews.withdrawChange(eq("acme.example"), eq(id), eq("gw-admin"), eq("sub-1"), any())).thenReturn(
+                new SetupReviewService.Review(SetupReviewService.Status.CONFLICT, "It's no longer waiting.", null));
+        assertThat(controller.withdrawChange(id.toString(), signedIn("acme.example")).getStatusCode().value())
+                .isEqualTo(409);
+
+        for (String bad : List.of("../x", "", "1 OR 1=1")) {
+            assertThat(controller.approveChange(bad, signedIn("acme.example"), null).getStatusCode().value())
+                    .isEqualTo(404);
+            assertThat(controller.declineChange(bad, signedIn("acme.example"), null).getStatusCode().value())
+                    .isEqualTo(404);
+            ResponseEntity<?> r = controller.withdrawChange(bad, signedIn("acme.example"));
+            assertThat(r.getStatusCode().value()).isEqualTo(404);
+            assertThat(body(r)).containsEntry("error", IntentDraftsController.NO_SUCH_CHANGE);
+        }
+        verify(reviews, times(1)).withdrawChange(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("step 38: export downloads the tenant's labels as a file with its counts, never cached; none is a "
+            + "plain 404 and a failure plain words")
+    void exportLabels() {
+        byte[] file = "{\"version\":2}\n".getBytes(StandardCharsets.UTF_8);
+        when(transfer.export(eq("acme.example"), any())).thenReturn(new LabelTransfer.Export(
+                "gateway-labels-2026-12-20.json", file, 14, 1, 2));
+        ResponseEntity<?> r = controller.exportLabels(signedIn("acme.example"));
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(r.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(r.getHeaders().getContentType()).hasToString("application/json");
+        assertThat(r.getHeaders().getFirst("Content-Disposition"))
+                .isEqualTo("attachment; filename=\"gateway-labels-2026-12-20.json\"");
+        assertThat(r.getHeaders().getFirst("X-Labels-Written")).isEqualTo("14");
+        assertThat(r.getHeaders().getFirst("X-Labels-Raised")).isEqualTo("1");
+        assertThat(r.getHeaders().getFirst("X-Labels-Left-Out")).isEqualTo("2");
+        assertThat((byte[]) r.getBody()).isEqualTo(file);
+
+        when(transfer.export(eq("empty.example"), any())).thenReturn(null);
+        ResponseEntity<?> none = controller.exportLabels(signedIn("empty.example"));
+        assertThat(none.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(none)).containsEntry("error", LabelTransfer.NOTHING_TO_EXPORT);
+
+        when(transfer.export(eq("down.example"), any())).thenThrow(new IllegalStateException("db down"));
+        ResponseEntity<?> down = controller.exportLabels(signedIn("down.example"));
+        assertThat(down.getStatusCode().value()).isEqualTo(503);
+        assertThat(body(down)).containsEntry("error", IntentDraftsController.NOT_EXPORTED);
+        assertThat(String.valueOf(body(down))).doesNotContain("db down");
+    }
+
+    @Test
+    @DisplayName("step 38: import reads the file as sent, at most 1 MB and none of one that says it is larger, for the "
+            + "admin's tenant; a refused file is a 400 listing its problems")
+    void importLabels() {
+        MockHttpServletRequest big = signedIn("acme.example");
+        big.setContent(new byte[LabelTransfer.MAX_BYTES + 1]);
+        ResponseEntity<?> tooBig = controller.importLabels(big);
+        assertThat(tooBig.getStatusCode().value()).isEqualTo(413);
+        assertThat(body(tooBig)).containsEntry("error", LabelTransfer.TOO_BIG);
+        // the length a request claims is no limit: the body itself is read only up to the limit
+        MockHttpServletRequest lying = new MockHttpServletRequest() {
+            @Override
+            public long getContentLengthLong() {
+                return 10;
+            }
+        };
+        lying.setAttribute(AdminActor.ATTR, new AdminActor("sub-1", "gw-admin", "acme.example"));
+        lying.setContent(new byte[LabelTransfer.MAX_BYTES + 1]);
+        assertThat(controller.importLabels(lying).getStatusCode().value()).isEqualTo(413);
+        // a file that says it is larger than the limit is refused before any of it is read
+        boolean[] opened = {false};
+        MockHttpServletRequest declared = new MockHttpServletRequest() {
+            @Override
+            public long getContentLengthLong() {
+                return LabelTransfer.MAX_BYTES + 1L;
+            }
+
+            @Override
+            public jakarta.servlet.ServletInputStream getInputStream() {
+                opened[0] = true;
+                return super.getInputStream();
+            }
+        };
+        declared.setAttribute(AdminActor.ATTR, new AdminActor("sub-1", "gw-admin", "acme.example"));
+        declared.setContent(new byte[16]);
+        ResponseEntity<?> said = controller.importLabels(declared);
+        assertThat(said.getStatusCode().value()).isEqualTo(413);
+        assertThat(body(said)).containsEntry("error", LabelTransfer.TOO_BIG);
+        assertThat(opened[0]).as("nothing of it is read").isFalse();
+        verifyNoInteractions(transfer);
+
+        byte[] file = "{\"version\":2}".getBytes(StandardCharsets.UTF_8);
+        MockHttpServletRequest ok = signedIn("acme.example");
+        ok.setContent(file);
+        when(transfer.importFile(eq("acme.example"), eq(file), any())).thenReturn(new LabelTransfer.Imported(null,
+                Map.of("drafted", 3)));
+        ResponseEntity<?> done = controller.importLabels(ok);
+        assertThat(done.getStatusCode().value()).isEqualTo(200);
+        assertThat(done.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(body(done)).containsEntry("drafted", 3).doesNotContainKey("error");
+
+        MockHttpServletRequest bad = signedIn("bad.example");
+        bad.setContent(file);
+        when(transfer.importFile(eq("bad.example"), any(), any())).thenReturn(new LabelTransfer.Imported(
+                LabelTransfer.UNREADABLE, Map.of("problems", List.of("version must be 2 (found 1)"))));
+        ResponseEntity<?> refused = controller.importLabels(bad);
+        assertThat(refused.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(refused)).containsEntry("error", LabelTransfer.UNREADABLE).containsKey("problems");
+
+        MockHttpServletRequest down = signedIn("down.example");
+        down.setContent(file);
+        when(transfer.importFile(eq("down.example"), any(), any())).thenThrow(new IllegalStateException("db down"));
+        ResponseEntity<?> failed = controller.importLabels(down);
+        assertThat(failed.getStatusCode().value()).isEqualTo(503);
+        assertThat(String.valueOf(body(failed))).doesNotContain("db down");
     }
 
     @Test

@@ -153,6 +153,25 @@ public final class LabelDrafter {
 
     /** Drafts a label. Never throws for anything a server or agent declares. */
     public LabelDraft draft(Declared d) {
+        return draft(d, references.get(referenceKey(d.protocol(), d.owner(), d.type(), d.key(), d.pin())));
+    }
+
+    /**
+     * Drafts a label with a label from an imported setup file as its reference, in place of any config pack's (build
+     * order step 38): read like a config pack's label for this exact version, so the tool's own signals still count,
+     * the stricter wins, and where they disagree the draft asks. Never throws for anything a server or agent declares.
+     *
+     * @param imported the imported label, written for exactly this version
+     * @param source   where it came from, kept as the draft's reference source
+     */
+    public LabelDraft draftImported(Declared d, LabelPack.PackLabel imported, String source) {
+        return draft(d, new Reference(imported, source, IMPORTED_FILE));
+    }
+
+    /** How a draft names an imported setup file in its evidence and questions. */
+    static final String IMPORTED_FILE = "imported setup file";
+
+    private LabelDraft draft(Declared d, Reference reference) {
         JsonNode def;
         try {
             def = d.definitionJson() == null ? null : JSON.readTree(d.definitionJson());
@@ -171,7 +190,7 @@ public final class LabelDrafter {
         } else {
             run.readTool();
         }
-        run.reference(references.get(referenceKey(d.protocol(), d.owner(), d.type(), d.key(), d.pin())));
+        run.reference(reference);
         ToolEffect effect = run.effect();
         run.roles(effect);
         run.cautions();

@@ -334,6 +334,7 @@ public class LabelStore {
             e.setApprovedBy(actor);
             e.setApprovedByKind(actorKind);
             e.setApprovedAt(at);
+            e.setRequestedBy(null);
             e.setReason(reason);
             e.setUpdatedAt(at);
             e.setStatusChangedAt(at);
@@ -374,6 +375,7 @@ public class LabelStore {
             e.setApprovedBy(null);
             e.setApprovedByKind(null);
             e.setApprovedAt(null);
+            e.setRequestedBy(null);
             e.setReason(reason);
             e.setUpdatedAt(at);
             if (!LabelStatus.DRAFT.name().equals(from)) {
@@ -415,6 +417,18 @@ public class LabelStore {
     public Optional<StoredLabel> review(String tenant, LabelPack.PackLabel p, String source,
                                        IntentCapabilitySnapshotEntity seen, UUID expectedId, Integer expectedVersion,
                                        String wroteContent, String actor, String reason, Instant now) {
+        return review(tenant, p, source, seen, expectedId, expectedVersion, wroteContent, actor, null, reason, now);
+    }
+
+    /**
+     * As {@link #review(String, LabelPack.PackLabel, String, IntentCapabilitySnapshotEntity, UUID, Integer, String,
+     * String, String, Instant)}, approved by a second admin (build order step 38): {@code actor} approved what
+     * {@code requester} asked for, with the asker's reason; both are in the label and its history.
+     */
+    public Optional<StoredLabel> review(String tenant, LabelPack.PackLabel p, String source,
+                                       IntentCapabilitySnapshotEntity seen, UUID expectedId, Integer expectedVersion,
+                                       String wroteContent, String actor, String requester, String reason,
+                                       Instant now) {
         if (seen == null || seen.getEndpointS256() == null || seen.getPublishedName() == null) {
             throw new IllegalArgumentException("A label is written for one published tool or skill at one server or "
                     + "agent address: name the kept tool or skill it is for.");
@@ -424,7 +438,8 @@ public class LabelStore {
         }
         Optional<StoredLabel> out = inTx(() -> {
             LocalDateTime at = utc(now);
-            String writer = wroteContent == null ? actor : wroteContent;
+            // As drafted, the drafter wrote it; changed, the admin who changed it: the asker when a second admin approves.
+            String writer = wroteContent != null ? wroteContent : requester != null ? requester : actor;
             String writerKind = wroteContent == null ? ADMIN : SYSTEM;
             if (expectedId == null) {
                 if (labels.findFirstByWsTenantNameAndProtocolAndOwnerNameAndKindAndUpstreamKeyS256AndEndpointS256(
@@ -453,7 +468,7 @@ public class LabelStore {
                         .build();
                 content(e, p);
                 record(e, DRAFTED, null, writer, writerKind, reason, seen.getPin(), at);
-                approveRow(e, actor, reason, seen.getPin(), at);
+                approveRow(e, actor, requester, reason, seen.getPin(), at);
                 return Optional.ofNullable(stored(labels.saveAndFlush(e)));
             }
             Optional<IntentLabelEntity> found = labels.lockForChange(expectedId, tenant);
@@ -476,11 +491,12 @@ public class LabelStore {
             e.setApprovedBy(null);
             e.setApprovedByKind(null);
             e.setApprovedAt(null);
+            e.setRequestedBy(null);
             e.setReason(reason);
             e.setUpdatedAt(at);
             e.setStatusChangedAt(at);
             record(e, EDITED, from, writer, writerKind, reason, seen.getPin(), at);
-            approveRow(e, actor, reason, seen.getPin(), at);
+            approveRow(e, actor, requester, reason, seen.getPin(), at);
             return Optional.ofNullable(stored(labels.saveAndFlush(e)));
         });
         forget(tenant);
@@ -488,14 +504,16 @@ public class LabelStore {
     }
 
     /** Marks a draft row approved by an admin and records it. */
-    private void approveRow(IntentLabelEntity e, String actor, String reason, String seenPin, LocalDateTime at) {
+    private void approveRow(IntentLabelEntity e, String actor, String requester, String reason, String seenPin,
+                            LocalDateTime at) {
         e.setStatus(LabelStatus.APPROVED.name());
         e.setApprovedBy(actor);
         e.setApprovedByKind(ADMIN);
         e.setApprovedAt(at);
+        e.setRequestedBy(requester);
         e.setReason(reason);
         e.setStatusChangedAt(at);
-        record(e, APPROVED, LabelStatus.DRAFT.name(), actor, ADMIN, reason, seenPin, at);
+        record(e, APPROVED, LabelStatus.DRAFT.name(), actor, ADMIN, requester, reason, seenPin, at);
     }
 
     private static String keyS256(IntentCapabilitySnapshotEntity seen) {
@@ -683,6 +701,12 @@ public class LabelStore {
     /** Adds one entry to the label's history, with its content at its current version. */
     private void record(IntentLabelEntity e, String type, String from, String actor, String actorKind, String reason,
                         String seenPin, LocalDateTime at) {
+        record(e, type, from, actor, actorKind, null, reason, seenPin, at);
+    }
+
+    /** As above, for a change one admin asked for and {@code actor}, a second admin, approved. */
+    private void record(IntentLabelEntity e, String type, String from, String actor, String actorKind,
+                        String requester, String reason, String seenPin, LocalDateTime at) {
         StoredLabel now = stored(e);
         String json = now == null ? "{}" : LabelPack.contentJson(now.label(), now.riskTier());
         int seq = e.getHistoryCount() + 1;
@@ -698,6 +722,7 @@ public class LabelStore {
                 .toStatus(e.getStatus())
                 .actor(actor)
                 .actorKind(actorKind)
+                .requestedBy(requester)
                 .reason(reason)
                 .labelJson(json)
                 .labelS256(e.getLabelS256())

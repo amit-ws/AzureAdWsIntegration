@@ -135,6 +135,9 @@ public final class LabelPack {
         if (source != null && source.startsWith(REVIEWED_DRAFT)) {
             return "Intent setup review";
         }
+        if (source != null && source.startsWith(SetupService.IMPORT_SOURCE)) {
+            return "Imported setup file";
+        }
         if (source == null || !source.startsWith("pack:")) {
             return source;
         }

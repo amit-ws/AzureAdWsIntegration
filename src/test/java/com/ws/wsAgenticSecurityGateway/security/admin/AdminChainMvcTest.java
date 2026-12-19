@@ -251,7 +251,7 @@ class AdminChainMvcTest {
             return seen(request);
         }
 
-        @PostMapping("/api/admin/intent/drafts/{id}/check")
+        @PostMapping("/api/admin/intent/setup/drafts/{id}/check")
         Map<String, Object> draftCheck(@PathVariable String id, HttpServletRequest request) {
             return seen(request);
         }
@@ -262,7 +262,7 @@ class AdminChainMvcTest {
             return seen(request);
         }
 
-        @PostMapping("/api/admin/intent/drafts/{id}/approve")
+        @PostMapping("/api/admin/intent/setup/drafts/{id}/approve")
         Map<String, Object> draftApprove(@PathVariable String id, HttpServletRequest request) {
             return seen(request);
         }
@@ -870,7 +870,7 @@ class AdminChainMvcTest {
         // checks and drafts sent as POST change nothing, so they don't need one either; saving still does
         mvc.perform(bearer(post("/api/admin/policies/validate"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/policies/chat"), stale)).andExpect(status().isOk());
-        mvc.perform(bearer(post("/api/admin/intent/drafts/d-1/check"), stale)).andExpect(status().isOk());
+        mvc.perform(bearer(post("/api/admin/intent/setup/drafts/d-1/check"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/mcp-servers/test"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/mcp-servers/broker/test"), stale)).andExpect(status().isOk());
         // step 13: ending a request or withdrawing a card only takes authority away, like the person's own Stop
@@ -884,7 +884,8 @@ class AdminChainMvcTest {
                     .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
         }
         for (var change : java.util.List.of(post("/api/admin/policies"), post("/api/admin/policies/chat/save"),
-                post("/api/admin/intent/drafts/d-1/approve"), put("/api/admin/capability-profiles/p-1"),
+                post("/api/admin/intent/setup/drafts/d-1/approve"), put("/api/admin/capability-profiles/p-1"),
+                post("/api/admin/intent/setup/changes/c-1/approve"), post("/api/admin/intent/setup/labels/import"),
                 post("/api/admin/custom-attributes"), post("/api/admin/policies/validate/"),
                 post("/api/admin/mcp-servers"), post("/api/admin/mcp-servers/broker/connect"),
                 post("/api/admin/mcp-servers/test/connect"), post("/api/mcp/servers/broker/tools/broker_place_order"),

@@ -83,7 +83,7 @@ public final class AdminRoutes {
             new AntPathRequestMatcher("/api/admin/policies/test", "POST"),
             new AntPathRequestMatcher("/api/admin/policies/chat", "POST"),
             new AntPathRequestMatcher("/api/admin/capability-profiles/chat", "POST"),
-            new AntPathRequestMatcher("/api/admin/intent/drafts/*/check", "POST"),
+            new AntPathRequestMatcher("/api/admin/intent/setup/drafts/*/check", "POST"),
             new AntPathRequestMatcher("/api/admin/mcp-servers/test", "POST"),
             new AntPathRequestMatcher("/api/admin/mcp-servers/*/test", "POST"));
 

@@ -1,13 +1,16 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.service.SetupDraftView;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelTransfer;
 import com.ws.wsAgenticSecurityGateway.intent.setup.SetupReviewService;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -19,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -53,6 +57,8 @@ public class IntentDraftsController {
     private static final String NOT_SIGNED_IN = "Sign in as a gateway admin to use this page.";
     static final String NAME_SERVER = "Name a server or agent, and whether it's a tool server or an agent.";
     static final String NO_SUCH_DRAFT = "There is no such draft.";
+    static final String NO_SUCH_CHANGE = "There is no such change.";
+    static final String NOT_EXPORTED = "The labels can't be exported right now. Try again shortly.";
     static final String UNREADABLE = "The review couldn't be read. Reload the page and try again.";
     static final String NOT_SAVED = "The review can't be saved right now. Try again shortly.";
     static final String NAME_DRAFTS = "Choose 1 to " + SetupReviewService.MAX_BULK + " drafts from the list.";
@@ -65,12 +71,18 @@ public class IntentDraftsController {
     public record ApproveManyRequest(List<String> ids, String reason) {
     }
 
+    /** A second admin's decision on a waiting change: a note to approve (optional), a reason to decline (required). */
+    public record DecisionRequest(String note, String reason) {
+    }
+
     private final SetupDraftView view;
     private final SetupReviewService reviews;
+    private final LabelTransfer transfer;
 
-    public IntentDraftsController(SetupDraftView view, SetupReviewService reviews) {
+    public IntentDraftsController(SetupDraftView view, SetupReviewService reviews, LabelTransfer transfer) {
         this.view = view;
         this.reviews = reviews;
+        this.transfer = transfer;
     }
 
     @GetMapping("/queues")
@@ -183,6 +195,138 @@ public class IntentDraftsController {
     }
 
     /** A review whose body can't be read at all gets a plain answer, and changes nothing. */
+    // ── Changes waiting for a second admin (build order step 38) ──────────────────────────────────────────────────
+
+    /** The tenant's changes in one state (waiting, approved, declined, withdrawn, expired or stale), or all. */
+    @GetMapping("/changes")
+    public ResponseEntity<?> changes(HttpServletRequest request,
+                                     @RequestParam(value = "status", required = false) String status) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        return answer(() -> reviews.changes(admin.tenant(), status, admin.sub(), Instant.now()));
+    }
+
+    /** A second admin approves a waiting change; the admin who asked for it can't. */
+    @PostMapping("/changes/{id}/approve")
+    public ResponseEntity<?> approveChange(@PathVariable("id") String id, HttpServletRequest request,
+                                           @RequestBody(required = false) DecisionRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID changeId = id(id);
+        if (changeId == null) {
+            return error(HttpStatus.NOT_FOUND, NO_SUCH_CHANGE);
+        }
+        return answer(() -> reviews.approveChange(admin.tenant(), changeId, body == null ? null : body.note(),
+                admin.recordedName(), admin.sub(), Instant.now()));
+    }
+
+    /** Another admin declines a waiting change, with a reason. */
+    @PostMapping("/changes/{id}/decline")
+    public ResponseEntity<?> declineChange(@PathVariable("id") String id, HttpServletRequest request,
+                                           @RequestBody(required = false) DecisionRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID changeId = id(id);
+        if (changeId == null) {
+            return error(HttpStatus.NOT_FOUND, NO_SUCH_CHANGE);
+        }
+        return answer(() -> reviews.declineChange(admin.tenant(), changeId, body == null ? null : body.reason(),
+                admin.recordedName(), admin.sub(), Instant.now()));
+    }
+
+    /** The admin who asked for a waiting change takes it back. */
+    @PostMapping("/changes/{id}/withdraw")
+    public ResponseEntity<?> withdrawChange(@PathVariable("id") String id, HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID changeId = id(id);
+        if (changeId == null) {
+            return error(HttpStatus.NOT_FOUND, NO_SUCH_CHANGE);
+        }
+        return answer(() -> reviews.withdrawChange(admin.tenant(), changeId, admin.recordedName(), admin.sub(),
+                Instant.now()));
+    }
+
+    // ── Export and import (build order step 38) ───────────────────────────────────────────────────────────────────
+
+    /** The tenant's labels in force as a setup file to download; 404 when there is none yet. */
+    @GetMapping("/labels/export")
+    public ResponseEntity<?> exportLabels(HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        LabelTransfer.Export file;
+        try {
+            file = transfer.export(admin.tenant(), Instant.now());
+        } catch (RuntimeException e) {
+            log.warn("The labels couldn't be exported ({})", e.getClass().getSimpleName());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5")
+                    .cacheControl(CacheControl.noStore()).body(Map.of("error", NOT_EXPORTED));
+        }
+        if (file == null) {
+            return error(HttpStatus.NOT_FOUND, LabelTransfer.NOTHING_TO_EXPORT);
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .contentType(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(file.fileName()).build().toString())
+                .header("X-Labels-Written", String.valueOf(file.written()))
+                .header("X-Labels-Raised", String.valueOf(file.raised()))
+                .header("X-Labels-Left-Out", String.valueOf(file.leftOut()))
+                .body(file.body());
+    }
+
+    /**
+     * Drafts each label of a setup file for review; nothing changes until an admin approves a draft. The file is the
+     * request body, at most {@link LabelTransfer#MAX_BYTES}; 413 when larger, 400 listing every problem when it can't
+     * be used.
+     */
+    @PostMapping("/labels/import")
+    public ResponseEntity<?> importLabels(HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        if (request.getContentLengthLong() > LabelTransfer.MAX_BYTES) {
+            return error(HttpStatus.PAYLOAD_TOO_LARGE, LabelTransfer.TOO_BIG);
+        }
+        byte[] body;
+        try {
+            body = request.getInputStream().readNBytes(LabelTransfer.MAX_BYTES + 1);
+        } catch (IOException e) {
+            return error(HttpStatus.BAD_REQUEST, LabelTransfer.UNREADABLE);
+        }
+        if (body.length > LabelTransfer.MAX_BYTES) {
+            return error(HttpStatus.PAYLOAD_TOO_LARGE, LabelTransfer.TOO_BIG);
+        }
+        LabelTransfer.Imported done;
+        try {
+            done = transfer.importFile(admin.tenant(), body, Instant.now());
+        } catch (RuntimeException e) {
+            log.warn("A setup file couldn't be imported ({})", e.getClass().getSimpleName());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5")
+                    .cacheControl(CacheControl.noStore()).body(Map.of("error", NOT_SAVED));
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (done.refusal() != null) {
+            out.put("error", done.refusal());
+        }
+        if (done.body() != null) {
+            out.putAll(done.body());
+        }
+        return ResponseEntity.status(done.refusal() == null ? HttpStatus.OK : HttpStatus.BAD_REQUEST)
+                .cacheControl(CacheControl.noStore()).body(out);
+    }
+
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Map<String, String>> unreadable(HttpMessageNotReadableException e) {
         return error(HttpStatus.BAD_REQUEST, UNREADABLE);
@@ -204,10 +348,12 @@ public class IntentDraftsController {
             case CONFLICT -> HttpStatus.CONFLICT;
             case NEEDS_INPUT -> HttpStatus.UNPROCESSABLE_ENTITY;
             case BAD_REQUEST -> HttpStatus.BAD_REQUEST;
+            case WAITING -> HttpStatus.ACCEPTED;
+            case FORBIDDEN -> HttpStatus.FORBIDDEN;
         };
         Map<String, Object> body = new LinkedHashMap<>();
         if (r.message() != null) {
-            body.put("error", r.message());
+            body.put(r.status() == SetupReviewService.Status.WAITING ? "message" : "error", r.message());
         }
         if (r.body() != null) {
             body.putAll(r.body());

@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -58,6 +59,19 @@ public class SetupService {
     public static final String APPROVED = "APPROVED";
     public static final String EDITED = "EDITED";
     public static final String REJECTED = "REJECTED";
+
+    /** A draft written from a label in an imported setup file (build order step 38): its reference source's start. */
+    public static final String IMPORT_SOURCE = "import:";
+
+    /** What importing one label did (build order step 38). */
+    public static final String DRAFTED = "drafted";
+    public static final String DRAFTED_ALREADY = "already-drafted";
+    public static final String IN_FORCE = "in-force";
+    public static final String NOT_HERE = "not-here";
+    public static final String OTHER_VERSION = "other-version";
+    public static final String NOT_READY = "not-ready";
+    public static final String WAITING = "waiting";
+    public static final String UNREADABLE = "unreadable";
 
     /** The unique keys the drafts rely on: one open draft per tool or skill per address. */
     static final int DRAFT_KEYS = 1;
@@ -177,8 +191,8 @@ public class SetupService {
             IntentLabelEntity label = labelAt.get(k);
             IntentLabelDraftEntity current = openAt.get(k);
             if (reviewedFor(label, s.getPin())) {
-                if (current != null && close(tenant, current, REVIEWED, now)) {
-                    closed++;
+                if (current != null && !imported(current) && close(tenant, current, REVIEWED, now)) {
+                    closed++; // an imported label stays for review: it may say otherwise than the label in force
                 }
                 continue;
             }
@@ -259,8 +273,147 @@ public class SetupService {
                 label.getStatus()) ? CHANGED : NOT_REVIEWED;
     }
 
-    /** Whether an open draft already says what drafting this version again would say. */
+    /** Whether a draft was written from a label in an imported setup file (build order step 38). */
+    public static boolean imported(IntentLabelDraftEntity d) {
+        return d.getReferenceSource() != null && d.getReferenceSource().startsWith(IMPORT_SOURCE);
+    }
+
+    /** What importing one label did: its tool or skill, an outcome and the same in plain words, and its draft. */
+    public record ImportOutcome(String kind, String protocol, String owner, String name, String outcome, String text,
+                                String draft) {
+    }
+
+    /**
+     * Writes each label of an imported setup file as a draft for review (build order step 38): only for a tool or skill
+     * connected here under the same server or agent and name, declaring exactly the version the label was written for.
+     * The label is read like a config pack's (the tool's own signals still count, the stricter wins, and the draft
+     * asks where they disagree); it replaces the open draft, if any, unless a change to that draft waits for a second
+     * admin. Nothing applies until an admin approves the draft. One small transaction per label.
+     *
+     * @param waitingOn whether a change to this open draft waits for a second admin
+     */
+    public List<ImportOutcome> importDrafts(String tenant, LabelPack pack, String source,
+                                            Predicate<UUID> waitingOn, Instant now) {
+        List<IntentCapabilitySnapshotEntity> active = snapshots.findByWsTenantNameAndKindInAndStatus(tenant, KINDS,
+                "ACTIVE");
+        Map<String, IntentLabelEntity> labelAt = new HashMap<>();
+        for (IntentLabelEntity l : labels.rows(tenant)) {
+            labelAt.put(at(l.getProtocol(), l.getOwnerName(), l.getKind(), l.getUpstreamKeyS256(),
+                    l.getEndpointS256()), l);
+        }
+        Map<String, IntentLabelDraftEntity> openAt = new HashMap<>();
+        for (IntentLabelDraftEntity d : drafts.findByWsTenantNameAndStatus(tenant, IntentLabelDraftEntity.OPEN)) {
+            openAt.put(at(d.getProtocol(), d.getOwnerName(), d.getKind(), d.getUpstreamKeyS256(), d.getEndpointS256()),
+                    d);
+        }
+        Map<String, Map<UUID, IntentCapabilityDefinitionEntity>> defsOf = new HashMap<>();
+        List<ImportOutcome> out = new ArrayList<>();
+        for (LabelPack.PackLabel p : pack.labels()) {
+            String kind = p.type().name();
+            String what = "SKILL".equals(kind) ? "skill" : "tool";
+            List<IntentCapabilitySnapshotEntity> here = active.stream()
+                    .filter(s -> p.protocol().equals(s.getProtocol()) && p.owner().equals(s.getOwnerName())
+                            && kind.equals(s.getKind()) && p.key().equals(s.getUpstreamKey()))
+                    .toList();
+            if (here.isEmpty()) {
+                out.add(new ImportOutcome(kind, p.protocol(), p.owner(), p.label().name(), NOT_HERE, "No " + what + " of this name "
+                        + "is connected here under this server or agent.", null));
+                continue;
+            }
+            for (IntentCapabilitySnapshotEntity s : here) {
+                out.add(importOne(tenant, p, s, labelAt, openAt, defsOf, source, waitingOn, now));
+            }
+        }
+        return out;
+    }
+
+    private ImportOutcome importOne(String tenant, LabelPack.PackLabel p, IntentCapabilitySnapshotEntity s,
+                                    Map<String, IntentLabelEntity> labelAt,
+                                    Map<String, IntentLabelDraftEntity> openAt,
+                                    Map<String, Map<UUID, IntentCapabilityDefinitionEntity>> defsOf, String source,
+                                    Predicate<UUID> waitingOn, Instant now) {
+        String kind = s.getKind();
+        String name = s.getPublishedName() != null ? s.getPublishedName() : p.label().name();
+        if (s.getEndpointS256() == null || s.getPublishedName() == null) {
+            return new ImportOutcome(kind, p.protocol(), p.owner(), name, NOT_READY, "It isn't published to agents here yet, so it "
+                    + "can't get a label.", null);
+        }
+        if (!p.pin().equals(s.getPin()) || !p.pinFormat().equals(s.getPinFormat())) {
+            return new ImportOutcome(kind, p.protocol(), p.owner(), name, OTHER_VERSION, "Here it declares another version than the "
+                    + "label was written for, so it keeps the gateway's own draft.", null);
+        }
+        String keyS256 = s.getUpstreamKeyS256() != null ? s.getUpstreamKeyS256() : Pins.s256(s.getUpstreamKey());
+        String k = at(s.getProtocol(), s.getOwnerName(), kind, keyS256, s.getEndpointS256());
+        IntentLabelEntity label = labelAt.get(k);
+        if (reviewedFor(label, s.getPin()) && sameContent(label, p)) {
+            return new ImportOutcome(kind, p.protocol(), p.owner(), name, IN_FORCE, "The label in force here already says the "
+                    + "same.", null);
+        }
+        IntentLabelDraftEntity current = openAt.get(k);
+        if (current != null && waitingOn.test(current.getId())) {
+            return new ImportOutcome(kind, p.protocol(), p.owner(), name, WAITING, "A change to its draft waits for a second admin. "
+                    + "Decide that first, then import again.", current.getId().toString());
+        }
+        if (current != null && source.equals(current.getReferenceSource())) {
+            return new ImportOutcome(kind, p.protocol(), p.owner(), name, DRAFTED_ALREADY, "Already drafted from this file.",
+                    current.getId().toString());
+        }
+        IntentCapabilityDefinitionEntity def = defsOf.computeIfAbsent(s.getProtocol() + '\u0000' + s.getOwnerName(),
+                o -> {
+                    Map<UUID, IntentCapabilityDefinitionEntity> m = new HashMap<>();
+                    for (IntentCapabilityDefinitionEntity d : definitions.findCurrentForOwner(tenant, s.getProtocol(),
+                            s.getOwnerName())) {
+                        m.put(d.getSnapshotId(), d);
+                    }
+                    return m;
+                }).get(s.getId());
+        if (def == null || !s.getPin().equals(def.getPin())) {
+            return new ImportOutcome(kind, p.protocol(), p.owner(), name, UNREADABLE, "What it declares here can't be read yet. "
+                    + "Import again shortly.", null);
+        }
+        LabelDraft draft;
+        try {
+            draft = drafter.draftImported(new LabelDrafter.Declared(s.getProtocol(), s.getOwnerName(),
+                    CapabilityType.valueOf(kind), s.getUpstreamKey(), s.getPinFormat(), s.getPin(),
+                    def.getDefinitionText()), p, source);
+        } catch (RuntimeException e) {
+            log.warn("An imported label couldn't be drafted ({})", e.getClass().getSimpleName());
+            return new ImportOutcome(kind, p.protocol(), p.owner(), name, UNREADABLE, "What it declares here can't be read yet. "
+                    + "Import again shortly.", null);
+        }
+        try {
+            if (!write(tenant, current, s, label, draft, now)) {
+                return new ImportOutcome(kind, p.protocol(), p.owner(), name, UNREADABLE, "Its draft was reviewed while this ran. "
+                        + "Import again to draft it from the file.", null);
+            }
+        } catch (DataIntegrityViolationException e) {
+            return new ImportOutcome(kind, p.protocol(), p.owner(), name, UNREADABLE, "Another draft was written for it while this "
+                    + "ran. Import again.", null);
+        }
+        IntentLabelDraftEntity written = drafts
+                .findFirstByWsTenantNameAndProtocolAndOwnerNameAndKindAndUpstreamKeyS256AndEndpointS256AndStatus(
+                        tenant, s.getProtocol(), s.getOwnerName(), kind, keyS256, s.getEndpointS256(),
+                        IntentLabelDraftEntity.OPEN).orElse(null);
+        // What the admin reviewing it should know: whether the file's label differs from one in force, or none decides.
+        String why = reviewedFor(label, s.getPin()) ? "It differs from the label in force here."
+                : "No label decides for it here yet.";
+        return new ImportOutcome(kind, p.protocol(), p.owner(), name, DRAFTED, why,
+                written == null ? null : written.getId().toString());
+    }
+
+    /** Whether a label says exactly what an imported one says: what the checks read, its risk tier and its note. */
+    static boolean sameContent(IntentLabelEntity label, LabelPack.PackLabel p) {
+        return label.getLabelS256() != null && label.getLabelS256().equals(p.contentS256());
+    }
+
+    /**
+     * Whether an open draft already says what drafting this version again would say. A draft from an imported setup
+     * file stays as it is until it's reviewed or the tool changes: drafting again would drop the file's label.
+     */
     private static boolean same(IntentLabelDraftEntity d, IntentCapabilitySnapshotEntity s, LabelDraft draft) {
+        if (imported(d) && d.getPin().equals(s.getPin())) {
+            return true;
+        }
         return d.getPin().equals(s.getPin()) && d.getDrafterVersion() == LabelDrafter.VERSION
                 && java.util.Objects.equals(d.getReferenceSource(), draft.referenceSource());
     }

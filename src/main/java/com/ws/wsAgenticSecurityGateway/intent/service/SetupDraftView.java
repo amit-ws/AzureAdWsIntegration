@@ -16,6 +16,8 @@ import com.ws.wsAgenticSecurityGateway.intent.setup.IntentLabelDraftEntity;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentLabelDraftRepository;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentLabelEntity;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentLabelRepository;
+import com.ws.wsAgenticSecurityGateway.intent.setup.IntentPendingChangeRepository;
+import com.ws.wsAgenticSecurityGateway.intent.setup.IntentPendingChangeEntity;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelDraft;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPack;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStore;
@@ -26,6 +28,8 @@ import com.ws.wsAgenticSecurityGateway.intent.setup.SetupService;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -73,15 +77,17 @@ public class SetupDraftView {
     private final IntentCapabilityDefinitionRepository definitions;
     private final LabelStore labels;
     private final IntentLabelRepository labelRows;
+    private final IntentPendingChangeRepository changes;
 
     public SetupDraftView(IntentLabelDraftRepository drafts, IntentCapabilitySnapshotRepository snapshots,
                           IntentCapabilityDefinitionRepository definitions, LabelStore labels,
-                          IntentLabelRepository labelRows) {
+                          IntentLabelRepository labelRows, IntentPendingChangeRepository changes) {
         this.drafts = drafts;
         this.snapshots = snapshots;
         this.definitions = definitions;
         this.labels = labels;
         this.labelRows = labelRows;
+        this.changes = changes;
     }
 
     /** The tenant's queues, one per server or agent, in name order. */
@@ -203,6 +209,25 @@ public class SetupDraftView {
     }
 
     /** One draft in full, or empty for a draft of another tenant or none. */
+    /**
+     * The change to an open draft waiting for a second admin (build order step 38), if any and not yet past its time:
+     * who asked, when, why, and until when it waits.
+     */
+    private Map<String, Object> waiting(String tenant, IntentLabelDraftEntity d) {
+        IntentPendingChangeEntity c = changes.findFirstByWsTenantNameAndKindAndSubjectIdAndStatus(tenant,
+                IntentPendingChangeEntity.LABEL_LOOSEN, d.getId(), IntentPendingChangeEntity.WAITING).orElse(null);
+        if (c == null || !c.getExpiresAt().isAfter(LocalDateTime.now(ZoneOffset.UTC))) {
+            return null;
+        }
+        Map<String, Object> w = new LinkedHashMap<>();
+        w.put("id", c.getId().toString());
+        w.put("requestedBy", c.getRequestedBy());
+        w.put("requestedAt", c.getRequestedAt().toString() + "Z");
+        w.put("expiresAt", c.getExpiresAt().toString() + "Z");
+        w.put("reason", c.getReason());
+        return w;
+    }
+
     public Optional<Map<String, Object>> draft(String tenant, UUID id) {
         Optional<IntentLabelDraftEntity> found = drafts.findByIdAndWsTenantName(id, tenant);
         if (found.isEmpty()) {
@@ -220,6 +245,7 @@ public class SetupDraftView {
         m.put("evidence", read(d.getEvidenceJson(), ROWS));
         m.put("questions", read(d.getQuestionsJson(), STRINGS));
         m.put("referenceSource", d.getReferenceSource() == null ? null : LabelPack.displayName(d.getReferenceSource()));
+        m.put("imported", SetupService.imported(d)); // drafted from a label in an imported setup file (step 38)
         m.put("drafterVersion", d.getDrafterVersion());
         m.put("item", d.getSnapshotId().toString());
         // The label at this address today, read now, as an approval reads it: an approved or stale one keeps deciding
@@ -254,8 +280,13 @@ public class SetupDraftView {
         m.put("problems", !open ? List.of() : ReviewRules.problems(CapabilityType.valueOf(d.getKind()),
                 ReviewRules.asDrafted(d), ReviewRules.inputNames(definition)));
         m.put("reasonNeeded", !((List<?>) m.get("looser")).isEmpty());
+        // Approved as it stands, a loosening of a tool that moves money, sends or changes privileges waits for a second
+        // admin (build order step 38): why, in plain words, or null.
+        m.put("secondAdminText", (Boolean) m.get("reasonNeeded")
+                ? SetupReviewService.secondAdminText(d, here, ReviewRules.asDrafted(d)) : null);
         m.put("review", review(d));
         m.put("canReopen", SetupService.REJECTED.equals(d.getClosedWhy()) && d.getReopenedAt() == null);
+        m.put("waiting", open ? waiting(tenant, d) : null);
         Map<String, Object> declared = new LinkedHashMap<>();
         declared.put("text", pretty(definition));
         declared.put("verified", false);

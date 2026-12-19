@@ -69,6 +69,10 @@ public class IntentReviewEventEntity implements Persistable<UUID> {
     @Column(name = "actor_kind", nullable = false, length = 16)
     private String actorKind;
 
+    /** For a change a second admin approved (build order step 38): the admin who asked for it; {@code actor} approved. */
+    @Column(name = "requested_by")
+    private String requestedBy;
+
     @Column(name = "reason", columnDefinition = "text")
     private String reason;
 
