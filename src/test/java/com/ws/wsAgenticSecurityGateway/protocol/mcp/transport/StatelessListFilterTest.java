@@ -300,7 +300,7 @@ class StatelessListFilterTest {
 
             assertRefused(response, refusal.getKey(), message);
             verify(audit).auditAgentConnectionRejected(startsWith("stateless-"), eq("7"), eq(AGENT), isNull(),
-                    eq("stateless/mcp"), eq("HTTP-STATELESS"), eq(refusal.getValue()));
+                    eq("stateless/mcp"), eq("HTTP-STATELESS"), eq(refusal.getValue()), eq(refusal.getKey()));
         }
         verify(registry, never()).getHumanStatus(any());
         verify(profiles, never()).getAllowedCapabilities(any(), any());
@@ -353,7 +353,8 @@ class StatelessListFilterTest {
 
         assertRefused(response, GatewayErrorCode.TOKEN_REVOKED, StatelessListFilter.REVOKED);
         verify(audit).auditAgentConnectionRejected(startsWith("stateless-"), eq("7"), eq(AGENT), isNull(),
-                eq("stateless/mcp"), eq("HTTP-STATELESS"), argThat(r -> r.contains("revoked")));
+                eq("stateless/mcp"), eq("HTTP-STATELESS"), argThat(r -> r.contains("revoked")),
+                eq(GatewayErrorCode.TOKEN_REVOKED));
     }
 
     @Test
@@ -366,7 +367,8 @@ class StatelessListFilterTest {
                 "This delegation can only be used by the agent it was issued to, presented with that agent's own "
                         + "credential.");
         verify(audit).auditAgentConnectionRejected(startsWith("stateless-"), isNull(), eq(AGENT), isNull(),
-                eq("stateless/mcp"), eq("HTTP-STATELESS"), argThat(r -> r.contains("presenter proved 'none'")));
+                eq("stateless/mcp"), eq("HTTP-STATELESS"), argThat(r -> r.contains("presenter proved 'none'")),
+                eq(GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION));
 
         MockHttpServletRequest withCredential = call("tools/list", AGENT, bound);
         withCredential.addHeader(AgentAssertionVerifier.HEADER, "market-data-credential");
@@ -388,7 +390,8 @@ class StatelessListFilterTest {
         assertRefused(response, GatewayErrorCode.HUMAN_BLOCKED,
                 "The person this request acts for has been blocked by an administrator.");
         verify(audit).auditHumanConnectionRejected(startsWith("stateless-"), isNull(), eq("amit"), eq("person-1"),
-                eq(AGENT), eq("stateless/mcp"), eq("Human user 'amit' is BLOCKED"));
+                eq(AGENT), eq("stateless/mcp"), eq("Human user 'amit' is BLOCKED"), eq(GatewayErrorCode.HUMAN_BLOCKED),
+                isNull());
 
         when(registry.getHumanStatus("person-2")).thenReturn("PENDING");
         MockHttpServletRequest pending = list(AGENT);
@@ -410,7 +413,8 @@ class StatelessListFilterTest {
         assertRefused(response, GatewayErrorCode.NHI_BLOCKED, "Service identity 'market-data' has been blocked by an "
                 + "administrator. Contact your gateway administrator to request access restoration.");
         verify(audit).auditNhiConnectionRejected(startsWith("stateless-"), isNull(), eq(AGENT), eq(AGENT), eq("sa-1"),
-                eq(AGENT), eq("stateless/mcp"), eq("Service identity 'market-data' is BLOCKED"));
+                eq(AGENT), eq("stateless/mcp"), eq("Service identity 'market-data' is BLOCKED"),
+                eq(GatewayErrorCode.NHI_BLOCKED), isNull());
         verify(profiles, never()).getAllowedCapabilities(any(), any());
 
         when(registry.getNhiStatus("sa-2")).thenReturn("PENDING");

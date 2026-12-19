@@ -80,6 +80,14 @@ public class GatewayAuditService {
                     this(tokenType, userIdentity, humanUserId, authMethod, authIdentity,
                          agentClientId, agentRoles, nhiId, sourceIp, null);
                 }
+
+                /**
+                 * Only the address a request came from (Step 51): for a refusal of a request on its sender's own
+                 * session, whose other details are the session's and are filled in as the record is saved.
+                 */
+                public static AuditIdentityContext addressOnly(String sourceIp) {
+                    return new AuditIdentityContext(null, null, null, null, null, null, null, null, sourceIp, null);
+                }
         }
 
         public void registerSessionIdentity(String sessionId, AuditIdentityContext ctx) {
@@ -1834,21 +1842,24 @@ public class GatewayAuditService {
                                 .build());
         }
 
-        public void auditAgentConnectionRejected(String sessionId,
-                        String requestId,
-                        String agentName,
-                        String agentVersion,
-                        String method,
-                        String transport,
-                        String reason) {
-                auditAgentConnectionRejected(sessionId, requestId, agentName, agentVersion, method, transport, reason,
-                                GatewayErrorCode.AGENT_BLOCKED);
-        }
-
-        /** As above, with the code the request was refused with. */
+        /**
+         * A door refused a request because of the agent or its pass, with the code it was refused with (Step 51: every
+         * caller names its code, so a revoked pass is never recorded as a blocked agent).
+         */
         public void auditAgentConnectionRejected(String sessionId, String requestId, String agentName,
                         String agentVersion, String method, String transport, String reason, GatewayErrorCode code) {
-                persist(GatewayAuditLog.builder()
+                auditAgentConnectionRejected(sessionId, requestId, agentName, agentVersion, method, transport, reason,
+                                code, null);
+        }
+
+        /**
+         * As above, with who sent it as the door read it (Step 51, see {@link #fromSender}): the request's own address,
+         * and for a request on no session of the sender's, the sign-in that sent it and its tenant.
+         */
+        public void auditAgentConnectionRejected(String sessionId, String requestId, String agentName,
+                        String agentVersion, String method, String transport, String reason, GatewayErrorCode code,
+                        AuditIdentityContext sender) {
+                GatewayAuditLog record = GatewayAuditLog.builder()
                                 .eventType(AuditEventType.AGENT_CONNECTION_REJECTED)
                                 .module(AuditModule.AGENT_REGISTRY)
                                 .status(AuditStatus.DENIED)
@@ -1858,13 +1869,51 @@ public class GatewayAuditService {
                                 .agentName(agentName)
                                 .protocolMethod(method != null ? method : "initialize")
                                 .correlationId(generateCorrelationId())
-                                .errorCode((code != null ? code : GatewayErrorCode.AGENT_BLOCKED).getCode())
+                                .errorCode(code != null ? code.getCode() : null)
                                 .errorMessage(reason != null ? reason : "Agent rejected by admin policy")
                                 .requestPayload(toJson(Map.of(
                                                 "agentName", agentName != null ? agentName : "unknown",
                                                 "agentVersion", agentVersion != null ? agentVersion : "",
                                                 "transport", transport != null ? transport : "HTTP")))
-                                .build());
+                                .build();
+                fromSender(record, sender);
+                persist(record);
+        }
+
+        /**
+         * Puts who sent a refused request, as the door read it, on its record (Step 51). For a request on the
+         * sender's own session the door gives only the request's own address, and the rest is the session's, filled
+         * in as the record is saved (the address had been the one the session opened from). For an opening, or a door
+         * without sessions, it gives the sending sign-in with its tenant, and the record names the sign-in's own
+         * person or service identity, found by its subject in that tenant (such refusals had been filed under
+         * "system", naming no one).
+         */
+        private void fromSender(GatewayAuditLog record, AuditIdentityContext sender) {
+                if (sender == null) {
+                        return;
+                }
+                if (sender.tokenType() != null) record.setTokenType(sender.tokenType());
+                if (sender.userIdentity() != null) record.setUserIdentity(sender.userIdentity());
+                if (sender.humanUserId() != null) record.setHumanUserId(sender.humanUserId());
+                if (sender.nhiId() != null) record.setNhiId(sender.nhiId());
+                if (sender.authMethod() != null) record.setAuthMethod(sender.authMethod());
+                if (sender.authIdentity() != null) record.setAuthIdentity(sender.authIdentity());
+                if (sender.agentClientId() != null) record.setAgentClientId(sender.agentClientId());
+                if (sender.agentRoles() != null) record.setAgentRoles(sender.agentRoles());
+                if (sender.sourceIp() != null) record.setSourceIp(cut(sender.sourceIp(), 64));
+                if (sender.wsTenantName() != null && !sender.wsTenantName().isBlank()) {
+                        record.setWsTenantName(sender.wsTenantName());
+                }
+                if (sender.authIdentity() != null && sender.humanUserId() == null && sender.nhiId() == null
+                                && sender.wsTenantName() != null) {
+                        SignInPeople.Ids found = sendersPeople(sender.authIdentity(), sender.tokenType(),
+                                        sender.wsTenantName());
+                        record.setHumanUserId(found.humanUserId());
+                        record.setNhiId(found.nhiId());
+                        if (found.kind() != null) {
+                                record.setTokenType(found.kind());
+                        }
+                }
         }
 
         /**
@@ -2079,11 +2128,18 @@ public class GatewayAuditService {
                                 .build());
         }
 
+        /**
+         * A door refused a request because of the person behind it, with its own code: the person blocked, or waiting
+         * for an administrator's approval (Step 51: a waiting person was recorded as blocked). {@code sender} is as for
+         * {@link #auditAgentConnectionRejected(String, String, String, String, String, String, String,
+         * GatewayErrorCode, AuditIdentityContext)}.
+         */
         @Async("auditExecutor")
         public void auditHumanConnectionRejected(String sessionId, String requestId,
                         String preferredUsername, String idpSubject,
-                        String agentName, String method, String reason) {
-                persist(GatewayAuditLog.builder()
+                        String agentName, String method, String reason, GatewayErrorCode code,
+                        AuditIdentityContext sender) {
+                GatewayAuditLog record = GatewayAuditLog.builder()
                                 .eventType(AuditEventType.HUMAN_CONNECTION_REJECTED)
                                 .module(AuditModule.AGENT_REGISTRY)
                                 .status(AuditStatus.DENIED)
@@ -2092,21 +2148,28 @@ public class GatewayAuditService {
                                 .requestId(requestId)
                                 .agentName(agentName)
                                 .protocolMethod(method != null ? method : "unknown")
-                                .errorCode(GatewayErrorCode.HUMAN_BLOCKED.getCode())
+                                .errorCode((code != null ? code : GatewayErrorCode.HUMAN_BLOCKED).getCode())
                                 .errorMessage(reason)
                                 .correlationId(generateCorrelationId())
                                 .requestPayload(toJson(Map.of(
                                                 "preferredUsername", preferredUsername != null ? preferredUsername : "unknown",
                                                 "idpSubject", idpSubject != null ? idpSubject : "",
                                                 "agentName", agentName != null ? agentName : "unknown")))
-                                .build());
+                                .build();
+                fromSender(record, sender);
+                persist(record);
         }
 
+        /**
+         * A door refused a request because of the service identity behind it, with its own code: blocked, or waiting
+         * for an administrator's approval (Step 51: a waiting one was recorded as blocked).
+         */
         @Async("auditExecutor")
         public void auditNhiConnectionRejected(String sessionId, String requestId,
                         String serviceName, String clientId, String idpSubject,
-                        String agentName, String method, String reason) {
-                persist(GatewayAuditLog.builder()
+                        String agentName, String method, String reason, GatewayErrorCode code,
+                        AuditIdentityContext sender) {
+                GatewayAuditLog record = GatewayAuditLog.builder()
                                 .eventType(AuditEventType.NHI_CONNECTION_REJECTED)
                                 .module(AuditModule.AGENT_REGISTRY)
                                 .status(AuditStatus.DENIED)
@@ -2115,7 +2178,7 @@ public class GatewayAuditService {
                                 .requestId(requestId)
                                 .agentName(agentName)
                                 .protocolMethod(method != null ? method : "unknown")
-                                .errorCode(GatewayErrorCode.NHI_BLOCKED.getCode())
+                                .errorCode((code != null ? code : GatewayErrorCode.NHI_BLOCKED).getCode())
                                 .errorMessage(reason)
                                 .correlationId(generateCorrelationId())
                                 .requestPayload(toJson(Map.of(
@@ -2123,7 +2186,9 @@ public class GatewayAuditService {
                                                 "clientId", clientId != null ? clientId : "",
                                                 "idpSubject", idpSubject != null ? idpSubject : "",
                                                 "agentName", agentName != null ? agentName : "unknown")))
-                                .build());
+                                .build();
+                fromSender(record, sender);
+                persist(record);
         }
 
         @Async("auditExecutor")
@@ -2188,7 +2253,7 @@ public class GatewayAuditService {
                 forensics.put("timestamp", java.time.LocalDateTime.now().toString());
                 forensics.put("action", "REQUEST_REJECTED");
 
-                persistNotTheOwners(GatewayAuditLog.builder()
+                GatewayAuditLog record = GatewayAuditLog.builder()
                                 .eventType(AuditEventType.SESSION_IDENTITY_MISMATCH)
                                 .module(AuditModule.AGENT_REGISTRY)
                                 .status(AuditStatus.DENIED)
@@ -2209,7 +2274,23 @@ public class GatewayAuditService {
                                         + " (client " + foundingClientId + "), intruder=" + currentSubject
                                         + " (client " + currentClientId + "), ip=" + remoteAddr)
                                 .requestPayload(toJson(forensics))
-                                .build());
+                                .build();
+                // The sender is named as its own registered person or service identity, looked up in the session's
+                // tenant (a request on another tenant's session is refused before this, so it's the sender's too).
+                String tenant = sessionTenant;
+                if (tenant == null && sessionId != null) {
+                        AuditIdentityContext session = sessionIdentityCache.get(sessionId);
+                        tenant = session != null ? session.wsTenantName() : null;
+                }
+                if (currentSubject != null && tenant != null) {
+                        SignInPeople.Ids found = sendersPeople(currentSubject, currentTokenType, tenant);
+                        record.setHumanUserId(found.humanUserId());
+                        record.setNhiId(found.nhiId());
+                        if (found.kind() != null) {
+                                record.setTokenType(found.kind());
+                        }
+                }
+                persistNotTheOwners(record);
         }
 
         @Async("auditExecutor")
@@ -2460,6 +2541,43 @@ public class GatewayAuditService {
         }
 
         /**
+         * Step 51: the dashboard calls refused like one already recorded, from the same address in the same minute,
+         * counted into one record once the minute has ended (see SideDoorRefusals), with a few of the tools or
+         * resources asked for. Filed under the tenant the caller named, as each refusal is.
+         */
+        @Async("auditExecutor")
+        public void auditIntentSideDoorRepeats(String tenant, String capabilityType, String operation, String sourceIp,
+                        java.time.Instant minute, int count, java.util.List<String> examples) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("door", "dashboard");
+                payload.put("operation", operation != null ? operation : "");
+                payload.put("count", count);
+                payload.put("minute", minute != null ? minute.toString() : "");
+                payload.put("examples", examples != null ? examples : java.util.List.of());
+                String what = "RESOURCE".equals(capabilityType) ? (count == 1 ? "direct resource read" : "direct resource reads")
+                                : "TOOL".equals(capabilityType) ? (count == 1 ? "direct tool run" : "direct tool runs")
+                                : (count == 1 ? "dashboard action" : "dashboard actions");
+                String asked = examples == null || examples.isEmpty() ? ""
+                                : ", among them " + String.join(", ", examples);
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_SIDE_DOOR_REFUSED)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.DENIED)
+                                .severity(AuditSeverity.WARN)
+                                .wsTenantName(cut(tenant, 255))
+                                .correlationId(generateCorrelationId())
+                                .capabilityType(capabilityType)
+                                .protocol("MCP")
+                                .protocolMethod("intent/side-door")
+                                .sourceIp(cut(sourceIp, 64))
+                                .requestPayload(toJson(payload))
+                                .comment(cut(count + " more " + what + " from the dashboard "
+                                                + (count == 1 ? "was" : "were") + " refused from this address"
+                                                + " in the same minute (task checks are on)" + asked, 1000))
+                                .build(), RunStamp.inState("ON"));
+        }
+
+        /**
          * Intent engine M0b: a dashboard call that ran a tool or read a resource around the checks went ahead in Watch
          * only, as it does in Off, and On would have refused it. Recorded like a refusal (never the call's inputs), but
          * as a success, with On's answer in the would-have column. It isn't part of any person's request, so it has no
@@ -2704,8 +2822,27 @@ public class GatewayAuditService {
         public void auditOAuth2AuthSuccess(String sessionId, String agentClientId, String subject,
                         List<String> roles, String tokenType, String userIdentity,
                         Map<String, Object> rawClaims, String requestId, String tenant, String sourceIp) {
-                SignInPeople.Ids sender = sendersPeople(subject, tokenType, tenant);
+                auditOAuth2AuthSuccess(sessionId, agentClientId, subject, roles, tokenType, userIdentity, rawClaims,
+                                requestId, tenant, sourceIp, null, null);
+        }
+
+        /**
+         * As above, at the time the pass was checked ({@code null}: now), and for an opening with the person or service
+         * identity the gateway registered for the session ({@code null}: found by the sign-in's subject). Step 51: the
+         * session door writes an opening's sign-in record once the session is registered, so a person's very first
+         * sign-in names them. When the person is found under the other kind of identity than the pass read as (the
+         * gateway checks each pass with the identity provider, which read it differently), the record names them and
+         * says the kind the gateway settled on.
+         */
+        @Async("auditExecutor")
+        public void auditOAuth2AuthSuccess(String sessionId, String agentClientId, String subject,
+                        List<String> roles, String tokenType, String userIdentity,
+                        Map<String, Object> rawClaims, String requestId, String tenant, String sourceIp,
+                        LocalDateTime checkedAt, SignInPeople.Ids registered) {
+                SignInPeople.Ids sender = registered != null && registered.kind() != null ? registered
+                                : sendersPeople(subject, tokenType, tenant);
                 persist(GatewayAuditLog.builder()
+                                .timestamp(checkedAt)
                                 .eventType(AuditEventType.OAUTH2_AUTH_SUCCESS)
                                 .module(AuditModule.MCP_INBOUND)
                                 .status(AuditStatus.SUCCESS)
@@ -2716,7 +2853,7 @@ public class GatewayAuditService {
                                 .authIdentity(subject)
                                 .agentClientId(agentClientId)
                                 .agentRoles(roles)
-                                .tokenType(tokenType)
+                                .tokenType(sender.kind() != null ? sender.kind() : tokenType)
                                 .userIdentity(userIdentity)
                                 .agentName(agentClientId)
                                 .sourceIp(sourceIp)

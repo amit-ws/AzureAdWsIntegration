@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
+import com.ws.wsAgenticSecurityGateway.security.SignInRecord;
 import com.ws.wsAgenticSecurityGateway.security.ProtocolRouteRegistry;
 import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
@@ -136,8 +137,9 @@ public class HttpTransportConfig {
             TenantResolver tenantResolver,
             ClientAddress clientAddress) {
         FilterRegistrationBean<GatewayOAuth2Filter> registration = new FilterRegistrationBean<>();
+        // The session door behind it writes an opening's sign-in record once the session is registered (Step 51).
         registration.setFilter(new GatewayOAuth2Filter(auditService, tokenClassificationService, authConfigService,
-                tenantResolver, clientAddress));
+                tenantResolver, clientAddress, new SignInRecord.Sessions(), true));
         registration.addUrlPatterns("/mcp/*", "/stateless/mcp/*");
         registration.setOrder(1);
         registration.setName("mcpOAuth2Filter");

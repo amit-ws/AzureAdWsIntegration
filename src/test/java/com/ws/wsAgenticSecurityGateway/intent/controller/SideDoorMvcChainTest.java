@@ -51,8 +51,8 @@ class SideDoorMvcChainTest {
 
     @Configuration
     @EnableWebMvc
-    @Import({CorsConfig.class, TenantInterceptor.class, PlaygroundSideDoorGuard.class, ClientAddress.class,
-            McpClientController.class})
+    @Import({CorsConfig.class, TenantInterceptor.class, PlaygroundSideDoorGuard.class, SideDoorRefusals.class,
+            ClientAddress.class, McpClientController.class})
     static class Chain {
         /** CorsConfig reads the dashboard's address for the admin routes (M0b, step 8). */
         @Bean

@@ -76,4 +76,42 @@ class RegistrySignInPeopleTest {
         assertThat(people.find("bob-sub", null, "tenant.b")).isEqualTo(SignInPeople.Ids.NONE);
         verifyNoInteractions(humans, nhis);
     }
+
+    @Test
+    @DisplayName("a pass read as a person whose subject the gateway registered as a service identity is found as "
+            + "that service identity (Step 51: the gateway checks each pass with the identity provider, which may "
+            + "read it differently)")
+    void aPersonsPassFallsBackToTheServiceIdentity() {
+        UUID id = UUID.randomUUID();
+        when(nhis.findByIdpSubjectAndWsTenantName("bot-sub", "tenant.b"))
+                .thenReturn(Optional.of(GatewayNhiEntity.builder().id(id).idpSubject("bot-sub")
+                        .wsTenantName("tenant.b").build()));
+
+        assertThat(people.find("bot-sub", "HUMAN_DELEGATED", "tenant.b"))
+                .isEqualTo(new SignInPeople.Ids(null, id.toString()));
+        verify(humans).findByIdpSubjectAndWsTenantName("bot-sub", "tenant.b");
+        verify(nhis, never()).findByIdpSubject(any());
+    }
+
+    @Test
+    @DisplayName("a pass read as a service identity whose subject is a registered person is found as that person")
+    void aServicesPassFallsBackToThePerson() {
+        UUID id = UUID.randomUUID();
+        when(humans.findByIdpSubjectAndWsTenantName("bob-sub", "tenant.b"))
+                .thenReturn(Optional.of(GatewayHumanUserEntity.builder().id(id).idpSubject("bob-sub")
+                        .wsTenantName("tenant.b").build()));
+
+        assertThat(people.find("bob-sub", "AUTOMATED_AGENT", "tenant.b"))
+                .isEqualTo(new SignInPeople.Ids(id.toString(), null));
+        verify(nhis).findByIdpSubjectAndWsTenantName("bob-sub", "tenant.b");
+    }
+
+    @Test
+    @DisplayName("the fallback stays in the sign-in's own tenant too")
+    void theFallbackStaysInTheTenant() {
+        assertThat(people.find("bob-sub", "HUMAN_DELEGATED", "tenant.b")).isEqualTo(SignInPeople.Ids.NONE);
+        verify(humans, never()).findByIdpSubject(any());
+        verify(nhis, never()).findByIdpSubject(any());
+        verify(nhis).findByIdpSubjectAndWsTenantName("bob-sub", "tenant.b");
+    }
 }

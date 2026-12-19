@@ -229,7 +229,8 @@ class HttpMcpAuditFilterOpeningTest {
                 .isEqualTo(new HttpMcpAuditFilter.SessionOwner(KC, INTRUDER, AGENT));
         assertThat(DoorSessions.owners(filter).get(SESSION)).as("the named session stays its owner's")
                 .isEqualTo(new HttpMcpAuditFilter.SessionOwner(KC, OWNER, AGENT));
-        verify(audit, never()).auditAgentConnectionRejected(eq(SESSION), any(), any(), any(), any(), any(), any());
+        verify(audit, never()).auditAgentConnectionRejected(eq(SESSION), any(), any(), any(), any(), any(), any(),
+                any(), any());
         verify(audit, never()).auditAgentConnectionRejected(eq(SESSION), any(), any(), any(), any(), any(), any(),
                 any());
         verify(audit, never()).auditSessionIdentityMismatch(eq(SESSION), any(), any(), any(), any(), any(), any(),
@@ -251,9 +252,13 @@ class HttpMcpAuditFilterOpeningTest {
                 .isEqualTo(GatewayErrorCode.HUMAN_BLOCKED.getCode());
         assertThat(response.getContentAsString()).doesNotContain(AGENT);
         assertThat(served.get()).isZero();
+        // Recorded as the sender's own refusal (Step 51): its code, and the sign-in that sent it, not the session's.
         verify(audit).auditHumanConnectionRejected(isNull(), eq("1"), any(), eq(INTRUDER), eq("unknown"),
-                eq("initialize"), anyString());
-        verify(audit, never()).auditHumanConnectionRejected(eq(SESSION), any(), any(), any(), any(), any(), any());
+                eq("initialize"), anyString(), eq(GatewayErrorCode.HUMAN_BLOCKED),
+                org.mockito.ArgumentMatchers.argThat(sender -> sender != null
+                        && INTRUDER.equals(sender.authIdentity())));
+        verify(audit, never()).auditHumanConnectionRejected(eq(SESSION), any(), any(), any(), any(), any(), any(),
+                any(), any());
     }
 
     @Test

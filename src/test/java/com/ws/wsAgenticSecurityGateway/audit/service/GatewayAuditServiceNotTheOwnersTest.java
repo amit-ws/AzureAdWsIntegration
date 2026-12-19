@@ -125,7 +125,7 @@ class GatewayAuditServiceNotTheOwnersTest {
     @DisplayName("the owner's own refusal on the session is still filled in from the session, as before")
     void theOwnersOwnRecordIsStillFilledIn() {
         audit.auditAgentConnectionRejected(SESSION, null, "market-data", null, "GET", "HTTP",
-                "Agent 'market-data' is BLOCKED");
+                "Agent 'market-data' is BLOCKED", GatewayErrorCode.AGENT_BLOCKED);
         GatewayAuditLog row = saved();
 
         assertThat(row.getUserIdentity()).isEqualTo("alice");

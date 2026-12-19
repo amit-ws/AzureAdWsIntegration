@@ -192,10 +192,13 @@ class HttpMcpAuditFilterWhoIsAskingTest {
     }
 
     private void verifyNoRefusalOfTheSessionsOwnRecorded() {
-        verify(audit, never()).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any());
+        verify(audit, never()).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         verify(audit, never()).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any());
-        verify(audit, never()).auditHumanConnectionRejected(any(), any(), any(), any(), any(), any(), any());
-        verify(audit, never()).auditNhiConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(audit, never()).auditHumanConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+        verify(audit, never()).auditNhiConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
     }
 
     /** A state of the session, or of the request's own pass, that refuses the owner's requests. */

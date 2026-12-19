@@ -258,4 +258,17 @@ public class GatewayAuditLog {
     @Column(name = "schema_version", nullable = false, length = 10)
     @Builder.Default
     private String schemaVersion = "1.0";
+
+    /**
+     * The code's label in plain words, for the people who read the records (Step 51), worked out from
+     * {@link #errorCode} as the record is read, so it is never stored and never out of step with the code. Null for a
+     * record with no code, or with a code the gateway no longer uses.
+     */
+    @Transient
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    public String getErrorLabel() {
+        com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode code = errorCode != null
+                ? com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.byCode(errorCode) : null;
+        return code != null ? code.getLabel() : null;
+    }
 }

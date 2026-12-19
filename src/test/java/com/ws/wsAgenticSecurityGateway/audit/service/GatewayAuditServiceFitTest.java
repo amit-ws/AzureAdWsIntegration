@@ -259,7 +259,8 @@ class GatewayAuditServiceFitTest {
     @DisplayName("a session the gateway forgets keeps its identity for its last records, then lets it go")
     void aForgottenSessionsIdentityIsLetGoLater() throws Exception {
         audit.evictSessionIdentityLater(SESSION);
-        audit.auditAgentConnectionRejected(SESSION, null, "market-data", null, "GET", "HTTP", "closed");
+        audit.auditAgentConnectionRejected(SESSION, null, "market-data", null, "GET", "HTTP", "closed",
+                GatewayErrorCode.AGENT_BLOCKED);
         assertThat(saved().getUserIdentity()).as("still there for its last records").isEqualTo("alice");
 
         ReflectionTestUtils.setField(audit, "identityEvictGraceSeconds", 0L);

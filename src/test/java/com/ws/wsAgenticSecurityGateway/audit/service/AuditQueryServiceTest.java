@@ -113,4 +113,60 @@ class AuditQueryServiceTest {
         });
         assertThat(other.getWouldDecision()).as("only decision rows carry it").isNull();
     }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    @DisplayName("Step 51: the records can be filtered by the code a request was refused with")
+    void queryLogs_filtersByTheRefusalCode() {
+        when(auditRepo.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(List.of()));
+        when(auditRepo.findCorrelationIdsWithEventType(any(), any())).thenReturn(List.of());
+
+        service.queryLogs(null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, -33015, PageRequest.of(0, 20));
+
+        org.mockito.ArgumentCaptor<Specification> spec = org.mockito.ArgumentCaptor.forClass(Specification.class);
+        org.mockito.Mockito.verify(auditRepo).findAll(spec.capture(), any(Pageable.class));
+        jakarta.persistence.criteria.Root root = org.mockito.Mockito.mock(jakarta.persistence.criteria.Root.class);
+        jakarta.persistence.criteria.Path codePath = org.mockito.Mockito.mock(jakarta.persistence.criteria.Path.class);
+        jakarta.persistence.criteria.CriteriaBuilder cb = org.mockito.Mockito.mock(
+                jakarta.persistence.criteria.CriteriaBuilder.class, org.mockito.Mockito.RETURNS_MOCKS);
+        when(root.get("errorCode")).thenReturn(codePath);
+        spec.getValue().toPredicate(root, org.mockito.Mockito.mock(jakarta.persistence.criteria.CriteriaQuery.class),
+                cb);
+        org.mockito.Mockito.verify(cb).equal(codePath, (Object) Integer.valueOf(-33015));
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    @DisplayName("Step 51: with no code asked for, the records aren't filtered by code")
+    void queryLogs_noCodeNoFilter() {
+        when(auditRepo.findAll(any(Specification.class), any(Pageable.class))).thenReturn(new PageImpl<>(List.of()));
+        when(auditRepo.findCorrelationIdsWithEventType(any(), any())).thenReturn(List.of());
+
+        service.queryLogs(null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, PageRequest.of(0, 20));
+
+        org.mockito.ArgumentCaptor<Specification> spec = org.mockito.ArgumentCaptor.forClass(Specification.class);
+        org.mockito.Mockito.verify(auditRepo).findAll(spec.capture(), any(Pageable.class));
+        jakarta.persistence.criteria.Root root = org.mockito.Mockito.mock(jakarta.persistence.criteria.Root.class);
+        spec.getValue().toPredicate(root, org.mockito.Mockito.mock(jakarta.persistence.criteria.CriteriaQuery.class),
+                org.mockito.Mockito.mock(jakarta.persistence.criteria.CriteriaBuilder.class,
+                        org.mockito.Mockito.RETURNS_MOCKS));
+        org.mockito.Mockito.verify(root, org.mockito.Mockito.never()).get("errorCode");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("Step 51: the filter choices list every refusal reason with its code and plain label")
+    void filterValues_listTheRefusalReasons() {
+        java.util.Map<String, Object> filters = service.getFilterValues();
+
+        List<java.util.Map<String, Object>> reasons = (List<java.util.Map<String, Object>>) filters.get("refusalCodes");
+        assertThat(reasons).hasSize(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.values().length);
+        assertThat(reasons).anySatisfy(r -> {
+            assertThat(r.get("code")).isEqualTo(-33015);
+            assertThat(r.get("label")).isEqualTo("Revoked pass");
+        });
+        assertThat(reasons).allSatisfy(r -> assertThat(r.keySet()).containsExactly("code", "label"));
+    }
 }

@@ -114,7 +114,9 @@ public class A2aInboundController {
                     auditService.auditAgentConnectionRejected(null, idNode != null ? idNode.asText() : null,
                             presenterId, null, method, "A2A",
                             "Sender-constraint violation: token bound to '" + boundWorkloadId
-                                    + "', presenter proved '" + (presenterId != null ? presenterId : "none") + "'");
+                                    + "', presenter proved '" + (presenterId != null ? presenterId : "none") + "'",
+                            GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION,
+                            GatewayOAuth2Filter.senderOf(request, clientAddress.of(request), tenantDecision.tenant()));
                 } catch (RuntimeException e) {
                     log.warn("A2A: couldn't record the refusal ({})", e.getClass().getSimpleName());
                 }
@@ -127,7 +129,8 @@ public class A2aInboundController {
                         tenantDecision.tenant());
                 try {
                     auditService.auditTenantRefused(null, idNode != null ? idNode.asText() : null, presenterId,
-                            method, "A2A", tenantDecision.code(), tenantDecision.why(), tenantDecision.tenant());
+                            method, "A2A", tenantDecision.code(), tenantDecision.why(), tenantDecision.tenant(),
+                            clientAddress.of(request));
                 } catch (RuntimeException e) {
                     log.warn("A2A: couldn't record the refusal ({})", e.getClass().getSimpleName());
                 }

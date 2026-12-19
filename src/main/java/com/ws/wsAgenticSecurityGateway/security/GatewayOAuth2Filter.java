@@ -52,20 +52,40 @@ public class GatewayOAuth2Filter implements Filter {
     private final AuthConfigService authConfigService;
     private final TenantResolver tenantResolver;
     private final ClientAddress clientAddress;
-    /** Sessions whose auth-success is already audited — a session-bound client re-presents its token every
-     *  request, so auditing each is noise (and floods when an agent retries a stale session). Audit once. */
-    private final Set<String> authAuditedSessions = ConcurrentHashMap.newKeySet();
+    /** Sessions whose sign-in is already recorded — a session-bound client re-presents its token every
+     *  request, so recording each is noise (and floods when an agent retries a stale session). Recorded once. */
+    private final SignInRecord.Sessions recordedSessions;
+    /** Whether the session door behind this filter writes an opening's sign-in record itself (Step 51). */
+    private final boolean doorWritesOpenings;
 
     public GatewayOAuth2Filter(GatewayAuditService auditService,
                                TokenClassificationService tokenClassificationService,
                                AuthConfigService authConfigService,
                                TenantResolver tenantResolver,
                                ClientAddress clientAddress) {
+        this(auditService, tokenClassificationService, authConfigService, tenantResolver, clientAddress,
+                new SignInRecord.Sessions(), false);
+    }
+
+    /**
+     * @param doorWritesOpenings whether the session door is behind this filter: a request's sign-in record is then left
+     *                           on it, so an opening's is written once the gateway has registered the session (see
+     *                           {@link SignInRecord}), and anything left is written as the request goes
+     */
+    public GatewayOAuth2Filter(GatewayAuditService auditService,
+                               TokenClassificationService tokenClassificationService,
+                               AuthConfigService authConfigService,
+                               TenantResolver tenantResolver,
+                               ClientAddress clientAddress,
+                               SignInRecord.Sessions recordedSessions,
+                               boolean doorWritesOpenings) {
         this.auditService = auditService;
         this.tokenClassificationService = tokenClassificationService;
         this.authConfigService = authConfigService;
         this.tenantResolver = tenantResolver;
         this.clientAddress = clientAddress;
+        this.recordedSessions = recordedSessions != null ? recordedSessions : new SignInRecord.Sessions();
+        this.doorWritesOpenings = doorWritesOpenings;
     }
 
     @Override
@@ -92,13 +112,22 @@ public class GatewayOAuth2Filter implements Filter {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             return;
         }
-        extractAndStoreJwtClaims(request, jwtAuth.getToken());
-
-        chain.doFilter(servletRequest, servletResponse);
+        SignInRecord signIn = extractAndStoreJwtClaims(request, jwtAuth.getToken());
+        if (!doorWritesOpenings) {
+            signIn.finish();
+            chain.doFilter(servletRequest, servletResponse);
+            return;
+        }
+        request.setAttribute(SignInRecord.ATTR, signIn);
+        try {
+            chain.doFilter(servletRequest, servletResponse);
+        } finally {
+            signIn.finish(); // anything the door didn't write: a refused opening names no session
+        }
     }
 
     @SuppressWarnings("unchecked")
-    private void extractAndStoreJwtClaims(HttpServletRequest request, Jwt jwt) {
+    private SignInRecord extractAndStoreJwtClaims(HttpServletRequest request, Jwt jwt) {
         String clientId = resolveClientId(jwt);
         String subject = jwt.getSubject();
         String preferredUsername = jwt.getClaimAsString("preferred_username");
@@ -147,20 +176,35 @@ public class GatewayOAuth2Filter implements Filter {
         log.debug("JWT claims extracted: client_id={}, sub={}, tokenType={} ({}), roles={}, user={}",
                 clientId, subject, tokenType, classification.matchedSignal(), allRoles, preferredUsername);
 
-        String sessionId = request.getHeader("Mcp-Session-Id");
-        // Audit auth-success ONCE per session — a session-bound client re-presents the same token on every request
-        // (and hammers it while retrying a stale session post-restart), so per-request auditing is pure noise.
-        // Stateless calls (no session id) are audited each time, since they are genuinely independent.
-        boolean stateless = (sessionId == null || sessionId.isBlank());
-        if (!stateless && authAuditedSessions.size() > 8192) authAuditedSessions.clear();   // bound the dedup set
-        if (stateless || authAuditedSessions.add(sessionId)) {
-            // Recorded as its sender's: under the tenant this sign-in belongs to, with the address it came from (M1
-            // review: it was filled in from the session's owner, who may not be who sent it).
-            auditService.auditOAuth2AuthSuccess(
-                    sessionId, clientId, subject, allRoles, tokenType,
-                    preferredUsername, rawClaims, null, tenantResolver.decide(request).tenant(),
-                    clientAddress.of(request));
-        }
+        // Recorded ONCE per session — a session-bound client re-presents the same token on every request (and
+        // hammers it while retrying a stale session post-restart) — and each time for a call on no session, since
+        // those are genuinely independent. Recorded as its sender's: under the tenant this sign-in belongs to, with the
+        // address it came from (M1 review: it was filled in from the session's owner, who may not be who sent it).
+        return new SignInRecord(auditService, recordedSessions, request.getHeader("Mcp-Session-Id"), clientId,
+                subject, allRoles, tokenType, preferredUsername, rawClaims, tenantResolver.decide(request).tenant(),
+                clientAddress.of(request), java.time.LocalDateTime.now());
+    }
+
+    /**
+     * Who sent a request, for a record that isn't filled in from a session's owner: the request's own verified sign-in
+     * as this filter read it, the tenant it belongs to ({@code null} when that can't be told) and the address it came
+     * from.
+     */
+    @SuppressWarnings("unchecked")
+    public static GatewayAuditService.AuditIdentityContext senderOf(HttpServletRequest request, String address,
+                                                                    String tenant) {
+        Object roles = request.getAttribute(ATTR_ALL_ROLES);
+        return new GatewayAuditService.AuditIdentityContext(
+                request.getAttribute(ATTR_TOKEN_TYPE) instanceof String t ? t : null,
+                request.getAttribute(ATTR_PREFERRED_USERNAME) instanceof String u ? u : null,
+                null,
+                request.getAttribute(ATTR_AUTH_METHOD) instanceof String m ? m : null,
+                request.getAttribute(ATTR_SUBJECT) instanceof String sub ? sub : null,
+                request.getAttribute(ATTR_CLIENT_ID) instanceof String c ? c : null,
+                roles instanceof List<?> list ? (List<String>) list : null,
+                null,
+                address,
+                tenant);
     }
 
     private String resolveClientId(Jwt jwt) {

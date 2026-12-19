@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
@@ -66,7 +67,8 @@ public class StatelessDoorChecks {
                 + "(session={})", bound, presenterId, sessionId);
         record(() -> audit.auditAgentConnectionRejected(sessionId, null, clientId, null, METHOD, TRANSPORT,
                 "Sender-constraint violation: token bound to '" + bound + "', presenter proved '"
-                        + (presenterId != null ? presenterId : "none") + "'"));
+                        + (presenterId != null ? presenterId : "none") + "'",
+                GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION));
         throw new AgentRegistryService.AgentBlockedException(NOT_THE_BOUND_AGENT);
     }
 
@@ -100,7 +102,8 @@ public class StatelessDoorChecks {
         String who = displayName != null ? displayName : subject;
         log.warn("Stateless request rejected — person '{}' is {} (session={})", who, status, sessionId);
         record(() -> audit.auditHumanConnectionRejected(sessionId, null, who, subject, clientId, METHOD,
-                "Human user '" + who + "' is " + (blocked ? "BLOCKED" : "PENDING admin approval")));
+                "Human user '" + who + "' is " + (blocked ? "BLOCKED" : "PENDING admin approval"),
+                blocked ? GatewayErrorCode.HUMAN_BLOCKED : GatewayErrorCode.HUMAN_PENDING_APPROVAL, null));
         throw new AgentRegistryService.AgentBlockedException(blocked ? PERSON_BLOCKED : PERSON_PENDING);
     }
 
@@ -134,7 +137,8 @@ public class StatelessDoorChecks {
         String who = clientId != null ? clientId : subject;
         log.warn("Stateless request rejected — service identity '{}' is {} (session={})", who, status, sessionId);
         record(() -> audit.auditNhiConnectionRejected(sessionId, null, who, clientId, subject, clientId, METHOD,
-                "Service identity '" + who + "' is " + (blocked ? "BLOCKED" : "PENDING admin approval")));
+                "Service identity '" + who + "' is " + (blocked ? "BLOCKED" : "PENDING admin approval"),
+                blocked ? GatewayErrorCode.NHI_BLOCKED : GatewayErrorCode.NHI_PENDING_APPROVAL, null));
         throw new AgentRegistryService.AgentBlockedException(blocked
                 ? "Service identity '" + who + "' has been blocked by an administrator."
                         + " Contact your gateway administrator to request access restoration."

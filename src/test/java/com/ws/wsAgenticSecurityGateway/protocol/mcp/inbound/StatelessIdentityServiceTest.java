@@ -254,7 +254,7 @@ class StatelessIdentityServiceTest {
         org.mockito.Mockito.doAnswer(inv -> {
             tenantAtRecord[0] = org.slf4j.MDC.get("wsTenant");
             return null;
-        }).when(auditService).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any());
+        }).when(auditService).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any());
 
         assertThatThrownBy(() -> withChecks().bootstrap(gatewayStep(false, Map.of()), "stateless-7"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
@@ -283,7 +283,8 @@ class StatelessIdentityServiceTest {
         verify(agentRegistry, never()).linkSessionIdentity(any(), any(), any(), any(), any());
         verify(auditService, never()).registerSessionIdentity(any(), any());
         verify(auditService).auditHumanConnectionRejected("stateless-8", null, "amit", "person-sub", "news",
-                "stateless/mcp", "Human user 'amit' is PENDING admin approval");
+                "stateless/mcp", "Human user 'amit' is PENDING admin approval",
+                GatewayErrorCode.HUMAN_PENDING_APPROVAL, null);
         org.slf4j.MDC.remove("wsTenant");
     }
 
@@ -305,7 +306,7 @@ class StatelessIdentityServiceTest {
         org.mockito.Mockito.doAnswer(inv -> {
             tenantAtRecord[0] = org.slf4j.MDC.get("wsTenant");
             return null;
-        }).when(auditService).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any());
+        }).when(auditService).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any());
         try {
             assertThatThrownBy(() -> withChecks().bootstrap(gatewayStep(false, Map.of()), "stateless-10"))
                     .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
@@ -313,7 +314,8 @@ class StatelessIdentityServiceTest {
             org.mockito.Mockito.verifyNoInteractions(verifier);
             verify(auditService).auditAgentConnectionRejected(eq("stateless-10"), isNull(), any(), isNull(),
                     eq("stateless/mcp"), eq("HTTP-STATELESS"),
-                    eq("Delegation revoked by an administrator (session or token on the revocation list)"));
+                    eq("Delegation revoked by an administrator (session or token on the revocation list)"),
+                    eq(GatewayErrorCode.TOKEN_REVOKED));
             assertThat(tenantAtRecord[0]).as("the record lands under the token's tenant").isEqualTo("amitdev.local");
         } finally {
             org.slf4j.MDC.remove("wsTenant");
@@ -338,7 +340,7 @@ class StatelessIdentityServiceTest {
                 .hasMessage("Agent 'rogue-agent' is blocked by admin. Contact your gateway administrator.");
 
         verify(auditService).auditAgentConnectionRejected("stateless-12", null, "rogue-agent", null, "stateless/mcp",
-                "HTTP-STATELESS", "Agent 'rogue-agent' is BLOCKED");
+                "HTTP-STATELESS", "Agent 'rogue-agent' is BLOCKED", GatewayErrorCode.AGENT_BLOCKED);
         verify(agentRegistry, never()).discoverAgent(any(), any(), any(), any(), any(), any(), any());
         verify(agentRegistry, never()).linkSessionIdentity(any(), any(), any(), any(), any());
     }
@@ -368,7 +370,7 @@ class StatelessIdentityServiceTest {
     void revokedRecordFailureStillRefuses() {
         when(revocationService.isRevoked("jti-1")).thenReturn(true);
         org.mockito.Mockito.doThrow(new IllegalStateException("audit down")).when(auditService)
-                .auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any());
+                .auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any());
         try {
             assertThatThrownBy(() -> withChecks().bootstrap(gatewayStep(false, Map.of()), "stateless-11"))
                     .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
@@ -426,7 +428,7 @@ class StatelessIdentityServiceTest {
                 .hasMessage("Agent 'market-data' is blocked by admin. Contact your gateway administrator.");
 
         verify(auditService).auditAgentConnectionRejected("stateless-16", null, "market-data", null, "stateless/mcp",
-                "HTTP-STATELESS", "Agent 'market-data' is BLOCKED");
+                "HTTP-STATELESS", "Agent 'market-data' is BLOCKED", GatewayErrorCode.AGENT_BLOCKED);
         verify(agentRegistry, never()).linkSessionIdentity(any(), any(), any(), any(), any());
     }
 }

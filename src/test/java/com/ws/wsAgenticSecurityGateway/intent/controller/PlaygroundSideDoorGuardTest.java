@@ -55,7 +55,9 @@ class PlaygroundSideDoorGuardTest {
 
     private final McpClientService service = mock(McpClientService.class);
     private final GatewayAuditService audit = mock(GatewayAuditService.class);
-    private final PlaygroundSideDoorGuard guard = new PlaygroundSideDoorGuard(audit, ClientAddress.loopbackOnly());
+    private final SideDoorRefusals refusals = new SideDoorRefusals(audit);
+    private final PlaygroundSideDoorGuard guard = new PlaygroundSideDoorGuard(audit, ClientAddress.loopbackOnly(),
+            refusals);
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new McpClientController(service))
             .addMappedInterceptors(new String[]{"/api/mcp/**"}, new TenantInterceptor(), guard)
             .build();
@@ -207,8 +209,14 @@ class PlaygroundSideDoorGuardTest {
                         .header("X-WS-Tenant", TENANT))
                 .andExpect(status().isForbidden());
         verifyNoInteractions(service);
-        verify(audit, times(2)).auditIntentSideDoorRefused(TENANT, "broker", "demo://x", "RESOURCE",
+        // The first is recorded in full; the second, the same minute from the same address, is counted (Step 51).
+        verify(audit, times(1)).auditIntentSideDoorRefused(TENANT, "broker", "demo://x", "RESOURCE",
                 "resources/read", "127.0.0.1", null);
+        refusals.writeAll();
+        verify(audit).auditIntentSideDoorRepeats(org.mockito.ArgumentMatchers.eq(TENANT),
+                org.mockito.ArgumentMatchers.eq("RESOURCE"), org.mockito.ArgumentMatchers.eq("resources/read"),
+                org.mockito.ArgumentMatchers.eq("127.0.0.1"), any(), org.mockito.ArgumentMatchers.eq(1),
+                org.mockito.ArgumentMatchers.eq(List.of("broker/demo://x")));
     }
 
     @Test

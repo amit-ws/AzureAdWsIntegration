@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
@@ -92,7 +93,8 @@ class StatelessDoorChecksTest {
         }
         verify(audit, org.mockito.Mockito.times(3)).auditAgentConnectionRejected(eq("stateless-2"), isNull(),
                 eq("news"), isNull(), eq("stateless/mcp"), eq("HTTP-STATELESS"),
-                eq("Sender-constraint violation: token bound to 'news', presenter proved 'none'"));
+                eq("Sender-constraint violation: token bound to 'news', presenter proved 'none'"),
+                eq(GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION));
     }
 
     @Test
@@ -106,7 +108,8 @@ class StatelessDoorChecksTest {
                 .hasMessage(StatelessDoorChecks.NOT_THE_BOUND_AGENT);
         verify(audit).auditAgentConnectionRejected(eq("stateless-3"), isNull(), eq("news"), isNull(),
                 eq("stateless/mcp"), eq("HTTP-STATELESS"),
-                eq("Sender-constraint violation: token bound to 'news', presenter proved 'market-data'"));
+                eq("Sender-constraint violation: token bound to 'news', presenter proved 'market-data'"),
+                eq(GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION));
     }
 
     @Test
@@ -117,7 +120,7 @@ class StatelessDoorChecksTest {
                 Map.of("X-Agent-Assertion", "Bearer forged"), "stateless-4", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class);
         verify(audit).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(),
-                contains("presenter proved 'none'"));
+                contains("presenter proved 'none'"), eq(GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION));
     }
 
     // ── Person ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -140,7 +143,7 @@ class StatelessDoorChecksTest {
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
                 .hasMessage(StatelessDoorChecks.PERSON_BLOCKED);
         verify(audit).auditHumanConnectionRejected("stateless-5", null, "amit", "sub-1", "news", "stateless/mcp",
-                "Human user 'amit' is BLOCKED");
+                "Human user 'amit' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null);
     }
 
     @Test
@@ -151,7 +154,7 @@ class StatelessDoorChecksTest {
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
                 .hasMessage(StatelessDoorChecks.PERSON_PENDING);
         verify(audit).auditHumanConnectionRejected("stateless-6", null, "amit", "sub-2", "news", "stateless/mcp",
-                "Human user 'amit' is PENDING admin approval");
+                "Human user 'amit' is PENDING admin approval", GatewayErrorCode.HUMAN_PENDING_APPROVAL, null);
     }
 
     @Test
@@ -168,7 +171,7 @@ class StatelessDoorChecksTest {
         assertThatThrownBy(() -> checks.requireActivePerson("sub-3", null, "stateless-7", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class);
         verify(audit).auditHumanConnectionRejected("stateless-7", null, "sub-3", "sub-3", "news", "stateless/mcp",
-                "Human user 'sub-3' is BLOCKED");
+                "Human user 'sub-3' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null);
     }
 
     // ── Person, for a list (M1, as on /mcp) ──────────────────────────────────────────────────────────────────
@@ -181,7 +184,7 @@ class StatelessDoorChecksTest {
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
                 .hasMessage(StatelessDoorChecks.PERSON_BLOCKED);
         verify(audit).auditHumanConnectionRejected("stateless-8", null, "amit", "sub-5", "news", "stateless/mcp",
-                "Human user 'amit' is BLOCKED");
+                "Human user 'amit' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null);
     }
 
     @Test
@@ -224,16 +227,19 @@ class StatelessDoorChecksTest {
         assertThatThrownBy(() -> checks.requireUnblockedServiceIdentity("sa-1", "market-data", "stateless-2"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class).hasMessage(SERVICE_BLOCKED);
         verify(audit).auditNhiConnectionRejected("stateless-1", null, "market-data", "market-data", "sa-1",
-                "market-data", "stateless/mcp", "Service identity 'market-data' is BLOCKED");
+                "market-data", "stateless/mcp", "Service identity 'market-data' is BLOCKED",
+                GatewayErrorCode.NHI_BLOCKED, null);
         verify(audit).auditNhiConnectionRejected("stateless-2", null, "market-data", "market-data", "sa-1",
-                "market-data", "stateless/mcp", "Service identity 'market-data' is BLOCKED");
+                "market-data", "stateless/mcp", "Service identity 'market-data' is BLOCKED",
+                GatewayErrorCode.NHI_BLOCKED, null);
 
         assertThatThrownBy(() -> checks.requireActiveServiceIdentity("sa-2", "market-data", "stateless-3"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
                 .hasMessage("Service identity 'market-data' is pending admin approval. An administrator must approve "
                         + "this identity before it can execute operations through this gateway.");
         verify(audit).auditNhiConnectionRejected("stateless-3", null, "market-data", "market-data", "sa-2",
-                "market-data", "stateless/mcp", "Service identity 'market-data' is PENDING admin approval");
+                "market-data", "stateless/mcp", "Service identity 'market-data' is PENDING admin approval",
+                GatewayErrorCode.NHI_PENDING_APPROVAL, null);
         assertThatCode(() -> checks.requireUnblockedServiceIdentity("sa-2", "market-data", "stateless-4"))
                 .doesNotThrowAnyException();
     }
@@ -261,9 +267,9 @@ class StatelessDoorChecksTest {
     @DisplayName("a record that fails to write never turns a refusal into an error")
     void aFailedRecord_stillRefuses() {
         doThrow(new IllegalStateException("db down")).when(audit).auditAgentConnectionRejected(any(), any(), any(),
-                any(), any(), any(), any());
+                any(), any(), any(), any(), any());
         doThrow(new IllegalStateException("db down")).when(audit).auditHumanConnectionRejected(any(), any(), any(),
-                any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any());
         when(registry.getHumanStatus("sub-4")).thenReturn("BLOCKED");
         assertThatThrownBy(() -> checks.requireBoundPresenter(bound("news"), Map.of(), "s", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)

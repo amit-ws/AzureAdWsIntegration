@@ -309,13 +309,15 @@ class HttpMcpAuditFilterSessionEndTest {
     }
 
     @Test
-    @DisplayName("a client's own disconnect still forgets everything about the session, its audit identity included")
+    @DisplayName("a client's own disconnect forgets everything about the session; its audit identity goes a little "
+            + "later, so its records still being written keep their person (Step 51)")
     void clientDisconnectForgetsTheSession() throws Exception {
         filter.doFilter(call("DELETE", "", SESSION), new MockHttpServletResponse(), answering(""));
 
         verify(audit).auditServerSessionDisconnectedSync(eq(SESSION), any());
         verify(registry).disconnectSession(SESSION);
-        verify(audit).evictSessionIdentity(SESSION);
+        verify(audit, never()).evictSessionIdentity(SESSION);
+        verify(audit).evictSessionIdentityLater(SESSION);
         verify(tokens).evictSession(SESSION);
         MockFilterChain chain = answering(THREE_TOOLS);
         filter.doFilter(call("POST", "tools/list", SESSION), new MockHttpServletResponse(), chain);

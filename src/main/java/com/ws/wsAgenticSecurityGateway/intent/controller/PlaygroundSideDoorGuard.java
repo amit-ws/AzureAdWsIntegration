@@ -64,11 +64,20 @@ public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfig
 
     private final GatewayAuditService audit;
     private final ClientAddress clientAddress;
+    /** Repeated refusals are counted into one record a minute (Step 51). */
+    private final SideDoorRefusals refusals;
     private volatile IntentModeSource modes;
 
     public PlaygroundSideDoorGuard(GatewayAuditService audit, ClientAddress clientAddress) {
+        this(audit, clientAddress, new SideDoorRefusals(audit));
+    }
+
+    @Autowired
+    public PlaygroundSideDoorGuard(GatewayAuditService audit, ClientAddress clientAddress,
+                                   SideDoorRefusals refusals) {
         this.audit = audit;
         this.clientAddress = clientAddress;
+        this.refusals = refusals;
         log.info("Dashboard side-door guard loaded: direct tool runs and resource reads are refused while task "
                 + "checks are on");
     }
@@ -134,17 +143,33 @@ public class PlaygroundSideDoorGuard implements HandlerInterceptor, WebMvcConfig
                     tool ? "tool run" : resource ? "resource read" : "action");
             return true;
         }
+        String tenant = TenantContext.get();
+        String address = clientAddress.of(req);
+        String type = tool ? "TOOL" : resource ? "RESOURCE" : null;
+        String operation = tool ? "tools/call" : resource ? "resources/read" : action;
+        // The first refusal from this caller this minute is recorded and logged in full; the rest of the minute's are
+        // counted into one record when the minute ends, so a script calling in a loop can't fill the records (Step 51).
+        boolean first;
         try {
-            audit.auditIntentSideDoorRefused(TenantContext.get(), server, name,
-                    tool ? "TOOL" : resource ? "RESOURCE" : null,
-                    tool ? "tools/call" : resource ? "resources/read" : action,
-                    clientAddress.of(req), req.getHeader("Origin"));
+            first = refusals.refused(tenant, address, type, operation,
+                    name == null ? null : (server != null ? server + "/" : "") + name);
         } catch (RuntimeException e) {
-            log.warn("Side door: the refusal couldn't be recorded ({})", e.getClass().getSimpleName());
+            first = true; // never lose the record of a refusal to a counting fault
         }
-        // Values from the URL are the caller's: they go only into the (cut) record, never into the log.
-        log.warn("Side door closed: a dashboard {} was refused (task checks are on)",
-                tool ? "tool run" : resource ? "resource read" : "action");
+        if (first) {
+            try {
+                audit.auditIntentSideDoorRefused(tenant, server, name, type, operation, address,
+                        req.getHeader("Origin"));
+            } catch (RuntimeException e) {
+                log.warn("Side door: the refusal couldn't be recorded ({})", e.getClass().getSimpleName());
+            }
+            // Values from the URL are the caller's: they go only into the (cut) record, never into the log.
+            log.warn("Side door closed: a dashboard {} was refused (task checks are on; more like it this minute are"
+                    + " counted into one record)", tool ? "tool run" : resource ? "resource read" : "action");
+        } else {
+            log.debug("Side door closed: a repeated dashboard {} was refused and counted",
+                    tool ? "tool run" : resource ? "resource read" : "action");
+        }
 
         res.setStatus(HttpServletResponse.SC_FORBIDDEN);
         res.setContentType(MediaType.APPLICATION_JSON_VALUE);

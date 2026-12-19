@@ -148,7 +148,7 @@ public class StatelessListFilter implements Filter {
             log.warn("Stateless list rejected — revoked delegation (jti={})", jti);
             record(() -> audit.auditAgentConnectionRejected(call.session(), call.requestId(), call.clientId(), null,
                     METHOD, TRANSPORT, "Delegation revoked by an administrator (session or token on the revocation "
-                            + "list)"));
+                            + "list)", GatewayErrorCode.TOKEN_REVOKED));
             HttpMcpAuditFilter.rejectBlocked(response, call.requestIdRaw(), GatewayErrorCode.TOKEN_REVOKED, REVOKED);
             return null;
         }
@@ -173,7 +173,7 @@ public class StatelessListFilter implements Filter {
             if (standing.refusalCode() != null) {
                 log.warn("Stateless list rejected — {}", standing.recordReason());
                 record(() -> audit.auditAgentConnectionRejected(call.session(), call.requestId(), call.clientId(),
-                        null, METHOD, TRANSPORT, standing.recordReason()));
+                        null, METHOD, TRANSPORT, standing.recordReason(), standing.refusalCode()));
                 HttpMcpAuditFilter.rejectBlocked(response, call.requestIdRaw(), standing.refusalCode(),
                         standing.refusal());
                 return null;

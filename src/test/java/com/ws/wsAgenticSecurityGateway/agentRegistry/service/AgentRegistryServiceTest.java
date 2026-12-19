@@ -307,4 +307,59 @@ class AgentRegistryServiceTest {
         assertThat(AgentRegistryService.openedBefore(twin, early)).isFalse();
         assertThat(AgentRegistryService.openedBefore(early, early)).isFalse();
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void step51_aRemovedAgentIsRefusedAsRemoved_aBlockedOneAsBlocked() {
+        UUID id = UUID.randomUUID();
+        when(agentRepository.findByAgentNameAndWsTenantName("market-data", "t1"))
+                .thenReturn(List.of(agent(id, "DEPROVISIONED", "APPROVED")));
+        assertThatThrownBy(() -> service.discoverAgent("market-data", "1.0", "2025-03-26", null, "market-data",
+                "AUTOMATED_AGENT", "t1"))
+                .isInstanceOfSatisfying(AgentRegistryService.AgentBlockedException.class,
+                        e -> assertThat(e.code()).isEqualTo(GatewayErrorCode.AGENT_DEPROVISIONED));
+
+        java.util.Map<String, GatewayAgentEntity> cache = (java.util.Map<String, GatewayAgentEntity>)
+                org.springframework.test.util.ReflectionTestUtils.getField(service, "agentCache");
+        cache.put("t1|market-data", agent(id, "DEPROVISIONED", "APPROVED"));
+        assertThatThrownBy(() -> service.discoverAgent("market-data", "1.0", "2025-03-26", null, "market-data",
+                "AUTOMATED_AGENT", "t1"))
+                .isInstanceOfSatisfying(AgentRegistryService.AgentBlockedException.class,
+                        e -> assertThat(e.code()).as("the kept copy too").isEqualTo(GatewayErrorCode.AGENT_DEPROVISIONED));
+
+        cache.put("t1|market-data", agent(id, "ACTIVE", "BLOCKED"));
+        assertThatThrownBy(() -> service.discoverAgent("market-data", "1.0", "2025-03-26", null, "market-data",
+                "AUTOMATED_AGENT", "t1"))
+                .isInstanceOfSatisfying(AgentRegistryService.AgentBlockedException.class,
+                        e -> assertThat(e.code()).isEqualTo(GatewayErrorCode.AGENT_BLOCKED));
+        assertThat(new AgentRegistryService.AgentBlockedException("blocked").code())
+                .isEqualTo(GatewayErrorCode.AGENT_BLOCKED);
+    }
+
+    @Test
+    void step51_theSessionsOfARemovedAgentAreToldItWasRemoved() {
+        UUID agentId = UUID.randomUUID();
+        GatewayAgentEntity agent = GatewayAgentEntity.builder()
+                .id(agentId).agentName("claude-desktop").agentVersion("1.0").status("ACTIVE").build();
+        when(agentRepository.findById(agentId)).thenReturn(Optional.of(agent));
+        when(agentRepository.saveAndFlush(agent)).thenReturn(agent);
+        GatewayAgentSessionEntity session = mock(GatewayAgentSessionEntity.class);
+        when(session.getSessionId()).thenReturn("s1");
+        when(sessionRepository.findConnectedByAgentId(agentId)).thenReturn(List.of(session));
+
+        service.deprovisionAgent(agentId, "admin@ws", "10.0.0.1");
+
+        org.mockito.ArgumentCaptor<BlockedSessionEvent> event = org.mockito.ArgumentCaptor.forClass(
+                BlockedSessionEvent.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue().sessionId()).isEqualTo("s1");
+        assertThat(event.getValue().code()).isEqualTo(GatewayErrorCode.AGENT_DEPROVISIONED);
+    }
+
+    @Test
+    void step51_aBlockEventSaysWhoWasBlocked() {
+        assertThat(new BlockedSessionEvent("s", "HUMAN", "bob").code()).isEqualTo(GatewayErrorCode.HUMAN_BLOCKED);
+        assertThat(new BlockedSessionEvent("s", "NHI", "bot").code()).isEqualTo(GatewayErrorCode.NHI_BLOCKED);
+        assertThat(new BlockedSessionEvent("s", "AGENT", "news").code()).isEqualTo(GatewayErrorCode.AGENT_BLOCKED);
+    }
 }

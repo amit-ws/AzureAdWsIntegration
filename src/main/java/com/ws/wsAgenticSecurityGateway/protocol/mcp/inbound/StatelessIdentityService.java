@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound;
 
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
@@ -127,7 +128,7 @@ public class StatelessIdentityService {
             try {
                 auditService.auditAgentConnectionRejected(sessionId, null, clientId, null, "stateless/mcp",
                         "HTTP-STATELESS", "Delegation revoked by an administrator (session or token on the revocation "
-                                + "list)");
+                                + "list)", GatewayErrorCode.TOKEN_REVOKED);
             } catch (RuntimeException e) {
                 log.warn("Stateless: couldn't record the refusal ({})", e.getClass().getSimpleName());
             }
@@ -165,7 +166,7 @@ public class StatelessIdentityService {
                 // Blocked or deprovisioned while this request was checked: refused in the words its lists get, with
                 // the record (M1 re-review: the call got other words and no record).
                 refuseIfNotStanding(clientId, tenant, sessionId);
-                recordRefusal(sessionId, clientId, e.getMessage());
+                recordRefusal(sessionId, clientId, e.getMessage(), e.code());
                 throw e;
             }
             agentId = agent.getId();
@@ -211,16 +212,16 @@ public class StatelessIdentityService {
         AgentRegistryService.ListStanding standing = agentRegistry.listStanding(clientId, tenant);
         if (standing.refusalCode() != null) {
             log.warn("Stateless request rejected — {} (session={})", standing.recordReason(), sessionId);
-            recordRefusal(sessionId, clientId, standing.recordReason());
+            recordRefusal(sessionId, clientId, standing.recordReason(), standing.refusalCode());
             throw new AgentRegistryService.AgentBlockedException(standing.refusal());
         }
     }
 
     /** A refusal's record; one that can't be written never turns the refusal into an error. */
-    private void recordRefusal(String sessionId, String clientId, String reason) {
+    private void recordRefusal(String sessionId, String clientId, String reason, GatewayErrorCode code) {
         try {
             auditService.auditAgentConnectionRejected(sessionId, null, clientId, null, "stateless/mcp",
-                    "HTTP-STATELESS", reason);
+                    "HTTP-STATELESS", reason, code);
         } catch (RuntimeException e) {
             log.warn("Stateless: couldn't record the refusal ({})", e.getClass().getSimpleName());
         }

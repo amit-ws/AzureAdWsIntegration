@@ -171,7 +171,8 @@ public class AgentRegistryService {
             if ("DEPROVISIONED".equals(cached.getStatus())) {
                 throw new AgentBlockedException(
                         "Agent '" + name + "' v" + version
-                                + " has been deprovisioned and can no longer connect.");
+                                + " has been deprovisioned and can no longer connect.",
+                        GatewayErrorCode.AGENT_DEPROVISIONED);
             }
             cached.setAgentVersion(version);          // latest-seen version (identity is (tenant,name))
             cached.setProtocolVersion(protocolVersion);
@@ -212,7 +213,8 @@ public class AgentRegistryService {
             if ("DEPROVISIONED".equals(entity.getStatus())) {
                 throw new AgentBlockedException(
                         "Agent '" + name + "' v" + version
-                                + " has been deprovisioned and can no longer connect.");
+                                + " has been deprovisioned and can no longer connect.",
+                        GatewayErrorCode.AGENT_DEPROVISIONED);
             }
             entity.setAgentVersion(version);          // latest-seen version (identity is (tenant,name))
             entity.setProtocolVersion(protocolVersion);
@@ -1024,7 +1026,8 @@ public class AgentRegistryService {
         for (GatewayAgentSessionEntity session : activeSessions) {
             String sessionId = session.getSessionId();
             disconnectSession(sessionId);
-            eventPublisher.publishEvent(new BlockedSessionEvent(sessionId, "AGENT", agent.getAgentName()));
+            eventPublisher.publishEvent(new BlockedSessionEvent(sessionId, "AGENT", agent.getAgentName(),
+                    GatewayErrorCode.AGENT_DEPROVISIONED));
             auditService.auditBlockedSessionTerminated(sessionId, agent.getAgentName(),
                     "AGENT", agent.getAgentName(), "Admin deprovisioned agent");
         }
@@ -1230,8 +1233,20 @@ public class AgentRegistryService {
     }
 
     public static class AgentBlockedException extends RuntimeException {
+        /** Why the agent may not connect, as the door answers and records it (Step 51). */
+        private final GatewayErrorCode code;
+
         public AgentBlockedException(String message) {
+            this(message, GatewayErrorCode.AGENT_BLOCKED);
+        }
+
+        public AgentBlockedException(String message, GatewayErrorCode code) {
             super(message);
+            this.code = code != null ? code : GatewayErrorCode.AGENT_BLOCKED;
+        }
+
+        public GatewayErrorCode code() {
+            return code;
         }
     }
 }

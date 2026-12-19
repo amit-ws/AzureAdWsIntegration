@@ -102,6 +102,6 @@ class GatewayOAuth2FilterTest {
         assertThat(request.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID)).isEqualTo("market-data");
         assertThat(request.getAttribute(GatewayOAuth2Filter.ATTR_SUBJECT)).isEqualTo("person-1");
         verify(audit).auditOAuth2AuthSuccess(isNull(), eq("market-data"), eq("person-1"), any(), any(), any(), any(),
-                isNull(), eq("amitdev.local"), eq("203.0.113.9"));
+                isNull(), eq("amitdev.local"), eq("203.0.113.9"), any(), isNull());
     }
 }

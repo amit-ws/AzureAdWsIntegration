@@ -199,12 +199,13 @@ class HttpMcpAuditFilterSessionChecksTest {
         verify(registry, never()).disconnectSession(anyString());
         verify(audit, never()).auditServerSessionDisconnectedSync(any(), any());
         switch (state.code()) {
+            // Each refusal is recorded with the code it was answered with, and the request's own address (Step 51).
             case HUMAN_BLOCKED -> verify(audit).auditHumanConnectionRejected(eq(SESSION), isNull(), any(), eq(OWNER),
-                    eq(AGENT), eq(method), contains("BLOCKED"));
+                    eq(AGENT), eq(method), contains("BLOCKED"), eq(GatewayErrorCode.HUMAN_BLOCKED), any());
             case NHI_BLOCKED -> verify(audit).auditNhiConnectionRejected(eq(SESSION), isNull(), any(), any(),
-                    eq(OWNER), eq(AGENT), eq(method), contains("BLOCKED"));
+                    eq(OWNER), eq(AGENT), eq(method), contains("BLOCKED"), eq(GatewayErrorCode.NHI_BLOCKED), any());
             default -> verify(audit).auditAgentConnectionRejected(eq(SESSION), isNull(), any(), isNull(), eq(method),
-                    eq("HTTP"), anyString());
+                    eq("HTTP"), anyString(), eq(state.code()), any());
         }
     }
 
@@ -267,9 +268,12 @@ class HttpMcpAuditFilterSessionChecksTest {
         assertThat(served.get()).as("passed on").isEqualTo(1);
         assertThat(notice.getStatus()).isEqualTo(202);
         verify(audit).auditServerNotificationReceived(eq(SESSION), eq("tools/call"), any(), eq(AGENT));
-        verify(audit, never()).auditHumanConnectionRejected(any(), any(), any(), any(), any(), any(), any());
-        verify(audit, never()).auditNhiConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any());
-        verify(audit, never()).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any());
+        verify(audit, never()).auditHumanConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+        verify(audit, never()).auditNhiConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
+        verify(audit, never()).auditAgentConnectionRejected(any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
 
         MockHttpServletResponse call = new MockHttpServletResponse();
         filter.doFilter(fromOwner("POST", "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{}}"),

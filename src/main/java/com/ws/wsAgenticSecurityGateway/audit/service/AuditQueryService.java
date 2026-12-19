@@ -47,6 +47,22 @@ public class AuditQueryService {
                                         LocalDateTime fromDate, LocalDateTime toDate,
                                         String protocol, String capabilityType,
                                         PageRequest pageRequest) {
+        return queryLogs(module, eventType, status, severity, serverName, capabilityName, correlationId, traceId,
+                sessionId, agentName, tokenType, userIdentity, sourceIp, search, fromDate, toDate, protocol,
+                capabilityType, null, pageRequest);
+    }
+
+    /** As above, also by the code a request was refused or failed with ({@code null}: any), Step 51. */
+    public Page<GatewayAuditLog> queryLogs(AuditModule module, AuditEventType eventType,
+                                        AuditStatus status, AuditSeverity severity,
+                                        String serverName, String capabilityName,
+                                        String correlationId, String traceId, String sessionId,
+                                        String agentName, String tokenType,
+                                        String userIdentity, String sourceIp,
+                                        String search,
+                                        LocalDateTime fromDate, LocalDateTime toDate,
+                                        String protocol, String capabilityType, Integer errorCode,
+                                        PageRequest pageRequest) {
         var spec = GatewayAuditLogSpecification.build(
                 module, eventType, status, severity,
                 serverName, capabilityName, correlationId, traceId, sessionId,
@@ -61,6 +77,9 @@ public class AuditQueryService {
         if (capabilityType != null && !capabilityType.isBlank()) {
             String ct = capabilityType.trim().toUpperCase();
             spec = spec.and((root, q, cb) -> cb.equal(cb.upper(root.get("capabilityType")), ct));
+        }
+        if (errorCode != null) {
+            spec = spec.and((root, q, cb) -> cb.equal(root.get("errorCode"), errorCode));
         }
         Page<GatewayAuditLog> page = auditRepo.findAll(spec, pageRequest);
         flagOboReceipts(page.getContent());
@@ -779,6 +798,15 @@ public class AuditQueryService {
             filters.put("userIdentities", auditRepo.findDistinctUserIdentities());
         }
         filters.put("tokenTypes", List.of("HUMAN_DELEGATED", "AUTOMATED_AGENT"));
+        // The reasons a request can be refused or fail with, each in plain words (Step 51).
+        filters.put("refusalCodes", Arrays.stream(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.values())
+                .map(c -> {
+                    Map<String, Object> reason = new LinkedHashMap<>();   // code first, then its label
+                    reason.put("code", c.getCode());
+                    reason.put("label", c.getLabel());
+                    return reason;
+                })
+                .collect(Collectors.toList()));
         return filters;
     }
 

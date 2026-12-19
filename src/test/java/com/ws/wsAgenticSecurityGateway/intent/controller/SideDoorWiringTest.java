@@ -62,8 +62,8 @@ class SideDoorWiringTest {
     private final AgentRegistryService registry = mock(AgentRegistryService.class);
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
-            .withUserConfiguration(PlaygroundSideDoorGuard.class, ClientAddress.class, StatelessDoorChecks.class,
-                    StatelessIdentityService.class, TenantResolver.class)
+            .withUserConfiguration(PlaygroundSideDoorGuard.class, SideDoorRefusals.class, ClientAddress.class,
+                    StatelessDoorChecks.class, StatelessIdentityService.class, TenantResolver.class)
             .withBean(GatewayAuditService.class, () -> mock(GatewayAuditService.class))
             .withBean(StsJwtDecoder.class, () -> sts)
             .withBean(AgentAssertionVerifier.class, () -> verifier)
