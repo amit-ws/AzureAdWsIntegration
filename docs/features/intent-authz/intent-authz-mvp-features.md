@@ -1019,6 +1019,7 @@ side door checks every pass the way the front desk does.
 - **What the person sees.** The request reads "ended by an administrator" with "If you still need it, ask your administrator." Its cards read "Withdrawn by an administrator" on the approvals page, in the chat and on My requests. An agent that asks again is told the request was ended and the action won't run.
 - **Safe to use in a hurry.** These only take authority away, so they work with any current admin sign-in, without the 15-minute fresh sign-in that changes need. The demo tools' machine sign-in can't use them. Another customer's request or card reads as not found.
 - **Proven.** Gateway: the full suite (2,988) passes, with one test skipped by design; 26 planted faults, all caught. Dashboard: 14 new tests, and its CI now runs every test file. Console: 4 new tests, 182 in all.
+- **Shown live.** On a copy of the gateway with copies of the console and the agents: an admin withdrew a held order's card, and the person's approvals page showed "Withdrawn by an administrator"; an admin ended a running console request after two of its six steps, its next steps were refused, and the person's request read "ended by an administrator" with "If you still need it, ask your administrator."; ending a request from its waiting card stopped the whole request. The model's choices came from a small local stand-in, because the hosted model wasn't available for this run; everything else was real.
 
 ## Honest limits (and when they're addressed)
 | Limit | What it means today | When |
