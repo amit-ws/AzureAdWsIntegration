@@ -258,7 +258,7 @@ Every milestone ends with the finance demo and `mvn test` (including test-compil
 | M2 | Keep what servers and agents declare; pin every capability | L | All 137 tools (133 Alpha Vantage, 4 broker), both server declarations, 4 skills and 4 agent cards pinned and unchanged across two restarts and a reconnect, every listing after a restart applied; the broker's three check tools record one conforming, one wrong and one missing structured result. | 6, 9, 10 |
 | M3 | Approved label store; finance reference labels | M | Finance demo identical with labels from the store. | 3, 6, 10 |
 | M4 | Label drafter, handovers and review API | L | All 133 Alpha Vantage tools drafted; nothing applies before approval; finance demo identical. | 2, 3, 6, 7, 10, 12 |
-| M5 | Admin sign-in everywhere, Intent setup page, drift enforced | L | A changed finance tool is blocked or asks until re-approved; no admin or tool-server route answers without a sign-in. | 3, 5, 6, 7, 9, 10, 12, 13, 26 |
+| M5 | Admin sign-in everywhere, Intent setup page, drift enforced | L | A changed finance tool is blocked or asks until re-approved; no admin or tool-server route answers without a sign-in (in the WS backend, its own sign-in; the gateway's own admin sign-in is parked, section 19.5). | 3, 5, 6, 7, 9, 10, 12, 13, 26 |
 | M6 | Packs and doors in the same store; finance pack 1 | M | The pdp package no longer imports intent; every door runs the same checks. | 11, 13, 14, 16, 29 |
 | M7 | Reason codes, pack wording, screens show server text | L | Same words on every screen (the user checks by eye); ratchet down. | 13, 17, 22, 23 |
 | M7b | Keys and records an auditor can trust | L | No intent decision or answer can be lost or edited unseen; no built-in key left in the code. | 21, 22 |
@@ -1391,13 +1391,13 @@ Steps 1 to 24 close the open admin routes and put what's built on screens; a few
 | 2 | The demo tools sign in as a machine admin | M5 (brought forward) | S |
 | 3 | Policy pages need an admin sign-in | M5 (brought forward) | S |
 | 4 | Server and agent pages need an admin sign-in | M5 (brought forward) | M |
-| 5 | Records pages need an admin sign-in, and the fixed tenant goes | M5 (brought forward) | M |
-| 6 | Sign-in checks an auditor expects, and a locked console setup | M5 (brought forward) and built: hardening | M |
+| 5 | Records pages need an admin sign-in, and the fixed tenant goes (parked, section 19.5) | M5 (brought forward) | M |
+| 6 | Sign-in checks an auditor expects, and a locked console setup (parked, section 19.5) | M5 (brought forward) and built: hardening | M |
 | 7 | Labels in use and tools nobody reviewed, on screen | Built: screens (M2's Step 0 in the plan layout) | M |
 | 8 | One request line on every screen, from the gateway's summary | Built: screens (its words move into the config pack in M7, Step 54) | S |
 | 9 | Limits and settings in force, on screen | Built: screens (M2's Step 0 in the plan layout) | S |
-| 10 | A named admin on every change | M5 (brought forward) | S |
-| 11 | A second admin for sign-in server changes, and a second admin account | M5 (brought forward) | M |
+| 10 | A named admin on every change (parked, section 19.5) | M5 (brought forward) | S |
+| 11 | A second admin for sign-in server changes, and a second admin account (parked, section 19.5) | M5 (brought forward) | M |
 | 12 | Waiting approvals, seen by admins | Built: screens | M |
 | 13 | Admins end a request or withdraw an approval | M5 (brought forward) | M |
 | 14 | Saying no is one click | M16 (brought forward: the one-click no) | S |
@@ -1570,6 +1570,8 @@ The last open admin routes close: the Audit Log, CISO, compliance and processed-
 - **Console:** None needed (Step 1 moved its only admin read)
 - **Shown live when:** Unsigned calls to any `/api/admin/**` or `/api/mcp/**` route get 401; signed in, every dashboard page works; readout.py runs; the console trail still shows.
 
+**Status (2026-12-19): parked by the owner (section 19.5).** Built, tested and shown live on a copy of the gateway, but not committed. The changes are kept as patch files outside the repositories.
+
 #### Step 6. Sign-in checks an auditor expects, and a locked console setup
 
 *M5 (brought forward) and built: hardening. Size M. Needs: Step 5. Basis: Validate issuer and audience (RFC 8725); OWASP ASVS access control and configuration; secrets released only to their own destination (OWASP Secrets Management Cheat Sheet).*
@@ -1580,6 +1582,8 @@ Tokens from the wrong issuer or meant for another app are refused everywhere, on
 - **Dashboard:** Configuration shows the issuer, audience and allowed origins in force, read-only.
 - **Console:** Changing the gateway address or the console's name needs an admin sign-in and is recorded (server.js:200-239); the sign-in page stops showing internal addresses.
 - **Shown live when:** A token from another issuer or audience is refused; a page on another origin can't call an admin route; an unsigned POST `/api/environment` is refused; a server naming a key outside the tool-server prefix is refused; pointing a saved server at a new address without entering its keys again is refused.
+
+**Status (2026-12-19): parked by the owner (section 19.5).**
 
 #### Step 7. Labels in use and tools nobody reviewed, on screen
 
@@ -1631,6 +1635,8 @@ Every change to policies, servers, profiles, agents, keys and sign-in settings n
 - **Console:** None needed
 - **Shown live when:** Edit a policy and a profile: both show your name, and the Admin changes list has both.
 
+**Status (2026-12-19): parked by the owner (section 19.5).** Intent changes already name their admin: labels, drafts and the intent setting.
+
 #### Step 11. A second admin for sign-in server changes, and a second admin account
 
 *M5 (brought forward). Size M. Needs: Step 10; the owner runs the updated admin seed script. Basis: Dual control on identity settings (SOX IT general controls, segregation of duties); required reviewers (GitHub environments).*
@@ -1641,6 +1647,8 @@ Changing the sign-in server needs a fresh sign-in and a second admin, as the pla
 - **Dashboard:** A 'Waiting for a second admin' card and an approval inbox on Configuration > Authentication.
 - **Console:** None needed
 - **Shown live when:** A sign-in server change by one admin waits until the second admin approves it; the intent switch still works for one admin with a reason.
+
+**Status (2026-12-19): parked by the owner (section 19.5).** The second-admin inbox and the second admin account move to Step 38, which needs them for loosening labels.
 
 #### Step 12. Waiting approvals, seen by admins
 
@@ -1657,7 +1665,7 @@ Admins see every step waiting for a person's answer across the tenant, how long 
 
 #### Step 13. Admins end a request or withdraw an approval
 
-*M5 (brought forward). Size M. Needs: Steps 5 and 12. Basis: Containment and session termination (NIST IR-4, AC-12).*
+*M5 (brought forward). Size M. Needs: Step 12 (Step 5 is parked; this step's routes need the admin sign-in, as the In-Flight routes already do). Basis: Containment and session termination (NIST IR-4, AC-12).*
 
 An admin who sees a request going wrong can end it, or withdraw one waiting card, without switching intent off for everyone or blocking the person.
 
@@ -1768,7 +1776,7 @@ Admins manage the custom values their policies use on a page, and see the guards
 
 #### Step 22. Find any run, and move between Runs and the Audit Log
 
-*Built: screens. Size M. Needs: Step 5. Basis: Audit review, analysis and reporting (NIST AU-6, AU-7).*
+*Built: screens. Size M. Needs: nothing more (Step 5 is parked, so the Audit Log keeps today's reads). Basis: Audit review, analysis and reporting (NIST AU-6, AU-7).*
 
 Admins find the runs a review needs, by person, agent, tool, state, outcome, run id or trace id, and jump between a run and its audit records.
 
@@ -1974,11 +1982,11 @@ An admin approves a draft, edits it with a role picker or rejects it; loosening 
 
 #### Step 38. A second admin to loosen, and export and import
 
-*M4. Size M. Needs: Steps 37 and 11 (the inbox and the second admin account). Basis: Segregation of duties, no self-review (SOX; GitHub environments).*
+*M4. Size M. Needs: Step 37 (Step 11 is parked, so this step builds the second-admin inbox and adds the second admin account to the local sign-in setup). Basis: Segregation of duties, no self-review (SOX; GitHub environments).*
 
 Loosening money, send or privilege needs a second admin, so one person can't open a risky hole; setups move between tenants as files that import as drafts.
 
-- **Gateway:** Two-admin rule for loosening money, send or privilege (section 6; reuses Step 11's inbox); a one-admin tenant keeps the stricter label; export and import as drafts.
+- **Gateway:** Two-admin rule for loosening money, send or privilege (section 6; a waiting-change inbox built here, reused by later two-admin rules); a one-admin tenant keeps the stricter label; export and import as drafts.
 - **Dashboard:** The second-admin inbox for label changes; Export and Import on the setup page.
 - **Console:** None needed
 - **Shown live when:** Loosen a label: it waits for the second admin account; export the finance labels and import them into a clean tenant as drafts.
@@ -2718,7 +2726,7 @@ A second business, customer support, is set up only by connecting its servers an
 
 #### Step 105. Two admins approve support
 
-*M19. Size M. Needs: Step 104; the second admin account (Step 11). Basis: Segregation of duties (SOX).*
+*M19. Size M. Needs: Step 104; the second admin account (Step 38). Basis: Segregation of duties (SOX).*
 
 Two admins approve the whole support setup on the dashboard and move it into a clean tenant.
 
@@ -2866,7 +2874,7 @@ The person sees which confirmed steps will run without another card.
 | M2 | Steps 7 and 9 (M2's Step 0: labels, unreviewed tools, limits), then 25 (the design saved in the gateway's docs, its lines re-checked, then Stages 1 and 2), 26 (Stage 3), 27, 28 (Stage 4), 29 (Stage 5, the agents repository), 30 (Stage 6), 32 (Stage 7), 33 (Stage 8): all 8 design stages, one commit each, plus the read-only route and every screen | Nothing. The parked stateless door gets no new M2 work; its Stage 4 and 6 tests stay as regression checks. Whether M2's tests join the CI must-pass list is left to the owner, as the M2 design says. |
 | M3 | Steps 34, 35 | Nothing. |
 | M4 | Steps 36 to 40 (Step 40 also fetches again an agent card that failed at start-up); the setup page ships with these steps instead of waiting for M5 | Nothing. |
-| M5 | Steps 1 to 6, 10, 11 and 13 (brought forward), 41, 42, 43; the Intent setup page lands with M4's Steps 36 and 37 | Nothing. Its stateless-door piece (StatelessMcpServerInitializer, M5 in section 10) is parked with that door, which keeps today's lists without titles or output schemas. |
+| M5 | Steps 1 to 4 and 13 (brought forward; Steps 5, 6, 10 and 11 parked, section 19.5), 41, 42, 43; the Intent setup page lands with M4's Steps 36 and 37 | Nothing. Its stateless-door piece (StatelessMcpServerInitializer, M5 in section 10) is parked with that door, which keeps today's lists without titles or output schemas. |
 | M6 | Steps 44 to 48 | Nothing. 'Every door runs the same checks' reaches the parked stateless door only through shared code; its revoked-pass record is already in M1 work. |
 | M7 | Steps 52, 53, 54; the request line reads the same on every screen early (Step 8) and is rendered from the door's pack wording in Step 54 | Nothing. |
 | M7b | Steps 55 to 60 | Nothing. |
@@ -2889,6 +2897,7 @@ The person sees which confirmed steps will run without another card.
 
 ### 19.5 Parked, and outside the plan
 
+- **The gateway's own admin sign-in (Steps 5, 6, 10 and 11).** Parked by the owner on 2026-12-19. The WS backend already signs in the admin on the gateway and the person on the console, and this code moves into the WS backend, so the gateway doesn't need a sign-in of its own. What is built stays: Steps 1 to 4 (the person's trail from their own sign-in, the demo tools' machine sign-in, and the admin sign-in on the policy, server, agent and identity pages). Step 5 was built, tested and shown live on a copy of the gateway, but not committed; its changes are kept as patch files outside the repositories. Intent needs no stronger sign-in: its records already name the admin behind every intent change (labels, drafts and the intent setting), and the two-admin rule for loosening stays in the plan as Step 38, which builds its own second-admin inbox. **When this code moves into the WS backend:** keep the backend's sign-ins in place of the gateway's admin sign-in (the `security/admin` package: the admin chain and its routes list, first-setup rule, token decoder, refused-call records and the demo tools' machine sign-in), and have `AdminActor`, which the intent, policy, agent and identity routes read to name the admin, come from the backend's signed-in user.
 - **The stateless tool door (`/stateless/mcp`).** Parked by the owner on 2026-12-13. What is built stays: its own pass, the agent's credential check, person and service-identity checks in every state, and lists of the agent's own tools. No more work: it gets no titles or output schemas (M5), no published templates (M14) and no new checks beyond shared code (M6); it keeps today's lists, the safer side, and its tests stay as regression checks. Its list records also keep lacking the caller's address (features doc: "A few records can miss a detail").
 - **Other front doors (ChatGPT, Copilot, Claude).** Outside the plan, unchanged: needs its own design after the plan, most likely through Netskope's proxy plus vendor hooks (section 15).
 - **Automated jobs (no person typing).** Outside the plan, unchanged: a separate track with standing mandates an admin approves; M9 reserves the source, and runs with no person stay blocked while intent is on.
