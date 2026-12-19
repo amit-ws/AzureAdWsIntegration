@@ -1043,6 +1043,16 @@ side door checks every pass the way the front desk does.
 - **Proven.** Dashboard: 244 page tests; 9 planted faults, all caught. Gateway: the full suite (3,006) passes; 3 planted faults in the new guard, all caught.
 - **Shown live.** On a copy of the gateway, through the dashboard's own page code: an admin added `tradeRisk` (from the header X-Trade-Risk, 0 when it's missing), a policy used it, and switching it off, deleting it and changing its type were each refused naming that policy; a new display name saved; a name the gateway keeps for itself was refused; with the policy gone, the attribute could be deleted.
 
+### Build order, step 22. Find any run, and move between Runs and the Audit Log (engine plan, section 19 step 22)
+*In plain words: an admin reviewing what happened finds the runs they need, by person, agent, tool, state or outcome, or by pasting an id from the Audit Log, and moves between a run and its records in one click each way.*
+
+- **Find the runs a review needs.** Runs narrows to a person, an agent, a tool or skill, the state the gateway was in, and what happened: something was stopped, the person was asked, a question still waits, Watch only would have stepped in, or no admin has looked yet. Filters combine and stay inside the customer's own data.
+- **Open a run from any id.** Paste a run id, or a trace or correlation id from the Audit Log, and the run opens; several matches are listed newest first.
+- **From the people and agents pages.** A person's page has Their runs, matched by their exact sign-in, and an agent's page has Its runs.
+- **Between a run and its records.** A run opens its own records in the Audit Log, with a way back; each step opens its records, its token receipt and its processed data when it has them; a record or a trace that belongs to a run opens that run.
+- **Proven.** Gateway: the full suite (3,011) passes; 13 planted faults, all caught. Dashboard: 259 page tests; 12 planted faults, all caught.
+- **Shown live.** On a copy of the gateway, through the dashboard's own page code: a person's runs from Identities, a step's records and back, the Audit Log on one run's records, and a pasted trace id opening its run; every filter's count matched a count taken straight from the database.
+
 ## Honest limits (and when they're addressed)
 | Limit | What it means today | When |
 |---|---|---|
