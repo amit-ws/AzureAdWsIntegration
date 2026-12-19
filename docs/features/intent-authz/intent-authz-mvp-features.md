@@ -1021,6 +1021,18 @@ side door checks every pass the way the front desk does.
 - **Proven.** Gateway: the full suite (2,988) passes, with one test skipped by design; 26 planted faults, all caught. Dashboard: 14 new tests, and its CI now runs every test file. Console: 4 new tests, 182 in all.
 - **Shown live.** On a copy of the gateway with copies of the console and the agents: an admin withdrew a held order's card, and the person's approvals page showed "Withdrawn by an administrator"; an admin ended a running console request after two of its six steps, its next steps were refused, and the person's request read "ended by an administrator" with "If you still need it, ask your administrator."; ending a request from its waiting card stopped the whole request. The model's choices came from a small local stand-in, because the hosted model wasn't available for this run; everything else was real.
 
+### Build order, step 20. Policies that ask the person: shown, tested, explained (engine plan, section 19 step 20)
+*In plain words: an admin can write a policy that asks the person instead of blocking, give the person a short reason in their own words, see which policies ask, try a policy before saving it, and look up the intent values a policy can use. The person sees the admin's reason on the card, marked as the administrator's.*
+
+- **Asks the person, with a reason.** On Policies, the kind can be Allow, Block or Asks the person. Asking adds a reason box: up to 200 characters the person will read. The page writes the marks into the policy text, so the text stays the one true copy, and it never writes a reason that would break the policy.
+- **A reason that reads like a person wrote it.** The gateway refuses a reason with ids, rule or value names, code marks or the policy's own name, and a reason on a policy that doesn't ask. A reason that stops passing that check is never shown.
+- **The person sees it.** A card the ask policy leads shows the reason as "Your administrator's reason: ...". When the card is led by something else, like an order to confirm, the admin's reason shows beside it.
+- **Easy to find.** The list, the counts, the filter and the policy view mark the policies that ask the person.
+- **Test before saving.** Test run asks the gateway what it would decide, as any agent or as an agent from the registry, and shows the answer in plain words, what decided it, and that intent rules aren't part of a test run because they need a person's request.
+- **The intent values, listed.** A list on the policy forms shows every intent value a policy can use, how to write it, its fixed words and what it means, and puts one into the policy at the cursor. The policy assistant knows them too, and knows how to ask.
+- **Proven.** Gateway: the full suite (3,005) passes, with one test skipped by design; 12 planted faults, all caught. Dashboard: 236 page tests; 10 planted faults, all caught. Console: 184 tests; a planted fault caught.
+- **Shown live.** On a copy of the gateway with copies of the console and the agents: an ask policy on the broker's order tool was written through the dashboard's own page code with the reason "Orders need your OK while we review trading limits."; a test run as any agent read Blocked, because no policy allows any agent to order, and as the advisor read "Asks the person", both with the intent-rules note; the person's "Buy 10 MSFT" card read "Confirm this order" and "Your administrator's reason: Orders need your OK while we review trading limits." The model's choices came from a small local stand-in, because the hosted model wasn't available for this run; everything else was real.
+
 ## Honest limits (and when they're addressed)
 | Limit | What it means today | When |
 |---|---|---|
