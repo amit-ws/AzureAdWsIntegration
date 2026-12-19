@@ -1033,6 +1033,16 @@ side door checks every pass the way the front desk does.
 - **Proven.** Gateway: the full suite (3,005) passes, with one test skipped by design; 12 planted faults, all caught. Dashboard: 236 page tests; 10 planted faults, all caught. Console: 184 tests; a planted fault caught.
 - **Shown live.** On a copy of the gateway with copies of the console and the agents: an ask policy on the broker's order tool was written through the dashboard's own page code with the reason "Orders need your OK while we review trading limits."; a test run as any agent read Blocked, because no policy allows any agent to order, and as the advisor read "Asks the person", both with the intent-rules note; the person's "Buy 10 MSFT" card read "Confirm this order" and "Your administrator's reason: Orders need your OK while we review trading limits." The model's choices came from a small local stand-in, because the hosted model wasn't available for this run; everything else was real.
 
+### Build order, step 21. Custom attributes on a screen (engine plan, section 19 step 21)
+*In plain words: admins manage the custom values their policies decide on, such as a risk score an agent sends, on a page of their own, and the page shows the gateway's guards as it gives them: a name the gateway keeps for itself is refused, and an attribute a policy uses can't be deleted, switched off or given a new type.*
+
+- **One page for them.** Custom Attributes lists each value as policies write it (`context.riskScore`), its type, where the value comes from (a fixed value, a header the agent sends, or the agent's own record) and whether it's on. Add, edit, switch on or off, and delete are all there.
+- **Plain checks before anything is sent.** The page says what's missing or wrong in plain words: a name, letters and digits only, a name already taken, the value or header or field the source needs, a whole number for a number. The name can't change once made, because policies refer to it.
+- **The gateway's guards, shown.** Switching off or deleting an attribute a policy uses is refused, and the page keeps the gateway's answer, which names that policy, until the next change.
+- **New guard: a type that policies rely on stays.** Changing an attribute's type, say from a whole number to text, would leave a policy comparing the wrong kind of value, so the gateway now refuses it while a policy names the attribute. Other changes, like its display name or its fallback value, still go.
+- **Proven.** Dashboard: 244 page tests; 9 planted faults, all caught. Gateway: the full suite (3,006) passes; 3 planted faults in the new guard, all caught.
+- **Shown live.** On a copy of the gateway, through the dashboard's own page code: an admin added `tradeRisk` (from the header X-Trade-Risk, 0 when it's missing), a policy used it, and switching it off, deleting it and changing its type were each refused naming that policy; a new display name saved; a name the gateway keeps for itself was refused; with the policy gone, the attribute could be deleted.
+
 ## Honest limits (and when they're addressed)
 | Limit | What it means today | When |
 |---|---|---|
