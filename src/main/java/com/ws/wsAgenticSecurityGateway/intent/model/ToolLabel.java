@@ -21,7 +21,7 @@ import java.util.Optional;
  *
  * @param type          the kind of capability (TOOL or SKILL; prompts and resources are not labelled in the MVP)
  * @param name          the exact public name the gateway uses, e.g. {@code <server>_<tool>} or {@code <agent>.<skill>}
- * @param effect        read, write or send
+ * @param effect        read, write or send, or for a skill, hand work to another agent (handover)
  * @param targetArg     the argument naming what the call acts on, or null if it acts on no one thing
  * @param targetIsList  true when {@link #targetArg} holds a comma-separated list (every item is a target)
  * @param sideArg       the argument holding the buy/sell direction (writes only), or null

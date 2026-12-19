@@ -106,7 +106,8 @@ class LabelStoreDbTest {
         String tenant = tenant();
         keepFinance(tenant, Map.of());
 
-        assertThat(devSeed.seed(tenant)).isEqualTo(new DevSeed.Result(16, 16, 0, 0, 0));
+        // The four skills' agents are marked as acting only through the gateway (build order step 39).
+        assertThat(devSeed.seed(tenant)).isEqualTo(new DevSeed.Result(16, 16, 0, 0, 0, 4));
 
         List<StoredLabel> all = store.all(tenant);
         assertThat(all).hasSize(16);
@@ -114,7 +115,7 @@ class LabelStoreDbTest {
         assertThat(all).allSatisfy(l -> {
             assertThat(l.status()).isEqualTo(LabelStatus.APPROVED);
             assertThat(l.version()).isEqualTo(1);
-            assertThat(l.source()).isEqualTo("pack:finance/1");
+            assertThat(l.source()).isEqualTo("pack:finance/2");
             assertThat(l.approvedBy()).isEqualTo(DevSeed.ACTOR);
             assertThat(l.approvedAt()).isNotNull();
             assertThat(l.reason()).contains("Finance reference pack").contains("approved automatically");
@@ -172,7 +173,7 @@ class LabelStoreDbTest {
         String tenant = tenant();
         keepFinance(tenant, Map.of("broker", changed("place_order")));
 
-        assertThat(devSeed.seed(tenant)).isEqualTo(new DevSeed.Result(16, 15, 0, 0, 1));
+        assertThat(devSeed.seed(tenant)).isEqualTo(new DevSeed.Result(16, 15, 0, 0, 1, 4));
         StoredLabel order = label(tenant, "broker", "place_order");
         assertThat(order.status()).isEqualTo(LabelStatus.DRAFT);
         assertThat(order.approvedBy()).isNull();
@@ -280,11 +281,11 @@ class LabelStoreDbTest {
         StoredLabel mine = store.draft(tenant, quote, other.source(), kept(tenant, "alphavantage", "GLOBAL_QUOTE"),
                 "admin@acme.example", "Our own label.", Instant.now());
 
-        assertThat(devSeed.seed(tenant)).isEqualTo(new DevSeed.Result(15, 15, 0, 0, 0));
+        assertThat(devSeed.seed(tenant)).isEqualTo(new DevSeed.Result(15, 15, 0, 0, 0, 4));
         StoredLabel after = label(tenant, "alphavantage", "GLOBAL_QUOTE");
         assertThat(after.id()).isEqualTo(mine.id());
         assertThat(after.status()).isEqualTo(LabelStatus.DRAFT);
-        assertThat(after.source()).isEqualTo("pack:house/1");
+        assertThat(after.source()).isEqualTo("pack:house/2");
         assertThat(store.history(tenant, mine.id())).hasSize(1);
         // Nor retired, though it isn't in the finance pack's source.
         assertThat(seedWith(pack(packTree -> remove(packTree, "alphavantage_GLOBAL_QUOTE")), tenant).retired()).isZero();

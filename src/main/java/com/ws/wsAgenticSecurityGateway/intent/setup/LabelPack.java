@@ -325,13 +325,14 @@ public final class LabelPack {
         }
 
         if (r.effect() == null) {
-            p.add("effect is missing (READ, WRITE or SEND)");
+            p.add("effect is missing (READ, WRITE, SEND or HANDOVER)");
         }
         if (r.outsideContent() == null) {
             p.add("outsideContent must be stated (true or false)");
         }
 
-        // Risk tier: a pack can't mark a change low (only an admin can), and reads and sends have one tier each.
+        // Risk tier: a pack can't mark a change or a handover low (only an admin can), and reads and sends have one tier
+        // each.
         if (r.riskTier() == null) {
             p.add("riskTier is missing (NONE, MEDIUM or HIGH)");
         } else if (r.effect() != null) {
@@ -351,7 +352,15 @@ public final class LabelPack {
                         p.add("a send's riskTier must be HIGH");
                     }
                 }
+                case HANDOVER -> {
+                    if (r.riskTier() != LabelRiskTier.MEDIUM && r.riskTier() != LabelRiskTier.HIGH) {
+                        p.add("a handover's riskTier must be MEDIUM or HIGH (only an admin can mark one LOW)");
+                    }
+                }
             }
+        }
+        if (r.effect() == ToolEffect.HANDOVER && r.type() != CapabilityType.SKILL) {
+            p.add("only a skill can hand work to another agent (HANDOVER)");
         }
 
         // Argument names: exact, and each argument plays at most one role.
@@ -394,6 +403,9 @@ public final class LabelPack {
                     if (r.sideArg() != null || r.quantityArg() != null) {
                         p.add("a send may not name a side or quantity");
                     }
+                }
+                case HANDOVER -> {
+                    // refused above: only a skill hands work over
                 }
             }
         }

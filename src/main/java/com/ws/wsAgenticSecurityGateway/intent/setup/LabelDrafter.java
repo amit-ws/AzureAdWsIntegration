@@ -50,18 +50,25 @@ import java.util.regex.Pattern;
  * Delete, money, privilege and contact flags come only from the tool's and inputs' names and from typed amount or
  * currency inputs; the same words in a description are shown as evidence and raise nothing.
  *
- * <p><b>How sure.</b> HIGH needs agreeing signals that include one the server doesn't write (today a config pack's
- * label for this exact version; the trusted-server mark comes with build order step 39). MEDIUM: two or more signals
- * the server wrote agree. LOW: one signal, none, or any question. So a write that claims to be a read everywhere it can
- * is never HIGH.
+ * <p><b>Handovers</b> (build order step 39). A skill of an agent with a gateway profile hands work to that agent,
+ * which acts through the gateway: it is drafted as a handover whatever its words say, since the gateway knows it from
+ * its own setup. Its words then say what the agent would do: they set its risk and stay as evidence, and never make it
+ * a read, a change or a send. A config pack that says otherwise is asked about, and the stricter reading is drafted.
+ *
+ * <p><b>How sure.</b> HIGH needs agreeing signals that include one the server doesn't write: a config pack's label
+ * for this exact version, or the trusted-server mark two admins set on the server (build order step 39), which vouches
+ * for what the server says about its tools. A handover drafted from the gateway profile is HIGH unless a question is
+ * open. MEDIUM: two or more signals the server wrote agree. LOW: one signal, none, or any question. So a write that
+ * claims to be a read everywhere it can is never HIGH, unless two admins marked its server trusted.
  *
  * <p><b>Risk.</b> None for a read, medium for a change, high for a change with a money, delete, privilege or contact
- * flag, for a send and for a tool nothing says anything about; never lower than the config pack's.
+ * flag, for a send and for a tool nothing says anything about; never lower than the config pack's. A handover is medium,
+ * or high when its words say the agent would send something or carry one of those flags.
  */
 public final class LabelDrafter {
 
-    /** Raised whenever drafting changes, so kept drafts are written again. */
-    public static final int VERSION = 1;
+    /** Raised whenever drafting changes, so kept drafts are written again (2: handovers and trusted servers). */
+    public static final int VERSION = 2;
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -94,7 +101,8 @@ public final class LabelDrafter {
     /** Where a signal came from. */
     enum Source {
         NAME("its name", false), DESCRIPTION("its description", false), EXAMPLES("its examples", true),
-        TAGS("its tags", true), HINTS("the server's hints", true), REFERENCE("the config pack", false);
+        TAGS("its tags", true), HINTS("the server's hints", true), REFERENCE("the config pack", false),
+        PROFILE("its agent's gateway profile", false);
 
         final String words;
         /** Whether the words name more than one thing ("the server's hints say", "its name says"). */
@@ -125,9 +133,21 @@ public final class LabelDrafter {
         return listed(who) + (plural ? " say" : " says");
     }
 
-    /** What one tool or skill declares, as the gateway keeps it (M2). */
+    /**
+     * What one tool or skill declares, as the gateway keeps it (M2), and what the gateway's own setup says about its
+     * server or agent (build order step 39).
+     *
+     * @param handsOver a skill of an agent with a gateway profile: it hands work to that agent
+     * @param trusted   a tool of a server two admins marked trusted at the address it is kept at
+     */
     public record Declared(String protocol, String owner, CapabilityType type, String key, String pinFormat,
-                           String pin, String definitionJson) {
+                           String pin, String definitionJson, boolean handsOver, boolean trusted) {
+
+        /** What it declares, with nothing known about its server or agent. */
+        public Declared(String protocol, String owner, CapabilityType type, String key, String pinFormat, String pin,
+                        String definitionJson) {
+            this(protocol, owner, type, key, pinFormat, pin, definitionJson, false, false);
+        }
     }
 
     private final Lexicon words;
@@ -187,8 +207,14 @@ public final class LabelDrafter {
         run.def = def;
         if (d.type() == CapabilityType.SKILL) {
             run.readSkill();
+            if (d.handsOver()) {
+                run.profile();
+            }
         } else {
             run.readTool();
+            if (d.trusted()) {
+                run.trusted();
+            }
         }
         run.reference(reference);
         ToolEffect effect = run.effect();
@@ -204,6 +230,12 @@ public final class LabelDrafter {
         JsonNode def;
         final Map<Source, ToolEffect> effects = new EnumMap<>(Source.class);
         final Map<Source, String> effectWords = new EnumMap<>(Source.class);
+        /**
+         * For a handover: what its own words say the agent would do, by source. They set its risk, never its effect.
+         */
+        final Map<Source, ToolEffect> would = new EnumMap<>(Source.class);
+        /** Two admins marked the server trusted: its own signals count as the independent one. */
+        boolean trusted;
         boolean hintSaysRead;
         /** The server's hint that the tool reaches outside systems: its answer may carry outside content. */
         boolean outside;
@@ -422,6 +454,21 @@ public final class LabelDrafter {
             }
         }
 
+        /** The agent has a gateway profile: the skill hands work to it (build order step 39). */
+        void profile() {
+            effects.put(Source.PROFILE, ToolEffect.HANDOVER);
+            effectWords.put(Source.PROFILE, null);
+            evidence("PROFILE", ToolEffect.HANDOVER.name(), "the agent has a gateway profile, so it acts through "
+                    + "the gateway", "the gateway's own setup", false);
+        }
+
+        /** Two admins marked the server trusted at this address (build order step 39). */
+        void trusted() {
+            trusted = true;
+            evidence("TRUST", "TRUSTED", "two admins marked this server trusted, so what it says about its tools "
+                    + "counts", "the gateway's own setup", false);
+        }
+
         void reference(Reference r) {
             if (r == null) {
                 return;
@@ -434,6 +481,15 @@ public final class LabelDrafter {
         }
 
         void setEffect(Source source, ToolEffect effect, String word) {
+            if (declared.handsOver() && declared.type() == CapabilityType.SKILL && source != Source.REFERENCE
+                    && source != Source.PROFILE) {
+                // A handover's own words say what the agent would do, through the gateway: they set its risk only.
+                ToolEffect before = would.get(source);
+                if (before == null || rank(effect) > rank(before)) {
+                    would.put(source, effect);
+                }
+                return;
+            }
             ToolEffect before = effects.get(source);
             if (before == null || rank(effect) > rank(before)) {
                 effects.put(source, effect);
@@ -468,16 +524,32 @@ public final class LabelDrafter {
                         + "the draft says it sends. "
                         + "Say which it does.");
             }
-            if (strictest != ToolEffect.READ && (effects.containsValue(ToolEffect.READ) || hintSaysRead)) {
+            boolean readHint = hintSaysRead && !(declared.handsOver() && declared.type() == CapabilityType.SKILL);
+            if (strictest != ToolEffect.READ && (effects.containsValue(ToolEffect.READ) || readHint)) {
                 List<Said> readers = new ArrayList<>(sourcesOf(ToolEffect.READ));
-                if (hintSaysRead && effects.get(Source.HINTS) != ToolEffect.READ) {
+                if (readHint && effects.get(Source.HINTS) != ToolEffect.READ) {
                     readers.add(new Said(Source.HINTS.words, Source.HINTS.plural));
                 }
                 question("Its signals disagree: " + say(readers) + " it only reads, but " + say(sourcesOf(strictest))
-                        + " it " + (strictest == ToolEffect.SEND ? "sends something" : "changes something")
+                        + " it " + does(strictest) + ". The stricter reading is drafted; say which is right.");
+            }
+            if ((strictest == ToolEffect.WRITE || strictest == ToolEffect.SEND)
+                    && effects.containsValue(ToolEffect.HANDOVER)) {
+                question("Its signals disagree: " + say(sourcesOf(ToolEffect.HANDOVER)) + " it hands work to "
+                        + "another agent, but " + say(sourcesOf(strictest)) + " it " + does(strictest)
                         + ". The stricter reading is drafted; say which is right.");
             }
             return strictest;
+        }
+
+        /** What an effect does, as a question says it after "it". */
+        String does(ToolEffect effect) {
+            return switch (effect) {
+                case READ -> "only reads";
+                case HANDOVER -> "hands work to another agent";
+                case WRITE -> "changes something";
+                case SEND -> "sends something";
+            };
         }
 
         List<Said> sourcesOf(ToolEffect effect) {
@@ -806,7 +878,8 @@ public final class LabelDrafter {
             if (reference != null && reference.label().riskTier().ordinal() > tier.ordinal()) {
                 tier = reference.label().riskTier();
             }
-            boolean readsOrUnknown = effect == null || effect == ToolEffect.READ;
+            // A handover's reply passes on what the other agent found, like a read's answer.
+            boolean readsOrUnknown = effect == null || effect == ToolEffect.READ || effect == ToolEffect.HANDOVER;
             outsideWords.forEach((w, where) -> {
                 if (readsOrUnknown) {
                     evidence("OUTSIDE", "OUTSIDE", w, where, true);
@@ -869,6 +942,10 @@ public final class LabelDrafter {
             if (effect == null || effect == ToolEffect.SEND) {
                 return LabelRiskTier.HIGH;
             }
+            if (effect == ToolEffect.HANDOVER) {
+                return would.containsValue(ToolEffect.SEND) || !flags.isEmpty() ? LabelRiskTier.HIGH
+                        : LabelRiskTier.MEDIUM;
+            }
             if (effect == ToolEffect.WRITE) {
                 return flags.isEmpty() ? LabelRiskTier.MEDIUM : LabelRiskTier.HIGH;
             }
@@ -879,12 +956,15 @@ public final class LabelDrafter {
             if (effect == null || !questions.isEmpty()) {
                 return Confidence.LOW;
             }
+            if (effect == ToolEffect.HANDOVER && effects.get(Source.PROFILE) == ToolEffect.HANDOVER) {
+                return Confidence.HIGH; // the gateway knows it from its own setup, not from the agent's words
+            }
             int agreeing = 0;
-            boolean notServer = false;
+            boolean notServer = trusted; // two admins vouch for what the server says about its tools
             for (Map.Entry<Source, ToolEffect> e : effects.entrySet()) {
                 if (e.getValue() == effect) {
                     agreeing++;
-                    notServer |= e.getKey() == Source.REFERENCE;
+                    notServer |= e.getKey() == Source.REFERENCE || e.getKey() == Source.PROFILE;
                 }
             }
             if (effect == ToolEffect.READ && hintSaysRead && !effects.containsKey(Source.HINTS)) {
@@ -952,11 +1032,7 @@ public final class LabelDrafter {
     // ── Helpers ───────────────────────────────────────────────────────────────────────────────────────
 
     static int rank(ToolEffect e) {
-        return switch (e) {
-            case READ -> 0;
-            case WRITE -> 1;
-            case SEND -> 2;
-        };
+        return e.strictness();
     }
 
     static ToolEffect effectOf(Verb v) {
@@ -1176,6 +1252,7 @@ public final class LabelDrafter {
             case READ -> "reads only";
             case WRITE -> "changes something";
             case SEND -> "sends something";
+            case HANDOVER -> "hands work to another agent";
         });
         if (l.targetArg() != null) {
             parts.add("acts on '" + l.targetArg() + "'" + (l.targetIsList() ? " (a list)" : ""));

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityProfileChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilitySnapshotChangedEvent;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,6 +9,8 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.time.Instant;
 import java.util.Iterator;
@@ -22,7 +25,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Drafts labels when a server or agent connects or changes (build order step 36): one queue, on the drafter's own
  * thread. Requests that arrive while a run waits are merged, so a burst of changes costs one run per server or agent.
  * It runs when the gateway is ready (every tenant) and whenever what a server or agent declares changes (that one),
- * with intent checks on, watch only or off: drafting changes no label and no decision. Never throws.
+ * with intent checks on, watch only or off: drafting changes no label and no decision. It also runs for an agent whose
+ * gateway profiles change (its skills hand work to it once it has one) and for a server marked trusted or no longer
+ * (build order step 39), after the change is saved. Never throws.
  */
 @Slf4j
 @Component
@@ -81,6 +86,40 @@ public class IntentSetupListener {
     @Order(170)
     public void onChanged(CapabilitySnapshotChangedEvent event) {
         if (on && event != null && event.tenant() != null && !event.tenant().isBlank()) {
+            request(new Work(event.tenant(), event.protocol(), event.owner()));
+        }
+    }
+
+    /** An agent's gateway profiles changed: its skills are drafted again, in every tenant that keeps it. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @Order(170)
+    public void onProfileChanged(CapabilityProfileChangedEvent event) {
+        if (!on || event == null || event.getAffectedAgentNames() == null
+                || event.getAffectedAgentNames().isEmpty()) {
+            return;
+        }
+        List<String> tenants;
+        try {
+            tenants = setup.tenants();
+        } catch (RuntimeException e) {
+            log.warn("The label drafter couldn't read which tenants keep agents whose profiles changed ({}); their "
+                    + "skills are drafted again with their next change", e.getClass().getSimpleName());
+            return;
+        }
+        for (String tenant : tenants) {
+            for (String agent : event.getAffectedAgentNames()) {
+                if (agent != null && !agent.isBlank()) {
+                    request(new Work(tenant, "A2A", agent));
+                }
+            }
+        }
+    }
+
+    /** A server was marked trusted, or no longer: its tools are drafted again. */
+    @EventListener(TrustMarks.Changed.class)
+    @Order(170)
+    public void onMarkChanged(TrustMarks.Changed event) {
+        if (on && event != null && event.tenant() != null && event.protocol() != null && event.owner() != null) {
             request(new Work(event.tenant(), event.protocol(), event.owner()));
         }
     }

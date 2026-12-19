@@ -36,7 +36,7 @@ import java.util.Map;
  * <ul>
  *   <li>Export writes the tenant's labels in force as a setup file, in the config pack format, so a file another admin
  *   reviewed can be read like a config pack. A label an admin marked low risk goes out as medium (a file can't mark a
- *   change low; only an admin can), and the file says so.</li>
+ *   change or a handover low; only an admin can), and the file says so.</li>
  *   <li>Import reads such a file and writes each label as a draft for review on the Intent setup page, never as a label
  *   in force. It's read like a config pack's label for that exact version: the tool's own signals still count, the
  *   stricter wins, and the draft asks where they disagree. A loosening imported this way still needs a reason, and a
@@ -107,7 +107,9 @@ public class LabelTransfer {
                 leftOut++;
                 continue;
             }
-            boolean low = s.label().effect() == ToolEffect.WRITE && s.riskTier() == LabelRiskTier.LOW;
+            // A file can't mark a change or a handover low (only an admin can): it carries medium.
+            boolean low = (s.label().effect() == ToolEffect.WRITE || s.label().effect() == ToolEffect.HANDOVER)
+                    && s.riskTier() == LabelRiskTier.LOW;
             LabelPack.RawLabel raw = raw(s, low ? LabelRiskTier.MEDIUM : s.riskTier());
             if (!LabelPack.check(raw).isEmpty()) {
                 leftOut++;
@@ -150,7 +152,7 @@ public class LabelTransfer {
                 .append(" Importing the file drafts each one for review; nothing changes until an admin approves it.");
         if (raised > 0) {
             b.append(' ').append(raised).append(raised == 1 ? " label" : " labels").append(" an admin marked low risk")
-                    .append(raised == 1 ? " comes" : " come").append(" in as medium: a file can't mark a change low.");
+                    .append(raised == 1 ? " comes" : " come").append(" in as medium: a file can't mark a change or a handover low.");
         }
         if (leftOut > 0) {
             b.append(' ').append(leftOut).append(leftOut == 1 ? " label was" : " labels were")

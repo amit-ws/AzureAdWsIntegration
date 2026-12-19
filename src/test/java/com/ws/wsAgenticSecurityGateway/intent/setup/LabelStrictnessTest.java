@@ -39,6 +39,37 @@ class LabelStrictnessTest {
     }
 
     @Test
+    @DisplayName("handover: a read where the label hands work over is looser, and a handover where it changes or sends; "
+            + "a change or send where it hands work over is stricter")
+    void handover() {
+        ToolLabel hands = new ToolLabel(CapabilityType.SKILL, "s", ToolEffect.HANDOVER, null, false, null, null, null,
+                false, null);
+        assertThat(LabelStrictness.looser(hands, LabelRiskTier.MEDIUM,
+                draft(ToolEffect.READ, null, false, null, null, null, false, LabelRiskTier.MEDIUM)))
+                .as("a read runs without a mark").contains("effect");
+        assertThat(LabelStrictness.looser(hands, LabelRiskTier.MEDIUM,
+                draft(ToolEffect.WRITE, null, false, null, null, null, false, LabelRiskTier.HIGH)))
+                .as("handing over a change is always refused").isEmpty();
+        assertThat(LabelStrictness.looser(hands, LabelRiskTier.MEDIUM,
+                draft(ToolEffect.SEND, null, false, null, null, null, false, LabelRiskTier.HIGH))).isEmpty();
+        assertThat(LabelStrictness.looser(hands, LabelRiskTier.MEDIUM,
+                draft(ToolEffect.HANDOVER, null, false, null, null, null, false, LabelRiskTier.LOW)))
+                .containsExactly("risk");
+        for (ToolEffect was : new ToolEffect[]{ToolEffect.WRITE, ToolEffect.SEND}) {
+            ToolLabel skill = new ToolLabel(CapabilityType.SKILL, "s", was, null, false, null, null, null, false,
+                    null);
+            assertThat(LabelStrictness.looser(skill, LabelRiskTier.HIGH,
+                    draft(ToolEffect.HANDOVER, null, false, null, null, null, false, LabelRiskTier.HIGH)))
+                    .as("a handover runs once its agent is marked; a skill that %s never runs", was)
+                    .contains("effect");
+        }
+        ToolLabel read = new ToolLabel(CapabilityType.SKILL, "s", ToolEffect.READ, null, false, null, null, null, false,
+                null);
+        assertThat(LabelStrictness.looser(read, LabelRiskTier.NONE,
+                draft(ToolEffect.HANDOVER, null, false, null, null, null, false, LabelRiskTier.MEDIUM))).isEmpty();
+    }
+
+    @Test
     @DisplayName("effect: a read for a change or send, or a change for a send, is looser; unknown never is")
     void effect() {
         ToolLabel send = label(ToolEffect.SEND, null, false, null, null, "to", false);

@@ -57,7 +57,7 @@
       "intent-send-not-asked": "A send, or an unreviewed tool, the person didn't ask for",
       "intent-off-task": "Outside the request",
       "intent-loop": "The same call repeated",
-      "intent-handover": "A change or a send handed to another agent",
+      "intent-handover": "Work handed to another agent",
       "intent-unlabelled-value": "An unreviewed tool passing on an address or an amount",
       "intent-unlabelled": "A tool with no label",
       "intent-change-in-research": "A change in a request for information",
@@ -76,6 +76,7 @@
       "READ": "Reads information",
       "WRITE": "Changes something",
       "SEND": "Sends something",
+      "HANDOVER": "Hands work to another agent",
       "UNKNOWN": "Not reviewed: treated as a change and a send"
     }
   },
@@ -2634,6 +2635,130 @@
         "outcomeLabel": "Sent; the other agent reported a problem",
         "hold": null,
         "effect": "Not reviewed: treated as a change and a send"
+      }
+    },
+    {
+      "name": "on-handover-not-marked-stopped",
+      "about": "On: work handed to another agent that two admins haven't marked as acting only through the gateway is stopped; the call reports an error code.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:21:20.100",
+        "eventSequence": 4,
+        "correlationId": "corr-20-handover",
+        "protocolMethod": "skillInvocation",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": null,
+        "serverName": null,
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "news.sentiment",
+          "resourceType": "SKILL",
+          "serverName": null,
+          "arguments": {
+            "input": "What is the news on TSLA?"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "another assistant can't be asked to do this for you yet",
+            "intentEffect": "HANDOVER",
+            "intentHandover": true
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:20.100",
+          "eventSequence": 4,
+          "correlationId": "corr-20-handover",
+          "protocolMethod": "skillInvocation",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": null,
+          "serverName": null,
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "news.sentiment",
+            "resourceType": "SKILL",
+            "serverName": null,
+            "arguments": {
+              "input": "What is the news on TSLA?"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "another assistant can't be asked to do this for you yet",
+              "intentEffect": "HANDOVER",
+              "intentHandover": true
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:21:20.110",
+          "eventSequence": 5,
+          "correlationId": "corr-20-handover",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "DENY",
+          "pdpPolicyId": "intent-handover",
+          "responsePayload": null
+        },
+        {
+          "eventType": "ORCHESTRATION_ERROR",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:21:20.120",
+          "eventSequence": 6,
+          "correlationId": "corr-20-handover",
+          "errorCode": -32003
+        }
+      ],
+      "expect": {
+        "correlation": "corr-20-handover",
+        "agent": "demo-advisor",
+        "resource": "news.sentiment",
+        "kind": "skill",
+        "server": null,
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "effect": "HANDOVER",
+        "decision": "DENY",
+        "policy": [
+          "intent-handover"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "not sent",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": -32003
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Stopped",
+        "decidedBy": "Intent rule: Work handed to another agent",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Not sent",
+        "hold": null,
+        "effect": "Hands work to another agent"
       }
     }
   ]

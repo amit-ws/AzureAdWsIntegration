@@ -72,7 +72,7 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.WORDS_WRONG_PLACE,
                 "The person's words came in on a call other than the one meant for them."));
         e.add(new Entry(IntentFacts.EFFECT, TEXT, words(ToolEffect.values(), IntentFacts.Values.UNKNOWN),
-                "What this step does: reads, changes something, sends, or unknown."));
+                "What this step does: reads, changes something, sends, hands work to another agent, or unknown."));
         e.add(new Entry(IntentFacts.REASON, TEXT, List.of(),
                 "The gateway's short reason for this step, in plain words; \"" + IntentFacts.Values.ON_TASK
                         + "\" when nothing is wrong."));
@@ -86,8 +86,8 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.LABEL_BROKEN, "The tool's review names an input the tool doesn't have."));
         e.add(yesNo(IntentFacts.UNLABELLED_VALUE, "An unreviewed tool whose inputs carry an email address, a phone "
                 + "number, a web link, an account number, an amount of money, or a recipient or destination, or couldn't be checked."));
-        e.add(yesNo(IntentFacts.HANDOVER,
-                "A step handed to another assistant that is unreviewed, or would change or send something."));
+        e.add(yesNo(IntentFacts.HANDOVER, "A step handed to another assistant that nobody marked as acting only "
+                + "through the gateway, or that is unreviewed, or would change or send something."));
         e.add(yesNo(IntentFacts.OUTSIDE_CONTENT_READ,
                 "Some step of this request already read content from outside, written by someone else."));
         e.add(yesNo(IntentFacts.LOOP, "The same assistant already tried this exact call the most times allowed."));

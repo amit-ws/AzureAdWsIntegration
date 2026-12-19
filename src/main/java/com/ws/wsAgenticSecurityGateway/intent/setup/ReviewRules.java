@@ -32,14 +32,14 @@ public final class ReviewRules {
     /**
      * A label as an admin approves it: what the checks read, its risk tier and an optional note.
      *
-     * @param effect         what it does: read, change (WRITE) or send
+     * @param effect         what it does: read, change (WRITE), send, or for a skill hand work to another agent
      * @param targetArg      the input naming what a call acts on, or null
      * @param targetIsList   true when that input holds a comma-separated list
      * @param actionArg      the input saying which way a change goes, or null
      * @param quantityArg    the input with the amount of a change, or null
      * @param recipientArg   the input naming who or where a send goes, or null
      * @param outsideContent true when the result may carry text someone else wrote
-     * @param riskTier       none for a read, low, medium or high for a change, high for a send
+     * @param riskTier       none for a read, low, medium or high for a change or a handover, high for a send
      * @param note           a note for people, or null
      */
     public record Proposed(ToolEffect effect, String targetArg, boolean targetIsList, String actionArg,
@@ -81,7 +81,10 @@ public final class ReviewRules {
     public static List<String> problems(CapabilityType type, Proposed p, Set<String> inputs) {
         List<String> out = new ArrayList<>();
         if (p.effect() == null) {
-            out.add("Choose what it does: reads only, changes something, or sends something.");
+            out.add(type == CapabilityType.SKILL
+                    ? "Choose what it does: reads only, changes something, sends something, or hands work to another "
+                    + "agent."
+                    : "Choose what it does: reads only, changes something, or sends something.");
         }
         if (p.riskTier() == null) {
             out.add("Choose its risk.");
@@ -102,7 +105,15 @@ public final class ReviewRules {
                         out.add("A tool that sends something is high risk.");
                     }
                 }
+                case HANDOVER -> {
+                    if (p.riskTier() == LabelRiskTier.NONE) {
+                        out.add("Handing work to another agent has a risk: choose low, medium or high.");
+                    }
+                }
             }
+        }
+        if (p.effect() == ToolEffect.HANDOVER && type != CapabilityType.SKILL) {
+            out.add("Only a skill can hand work to another agent.");
         }
 
         // Each input named is one of the tool's own, and plays one role.
@@ -156,6 +167,9 @@ public final class ReviewRules {
                     if (p.actionArg() != null || p.quantityArg() != null) {
                         out.add("A tool that sends something can't name which way or how much.");
                     }
+                }
+                case HANDOVER -> {
+                    // said above: only a skill hands work over
                 }
             }
         } else if (type != CapabilityType.TOOL && type != CapabilityType.SKILL) {

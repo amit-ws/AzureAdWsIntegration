@@ -119,8 +119,10 @@ public final class RunSteps {
         public JsonNode arguments() { return arguments; }
         /** The intent check's own reason for this step (only while intent was on), or null. */
         public String reasonFact() { return reasonFact; }
-        /** What the step does by its label (READ, WRITE, SEND; only while intent was on), or null. */
-        /** What the step does: READ, WRITE, SEND or UNKNOWN (not reviewed), or null when its records don't say. */
+        /**
+         * What the step does: READ, WRITE, SEND, HANDOVER or UNKNOWN (not reviewed), or null when its records don't
+         * say.
+         */
         public String effect() { return effect; }
         /** How a held step ended without an answer on its own records: "expired" or "withdrawn"; null otherwise.
          *  Shown only; not part of the compared contract. */
@@ -406,8 +408,8 @@ public final class RunSteps {
 
     /**
      * What a step does as its records say it (build order step 17): its own column, written in every state, or else
-     * On's effect fact on records from before the column. Only READ, WRITE, SEND or UNKNOWN, ignoring case and spaces;
-     * anything else says nothing.
+     * On's effect fact on records from before the column. Only READ, WRITE, SEND, HANDOVER or UNKNOWN, ignoring case
+     * and spaces; anything else says nothing.
      */
     static String effect(String value) {
         if (value == null) {
@@ -418,7 +420,7 @@ public final class RunSteps {
     }
 
     /** What a step may be recorded as doing. */
-    static final Set<String> EFFECTS = Set.of("READ", "WRITE", "SEND", "UNKNOWN");
+    static final Set<String> EFFECTS = Set.of("READ", "WRITE", "SEND", "HANDOVER", "UNKNOWN");
 
     /** A short word as it is, "(not shown)" for one of another shape, null when absent. */
     static String word(JsonNode value) {

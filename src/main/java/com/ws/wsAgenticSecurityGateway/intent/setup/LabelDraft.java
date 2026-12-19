@@ -11,14 +11,16 @@ import java.util.Set;
  * sure the drafter is, every signal behind it and what a person still has to answer. A draft decides nothing: only a
  * label an admin approves does (build order step 37).
  *
- * @param effect          what it does: read, change (WRITE) or send; null when nothing it declares says
+ * @param effect          what it does: read, change (WRITE) or send, or for a skill of an agent with a gateway
+ *                        profile, hand work to that agent (HANDOVER); null when nothing it declares says
  * @param targetArg       the input naming what a call acts on, or null
  * @param targetIsList    true when that input holds a comma-separated list
  * @param actionArg       the input saying which way a change goes (a change only), or null
  * @param quantityArg     the input holding the amount or quantity of a change, or null
  * @param recipientArg    the input holding who or where a send goes, or null
  * @param outsideContent  true when the result may carry text written by someone else
- * @param riskTier        none for a read, medium or high for a change, high for a send or an unknown tool
+ * @param riskTier        none for a read, medium or high for a change or a handover, high for a send or an unknown
+ *                        tool
  * @param flags           delete, money, privilege or contact, raised only by names and typed inputs
  * @param confidence      how sure the drafter is (section 8, labelling step 4)
  * @param roles           each input's role, strictest first when an input had several
@@ -51,8 +53,9 @@ public record LabelDraft(
 
     /**
      * How sure the drafter is (section 8, labelling step 4): HIGH when signals agree and one of them isn't written by
-     * the server (a config pack's label for this exact version); MEDIUM when two or more signals the server wrote
-     * agree; LOW for one signal, none, or any that disagree.
+     * the server (a config pack's label for this exact version, the gateway's own profile for a handover, or the
+     * trusted-server mark two admins set); MEDIUM when two or more signals the server wrote agree; LOW for one signal,
+     * none, or any that disagree.
      */
     public enum Confidence { HIGH, MEDIUM, LOW }
 
@@ -78,11 +81,13 @@ public record LabelDraft(
     /**
      * One signal.
      *
-     * @param signal     what kind of signal: VERB, HINT, REFERENCE, FLAG, WORD, OUTSIDE, ROLE, FOUND or CAUTION
-     * @param says       what it points to: READ, WRITE, SEND, OUTSIDE, a flag, a role, or CAUTION
+     * @param signal     what kind of signal: VERB, HINT, REFERENCE, FLAG, WORD, OUTSIDE, ROLE, FOUND or CAUTION; PROFILE
+     *                   (its agent has a gateway profile) or TRUST (two admins marked its server trusted)
+     * @param says       what it points to: READ, WRITE, SEND, HANDOVER, OUTSIDE, a flag, a role, CAUTION or TRUSTED
      * @param text       the word, hint or value kind read (server text when {@code fromServer})
      * @param where      where it was read, in plain words
-     * @param fromServer true when the server or agent wrote it (not verified); false for a config pack
+     * @param fromServer true when the server or agent wrote it (not verified); false for a config pack or the
+     *                   gateway's own setup
      */
     public record Evidence(String signal, String says, String text, String where, boolean fromServer) {
     }

@@ -95,7 +95,7 @@ public class IntentLabelDraftEntity {
     @Column(name = "label_version")
     private Integer labelVersion;
 
-    /** READ, WRITE or SEND; null when nothing it declares says. */
+    /** READ, WRITE, SEND or (a skill) HANDOVER; null when nothing it declares says. */
     @Column(name = "effect", length = 16)
     private String effect;
 

@@ -697,8 +697,7 @@ class IntentRulesOrchestrationTest {
 
     private static final String FORWARD = "mail_forward";
     private static final String RULE_22_TEXT = "The person didn't ask for anything to be sent, so this step was not run.";
-    private static final String RULE_25_TEXT = "Changes and sends can't be handed to another agent yet, so this step "
-            + "was not run.";
+    private static final String RULE_25_TEXT = "This work can't be handed to that agent yet, so this step was not run.";
     private static final String RULE_26_TEXT = "This tool hasn't been reviewed, and this step would pass on an "
             + "address, a destination, an account number or an amount of money, so it was not run.";
 

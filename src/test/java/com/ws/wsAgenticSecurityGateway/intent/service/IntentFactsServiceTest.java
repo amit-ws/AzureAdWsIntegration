@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
+import com.ws.wsAgenticSecurityGateway.intent.setup.TrustMarks;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -83,6 +84,7 @@ class IntentFactsServiceTest {
     private static final String SKILL = "news.sentiment";
     private static final String CHANGE_SKILL = "trading.place_order";
     private static final String SEND_SKILL = "reports.send";
+    private static final String HAND_SKILL = "market-data.quote";
 
     private static final String QUOTE_SCHEMA = "{\"type\":\"object\",\"properties\":{\"symbol\":{\"type\":\"string\"}}}";
     private static final String NEWS_SCHEMA = "{\"properties\":{\"tickers\":{},\"limit\":{},\"sort\":{}}}";
@@ -100,12 +102,15 @@ class IntentFactsServiceTest {
             CHANGE_SKILL, new ToolLabel(CapabilityType.SKILL, CHANGE_SKILL, ToolEffect.WRITE, "symbol", false, "side",
                     "quantity", null, false, "n"),
             SEND_SKILL, new ToolLabel(CapabilityType.SKILL, SEND_SKILL, ToolEffect.SEND, null, false, null, null, "to",
-                    false, "n"));
+                    false, "n"),
+            HAND_SKILL, new ToolLabel(CapabilityType.SKILL, HAND_SKILL, ToolEffect.HANDOVER, null, false, null, null,
+                    null, false, "n"));
 
     private IntentProperties props;
     private TaskStore store;
     private TaskStateRegistry registry;
     private IntentFactsService service;
+    private TestLabels.Fake fake;
     private UUID taskId;
     private long exp;
     private ListAppender<ILoggingEvent> logs;
@@ -115,7 +120,7 @@ class IntentFactsServiceTest {
         props = new IntentProperties();
         store = mock(TaskStore.class);
         registry = new TaskStateRegistry(props);
-        TestLabels.Fake fake = TestLabels.fake();
+        fake = TestLabels.fake();
         labels.values().forEach(fake::put);
         service = new IntentFactsService(props, store, registry, fake.catalog());
         taskId = UUID.randomUUID();
@@ -866,6 +871,54 @@ class IntentFactsServiceTest {
                 .as("with no send asked, the send rule refuses it first")
                 .containsEntry(IntentFacts.HANDOVER, true).containsEntry(IntentFacts.SEND_NOT_ASKED, true)
                 .containsEntry(IntentFacts.REASON, "your request didn't ask to send anything");
+    }
+
+    @Test
+    @DisplayName("step 39: work handed to an agent runs only once two admins marked it as acting only through the "
+            + "gateway, at the address it is reached at now; until then it is refused in plain words")
+    void handoverNeedsTheMark() {
+        givenTask(research("TSLA"));
+        Map<String, Object> unmarked = facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA")));
+        assertThat(unmarked).containsEntry(IntentFacts.HANDOVER, true).containsEntry(IntentFacts.EFFECT, "HANDOVER")
+                .containsEntry(IntentFacts.UNLABELLED, false)
+                .containsEntry(IntentFacts.REASON, "another assistant can't be asked to do this for you yet");
+
+        service.setTrustMarks(fake.marks("market-data"));
+        assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA"))))
+                .as("marked: the agent's own steps are each checked, so the handover runs")
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.EFFECT, "HANDOVER")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.REASON, "on task");
+        assertThat(facts(hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "TSLA", "side", "BUY",
+                "quantity", 1)))).as("a skill that changes something is refused, marked agent or not")
+                .containsEntry(IntentFacts.HANDOVER, true);
+
+        service.setTrustMarks(fake.marks("news"));
+        assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA"))))
+                .as("another agent's mark doesn't count").containsEntry(IntentFacts.HANDOVER, true);
+
+        service.setTrustMarks(fake.marks("market-data"));
+        fake.moveTo("A2A", "market-data", TestLabels.address("somewhere-else"));
+        assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA"))))
+                .as("an agent that moved isn't marked until two admins mark it again there")
+                .containsEntry(IntentFacts.HANDOVER, true);
+    }
+
+    @Test
+    @DisplayName("step 39: when the marks can't be read, or there are none on this gateway, nothing counts as marked")
+    void unreadableMarksCountAsUnmarked() {
+        givenTask(research("TSLA"));
+        service.setTrustMarks(new TrustMarks(null, null, null, null, null, null) {
+            @Override
+            public boolean gatewayOnly(String tenant, String protocol, String owner) {
+                throw new IllegalStateException("marks down");
+            }
+        });
+        assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA"))))
+                .containsEntry(IntentFacts.HANDOVER, true)
+                .containsEntry(IntentFacts.REASON, "another assistant can't be asked to do this for you yet");
+        service.setTrustMarks(null);
+        assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA"))))
+                .containsEntry(IntentFacts.HANDOVER, true);
     }
 
     @Test

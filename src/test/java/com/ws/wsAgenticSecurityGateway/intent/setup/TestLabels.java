@@ -256,6 +256,41 @@ public final class TestLabels {
             return new ToolLabelCatalog(store, registry);
         }
 
+        /**
+         * The agent of every skill these labels call a handover, marked as acting only through the gateway (build order
+         * step 39) at the address the test reaches it at, as the development setup marks the finance pack's. A test
+         * that moves an agent finds it no longer marked, as the gateway does.
+         */
+        public TrustMarks marksForHandovers() {
+            java.util.Set<String> agents = new java.util.HashSet<>();
+            for (StoredLabel s : labels) {
+                if (s.label().type() == CapabilityType.SKILL && s.label().effect() == ToolEffect.HANDOVER) {
+                    agents.add(s.protocol() + "\u0000" + s.owner());
+                }
+            }
+            return marks(agents);
+        }
+
+        /** These agents (by name) marked as acting only through the gateway, at the address the test reaches them at. */
+        public TrustMarks marks(String... agents) {
+            java.util.Set<String> marked = new java.util.HashSet<>();
+            for (String a : agents) {
+                marked.add("A2A\u0000" + a);
+            }
+            return marks(marked);
+        }
+
+        private TrustMarks marks(java.util.Set<String> marked) {
+            ToolLabelCatalog reader = catalog();
+            return new TrustMarks(null, null, null, reader, null, null) {
+                @Override
+                public boolean gatewayOnly(String tenant, String protocol, String owner) {
+                    return protocol != null && owner != null && marked.contains(protocol + "\u0000" + owner)
+                            && address(owner).equals(reader.addressOf(tenant, protocol, owner));
+                }
+            };
+        }
+
         private static LabelRiskTier tier(ToolLabel label) {
             return label.effect() == ToolEffect.READ ? LabelRiskTier.NONE : LabelRiskTier.HIGH;
         }

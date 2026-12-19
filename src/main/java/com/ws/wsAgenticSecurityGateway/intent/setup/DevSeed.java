@@ -4,6 +4,8 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilitySnapsh
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,6 +41,11 @@ import java.util.concurrent.locks.ReentrantLock;
  * moved to another address gets the pack's labels again there, approved the same way when the version is exact; where
  * a person approves each label, a moved server's tools wait for review. A tool whose address can't be read gets none.
  *
+ * <p>Handovers (build order step 39): the agent of each skill the pack labels a handover is marked as acting only
+ * through the gateway, at the address it is kept at now, so work handed to it runs on a development gateway as it
+ * would once two admins marked it. It is marked once per address: a mark a person took away stays taken away. Where a
+ * person approves each label, two admins mark each agent.
+ *
  * <p>The pack is always loaded and checked at startup, whether or not this setup is on, so a broken pack never ships.
  */
 @Slf4j
@@ -58,12 +65,15 @@ public class DevSeed {
     static final String REVISE_DRAFT_REASON = "The %s has a newer label for this %s, written for another version "
             + "than the one the gateway sees, so it needs a person's review.";
     static final String RETIRE_REASON = "No longer in the %s.";
+    static final String MARK_REASON = "The %s hands work to this agent; marked automatically by the development "
+            + "setup.";
 
     private final LabelStore store;
     private final IntentCapabilitySnapshotRepository snapshots;
     private final LabelPack pack;
     private final boolean on;
     private final Map<String, ReentrantLock> locks = new ConcurrentHashMap<>();
+    private TrustMarks marks;
 
     @Autowired
     public DevSeed(LabelStore store, IntentCapabilitySnapshotRepository snapshots, IntentProperties properties,
@@ -82,6 +92,12 @@ public class DevSeed {
         this.snapshots = snapshots;
         this.pack = pack;
         this.on = on;
+    }
+
+    /** The marks on agents, set for the pack's handovers (build order step 39). */
+    @Autowired(required = false)
+    void setMarks(TrustMarks marks) {
+        this.marks = marks;
     }
 
     @PostConstruct
@@ -132,9 +148,13 @@ public class DevSeed {
     }
 
     /** What one run did, for the log line and tests. */
-    record Result(int drafted, int approved, int revised, int retired, int waiting) {
+    record Result(int drafted, int approved, int revised, int retired, int waiting, int marked) {
+        Result(int drafted, int approved, int revised, int retired, int waiting) {
+            this(drafted, approved, revised, retired, waiting, 0);
+        }
+
         boolean changed() {
-            return drafted + approved + revised + retired > 0;
+            return drafted + approved + revised + retired + marked > 0;
         }
     }
 
@@ -149,8 +169,9 @@ public class DevSeed {
             Result r = seedLocked(tenant, Instant.now());
             if (r.changed()) {
                 log.info("Labels for tenant '{}' from the {}: {} drafted, {} approved automatically, {} updated, {} "
-                                + "retired; {} wait for a person's review", tenant, pack.displayName(), r.drafted(),
-                        r.approved(), r.revised(), r.retired(), r.waiting());
+                                + "retired; {} wait for a person's review; {} agent(s) marked as acting only through "
+                                + "the gateway", tenant, pack.displayName(), r.drafted(), r.approved(), r.revised(),
+                        r.retired(), r.waiting(), r.marked());
             }
             return r;
         } catch (RuntimeException e) {
@@ -255,7 +276,39 @@ public class DevSeed {
                 retired++;
             }
         }
-        return new Result(drafted, approved, revised, retired, waiting);
+        int marked = markHandovers(tenant, seen, now);
+        return new Result(drafted, approved, revised, retired, waiting, marked);
+    }
+
+    /**
+     * Marks the agent of each skill the pack labels a handover as acting only through the gateway, at the address the
+     * skill is kept at now, unless it was ever marked there. Returns how many it marked.
+     */
+    private int markHandovers(String tenant, Map<String, IntentCapabilitySnapshotEntity> seen, Instant now) {
+        if (marks == null) {
+            return 0;
+        }
+        Map<String, String> agents = new java.util.TreeMap<>(); // protocol and agent -> address, once each
+        for (LabelPack.PackLabel p : pack.labels()) {
+            if (p.type() != CapabilityType.SKILL || p.label().effect() != ToolEffect.HANDOVER) {
+                continue;
+            }
+            IntentCapabilitySnapshotEntity row = seen.get(key(p.protocol(), p.owner(), p.type().name(),
+                    Pins.s256(p.key())));
+            if (row != null && row.getEndpointS256() != null) {
+                agents.putIfAbsent(p.protocol() + "\u0000" + p.owner(), row.getEndpointS256());
+            }
+        }
+        int marked = 0;
+        for (Map.Entry<String, String> e : agents.entrySet()) {
+            int cut = e.getKey().indexOf('\u0000');
+            if (marks.seed(tenant, IntentTrustMarkEntity.GATEWAY_ONLY, e.getKey().substring(0, cut),
+                    e.getKey().substring(cut + 1), e.getValue(), ACTOR,
+                    String.format(MARK_REASON, pack.displayName()), now)) {
+                marked++;
+            }
+        }
+        return marked;
     }
 
     private record StoredLabelRef(java.util.UUID id, int version) {

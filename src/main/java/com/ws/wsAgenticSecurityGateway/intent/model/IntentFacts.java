@@ -80,8 +80,9 @@ public final class IntentFacts {
     /** How many companies the person didn't name this open task has looked up so far. */
     public static final String OPEN_TARGETS_USED = "intentOpenTargetsUsed";
     /**
-     * A step for another agent that is unreviewed, or would change or send something (M1): handing such a step over
-     * can't be approved yet.
+     * A step for another agent that is unreviewed, or would change or send something (M1), or that hands work to an
+     * agent two admins haven't marked as acting only through the gateway (build order step 39): handing such a step
+     * over can't be approved yet.
      */
     public static final String HANDOVER = "intentHandover";
     /**

@@ -14,9 +14,10 @@ import java.util.Objects;
  * (IntentFactsService), so "looser" means a call the reviewed label would stop or ask about could pass:
  *
  * <ul>
- *   <li><b>effect:</b> a read where the label changes or sends; a change where it sends, or a send where it changes,
- *       since each loses the other's checks. A draft that says nothing is never looser: an unreviewed tool counts as
- *       both a change and a send.</li>
+ *   <li><b>effect:</b> a read where the label changes, sends or hands work over; a change where it sends, or a send
+ *       where it changes, since each loses the other's checks; a handover where the label changes or sends, since a
+ *       skill that changes or sends is always refused and a handover runs once its agent is marked (build order step
+ *       39). A draft that says nothing is never looser: an unreviewed tool counts as both a change and a send.</li>
  *   <li><b>outside content:</b> off where the label has it on.</li>
  *   <li><b>risk:</b> a lower tier.</li>
  *   <li><b>target:</b> for a read or a send, none or another input where the label names one, since the call's values
@@ -37,7 +38,8 @@ public final class LabelStrictness {
         List<String> out = new ArrayList<>();
         ToolEffect want = reviewed.effect();
         ToolEffect got = draft.effect();
-        if (got != null && got != want && (got == ToolEffect.READ || want != ToolEffect.READ)) {
+        if (got != null && got != want && (got == ToolEffect.READ
+                || ((want == ToolEffect.WRITE || want == ToolEffect.SEND) && got != ToolEffect.READ))) {
             out.add("effect");
         }
         if (reviewed.outsideContent() && !draft.outsideContent()) {

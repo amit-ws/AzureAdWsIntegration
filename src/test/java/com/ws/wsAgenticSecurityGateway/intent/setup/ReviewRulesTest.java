@@ -96,7 +96,8 @@ class ReviewRulesTest {
     }
 
     @Test
-    @DisplayName("the rules agree with a config pack's on every combination, except that an admin may mark a change low")
+    @DisplayName("the rules agree with a config pack's on every combination, except that an admin may mark a change or "
+            + "a handover low")
     void sameRulesAsAConfigPack() {
         List<String> disagreements = new ArrayList<>();
         String[] names = {null, "symbol", "side", "quantity", "notes"};
@@ -114,7 +115,9 @@ class ReviewRulesTest {
                                                 action, amount, recipient, false, tier, null);
                                         boolean ours = ReviewRules.problems(type, p, ORDER_INPUTS).isEmpty();
                                         boolean pack = LabelPack.check(raw(type, p)).isEmpty();
-                                        boolean adminLow = effect == ToolEffect.WRITE && tier == LabelRiskTier.LOW;
+                                        // Only an admin marks a change or a handover low: a pack's is medium or high.
+                                        boolean adminLow = (effect == ToolEffect.WRITE || effect == ToolEffect.HANDOVER)
+                                                && tier == LabelRiskTier.LOW;
                                         boolean expected = adminLow ? LabelPack.check(raw(type, new ReviewRules
                                                 .Proposed(effect, target, asList, action, amount, recipient, false,
                                                 LabelRiskTier.MEDIUM, null))).isEmpty() : pack;
@@ -168,5 +171,25 @@ class ReviewRulesTest {
         assertThat(ReviewRules.words(List.of("effect", "risk", "target")))
                 .isEqualTo("what it does, its risk and the input it acts on");
         assertThat(ReviewRules.words(List.of())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("step 39: loosening a handover's label needs a second admin, said in plain words, whether the draft, "
+            + "the label in force or the admin's version hands work over")
+    void handoverNeedsASecondAdmin() {
+        IntentLabelDraftEntity skill = IntentLabelDraftEntity.builder().kind("SKILL").effect("HANDOVER")
+                .flags("").build();
+        assertThat(SetupReviewService.secondAdminWhy(skill, null, null)).containsExactly("hands work to another agent");
+        assertThat(SetupReviewService.secondAdminText(skill, null, null)).isEqualTo("This loosens the label of a "
+                + "skill that hands work to another agent, so a second admin must approve it. Until then nothing "
+                + "changes.");
+
+        IntentLabelDraftEntity read = IntentLabelDraftEntity.builder().kind("SKILL").effect("READ").build();
+        assertThat(SetupReviewService.secondAdminWhy(read, null, null)).isEmpty();
+        assertThat(SetupReviewService.secondAdminText(read, null, null)).isNull();
+        assertThat(SetupReviewService.secondAdminWhy(read, IntentLabelEntity.builder().effect("HANDOVER").build(),
+                null)).as("the label in force hands work over").containsExactly("hands work to another agent");
+        assertThat(SetupReviewService.secondAdminWhy(read, null, new ReviewRules.Proposed(ToolEffect.HANDOVER, null,
+                false, null, null, null, false, LabelRiskTier.LOW, null))).containsExactly("hands work to another agent");
     }
 }

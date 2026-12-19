@@ -792,13 +792,16 @@ class FinanceGoldenNetTest {
             // Every step in this world runs in one state, stamped when it starts, as the gateway stamps it.
             orchestrator.setIntentModeSource(Steps.modes(mode));
 
-            // The tenant's labels: the finance reference pack's, as the development setup approves them (step 34).
-            ToolLabelCatalog labels = TestLabels.financePackFor(TENANT).catalog(capabilities);
+            // The tenant's labels: the finance reference pack's, as the development setup approves them (step 34), and
+            // its handover agents marked as acting only through the gateway, as the development setup marks them (step 39).
+            TestLabels.Fake pack = TestLabels.financePackFor(TENANT);
+            ToolLabelCatalog labels = pack.catalog(capabilities);
             HoldKeys keys = new HoldKeys(crypto, props);
             RecordingHoldStore store = new RecordingHoldStore(holdRows, crypto, keys, props);
             HoldService holdService = new HoldService(props, store, keys, registry, labels, audit);
             IntentFactsService facts = new IntentFactsService(props, taskStore, registry, labels);
             facts.setHoldService(holdService);
+            facts.setTrustMarks(pack.marksForHandovers());
             orchestrator.setIntentFactsService(facts);
             orchestrator.setHoldService(holdService);
             this.holds = store;

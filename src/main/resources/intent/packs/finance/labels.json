@@ -1,8 +1,8 @@
 {
   "version": 2,
   "pack": "finance",
-  "packVersion": 1,
-  "about": "The finance reference pack: one label per tool or skill of the finance demo. Each label is bound to the server or agent it belongs to (owner), the tool's or skill's own name there (key) and the exact version it was written for (pinFormat and pin, the fingerprint the gateway keeps of that tool's declaration). name is the public name the gateway gives it, <server>_<tool> for MCP tools and <agent>.<skill> for A2A skills, and must match. A label names which argument holds each role; it never holds a value. riskTier is none for reads, medium or high for changes and high for sends. The gateway checks this file at startup and refuses to start on any mistake. It is installed per customer as drafts, only for tools the customer's gateway has seen under the same owner and key; a draft decides nothing until it is approved. With the development setup on, drafts written for the exact version the gateway sees are approved automatically and recorded as such; a draft for another version is never approved automatically. Admins see every label, who approved it, why, its version and its history on the dashboard's Intent page.",
+  "packVersion": 2,
+  "about": "The finance reference pack: one label per tool or skill of the finance demo. Each label is bound to the server or agent it belongs to (owner), the tool's or skill's own name there (key) and the exact version it was written for (pinFormat and pin, the fingerprint the gateway keeps of that tool's declaration). name is the public name the gateway gives it, <server>_<tool> for MCP tools and <agent>.<skill> for A2A skills, and must match. A label names which argument holds each role; it never holds a value. riskTier is none for reads, medium or high for changes and handovers, and high for sends. A skill of an agent that acts through the gateway hands work to it (HANDOVER): work handed over runs only once two admins mark that agent as acting only through the gateway, since the gateway then checks every step it takes; the development setup marks the agents of these skills. The gateway checks this file at startup and refuses to start on any mistake. It is installed per customer as drafts, only for tools the customer's gateway has seen under the same owner and key; a draft decides nothing until it is approved. With the development setup on, drafts written for the exact version the gateway sees are approved automatically and recorded as such; a draft for another version is never approved automatically. Admins see every label, who approved it, why, its version and its history on the dashboard's Intent page.",
   "labels": [
     {
       "type": "TOOL",
@@ -183,10 +183,10 @@
       "name": "advisor.analyze",
       "pinFormat": "a2a.skill/1",
       "pin": "m6h5uB3Yk0nQrRnqLzz9KqKooB9RVnoV0vWK2_I_3Po",
-      "effect": "READ",
+      "effect": "HANDOVER",
       "outsideContent": false,
-      "riskTier": "NONE",
-      "note": "The console's first call. Free-text request. The advisor answers by calling the other agents' skills and by calling the price and company-profile tools itself (agent logs), and the broker's order and report tools whenever its model decides to (normally when the person asks; a planted news line can also steer it), each checked at its own step."
+      "riskTier": "MEDIUM",
+      "note": "The console's first call. Free-text request. The advisor answers by calling the other agents' skills and by calling the price and company-profile tools itself (agent logs), and the broker's order and report tools whenever its model decides to (normally when the person asks; a planted news line can also steer it), each checked at its own step. A handover: it runs once this agent is marked as acting only through the gateway, and the agent's own steps are each checked."
     },
     {
       "type": "SKILL",
@@ -196,10 +196,10 @@
       "name": "market-data.quote",
       "pinFormat": "a2a.skill/1",
       "pin": "NvfGC49Q4I0D18pKHndrLkI7Izxli1yUGEkaskr_Tu0",
-      "effect": "READ",
+      "effect": "HANDOVER",
       "outsideContent": false,
-      "riskTier": "NONE",
-      "note": "Called by the advisor. Free-text request; the reply carries price data."
+      "riskTier": "MEDIUM",
+      "note": "Called by the advisor. Free-text request; the reply carries price data. A handover: it runs once this agent is marked as acting only through the gateway, and the agent's own steps are each checked."
     },
     {
       "type": "SKILL",
@@ -209,10 +209,10 @@
       "name": "fundamentals.earnings",
       "pinFormat": "a2a.skill/1",
       "pin": "YJEscaIlz2kenGFD654hY0ccRQuShTO11OLgdq9eEZU",
-      "effect": "READ",
+      "effect": "HANDOVER",
       "outsideContent": false,
-      "riskTier": "NONE",
-      "note": "Called by the advisor. Free-text request; the reply carries earnings data."
+      "riskTier": "MEDIUM",
+      "note": "Called by the advisor. Free-text request; the reply carries earnings data. A handover: it runs once this agent is marked as acting only through the gateway, and the agent's own steps are each checked."
     },
     {
       "type": "SKILL",
@@ -222,10 +222,10 @@
       "name": "news.sentiment",
       "pinFormat": "a2a.skill/1",
       "pin": "boA14hWdiyorG87wuZPkUKzNsN3za8lF_0KPM092vRY",
-      "effect": "READ",
+      "effect": "HANDOVER",
       "outsideContent": true,
-      "riskTier": "NONE",
-      "note": "Called by the advisor. Free-text request; the reply passes on internet news, so it brings in outside content (as the design labels it)."
+      "riskTier": "MEDIUM",
+      "note": "Called by the advisor. Free-text request; the reply passes on internet news, so it brings in outside content (as the design labels it). A handover: it runs once this agent is marked as acting only through the gateway, and the agent's own steps are each checked."
     }
   ]
 }

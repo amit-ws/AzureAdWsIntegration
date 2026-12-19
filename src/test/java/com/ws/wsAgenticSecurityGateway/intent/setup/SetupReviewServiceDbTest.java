@@ -356,7 +356,10 @@ class SetupReviewServiceDbTest {
         List<IntentLabelDraftEntity> all = open(tenant);
         List<UUID> ids = all.stream().map(IntentLabelDraftEntity::getId).toList();
         long sure = all.stream().filter(SetupReviewService::bulkCandidate).count();
-        assertThat(sure).isGreaterThanOrEqualTo(10);
+        assertThat(sure).isGreaterThanOrEqualTo(8);
+        // The pack's four skills hand work to another agent: never approved together with others (build order step 39).
+        assertThat(all).filteredOn(d -> "HANDOVER".equals(d.getEffect())).hasSize(4)
+                .noneMatch(SetupReviewService::bulkCandidate);
         List<Map<String, Object>> rows = view.drafts(tenant, "MCP", "broker");
         assertThat(rows).filteredOn(m -> "place_order".equals(m.get("name")))
                 .allSatisfy(m -> assertThat(m.get("bulkReady")).isEqualTo(false));

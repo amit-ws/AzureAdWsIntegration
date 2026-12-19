@@ -74,7 +74,7 @@ public class IntentLabelEntity {
     @Column(name = "status", nullable = false, length = 16)
     private String status;
 
-    /** READ, WRITE or SEND. */
+    /** READ, WRITE, SEND or (a skill) HANDOVER. */
     @Column(name = "effect", nullable = false, length = 16)
     private String effect;
 

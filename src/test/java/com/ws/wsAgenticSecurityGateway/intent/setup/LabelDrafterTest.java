@@ -316,6 +316,92 @@ class LabelDrafterTest {
         assertThat(q.effect()).isEqualTo(ToolEffect.READ);
     }
 
+    /** A skill with a description (or none) and examples; its agent has a gateway profile when {@code profile}. */
+    static LabelDraft skill(String id, String description, List<String> examples, boolean profile) {
+        ObjectNode s = JSON.createObjectNode().put("id", id).put("name", id);
+        if (description != null) {
+            s.put("description", description);
+        }
+        ArrayNode ex = s.putArray("examples");
+        examples.forEach(ex::add);
+        return BARE.draft(new LabelDrafter.Declared("A2A", "agent", CapabilityType.SKILL, id,
+                PinFormat.A2A_SKILL.tag(), Pins.pin(PinFormat.A2A_SKILL, s), s.toString(), profile, false));
+    }
+
+    @Test
+    @DisplayName("a skill of an agent with a gateway profile is a handover, sure, whatever its words say; they set its "
+            + "risk and stay as evidence")
+    void handoverFromTheProfile() {
+        LabelDraft reads = skill("quote", "Returns the latest price.", List.of("what is the price today?"), true);
+        assertThat(reads.effect()).isEqualTo(ToolEffect.HANDOVER);
+        assertThat(reads.confidence()).as("the gateway knows it from its own setup").isEqualTo(Confidence.HIGH);
+        assertThat(reads.questions()).isEmpty();
+        assertThat(reads.riskTier()).isEqualTo(LabelRiskTier.MEDIUM);
+        assertThat(reads.evidence()).anySatisfy(e -> {
+            assertThat(e.signal()).isEqualTo("PROFILE");
+            assertThat(e.says()).isEqualTo("HANDOVER");
+            assertThat(e.fromServer()).isFalse();
+        });
+        assertThat(reads.evidence()).as("its own words are kept").anyMatch(e -> e.signal().equals("VERB")
+                && e.says().equals("READ") && e.fromServer());
+
+        LabelDraft sends = skill("mailer", "Helps with mail.", List.of("please send the summary to the team"), true);
+        assertThat(sends.effect()).isEqualTo(ToolEffect.HANDOVER);
+        assertThat(sends.riskTier()).as("the agent would send something").isEqualTo(LabelRiskTier.HIGH);
+        assertThat(sends.questions()).isEmpty();
+        assertThat(sends.confidence()).isEqualTo(Confidence.HIGH);
+
+        // Without a profile, the same skills are drafted from their words, as before.
+        assertThat(skill("mailer", "Helps with mail.", List.of("please send the summary to the team"), false)
+                .effect()).isEqualTo(ToolEffect.SEND);
+        assertThat(skill("quote", "Returns the latest price.", List.of("what is the price today?"), false).effect())
+                .isEqualTo(ToolEffect.READ);
+        // A tool is never a handover, whatever is said about its server.
+        LabelDraft tool = BARE.draft(new LabelDrafter.Declared("MCP", "srv", CapabilityType.TOOL, "get_price",
+                PinFormat.MCP_TOOL.tag(), "pin", "{\"name\":\"get_price\",\"description\":\"Returns a price.\"}",
+                true, false));
+        assertThat(tool.effect()).isEqualTo(ToolEffect.READ);
+        assertThat(tool.evidence()).noneMatch(e -> e.signal().equals("PROFILE"));
+    }
+
+    @Test
+    @DisplayName("two admins' trusted mark lets a server's agreeing words make a draft sure; one signal or a question "
+            + "never does")
+    void trustedServer() {
+        ObjectNode agree = tool("get_ticket", "Returns a ticket.", null, List.of("ticket_id"),
+                Map.of("ticket_id", str(null)));
+        LabelDraft plain = draft(agree);
+        assertThat(plain.effect()).isEqualTo(ToolEffect.READ);
+        assertThat(plain.confidence()).isEqualTo(Confidence.MEDIUM);
+        LabelDraft trusted = BARE.draft(new LabelDrafter.Declared("MCP", "srv", CapabilityType.TOOL, "get_ticket",
+                PinFormat.MCP_TOOL.tag(), Pins.pin(PinFormat.MCP_TOOL, agree), agree.toString(), false, true));
+        assertThat(trusted.effect()).isEqualTo(ToolEffect.READ);
+        assertThat(trusted.confidence()).isEqualTo(Confidence.HIGH);
+        assertThat(trusted.evidence()).anySatisfy(e -> {
+            assertThat(e.signal()).isEqualTo("TRUST");
+            assertThat(e.fromServer()).isFalse();
+        });
+
+        ObjectNode one = tool("ticket", "A ticket.", null, null, Map.of());
+        LabelDraft lone = BARE.draft(new LabelDrafter.Declared("MCP", "srv", CapabilityType.TOOL, "ticket",
+                PinFormat.MCP_TOOL.tag(), Pins.pin(PinFormat.MCP_TOOL, one), one.toString(), false, true));
+        assertThat(lone.confidence()).as("trust vouches for what the server says, not for silence")
+                .isNotEqualTo(Confidence.HIGH);
+
+        ObjectNode disagree = tool("add_ticket", "Returns a ticket.", null, null, Map.of());
+        LabelDraft asked = BARE.draft(new LabelDrafter.Declared("MCP", "srv", CapabilityType.TOOL, "add_ticket",
+                PinFormat.MCP_TOOL.tag(), Pins.pin(PinFormat.MCP_TOOL, disagree), disagree.toString(), false, true));
+        assertThat(asked.questions()).isNotEmpty();
+        assertThat(asked.confidence()).isEqualTo(Confidence.LOW);
+        assertThat(asked.effect()).as("the stricter reading, even for a trusted server").isEqualTo(ToolEffect.WRITE);
+    }
+
+    @Test
+    @DisplayName("drafting changed with handovers and trusted servers, so kept drafts are written again")
+    void version() {
+        assertThat(LabelDrafter.VERSION).isEqualTo(2);
+    }
+
     @Test
     @DisplayName("the same declaration always gives the same draft; an unreadable one is asked about, never thrown")
     void deterministicAndSafe() {

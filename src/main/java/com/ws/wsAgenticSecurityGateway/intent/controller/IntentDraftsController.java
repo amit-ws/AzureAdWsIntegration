@@ -333,7 +333,7 @@ public class IntentDraftsController {
     }
 
     /** A review's answer: what it did, or why it didn't with what the page shows; 503 when it couldn't be saved. */
-    private static ResponseEntity<?> answer(Supplier<SetupReviewService.Review> work) {
+    static ResponseEntity<?> answer(Supplier<SetupReviewService.Review> work) {
         SetupReviewService.Review r;
         try {
             r = work.get();

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityProfileChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilitySnapshotChangedEvent;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -71,6 +72,52 @@ class IntentSetupListenerTest {
         exec.runAll();
         verify(s, times(1)).reconcile(eq("t1"), eq("MCP"), eq("a"), any());
         verify(s, times(1)).reconcile(eq("t1"), eq("MCP"), eq("b"), any());
+    }
+
+    @Test
+    @DisplayName("step 39: an agent's profiles changed: its skills are drafted again in every tenant that keeps it")
+    void profileChanged() {
+        SetupService s = service();
+        when(s.tenants()).thenReturn(List.of("t1", "t2"));
+        Held exec = new Held();
+        IntentSetupListener l = new IntentSetupListener(s, exec, true);
+        l.onProfileChanged(new CapabilityProfileChangedEvent("ASSIGNED", "research", UUID.randomUUID(),
+                java.util.Arrays.asList("advisor", " ", null, "news")));
+        exec.runAll();
+        for (String tenant : List.of("t1", "t2")) {
+            verify(s).reconcile(eq(tenant), eq("A2A"), eq("advisor"), any());
+            verify(s).reconcile(eq(tenant), eq("A2A"), eq("news"), any());
+        }
+        verify(s, times(4)).reconcile(any(), any(), any(), any());
+
+        // Nothing to do, or the tenants can't be read: nothing runs and nothing is thrown.
+        SetupService quiet = service();
+        IntentSetupListener q = new IntentSetupListener(quiet, exec, true);
+        q.onProfileChanged(new CapabilityProfileChangedEvent("ASSIGNED", "research", UUID.randomUUID(), List.of()));
+        q.onProfileChanged(new CapabilityProfileChangedEvent("ASSIGNED", "research", UUID.randomUUID(), null));
+        q.onProfileChanged(null);
+        when(quiet.tenants()).thenThrow(new IllegalStateException("database down"));
+        q.onProfileChanged(new CapabilityProfileChangedEvent("ASSIGNED", "research", UUID.randomUUID(),
+                List.of("advisor")));
+        exec.runAll();
+        verify(quiet, never()).reconcile(any(), any(), any(), any());
+        IntentSetupListener off = new IntentSetupListener(quiet, exec, false);
+        off.onProfileChanged(new CapabilityProfileChangedEvent("ASSIGNED", "r", UUID.randomUUID(), List.of("a")));
+        assertThat(exec.tasks).isEmpty();
+    }
+
+    @Test
+    @DisplayName("step 39: a server marked trusted, or no longer: its tools are drafted again")
+    void markChanged() {
+        SetupService s = service();
+        Held exec = new Held();
+        IntentSetupListener l = new IntentSetupListener(s, exec, true);
+        l.onMarkChanged(new TrustMarks.Changed("t1", "TRUSTED_SERVER", "MCP", "ops"));
+        l.onMarkChanged(new TrustMarks.Changed("t1", "TRUSTED_SERVER", null, "ops"));
+        l.onMarkChanged(null);
+        exec.runAll();
+        verify(s, times(1)).reconcile(eq("t1"), eq("MCP"), eq("ops"), any());
+        verify(s, times(1)).reconcile(any(), any(), any(), any());
     }
 
     @Test

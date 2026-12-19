@@ -118,10 +118,11 @@ public final class IntentRules {
                             + "stopped.",
                     "The same call repeated"),
             new Rule(HANDOVER, 25, Kind.DENY, IntentFacts.HANDOVER,
-                    "Blocks handing a change, a send or an unreviewed step to another agent, until such handovers can "
-                            + "be approved." + APPLIES,
-                    "Changes and sends can't be handed to another agent yet, so this step was not run.",
-                    "A change or a send handed to another agent"),
+                    "Blocks handing work to another agent unless two admins marked that agent as acting only through "
+                            + "the gateway, and always blocks handing over a change, a send or an unreviewed step, "
+                            + "until such handovers can be approved." + APPLIES,
+                    "This work can't be handed to that agent yet, so this step was not run.",
+                    "Work handed to another agent"),
             new Rule(UNLABELLED_VALUE, 26, Kind.DENY, IntentFacts.UNLABELLED_VALUE,
                     "Blocks a step through a tool nobody has reviewed when it would pass on an email address, phone "
                             + "number, web link, account number, amount of money or a recipient or destination, "

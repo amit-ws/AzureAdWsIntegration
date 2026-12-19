@@ -108,7 +108,7 @@ class SetupServiceDbTest {
             assertThat(d.getOpenSlot()).isEqualTo(1);
             assertThat(d.getEndpointS256()).isEqualTo("e-" + d.getOwnerName());
             assertThat(d.getReferenceSource()).as("the pack was written for these exact versions")
-                    .isEqualTo("pack:finance/1");
+                    .isEqualTo("pack:finance/2");
             assertThat(d.getDrafterVersion()).isEqualTo(LabelDrafter.VERSION);
         });
         IntentLabelDraftEntity order = draft(tenant, "broker", "place_order");
@@ -132,7 +132,7 @@ class SetupServiceDbTest {
         String tenant = tenant();
         keepFinance(tenant, Map.of());
         setup.reconcile(tenant, null, null, Instant.now());
-        assertThat(devSeed.seed(tenant)).isEqualTo(new DevSeed.Result(16, 16, 0, 0, 0));
+        assertThat(devSeed.seed(tenant)).isEqualTo(new DevSeed.Result(16, 16, 0, 0, 0, 4));
 
         SetupService.Result reviewed = setup.reconcile(tenant, null, null, Instant.now());
         assertThat(reviewed.closed()).isEqualTo(16);

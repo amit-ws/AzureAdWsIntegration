@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelDraft.Confidence;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -52,6 +55,44 @@ class SetupServiceTest {
         SetupService setup = new SetupService(mock(IntentCapabilitySnapshotRepository.class),
                 mock(IntentCapabilityDefinitionRepository.class), drafts, mock(LabelStore.class), null, null);
         assertThatThrownBy(setup::checkKeys).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("step 39: a kept draft is written again when drafting now says another effect, risk or certainty, as "
+            + "after its agent got a profile or its server was marked trusted; a draft from a setup file stays")
+    void sameFollowsTheGatewaysOwnSetup() {
+        IntentCapabilitySnapshotEntity kept = IntentCapabilitySnapshotEntity.builder().pin("pin-1").build();
+        IntentLabelDraftEntity d = IntentLabelDraftEntity.builder().pin("pin-1").drafterVersion(LabelDrafter.VERSION)
+                .referenceSource("pack:finance/2").effect("READ").riskTier("NONE").confidence("MEDIUM").build();
+        assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM,
+                "pack:finance/2"))).isTrue();
+        assertThat(SetupService.same(d, kept, draft(ToolEffect.HANDOVER, LabelRiskTier.MEDIUM, Confidence.HIGH,
+                "pack:finance/2"))).as("its agent got a gateway profile").isFalse();
+        assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.HIGH,
+                "pack:finance/2"))).as("its server was marked trusted").isFalse();
+        assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.MEDIUM, Confidence.MEDIUM,
+                "pack:finance/2"))).isFalse();
+        assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM, null)))
+                .isFalse();
+        assertThat(SetupService.same(d, IntentCapabilitySnapshotEntity.builder().pin("pin-2").build(),
+                draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM, "pack:finance/2"))).isFalse();
+        d.setDrafterVersion(LabelDrafter.VERSION - 1);
+        assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM,
+                "pack:finance/2"))).as("drafting changed since").isFalse();
+        IntentLabelDraftEntity nothing = IntentLabelDraftEntity.builder().pin("pin-1")
+                .drafterVersion(LabelDrafter.VERSION).effect(null).riskTier("HIGH").confidence("LOW").build();
+        assertThat(SetupService.same(nothing, kept, draft(null, LabelRiskTier.HIGH, Confidence.LOW, null))).isTrue();
+
+        IntentLabelDraftEntity imported = IntentLabelDraftEntity.builder().pin("pin-1").drafterVersion(1)
+                .referenceSource(SetupService.IMPORT_SOURCE + "file").effect("WRITE").riskTier("LOW")
+                .confidence("LOW").build();
+        assertThat(SetupService.same(imported, kept, draft(ToolEffect.HANDOVER, LabelRiskTier.MEDIUM, Confidence.HIGH,
+                null))).as("a file's label stays until it's reviewed").isTrue();
+    }
+
+    private static LabelDraft draft(ToolEffect effect, LabelRiskTier tier, Confidence confidence, String reference) {
+        return new LabelDraft(effect, null, false, null, null, null, false, tier, java.util.Set.of(), confidence,
+                List.of(), List.of(), List.of(), reference);
     }
 
     @Test

@@ -86,6 +86,20 @@ public class SetupService {
     private final LabelDrafter drafter;
     private final TransactionTemplate tx;
     private volatile boolean keysChecked;
+    private OwnerFacts owners;
+
+    /**
+     * What the gateway's own setup says about a server or agent, for drafting (build order step 39): never what the
+     * server or agent says about itself.
+     */
+    public interface OwnerFacts {
+
+        /** Whether this agent has a gateway profile, so it acts through the gateway: its skills hand work to it. */
+        boolean handsOver(String tenant, String agent);
+
+        /** Whether two admins marked this server trusted at this address. */
+        boolean trusted(String tenant, String server, String endpointS256);
+    }
 
     @Autowired
     public SetupService(IntentCapabilitySnapshotRepository snapshots, IntentCapabilityDefinitionRepository definitions,
@@ -103,6 +117,46 @@ public class SetupService {
         this.labels = labels;
         this.drafter = drafter;
         this.tx = transactions == null ? null : new TransactionTemplate(transactions);
+    }
+
+    /** What the gateway's own setup says about servers and agents (build order step 39); none means neither. */
+    @Autowired(required = false)
+    void setOwnerFacts(OwnerFacts owners) {
+        this.owners = owners;
+    }
+
+    /**
+     * Builds what one kept tool or skill declares with what the gateway's own setup says about its agent or server,
+     * read once per agent or server and address per run. A fact that can't be read counts as no (the stricter draft:
+     * no handover, no trusted server).
+     */
+    private LabelDrafter.Declared declared(String tenant, IntentCapabilitySnapshotEntity s, String definitionText,
+                                           Map<String, Boolean> facts) {
+        CapabilityType type = CapabilityType.valueOf(s.getKind());
+        boolean handsOver = false;
+        boolean trusted = false;
+        if (owners != null) {
+            if (type == CapabilityType.SKILL && "A2A".equals(s.getProtocol())) {
+                handsOver = facts.computeIfAbsent("H\u0000" + s.getOwnerName(), k -> fact(
+                        () -> owners.handsOver(tenant, s.getOwnerName()), s.getOwnerName()));
+            } else if (type == CapabilityType.TOOL && "MCP".equals(s.getProtocol()) && s.getEndpointS256() != null) {
+                trusted = facts.computeIfAbsent("T\u0000" + s.getOwnerName() + '\u0000' + s.getEndpointS256(),
+                        k -> fact(() -> owners.trusted(tenant, s.getOwnerName(), s.getEndpointS256()),
+                                s.getOwnerName()));
+            }
+        }
+        return new LabelDrafter.Declared(s.getProtocol(), s.getOwnerName(), type, s.getUpstreamKey(),
+                s.getPinFormat(), s.getPin(), definitionText, handsOver, trusted);
+    }
+
+    private static boolean fact(Supplier<Boolean> read, String owner) {
+        try {
+            return Boolean.TRUE.equals(read.get());
+        } catch (RuntimeException e) {
+            log.warn("What the gateway's setup says about '{}' couldn't be read ({}); it is drafted without it",
+                    owner, e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /**
@@ -181,6 +235,7 @@ public class SetupService {
         int rejected = 0;
         Map<String, Set<String>> heldBack = rejectedPins(tenant, one ? protocol : null, one ? owner : null);
         Set<String> listed = new HashSet<>();
+        Map<String, Boolean> facts = new HashMap<>();
         for (IntentCapabilitySnapshotEntity s : active) {
             if (s.getEndpointS256() == null) {
                 addressUnknown++; // a label is written for one address; this one is drafted once its address is known
@@ -207,9 +262,7 @@ public class SetupService {
             }
             LabelDraft draft;
             try {
-                draft = drafter.draft(new LabelDrafter.Declared(s.getProtocol(), s.getOwnerName(),
-                        CapabilityType.valueOf(s.getKind()), s.getUpstreamKey(), s.getPinFormat(), s.getPin(),
-                        def.getDefinitionText()));
+                draft = drafter.draft(declared(tenant, s, def.getDefinitionText(), facts));
             } catch (RuntimeException e) {
                 unreadable++;
                 log.warn("The label drafter couldn't draft a {} of '{}' ({}); it tries again on the next change",
@@ -373,9 +426,7 @@ public class SetupService {
         }
         LabelDraft draft;
         try {
-            draft = drafter.draftImported(new LabelDrafter.Declared(s.getProtocol(), s.getOwnerName(),
-                    CapabilityType.valueOf(kind), s.getUpstreamKey(), s.getPinFormat(), s.getPin(),
-                    def.getDefinitionText()), p, source);
+            draft = drafter.draftImported(declared(tenant, s, def.getDefinitionText(), new HashMap<>()), p, source);
         } catch (RuntimeException e) {
             log.warn("An imported label couldn't be drafted ({})", e.getClass().getSimpleName());
             return new ImportOutcome(kind, p.protocol(), p.owner(), name, UNREADABLE, "What it declares here can't be read yet. "
@@ -407,15 +458,22 @@ public class SetupService {
     }
 
     /**
-     * Whether an open draft already says what drafting this version again would say. A draft from an imported setup
-     * file stays as it is until it's reviewed or the tool changes: drafting again would drop the file's label.
+     * Whether an open draft already says what drafting this version again would say: the same version, drafter and
+     * config pack, and the same effect, risk and certainty (which also follow the gateway's own setup: an agent given a
+     * profile, a server marked trusted). A draft from an imported setup file stays as it is until it's reviewed or the
+     * tool changes: drafting again would drop the file's label.
      */
-    private static boolean same(IntentLabelDraftEntity d, IntentCapabilitySnapshotEntity s, LabelDraft draft) {
+    static boolean same(IntentLabelDraftEntity d, IntentCapabilitySnapshotEntity s, LabelDraft draft) {
         if (imported(d) && d.getPin().equals(s.getPin())) {
             return true;
         }
         return d.getPin().equals(s.getPin()) && d.getDrafterVersion() == LabelDrafter.VERSION
-                && java.util.Objects.equals(d.getReferenceSource(), draft.referenceSource());
+                && java.util.Objects.equals(d.getReferenceSource(), draft.referenceSource())
+                && java.util.Objects.equals(d.getEffect(), draft.effect() == null ? null : draft.effect().name())
+                && java.util.Objects.equals(d.getRiskTier(), draft.riskTier() == null ? null
+                : draft.riskTier().name())
+                && java.util.Objects.equals(d.getConfidence(), draft.confidence() == null ? null
+                : draft.confidence().name());
     }
 
     private boolean write(String tenant, IntentLabelDraftEntity current, IntentCapabilitySnapshotEntity s,

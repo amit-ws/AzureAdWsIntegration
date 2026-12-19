@@ -24,6 +24,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.setup.TrustMarks;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
@@ -107,6 +108,7 @@ public class IntentFactsService {
     private final Set<String> warnedBrokenLabels = ConcurrentHashMap.newKeySet();
     private volatile HoldService holdService;
     private volatile GatewayAuditService audit;
+    private volatile TrustMarks marks;
 
     public IntentFactsService(IntentProperties properties, TaskStore taskStore, TaskStateRegistry states,
                               ToolLabelCatalog labels) {
@@ -128,6 +130,15 @@ public class IntentFactsService {
     @Autowired(required = false)
     public void setHoldService(HoldService holdService) {
         this.holdService = holdService;
+    }
+
+    /**
+     * The marks two admins set on agents (build order step 39): a handover runs only to an agent marked as acting only
+     * through the gateway. Without them no agent counts as marked, so every handover is refused.
+     */
+    @Autowired(required = false)
+    public void setTrustMarks(TrustMarks marks) {
+        this.marks = marks;
     }
 
     /**
@@ -509,10 +520,14 @@ public class IntentFactsService {
 
         // A tool nobody reviewed (no label, or one naming inputs the tool doesn't have) may change or send anything: it
         // counts as both (M1). EFFECT still reports what a label says. A step for another agent that is unreviewed, or
-        // would change or send something, is a handover, which can't be approved yet.
+        // would change or send something, is a handover, which can't be approved yet. Work handed to an agent runs only
+        // when two admins marked the agent as acting only through the gateway, which checks every step it takes (build
+        // order step 39); otherwise it is refused too.
         boolean unknownTool = unlabelled && type == CapabilityType.TOOL;
+        boolean unmarked = type == CapabilityType.SKILL && !unlabelled && effect == ToolEffect.HANDOVER
+                && !gatewayOnly(hop, tenant);
         boolean handover = type == CapabilityType.SKILL
-                && (unlabelled || effect == ToolEffect.WRITE || effect == ToolEffect.SEND);
+                && (unlabelled || effect == ToolEffect.WRITE || effect == ToolEffect.SEND || unmarked);
         boolean sends = effect == ToolEffect.SEND || unknownTool;
         boolean changes = effect == ToolEffect.WRITE || unknownTool;
 
@@ -602,7 +617,7 @@ public class IntentFactsService {
             facts.put(IntentFacts.HANDOVER, handover);
             facts.put(IntentFacts.UNLABELLED_VALUE, unlabelledValue);
             facts.put(IntentFacts.REASON, cap(firstReason(hop, new Why(fallback, sendNotAsked, offTask, offWhy, loop,
-                    unlabelled, broken, unknownTool, handover, unlabelledValue, scan, changeInResearch,
+                    unlabelled, broken, unknownTool, handover, unmarked, unlabelledValue, scan, changeInResearch,
                     changeNotConfirmed, anySend, budgetReached))));
             // Last: only now has every fact been worked out.
             facts.put(IntentFacts.TASK_VALID, true);
@@ -746,9 +761,30 @@ public class IntentFactsService {
 
     /** What a valid step's facts found, for its reason. */
     private record Why(boolean fallback, boolean sendNotAsked, boolean offTask, String offWhy, boolean loop,
-                       boolean unlabelled, boolean broken, boolean unknownTool, boolean handover,
+                       boolean unlabelled, boolean broken, boolean unknownTool, boolean handover, boolean unmarked,
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInResearch,
                        boolean changeNotConfirmed, boolean anySend, boolean budgetReached) {
+    }
+
+    /** The plain reason for a handover to an agent nobody marked (also what the console says for one). */
+    static final String HANDOVER_UNMARKED_REASON = "another assistant can't be asked to do this for you yet";
+
+    /**
+     * Whether the agent this step hands work to is marked as acting only through the gateway, at the address it is
+     * reached at now. No when the marks or its label can't be read (the stricter answer).
+     */
+    private boolean gatewayOnly(Hop hop, String tenant) {
+        TrustMarks m = marks;
+        if (m == null) {
+            return false;
+        }
+        try {
+            return labels.forHop(hop, tenant).map(l -> m.gatewayOnly(tenant, l.protocol(), l.owner())).orElse(false);
+        } catch (RuntimeException e) {
+            log.warn("Intent: whether the agent behind '{}' is marked couldn't be read ({}); it counts as not marked",
+                    hop.publicName(), e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /** The reason, in rule order: wrong place, send not asked, off task, loop, handover, unlabelled value, the asks. */
@@ -771,7 +807,10 @@ public class IntentFactsService {
             return "the same call was already tried " + properties.getLoopCap() + " times";
         }
         if (w.handover()) {
-            return w.unlabelled() ? "this step for another assistant hasn't been reviewed, so it can't run yet"
+            if (w.unlabelled()) {
+                return "this step for another assistant hasn't been reviewed, so it can't run yet";
+            }
+            return w.unmarked() ? HANDOVER_UNMARKED_REASON
                     : "another assistant can't be asked to change or send something for you yet";
         }
         if (w.unlabelledValue()) {

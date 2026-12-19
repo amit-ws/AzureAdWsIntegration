@@ -257,13 +257,18 @@ class AdminChainMvcTest {
         }
 
         @PostMapping({"/api/admin/intent/runs/{id}/end", "/api/admin/intent/approvals/{id}/end-request",
-                "/api/admin/intent/approvals/{id}/withdraw"})
+                "/api/admin/intent/approvals/{id}/withdraw", "/api/admin/intent/setup/marks/{id}/remove"})
         Map<String, Object> intervene(HttpServletRequest request) {
             return seen(request);
         }
 
         @PostMapping("/api/admin/intent/setup/drafts/{id}/approve")
         Map<String, Object> draftApprove(@PathVariable String id, HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/intent/setup/marks")
+        Map<String, Object> askMark(HttpServletRequest request) {
             return seen(request);
         }
 
@@ -877,9 +882,14 @@ class AdminChainMvcTest {
         mvc.perform(bearer(post("/api/admin/intent/runs/r-1/end"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/intent/approvals/c-1/end-request"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/intent/approvals/c-1/withdraw"), stale)).andExpect(status().isOk());
+        // step 39: taking a mark away only takes authority away too; asking for one loosens, so it needs one
+        mvc.perform(bearer(post("/api/admin/intent/setup/marks/m-1/remove"), stale)).andExpect(status().isOk());
         for (var change : java.util.List.of(post("/api/admin/intent/runs/r-1/end/"),
                 post("/api/admin/intent/runs/r-1/x/end"), put("/api/admin/intent/approvals/c-1/withdraw"),
-                post("/api/admin/intent/approvals/c-1/withdraw/x"), post("/api/admin/intent/runs/end"))) {
+                post("/api/admin/intent/approvals/c-1/withdraw/x"), post("/api/admin/intent/runs/end"),
+                post("/api/admin/intent/setup/marks"), post("/api/admin/intent/setup/marks/m-1/remove/"),
+                put("/api/admin/intent/setup/marks/m-1/remove"), post("/api/admin/intent/setup/marks/remove"),
+                post("/api/admin/intent/setup/marks/m-1/x/remove"))) {
             mvc.perform(bearer(change, stale)).andExpect(status().isUnauthorized())
                     .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
         }
@@ -896,6 +906,7 @@ class AdminChainMvcTest {
         mvc.perform(bearer(put("/api/admin/intent/probe"), admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.actor").value("gw-admin"));
+        mvc.perform(bearer(post("/api/admin/intent/setup/marks"), admin())).andExpect(status().isOk());
     }
 
     @Test

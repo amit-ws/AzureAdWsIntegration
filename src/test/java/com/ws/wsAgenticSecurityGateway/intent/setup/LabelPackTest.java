@@ -79,8 +79,8 @@ class LabelPackTest {
             assertThat(pack.labels().stream().filter(p -> p.type() == CapabilityType.TOOL)).hasSize(12);
             assertThat(pack.labels().stream().filter(p -> p.type() == CapabilityType.SKILL)).hasSize(4);
             assertThat(pack.id()).isEqualTo("finance");
-            assertThat(pack.packVersion()).isEqualTo(1);
-            assertThat(pack.source()).isEqualTo("pack:finance/1");
+            assertThat(pack.packVersion()).isEqualTo(2);
+            assertThat(pack.source()).isEqualTo("pack:finance/2");
             assertThat(pack.displayName()).isEqualTo("Finance reference pack");
         }
 
@@ -106,10 +106,14 @@ class LabelPackTest {
         }
 
         @Test
-        @DisplayName("risk tiers: reads none, the paper order and the outbox high")
+        @DisplayName("risk tiers: reads none, handovers medium, the paper order and the outbox high")
         void riskTiers() {
             for (LabelPack.PackLabel p : pack.labels()) {
-                LabelRiskTier expected = p.label().effect() == ToolEffect.READ ? LabelRiskTier.NONE : LabelRiskTier.HIGH;
+                LabelRiskTier expected = switch (p.label().effect()) {
+                    case READ -> LabelRiskTier.NONE;
+                    case HANDOVER -> LabelRiskTier.MEDIUM; // work handed to an agent that acts through the gateway
+                    case WRITE, SEND -> LabelRiskTier.HIGH;
+                };
                 assertThat(p.riskTier()).as(p.label().name()).isEqualTo(expected);
             }
             assertThat(packLabel("broker_place_order").riskTier()).isEqualTo(LabelRiskTier.HIGH);
@@ -193,12 +197,12 @@ class LabelPackTest {
         }
 
         @Test
-        @DisplayName("the 4 skills are reads with no argument roles; only the news skill brings in outside content")
+        @DisplayName("the 4 skills are handovers with no argument roles; only the news skill brings in outside content")
         void skills() {
             for (String name : new String[]{"advisor.analyze", "market-data.quote", "fundamentals.earnings",
                     "news.sentiment"}) {
                 ToolLabel l = label(CapabilityType.SKILL, name);
-                assertThat(l.effect()).as(name).isEqualTo(ToolEffect.READ);
+                assertThat(l.effect()).as(name).isEqualTo(ToolEffect.HANDOVER); // each agent acts through the gateway
                 assertThat(l.targetArg()).as(name).isNull();
                 assertThat(l.outsideContent()).as(name).isEqualTo(name.equals("news.sentiment"));
             }
@@ -435,6 +439,25 @@ class LabelPackTest {
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("a send's riskTier must be HIGH");
             assertThatThrownBy(() -> parse(file(GOOD_READ.replace(",\"riskTier\":\"NONE\"", ""))))
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("riskTier is missing");
+        }
+
+        @Test
+        @DisplayName("step 39: only a skill hands work to another agent, and a handover is medium or high (only an "
+                + "admin marks one low)")
+        void handoverRules() {
+            String handover = GOOD_SKILL.replace("\"effect\":\"READ\"", "\"effect\":\"HANDOVER\"");
+            for (String tier : new String[]{"MEDIUM", "HIGH"}) {
+                assertThat(parse(file(handover.replace("\"NONE\"", "\"" + tier + "\""))).labels()).as(tier)
+                        .singleElement().satisfies(l -> assertThat(l.label().effect()).isEqualTo(ToolEffect.HANDOVER));
+            }
+            assertThatThrownBy(() -> parse(file(handover.replace("\"NONE\"", "\"LOW\""))))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("a handover's riskTier must be MEDIUM or HIGH");
+            assertThatThrownBy(() -> parse(file(handover)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("only an admin can mark one LOW");
+            assertThatThrownBy(() -> parse(file(tool("srv", "delegate", "HANDOVER", "", "MEDIUM"))))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("only a skill can hand work to another agent");
         }
 
         @Test

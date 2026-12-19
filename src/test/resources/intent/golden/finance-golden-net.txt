@@ -14,7 +14,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -22,7 +22,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -38,7 +38,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=4 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -54,7 +54,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=6 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -99,7 +99,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -107,7 +107,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -167,7 +167,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -175,7 +175,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -229,7 +229,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -238,7 +238,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           agent: [-33004] Orchestration routing failure: skill 'news.sentiment' on server 'news' — A2A skill invocation failed: the news service is unavailable
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -281,7 +281,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -289,7 +289,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -335,7 +335,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -343,7 +343,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -407,7 +407,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -462,7 +462,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -470,7 +470,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -557,7 +557,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -601,7 +601,7 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=WRITE TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -609,7 +609,7 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=WRITE TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -662,7 +662,7 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=WRITE TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -694,7 +694,7 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=WRITE TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -726,7 +726,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; send to me;
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -734,7 +734,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; send to me;
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -801,7 +801,7 @@ email on file: none
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -833,7 +833,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; no send; ca
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -841,7 +841,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; no send; ca
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -887,7 +887,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -895,7 +895,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -954,7 +954,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -962,7 +962,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -1022,7 +1022,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1095,7 +1095,7 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=WRITE TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1154,7 +1154,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; no send; ca
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1162,7 +1162,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; no send; ca
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -1285,7 +1285,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; no send; ca
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1293,7 +1293,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; no send; ca
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -1436,7 +1436,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; no send; ca
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1444,7 +1444,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; no send; ca
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -1579,7 +1579,7 @@ request: READ; open; companies none; side -; quantity -; no send; captured by fa
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=true Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=true Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false SealOutcome=NONE SendNotAsked=false StepAllowance=30
                  StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1587,7 +1587,7 @@ request: READ; open; companies none; side -; quantity -; no send; captured by fa
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=true Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=true Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -1621,7 +1621,7 @@ request: READ; open; companies none; side -; quantity -; no send; captured by fa
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=true Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=true Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false SealOutcome=NONE SendNotAsked=false StepAllowance=30
                  StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1653,7 +1653,7 @@ request: READ; open; companies TSLA (mapped); side -; quantity -; no send; captu
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false SealOutcome=NONE SendNotAsked=false StepAllowance=30
                  StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1661,7 +1661,7 @@ request: READ; open; companies TSLA (mapped); side -; quantity -; no send; captu
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -1814,7 +1814,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1823,7 +1823,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           agent: [-33003] Policy decision: access denied: skill 'market-data.quote' on server 'market-data' — Policy violation: Only the app the person typed in can pass on their words, so this step was not run.
           reason: the person's words came from somewhere other than the console
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=WRONG_PLACE WordsWrongPlace=true
@@ -1850,7 +1850,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1883,7 +1883,7 @@ registered now: broker_market_data {"type":"object","properties":{"function":{},
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1891,7 +1891,7 @@ registered now: broker_market_data {"type":"object","properties":{"function":{},
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -1926,13 +1926,13 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
 1.1       advisor -> reports.compile {"input":"Compile a TSLA report"}
           DENY by intent-handover; not sent
-          agent: [-33003] Policy decision: access denied: skill 'reports.compile' on server 'reports' — Policy violation: Changes and sends can't be handed to another agent yet, so this step was not run.
+          agent: [-33003] Policy decision: access denied: skill 'reports.compile' on server 'reports' — Policy violation: This work can't be handed to that agent yet, so this step was not run.
           reason: this step for another assistant hasn't been reviewed, so it can't run yet
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
                  Effect=UNKNOWN Fallback=false Handover=true LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
@@ -1958,7 +1958,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; send to me;
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -1999,7 +1999,7 @@ registered now: broker_forward_message {"type":"object","properties":{"to":{},"b
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -2031,7 +2031,7 @@ request: READ; open; companies none; side -; quantity -; no send; captured by fa
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=true Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=true Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false SealOutcome=NONE SendNotAsked=false StepAllowance=30
                  StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -2063,7 +2063,7 @@ request: READ; open; companies TSLA (mapped); side -; quantity -; no send; captu
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false SealOutcome=NONE SendNotAsked=false StepAllowance=30
                  StepsUsed=1 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false
@@ -2071,7 +2071,7 @@ request: READ; open; companies TSLA (mapped); side -; quantity -; no send; captu
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false SealOutcome=CARRIED SendNotAsked=false
                  StepAllowance=30 StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
@@ -2117,7 +2117,7 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
           ALLOW by allow-all; sent
           reason: on task
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
-                 Effect=READ Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
+                 Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false SealOutcome=NONE SendNotAsked=false
                  StepAllowance=30 StepsUsed=1 TaskId=<task> TaskMode=WRITE TaskStatus=VALID TaskValid=true Unlabelled=false
                  UnlabelledValue=false WordsOutcome=CREATED WordsWrongPlace=false

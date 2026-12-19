@@ -83,7 +83,8 @@ class LabelTransferTest {
         assertThat(LabelTransfer.about("2026-12-20", 2, 1, 2)).isEqualTo("Tool and skill labels exported from the "
                 + "gateway on 2026-12-20: 2 labels. Importing the file drafts each one for review; nothing changes "
                 + "until an admin approves it. 1 label an admin marked low risk comes in as medium: a file can't mark "
-                + "a change low. 2 labels were left out: an older label of a tool also labelled at another address, "
+                + "a change or a handover low. 2 labels were left out: an older label of a tool also labelled at "
+                + "another address, "
                 + "or one this file can't carry.");
 
         when(labels.rows("empty")).thenReturn(List.of(rows.get(3)));

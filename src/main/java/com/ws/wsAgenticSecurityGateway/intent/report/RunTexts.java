@@ -57,7 +57,7 @@ final class RunTexts {
             "unknown", "Unknown");
     /** What a step does, as its records say it (an unreviewed tool counts as a change and a send, M1). */
     static final Map<String, String> EFFECTS = Map.of("READ", "Reads information", "WRITE",
-            "Changes something", "SEND", "Sends something", "UNKNOWN",
+            "Changes something", "SEND", "Sends something", "HANDOVER", "Hands work to another agent", "UNKNOWN",
             "Not reviewed: treated as a change and a send");
 
     private RunTexts() {

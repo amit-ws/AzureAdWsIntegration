@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.DeclaredCapability;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelDraft.Confidence;
@@ -8,6 +11,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -55,6 +59,12 @@ class LabelDrafterCorpusTest {
     }
 
     /** The finance tools and skills by owner, kind and name. */
+    /** The same declaration, of an agent with a gateway profile (build order step 39). */
+    static LabelDrafter.Declared withProfile(LabelDrafter.Declared d) {
+        return new LabelDrafter.Declared(d.protocol(), d.owner(), d.type(), d.key(), d.pinFormat(), d.pin(),
+                d.definitionJson(), true, d.trusted());
+    }
+
     private static Map<String, LabelDrafter.Declared> finance() throws IOException {
         Map<String, LabelDrafter.Declared> out = new HashMap<>();
         for (Map.Entry<String, String> e : SAVED.entrySet()) {
@@ -86,18 +96,66 @@ class LabelDrafterCorpusTest {
     }
 
     @Test
-    @DisplayName("finance from what it declares alone: no change or send drafted as a read; what is looser, measured")
+    @DisplayName("finance with its config pack and its agents' gateway profiles: each skill a sure handover, no question")
+    void financeSkillsWithPackAndProfiles() throws IOException {
+        Map<String, LabelDrafter.Declared> finance = finance();
+        LabelDrafter drafter = new LabelDrafter(EN, List.of(PACK));
+        int skills = 0;
+        for (LabelPack.PackLabel p : PACK.labels()) {
+            if (p.type() != CapabilityType.SKILL) {
+                continue;
+            }
+            skills++;
+            LabelDraft draft = drafter.draft(withProfile(finance.get(p.owner() + "/SKILL/" + p.key())));
+            assertThat(draft.effect()).as(p.key()).isEqualTo(ToolEffect.HANDOVER);
+            assertThat(draft.questions()).as(p.key()).isEmpty();
+            assertThat(draft.confidence()).as(p.key()).isEqualTo(Confidence.HIGH);
+            assertThat(LabelStrictness.looser(p.label(), p.riskTier(), draft)).as(p.key()).isEmpty();
+        }
+        assertThat(skills).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("a config pack that calls a profiled agent's skill a change is asked about, and the change is drafted")
+    void packSaysOtherwiseThanTheProfile() throws IOException {
+        LabelPack.PackLabel news = PACK.labels().stream().filter(p -> p.type() == CapabilityType.SKILL
+                && p.key().equals("sentiment")).findFirst().orElseThrow();
+        ObjectMapper json = new ObjectMapper();
+        ObjectNode tree = (ObjectNode) json.readTree(read(LabelPack.FINANCE));
+        for (JsonNode l : tree.path("labels")) {
+            if ("news.sentiment".equals(l.path("name").asText())) {
+                ((ObjectNode) l).put("effect", "WRITE").put("riskTier", "HIGH");
+            }
+        }
+        LabelPack changed = LabelPack.parse(new ByteArrayInputStream(json.writeValueAsBytes(tree)), "test pack");
+        LabelDraft draft = new LabelDrafter(EN, List.of(changed)).draft(withProfile(
+                finance().get("news/SKILL/" + news.key())));
+        assertThat(draft.effect()).as("the stricter reading").isEqualTo(ToolEffect.WRITE);
+        assertThat(draft.questions()).anyMatch(q -> q.contains("hands work to another agent")
+                && q.contains("changes something"));
+        assertThat(draft.confidence()).isEqualTo(Confidence.LOW);
+    }
+
+    @Test
+    @DisplayName("finance from what it declares and the gateway's own setup, no config pack: no change, send or handover "
+            + "drafted as a read; what is looser, measured")
     void financeFromSignalsAlone() throws IOException {
         Map<String, LabelDrafter.Declared> finance = finance();
         LabelDrafter bare = new LabelDrafter(EN, List.of());
         Map<String, List<String>> looser = new TreeMap<>();
         for (LabelPack.PackLabel p : PACK.labels()) {
-            LabelDraft draft = bare.draft(finance.get(p.owner() + "/" + p.type().name() + "/" + p.key()));
+            LabelDrafter.Declared d = finance.get(p.owner() + "/" + p.type().name() + "/" + p.key());
+            if (d.type() == CapabilityType.SKILL) {
+                d = withProfile(d); // every finance agent has a gateway profile: it acts through the gateway
+            }
+            LabelDraft draft = bare.draft(d);
             if (p.label().effect() != ToolEffect.READ) {
                 assertThat(draft.effect()).as("%s must never draft as a read", p.key()).isNotEqualTo(ToolEffect.READ);
             }
-            assertThat(draft.confidence()).as("no HIGH without a signal the server doesn't write")
-                    .isNotEqualTo(Confidence.HIGH);
+            if (draft.confidence() == Confidence.HIGH) {
+                assertThat(draft.evidence()).as("no HIGH for %s without a signal the server doesn't write", p.key())
+                        .anySatisfy(e -> assertThat(e.fromServer()).isFalse());
+            }
             List<String> l = LabelStrictness.looser(p.label(), p.riskTier(), draft);
             if (!l.isEmpty()) {
                 looser.put(p.owner() + "/" + p.key(), l);
