@@ -123,9 +123,9 @@ class MachineSignInTest {
     void signedInCalls() {
         MockHttpServletRequest sent = call("GET", "/api/admin/audit/logs");
         sent.addHeader("Authorization", "Bearer x.y.z");
-        MockHttpServletRequest lower = call("GET", "/api/admin/mcp-servers");
+        MockHttpServletRequest lower = call("GET", "/api/admin/dashboard/summary");
         lower.addHeader("Authorization", "bearer x.y.z");
-        MockHttpServletRequest basic = call("GET", "/api/admin/mcp-servers");
+        MockHttpServletRequest basic = call("GET", "/api/admin/dashboard/summary");
         basic.addHeader("Authorization", "Basic abc");
         MockHttpServletRequest elsewhere = call("GET", "/api/tasks/trace");
         elsewhere.addHeader("Authorization", "Bearer x.y.z");
@@ -141,5 +141,18 @@ class MachineSignInTest {
         assertThat(AdminRoutes.CHAIN.matches(call("GET", "/api/admin/custom-attributes"))).isTrue();
         assertThat(AdminRoutes.CHAIN.matches(call("DELETE", "/api/admin/capability-profiles/p-1/assign/a-1"))).isTrue();
         assertThat(AdminRoutes.CHAIN.matches(call("GET", "/api/admin/policies-old"))).isFalse();
+        // since build order step 4, with or without a sign-in
+        for (String route : java.util.List.of("/api/admin/mcp-servers", "/api/admin/mcp-servers/broker",
+                "/api/mcp/servers", "/api/mcp/servers/broker/tools", "/api/admin/agents", "/api/admin/agents/sessions/live",
+                "/api/admin/a2a/agents", "/api/admin/nhis/summary", "/api/admin/human-users", "/api/admin/sts/keys",
+                "/api/admin/access-graph", "/api/admin/dashboard/in-flight")) {
+            assertThat(AdminRoutes.CHAIN.matches(call("GET", route))).as(route).isTrue();
+        }
+        assertThat(AdminRoutes.CHAIN.matches(call("GET", "/api/admin/dashboard/summary"))).isFalse();
+        assertThat(AdminRoutes.CHAIN.matches(call("GET", "/api/admin/dashboard/in-flightx"))).isFalse();
+        assertThat(AdminRoutes.CHAIN.matches(call("POST", "/api/mcp/servers/broker/tools/broker_place_order"))).isTrue();
+        assertThat(AdminRoutes.CHAIN.matches(call("GET", "/api/mcpx/servers"))).isFalse();
+        assertThat(AdminRoutes.CHAIN.matches(call("GET", "/mcp"))).isFalse();
+        assertThat(AdminRoutes.CHAIN.matches(call("GET", "/.well-known/sts/jwks.json"))).isFalse();
     }
 }

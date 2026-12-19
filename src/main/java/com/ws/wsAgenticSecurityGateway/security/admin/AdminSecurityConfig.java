@@ -23,9 +23,9 @@ import java.time.Clock;
 
 /**
  * The admin chain (M0b, step 8), ahead of every other chain: the intent setting routes, every policy, custom attribute
- * and capability profile route (build order step 3), and every change to the sign-in settings and to people's status,
- * need a gateway admin's sign-in (see {@link AdminJwtDecoder} and
- * {@link AdminRequestFilter}). Bearer tokens only, so no cookies and no cross-site form posts; browsers may call these
+ * and capability profile route (build order step 3), every tool server, direct tool run, agent, service identity,
+ * people, token-signing key, access map and running-calls route (build order step 4), and every change to the sign-in
+ * settings, need a gateway admin's sign-in (see {@link AdminJwtDecoder} and {@link AdminRequestFilter}). Bearer tokens only, so no cookies and no cross-site form posts; browsers may call these
  * routes only from the dashboard's address (the admin rules in the CORS settings).
  *
  * <p>Changes to the sign-in settings may also go ahead without a token while no tenant has a working sign-in yet
@@ -44,7 +44,9 @@ public class AdminSecurityConfig {
                                                         ClientAddress clientAddress,
                                                         MachineSignInRecord machineSignIns) throws Exception {
         log.info("Configuring the admin security chain (intent settings, policies, custom attributes, capability "
-                + "profiles, sign-in settings changes, people changes, and every admin call that sends a sign-in)");
+                + "profiles, tool servers, direct tool runs, agents, service identities, people, token-signing keys, "
+                + "the access map, the calls running now, sign-in settings changes, and every admin call that sends a "
+                + "sign-in)");
         AdminResponses responses = new AdminResponses(recorder, properties, clientAddress);
         http
             .securityMatcher(AdminRoutes.CHAIN)

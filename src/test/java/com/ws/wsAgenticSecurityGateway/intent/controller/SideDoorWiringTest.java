@@ -45,6 +45,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -153,8 +154,9 @@ class SideDoorWiringTest {
         private ApplicationContext context;
 
         @Test
-        @DisplayName("intent off, in the running application: the dashboard's tool run and resource read answer as before")
-        void playground_answersAsBefore() throws Exception {
+        @DisplayName("intent off, in the running application: the guard reads the running state, and the dashboard's tool "
+                + "run and resource read need a gateway admin's sign-in first (build order step 4), so nothing is sent")
+        void playground_needsTheAdminFirst() throws Exception {
             // The side doors follow the strictest state any tenant is in, and this database is shared: a running
             // gateway's tenant stored as On or Watch only would make them refuse here. So for these two calls every
             // tenant is at this application's starting state (Off), then the running source is put back.
@@ -179,13 +181,17 @@ class SideDoorWiringTest {
                 }
             });
             try {
-                // An unknown server: the controller's own "not found", as before (nothing is sent anywhere).
+                // Without a sign-in the admin chain answers before the guard and the controller, whatever the state;
+                // a signed-in admin reaching them is shown in AdminChainMvcTest, and the guard letting a call through
+                // with intent off in SideDoorMvcChainTest.
                 app.perform(post("/api/mcp/servers/p14-no-such/tools/x").header("X-WS-Tenant", "p14")
                                 .contentType(MediaType.APPLICATION_JSON).content("{}"))
-                        .andExpect(status().isNotFound()).andExpect(content().string(""));
+                        .andExpect(status().isUnauthorized())
+                        .andExpect(jsonPath("$.error").value(
+                                com.ws.wsAgenticSecurityGateway.security.admin.AdminRefusal.NO_TOKEN.message()));
                 app.perform(get("/api/mcp/servers/p14-no-such/resources/read").param("uri", "x")
                                 .header("X-WS-Tenant", "p14"))
-                        .andExpect(status().isNotFound()).andExpect(content().string(""));
+                        .andExpect(status().isUnauthorized());
             } finally {
                 guard.setIntentModeSource(running);
             }

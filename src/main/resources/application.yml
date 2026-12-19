@@ -156,7 +156,7 @@ ws:
       ping-when-idle: true              # The health check pings a server that has been quiet for a whole interval, so a dead connection is found before a call needs it
       ping-timeout-seconds: 10          # How long the health check waits for a ping's answer
       startup-wait-seconds: 10          # How long startup waits for tool servers to connect before the gateway takes requests; slower ones finish (or are retried) in the background
-    admin:                             # The admin sign-in for the dashboard's admin pages (intent setting, sign-in settings and people changes)
+    admin:                             # The admin sign-in for the dashboard's admin pages: intent, policies, tool servers, direct tool runs, agents, identities, people, signing keys, the access map and the calls running now, reads included, and sign-in settings changes (the records and the rest of the overview close in build order step 5)
       client-id: ws-gateway-dashboard  # The dashboard's sign-in client: admin tokens must be issued to it
       audience: ws-gateway-admin       # The audience every admin token carries
       role: gateway-admin              # The realm role a gateway admin holds

@@ -35,6 +35,11 @@ import java.util.regex.Pattern;
 public class ServerConfigService implements ToolServerConnector {
 
     private static final Pattern ENV_VAR_PATTERN = Pattern.compile("\\$\\{env:([^}]+)}");
+
+    /** What an unsaved Test Connection that names a key from the gateway's settings is told (build order step 4). */
+    static final String UNSAVED_TEST_NAMES_A_KEY = "Keys from the gateway's settings are filled in only for a saved "
+            + "server, so they never go to an address nobody saved. Save the server and use Test on it, or type the "
+            + "key in for this test.";
     private static final String REDACTED_MARKER = "***REDACTED***";
 
     private final GatewayServerConfigRepository configRepository;
@@ -241,12 +246,21 @@ public class ServerConfigService implements ToolServerConnector {
 
     /**
      * Dry-run "Test Connection" for an UNSAVED config (the add/edit form). Probes the given URL + headers
-     * without persisting anything. Env-var placeholders are resolved; a still-masked secret is rejected up front
-     * (testing with a redacted value is meaningless — the caller should re-enter it or test the saved server).
-     * Not {@code @Transactional} — it does no DB work and must not hold a connection across the network probe.
+     * without persisting anything. A still-masked secret is rejected up front (testing with a redacted value is
+     * meaningless; the caller should re-enter it or test the saved server). Keys from the gateway's own settings
+     * ({@code ${env:...}}) are never filled in here: they go only to a saved server's own saved address, through
+     * {@link #testConnection(String)} and connect (engine plan, build order step 4), so an unsaved test that names one is
+     * refused before anything is sent, and the refusal is recorded.
+     * Not {@code @Transactional}: it does no DB work and must not hold a connection across the network probe.
      */
     public ServerConfigTestResponse testConnection(ServerConfigRequest request) {
-        Map<String, String> headers = resolveEnvVars(request.getHeaders());
+        if (namesStoredKey(request)) {
+            auditService.auditServerConfigTested(request.getServerName(), maskUrlForResponse(request.getUrl()), false,
+                    "Test refused: it named a key from the gateway's settings, which is filled in only for a saved "
+                            + "server");
+            throw new IllegalArgumentException(UNSAVED_TEST_NAMES_A_KEY);
+        }
+        Map<String, String> headers = request.getHeaders();
         assertNoMaskedSecret(headers);
         assertNoMaskedUrlSecret(request.getUrl());
 
@@ -593,6 +607,28 @@ public class ServerConfigService implements ToolServerConnector {
 
     private boolean containsEnvPlaceholder(String value) {
         return value != null && value.contains("${env:");
+    }
+
+    /** Whether an unsaved config names a key from the gateway's settings anywhere: its address, headers or settings. */
+    private boolean namesStoredKey(ServerConfigRequest request) {
+        if (containsEnvPlaceholder(request.getUrl())) {
+            return true;
+        }
+        if (request.getHeaders() != null) {
+            for (Map.Entry<String, String> h : request.getHeaders().entrySet()) {
+                if (containsEnvPlaceholder(h.getKey()) || containsEnvPlaceholder(h.getValue())) {
+                    return true;
+                }
+            }
+        }
+        if (request.getServerConfig() == null) {
+            return false;
+        }
+        try {
+            return containsEnvPlaceholder(objectMapper.writeValueAsString(request.getServerConfig()));
+        } catch (Exception e) {
+            return true;   // settings that can't be read aren't sent either
+        }
     }
 
     /**

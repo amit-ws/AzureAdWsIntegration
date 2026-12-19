@@ -78,7 +78,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * The admin sign-in in the real Spring Security and MVC chain (M0b, step 8): the intent setting's routes, sign-in
- * settings changes and people changes need a gateway admin of the request's tenant with an active account; changes
+ * settings changes, and since build order steps 3 and 4 the policy, tool server, direct tool run, agent, identity,
+ * people, signing key and access map routes need a gateway admin of the request's tenant with an active account; changes
  * need a recent sign-in; only the dashboard's address may call them from a browser; the first sign-in setup may be
  * made from this machine only while no sign-in is set up; refusals are counted, not written one by one.
  */
@@ -280,7 +281,8 @@ class AdminChainMvcTest {
             return seen(request);
         }
 
-        // Routes the demo tools also call (build order step 2), open without a sign-in until steps 4 and 5.
+        // Routes the demo tools also call (build order step 2): the records stay open without a sign-in until step 5;
+        // tool servers and agents need the admin since step 4.
 
         @GetMapping("/api/admin/audit/logs")
         Map<String, Object> records(HttpServletRequest request) {
@@ -294,6 +296,89 @@ class AdminChainMvcTest {
 
         @DeleteMapping("/api/admin/agents/{id}")
         Map<String, Object> agentRemove(@PathVariable String id, HttpServletRequest request) {
+            return seen(request);
+        }
+
+        // What connects and runs things, and who they are (build order step 4): every call needs a gateway admin.
+
+        @GetMapping("/api/admin/mcp-servers")
+        Map<String, Object> servers(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/mcp-servers")
+        Map<String, Object> serverAdd(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/mcp-servers/test")
+        Map<String, Object> formTest(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/mcp-servers/{name}/test")
+        Map<String, Object> savedTest(@PathVariable String name, HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/mcp-servers/{name}/connect")
+        Map<String, Object> connect(@PathVariable String name, HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/mcp/servers")
+        Map<String, Object> directServers(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/mcp/servers/{server}/tools/{tool}")
+        Map<String, Object> directRun(@PathVariable String server, @PathVariable String tool,
+                                      HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/admin/agents")
+        Map<String, Object> agents(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/agents/{id}/approve")
+        Map<String, Object> agentApprove(@PathVariable String id, HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/admin/a2a/agents")
+        Map<String, Object> a2aAgents(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/admin/nhis")
+        Map<String, Object> identities(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/admin/sts/keys")
+        Map<String, Object> signingKeys(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/sts/keys/rotate")
+        Map<String, Object> rotate(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/admin/access-graph")
+        Map<String, Object> accessGraph(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/admin/dashboard/in-flight")
+        Map<String, Object> inFlight(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/admin/dashboard/summary")
+        Map<String, Object> summary(HttpServletRequest request) {
             return seen(request);
         }
     }
@@ -592,6 +677,65 @@ class AdminChainMvcTest {
         mvc.perform(bearer(put("/api/admin/capability-profiles/p-1"), pass)).andExpect(status().isForbidden());
     }
 
+    @Test
+    @DisplayName("tool servers, direct tool runs, agents, service identities, people, signing keys and the access map "
+            + "need a gateway admin, reads included, and their tenant is the sign-in's")
+    void operationsRoutesNeedTheAdmin() throws Exception {
+        MockMvc mvc = mvc();
+        for (var call : List.of(get("/api/admin/mcp-servers"), post("/api/admin/mcp-servers"),
+                post("/api/admin/mcp-servers/test"), post("/api/admin/mcp-servers/broker/test"),
+                post("/api/admin/mcp-servers/broker/reconnect"), get("/api/mcp/servers"),
+                post("/api/mcp/servers/broker/tools/broker_place_order"), get("/api/admin/agents"),
+                post("/api/admin/agents/a-1/approve"), delete("/api/admin/agents/a-1"), get("/api/admin/a2a/agents"),
+                get("/api/admin/nhis"), get("/api/admin/human-users"), get("/api/admin/sts/keys"),
+                post("/api/admin/sts/keys/rotate"), get("/api/admin/access-graph"),
+                get("/api/admin/dashboard/in-flight"))) {
+            mvc.perform(call.header("X-WS-Tenant", TestTokens.TENANT))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(header().string("WWW-Authenticate", "Bearer"))
+                    .andExpect(jsonPath("$.error").value(AdminRefusal.NO_TOKEN.message()));
+        }
+        mvc.perform(bearer(get("/api/mcp/servers"), token(TestTokens.console(Instant.now()))))
+                .andExpect(status().isUnauthorized());
+        for (String read : List.of("/api/admin/mcp-servers", "/api/mcp/servers", "/api/admin/agents",
+                "/api/admin/a2a/agents", "/api/admin/nhis", "/api/admin/human-users", "/api/admin/sts/keys",
+                "/api/admin/access-graph", "/api/admin/dashboard/in-flight")) {
+            mvc.perform(bearer(get(read), admin()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.actor").value("gw-admin"))
+                    .andExpect(jsonPath("$.tenant").value(TestTokens.TENANT));
+        }
+        mvc.perform(bearer(get("/api/mcp/servers"), admin()).header("X-WS-Tenant", "someone.else"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value(AdminRefusal.OTHER_TENANT.message()));
+        mvc.perform(bearer(post("/api/mcp/servers/broker/tools/broker_place_order"), admin()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.actor").value("gw-admin"));
+        // the records and the rest of the overview stay open without a sign-in until step 5
+        mvc.perform(get("/api/admin/audit/logs").header("X-WS-Tenant", TestTokens.TENANT)).andExpect(status().isOk());
+        mvc.perform(get("/api/admin/dashboard/summary").header("X-WS-Tenant", TestTokens.TENANT))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("the demo tools' machine sign-in reads agents and tool servers and reconnects one, but never runs a "
+            + "tool, tests or adds a server, or reads identities, people, signing keys or the access map")
+    void machineOnOperationsRoutes() throws Exception {
+        MockMvc mvc = mvc();
+        String pass = token(machine(Instant.now()));
+        mvc.perform(bearer(get("/api/admin/agents"), pass))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.actor").value("ws-demo-tools (machine)"));
+        mvc.perform(bearer(get("/api/admin/mcp-servers"), pass)).andExpect(status().isOk());
+        mvc.perform(bearer(post("/api/admin/mcp-servers/broker/reconnect"), pass)).andExpect(status().isOk());
+        for (var call : List.of(get("/api/mcp/servers"), post("/api/mcp/servers/broker/tools/broker_place_order"),
+                get("/api/admin/nhis"), get("/api/admin/human-users"), get("/api/admin/sts/keys"),
+                get("/api/admin/access-graph"), get("/api/admin/a2a/agents"), post("/api/admin/mcp-servers/test"),
+                get("/api/admin/dashboard/in-flight"),
+                post("/api/admin/mcp-servers"), post("/api/admin/agents/a-1/approve"))) {
+            mvc.perform(bearer(call, pass))
+                    .andExpect(status().isForbidden()).andExpect(content().string(containsString("machine sign-in")));
+        }
+    }
+
     // ---- who may read and change
 
     @Test
@@ -716,9 +860,14 @@ class AdminChainMvcTest {
         mvc.perform(bearer(post("/api/admin/policies/validate"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/policies/chat"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/intent/drafts/d-1/check"), stale)).andExpect(status().isOk());
+        mvc.perform(bearer(post("/api/admin/mcp-servers/test"), stale)).andExpect(status().isOk());
+        mvc.perform(bearer(post("/api/admin/mcp-servers/broker/test"), stale)).andExpect(status().isOk());
         for (var change : java.util.List.of(post("/api/admin/policies"), post("/api/admin/policies/chat/save"),
                 post("/api/admin/intent/drafts/d-1/approve"), put("/api/admin/capability-profiles/p-1"),
-                post("/api/admin/custom-attributes"), post("/api/admin/policies/validate/"))) {
+                post("/api/admin/custom-attributes"), post("/api/admin/policies/validate/"),
+                post("/api/admin/mcp-servers"), post("/api/admin/mcp-servers/broker/connect"),
+                post("/api/admin/mcp-servers/test/connect"), post("/api/mcp/servers/broker/tools/broker_place_order"),
+                post("/api/admin/agents/a-1/approve"), post("/api/admin/sts/keys/rotate"))) {
             mvc.perform(bearer(change, stale)).andExpect(status().isUnauthorized())
                     .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
         }
@@ -737,7 +886,7 @@ class AdminChainMvcTest {
     }
 
     @Test
-    @DisplayName("sign-in settings changes and people changes need the admin; their reads are unchanged")
+    @DisplayName("sign-in settings changes and people need the admin; the sign-in settings' reads are unchanged")
     void changesNeedTheAdmin() throws Exception {
         MockMvc mvc = mvc();
         when(bean(GatewayAuthConfigRepository.class).existsByEnabledTrueAndAuthMode("oauth2")).thenReturn(true);
@@ -750,7 +899,8 @@ class AdminChainMvcTest {
 
         mvc.perform(get("/api/admin/auth-config/probe").header("X-WS-Tenant", "t1"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.tenant").value("t1"));
-        mvc.perform(get("/api/admin/human-users").header("X-WS-Tenant", "t1")).andExpect(status().isOk());
+        // people's reads need the admin too since build order step 4
+        mvc.perform(get("/api/admin/human-users").header("X-WS-Tenant", "t1")).andExpect(status().isUnauthorized());
     }
 
     // ---- the first sign-in setup
@@ -844,8 +994,15 @@ class AdminChainMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Access-Control-Allow-Origin", DASHBOARD))
                 .andExpect(header().doesNotExist("Access-Control-Allow-Credentials"));
+        mvc.perform(options("/api/mcp/servers/broker/tools/broker_place_order").header("Origin", DASHBOARD)
+                        .header("Access-Control-Request-Method", "POST")
+                        .header("Access-Control-Request-Headers", "authorization,content-type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", DASHBOARD));
         for (String route : java.util.List.of("/api/admin/policies", "/api/admin/custom-attributes",
-                "/api/admin/capability-profiles")) {
+                "/api/admin/capability-profiles", "/api/admin/mcp-servers", "/api/mcp/servers", "/api/admin/agents",
+                "/api/admin/a2a/agents", "/api/admin/nhis", "/api/admin/human-users", "/api/admin/sts/keys",
+                "/api/admin/access-graph", "/api/admin/dashboard/in-flight")) {
             mvc.perform(options(route).header("Origin", OLD_DASHBOARD)
                             .header("Access-Control-Request-Method", "GET")
                             .header("Access-Control-Request-Headers", "authorization"))

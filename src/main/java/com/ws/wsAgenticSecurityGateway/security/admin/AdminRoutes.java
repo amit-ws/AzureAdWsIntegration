@@ -10,8 +10,10 @@ import java.util.Set;
 
 /**
  * The routes behind the admin sign-in: every intent setting route; every policy, custom attribute and capability
- * profile route, reads included (engine plan, build order step 3); and every change to the sign-in settings and to
- * people's status. Reading the sign-in settings and the people lists stays as it is today.
+ * profile route, reads included (engine plan, build order step 3); every tool server, direct tool run, agent, service
+ * identity, people, token-signing key and access map route, and the calls running right now, reads included (build
+ * order step 4); and every change to the sign-in settings. Reading the sign-in settings, the records and the rest of
+ * the overview stays open until build order step 5.
  */
 public final class AdminRoutes {
 
@@ -24,10 +26,20 @@ public final class AdminRoutes {
     public static final String POLICIES = "/api/admin/policies/**";
     public static final String CUSTOM_ATTRIBUTES = "/api/admin/custom-attributes/**";
     public static final String CAPABILITY_PROFILES = "/api/admin/capability-profiles/**";
+    public static final String MCP_SERVERS = "/api/admin/mcp-servers/**";
+    public static final String DIRECT_TOOLS = "/api/mcp/**";
+    public static final String AGENTS = "/api/admin/agents/**";
+    public static final String A2A = "/api/admin/a2a/**";
+    public static final String IDENTITIES = "/api/admin/nhis/**";
+    public static final String SIGNING_KEYS = "/api/admin/sts/**";
+    public static final String ACCESS_GRAPH = "/api/admin/access-graph/**";
+    /** The calls running right now, with their arguments and who runs them (the dashboard's In-Flight page). */
+    public static final String IN_FLIGHT = "/api/admin/dashboard/in-flight/**";
 
     /** The paths the admin browser rules (CORS) cover: exactly the admin chain's. */
-    public static final List<String> CORS_PATHS =
-            List.of(INTENT, AUTH_CONFIG, PEOPLE, POLICIES, CUSTOM_ATTRIBUTES, CAPABILITY_PROFILES);
+    public static final List<String> CORS_PATHS = List.of(INTENT, AUTH_CONFIG, PEOPLE, POLICIES, CUSTOM_ATTRIBUTES,
+            CAPABILITY_PROFILES, MCP_SERVERS, DIRECT_TOOLS, AGENTS, A2A, IDENTITIES, SIGNING_KEYS, ACCESS_GRAPH,
+            IN_FLIGHT);
 
     private static final Set<String> READS = Set.of("GET", "HEAD");
 
@@ -42,18 +54,28 @@ public final class AdminRoutes {
     public static final RequestMatcher POLICY_ROUTES = new OrRequestMatcher(new AntPathRequestMatcher(POLICIES),
             new AntPathRequestMatcher(CUSTOM_ATTRIBUTES), new AntPathRequestMatcher(CAPABILITY_PROFILES));
 
+    /**
+     * What connects and runs things, and who they are: the tool servers and their settings, the dashboard's direct tool
+     * runs, the agents and their sessions, service identities, people, the gateway's token-signing keys and revocations,
+     * the access map, and the calls running right now. Every call needs a gateway admin, reads included: a server's
+     * settings say where its keys go, a direct run calls a tool with the server's own key, the session lists name who is
+     * working, the access map shows who can reach what, and a running call shows its arguments.
+     */
+    public static final RequestMatcher OPERATIONS_ROUTES = new OrRequestMatcher(new AntPathRequestMatcher(MCP_SERVERS),
+            new AntPathRequestMatcher(DIRECT_TOOLS), new AntPathRequestMatcher(AGENTS), new AntPathRequestMatcher(A2A),
+            new AntPathRequestMatcher(IDENTITIES), PEOPLE_ROUTES, new AntPathRequestMatcher(SIGNING_KEYS),
+            new AntPathRequestMatcher(ACCESS_GRAPH), new AntPathRequestMatcher(IN_FLIGHT));
+
     /** Changes to the sign-in settings (create, update, remove, validate, discover, refresh the keys). */
     public static final RequestMatcher AUTH_CONFIG_WRITES =
             request -> !isRead(request) && AUTH_CONFIG_ROUTES.matches(request);
 
-    /** Changes to people's status (approve, block, unblock). */
-    public static final RequestMatcher PEOPLE_WRITES = request -> !isRead(request) && PEOPLE_ROUTES.matches(request);
-
     /**
      * Calls sent as POST that only check or draft and change nothing: a policy's wording and what it reads (validate,
      * check), what the saved policies would decide (test), the policy and capability profile assistants' drafts (chat),
-     * and what approving an intent label draft would do (check). Like reads, they need a gateway admin but not a recent
-     * sign-in, so an admin who has been drafting for a while isn't sent to sign in again before anything is saved.
+     * what approving an intent label draft would do (check), and whether a tool server answers (Test Connection, for a
+     * form or a saved server). Like reads, they need a gateway admin but not a recent sign-in, so an admin who has been
+     * drafting for a while isn't sent to sign in again before anything is saved.
      */
     public static final RequestMatcher CHECKS_ONLY = new OrRequestMatcher(
             new AntPathRequestMatcher("/api/admin/policies/validate", "POST"),
@@ -61,11 +83,13 @@ public final class AdminRoutes {
             new AntPathRequestMatcher("/api/admin/policies/test", "POST"),
             new AntPathRequestMatcher("/api/admin/policies/chat", "POST"),
             new AntPathRequestMatcher("/api/admin/capability-profiles/chat", "POST"),
-            new AntPathRequestMatcher("/api/admin/intent/drafts/*/check", "POST"));
+            new AntPathRequestMatcher("/api/admin/intent/drafts/*/check", "POST"),
+            new AntPathRequestMatcher("/api/admin/mcp-servers/test", "POST"),
+            new AntPathRequestMatcher("/api/admin/mcp-servers/*/test", "POST"));
 
     /** Everything the admin chain guards. */
     public static final RequestMatcher ALL =
-            new OrRequestMatcher(INTENT_ROUTES, POLICY_ROUTES, AUTH_CONFIG_WRITES, PEOPLE_WRITES);
+            new OrRequestMatcher(INTENT_ROUTES, POLICY_ROUTES, OPERATIONS_ROUTES, AUTH_CONFIG_WRITES);
 
     /** Every admin route. */
     public static final String ADMIN_API = "/api/admin/**";
@@ -75,7 +99,7 @@ public final class AdminRoutes {
     /**
      * Any admin call that sends a bearer sign-in. The admin chain checks every sign-in that is sent, so a bad one is
      * refused and a good one names its sender, even on routes that don't need a sign-in yet (they close in build order
-     * steps 4 and 5). The same calls without a sign-in go on as before until then.
+     * step 5). The same calls without a sign-in go on as before until then.
      */
     public static final RequestMatcher SIGNED_IN_CALLS = request -> ADMIN_API_ROUTES.matches(request) && sendsBearer(request);
 

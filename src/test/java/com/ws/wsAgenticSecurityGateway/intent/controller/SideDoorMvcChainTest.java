@@ -40,7 +40,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * The side-door guard in the real Spring MVC chain (intent-authZ MVP, piece 14), with the gateway's own CORS and tenant
- * configuration: the refusal keeps the CORS headers (so the dashboard shows the sentence), a preflight passes, the
+ * configuration (since build order step 4 the side door follows the admin rules: only the dashboard's address, and a
+ * gateway admin's sign-in, which the admin chain checks before this; see AdminChainMvcTest): the refusal keeps the
+ * CORS headers (so the dashboard shows the sentence), a preflight passes, the
  * tenant check still answers first, and with intent off the guard is loaded but lets a tool run reach the controller
  * (M0b step 5: the guard loads in every state and follows the strictest one).
  */
@@ -124,7 +126,7 @@ class SideDoorMvcChainTest {
                         .header("Access-Control-Request-Method", "POST")
                         .header("Access-Control-Request-Headers", "content-type,x-ws-tenant"))
                 .andExpect(status().isOk())
-                .andExpect(header().string("Access-Control-Allow-Origin", "*"));
+                .andExpect(header().string("Access-Control-Allow-Origin", DASHBOARD));
         verifyNoInteractions(ctx.getBean(GatewayAuditService.class), ctx.getBean(McpClientService.class));
     }
 
@@ -135,7 +137,7 @@ class SideDoorMvcChainTest {
         mvc.perform(post("/api/mcp/servers/broker/tools/place_order").header("Origin", DASHBOARD)
                         .header("X-WS-Tenant", TENANT).contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isForbidden())
-                .andExpect(header().string("Access-Control-Allow-Origin", "*"))
+                .andExpect(header().string("Access-Control-Allow-Origin", DASHBOARD))
                 .andExpect(jsonPath("$.error").value(PlaygroundSideDoorGuard.TOOL_RUN_OFF));
         verify(ctx.getBean(GatewayAuditService.class)).auditIntentSideDoorRefused(eq(TENANT), eq("broker"),
                 eq("place_order"), eq("TOOL"), eq("tools/call"), any(), eq(DASHBOARD));
@@ -160,7 +162,7 @@ class SideDoorMvcChainTest {
         when(ctx.getBean(McpClientService.class).listTools("broker")).thenReturn(List.of());
         mvc.perform(get("/api/mcp/servers/broker/tools").header("X-WS-Tenant", TENANT).header("Origin", DASHBOARD))
                 .andExpect(status().isOk())
-                .andExpect(header().string("Access-Control-Allow-Origin", "*"));
+                .andExpect(header().string("Access-Control-Allow-Origin", DASHBOARD));
         verifyNoInteractions(ctx.getBean(GatewayAuditService.class));
     }
 
@@ -189,7 +191,7 @@ class SideDoorMvcChainTest {
         mvc.perform(post("/api/mcp/servers/broker/tools/news_sentiment").header("X-WS-Tenant", TENANT)
                         .header("Origin", DASHBOARD).contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isOk())
-                .andExpect(header().string("Access-Control-Allow-Origin", "*"));
+                .andExpect(header().string("Access-Control-Allow-Origin", DASHBOARD));
         verify(ctx.getBean(McpClientService.class)).callTool(any(), eq("broker"), eq("news_sentiment"), any(), any(),
                 any());
         verifyNoInteractions(ctx.getBean(GatewayAuditService.class));
