@@ -40,6 +40,53 @@ public final class AdminRoutes {
     /** Everything the admin chain guards. */
     public static final RequestMatcher ALL = new OrRequestMatcher(INTENT_ROUTES, AUTH_CONFIG_WRITES, PEOPLE_WRITES);
 
+    /** Every admin route. */
+    public static final String ADMIN_API = "/api/admin/**";
+
+    private static final RequestMatcher ADMIN_API_ROUTES = new AntPathRequestMatcher(ADMIN_API);
+
+    /**
+     * Any admin call that sends a bearer sign-in. The admin chain checks every sign-in that is sent, so a bad one is
+     * refused and a good one names its sender, even on routes that don't need a sign-in yet (they close in build order
+     * steps 3 to 5). The same calls without a sign-in go on as before until then.
+     */
+    public static final RequestMatcher SIGNED_IN_CALLS = request -> ADMIN_API_ROUTES.matches(request) && sendsBearer(request);
+
+    /** Everything the admin chain covers: the guarded routes, and every admin call that sends a sign-in. */
+    public static final RequestMatcher CHAIN = new OrRequestMatcher(ALL, SIGNED_IN_CALLS);
+
+    // What the demo tools call (engine plan, build order step 2), and so all a machine sign-in may do.
+    private static final RequestMatcher MACHINE_READS = new OrRequestMatcher(
+            new AntPathRequestMatcher("/api/admin/policies/**"),
+            new AntPathRequestMatcher("/api/admin/capability-profiles/**"),
+            new AntPathRequestMatcher("/api/admin/agents/**"),
+            new AntPathRequestMatcher("/api/admin/audit/**"),
+            new AntPathRequestMatcher("/api/admin/mcp-servers/**"));
+    private static final RequestMatcher MACHINE_CHANGES = new OrRequestMatcher(
+            new AntPathRequestMatcher("/api/admin/policies", "POST"),
+            new AntPathRequestMatcher("/api/admin/policies/test", "POST"),
+            new AntPathRequestMatcher("/api/admin/policies/*", "PUT"),
+            new AntPathRequestMatcher("/api/admin/policies/*", "DELETE"),
+            new AntPathRequestMatcher("/api/admin/capability-profiles", "POST"),
+            new AntPathRequestMatcher("/api/admin/capability-profiles/*", "DELETE"),
+            new AntPathRequestMatcher("/api/admin/capability-profiles/*/assign/*", "POST"),
+            new AntPathRequestMatcher("/api/admin/capability-profiles/*/assign/*", "DELETE"),
+            new AntPathRequestMatcher("/api/admin/mcp-servers/*/reconnect", "POST"));
+
+    /**
+     * What a machine sign-in may do, and nothing else: read policies, capability profiles, agents, records and tool
+     * servers; add, switch, test and remove policies; add, assign and remove capability profiles; reconnect a tool server.
+     * Never the sign-in settings, people or the intent setting.
+     */
+    public static final RequestMatcher MACHINE = request ->
+            (isRead(request) && MACHINE_READS.matches(request)) || MACHINE_CHANGES.matches(request);
+
+    /** Whether the call sends a bearer sign-in. */
+    static boolean sendsBearer(HttpServletRequest request) {
+        String value = request == null ? null : request.getHeader("Authorization");
+        return value != null && value.regionMatches(true, 0, "Bearer ", 0, 7);
+    }
+
     /** A read: GET or HEAD. A browser's CORS check (OPTIONS) is answered before any of this. */
     public static boolean isRead(HttpServletRequest request) {
         return request != null && READS.contains(request.getMethod());

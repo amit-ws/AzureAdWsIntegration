@@ -137,6 +137,9 @@ public enum AuditEventType {
     // Intent engine M0b: refused calls to the admin routes, counted per reason, caller address and minute
     ADMIN_CALL_REFUSED,
 
+    // Build order step 2: a machine client used the admin routes with its own sign-in (one record per sign-in it holds)
+    ADMIN_MACHINE_SIGNED_IN,
+
     // Intent engine M0b: a tenant's stored intent state disagrees with its own history (changed outside the gateway);
     // the history keeps deciding
     INTENT_MODE_OUTSIDE_CHANGE,

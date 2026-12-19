@@ -71,6 +71,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -138,6 +139,11 @@ class AdminChainMvcTest {
         @Bean
         AdminRefusalRecorder adminRefusalRecorder(GatewayAuditService audit) {
             return new AdminRefusalRecorder(audit);
+        }
+
+        @Bean
+        MachineSignInRecord machineSignInRecord(GatewayAuditService audit, ClientAddress clientAddress) {
+            return new MachineSignInRecord(audit, clientAddress);
         }
 
         @Bean
@@ -215,6 +221,27 @@ class AdminChainMvcTest {
 
         @GetMapping("/api/admin/human-users")
         Map<String, Object> people(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        // Routes the demo tools call (build order step 2), open without a sign-in until steps 3 to 5.
+        @PostMapping("/api/admin/policies")
+        Map<String, Object> policyAdd(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/admin/audit/logs")
+        Map<String, Object> records(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/mcp-servers/{name}/reconnect")
+        Map<String, Object> reconnect(@PathVariable String name, HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @DeleteMapping("/api/admin/agents/{id}")
+        Map<String, Object> agentRemove(@PathVariable String id, HttpServletRequest request) {
             return seen(request);
         }
     }
@@ -404,6 +431,72 @@ class AdminChainMvcTest {
                 .andExpect(status().isUnauthorized());
         verify(bean(IntentModeService.class), never())
                 .change(any(), any(), anyLong(), any(), any(), any(), any());
+    }
+
+    // ---- the demo tools' machine sign-in (build order step 2)
+
+    private static JWTClaimsSet.Builder machine(Instant now) {
+        return TestTokens.admin(now).claim("azp", "ws-demo-tools").claim("auth_time", null)
+                .claim("preferred_username", "service-account-ws-demo-tools");
+    }
+
+    @Test
+    @DisplayName("the demo tools' machine sign-in works on their routes, is named as the machine, and is recorded once")
+    void machineOnItsRoutes() throws Exception {
+        MockMvc mvc = mvc();
+        String pass = token(machine(Instant.now()));
+        mvc.perform(bearer(post("/api/admin/policies"), pass).header("X-WS-Tenant", TestTokens.TENANT))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.actor").value("ws-demo-tools (machine)"))
+                .andExpect(jsonPath("$.tenant").value(TestTokens.TENANT));
+        mvc.perform(bearer(get("/api/admin/audit/logs"), pass))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.actor").value("ws-demo-tools (machine)"));
+        mvc.perform(bearer(post("/api/admin/mcp-servers/broker/reconnect"), pass))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.actor").value("ws-demo-tools (machine)"));
+        verify(bean(GatewayAuditService.class), times(1)).auditAdminMachineSignedIn(eq("ws-demo-tools"),
+                eq(TestTokens.SUB), eq(TestTokens.TENANT), any(), eq("POST"), eq("/api/admin/policies"), any(), any());
+        mvc.perform(bearer(get("/api/admin/audit/logs"), token(machine(Instant.now()))))
+                .andExpect(status().isOk());
+        verify(bean(GatewayAuditService.class), times(2)).auditAdminMachineSignedIn(any(), any(), any(), any(), any(),
+                any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a machine sign-in never changes the intent setting, sign-in settings or people, nor removes agents")
+    void machineRefusedElsewhere() throws Exception {
+        MockMvc mvc = mvc();
+        String pass = token(machine(Instant.now()));
+        mvc.perform(bearer(put("/api/admin/intent/probe"), pass))
+                .andExpect(status().isForbidden()).andExpect(content().string(containsString("machine sign-in")));
+        mvc.perform(bearer(post("/api/admin/auth-config/probe"), pass)).andExpect(status().isForbidden());
+        mvc.perform(bearer(get("/api/admin/auth-config/probe"), pass)).andExpect(status().isForbidden());
+        mvc.perform(bearer(post("/api/admin/human-users/u-1/block"), pass)).andExpect(status().isForbidden());
+        mvc.perform(bearer(delete("/api/admin/agents/a-1"), pass)).andExpect(status().isForbidden());
+        verify(bean(GatewayAuditService.class), never()).auditAdminMachineSignedIn(any(), any(), any(), any(), any(),
+                any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a machine change counts its sign-in from when its pass was issued")
+    void machineChangeNeedsAFreshPass() throws Exception {
+        Instant now = Instant.now();
+        String stale = token(machine(now).issueTime(java.util.Date.from(now.minusSeconds(20 * 60))));
+        mvc().perform(bearer(post("/api/admin/policies"), stale)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @DisplayName("any sign-in sent to an admin route is checked; without one, the routes not yet closed stay open")
+    void sentSignInsAreChecked() throws Exception {
+        MockMvc mvc = mvc();
+        mvc.perform(bearer(get("/api/admin/audit/logs"), token(TestTokens.console(Instant.now()))))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(bearer(get("/api/admin/audit/logs"), "not-a-token")).andExpect(status().isUnauthorized());
+        mvc.perform(bearer(post("/api/admin/policies"), token(machine(Instant.now()).claim("azp", "other-machine"))))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/admin/audit/logs").header("X-WS-Tenant", TestTokens.TENANT))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.actor").value(nullValue()));
+        mvc.perform(bearer(post("/api/admin/policies"), admin()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.actor").value("gw-admin"));
     }
 
     // ---- who may read and change

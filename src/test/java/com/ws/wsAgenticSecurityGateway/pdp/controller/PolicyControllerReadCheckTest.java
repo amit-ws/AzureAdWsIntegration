@@ -105,12 +105,34 @@ class PolicyControllerReadCheckTest {
     }
 
     @Test
+    @DisplayName("a policy added with a sign-in names who signed in as its author, never the name in the body")
+    void authorIsWhoSignedIn() {
+        PolicyDto dto = new PolicyDto();
+        dto.setPolicyName("author-rule");
+        dto.setPolicyText(good.getPolicyText());
+        dto.setCreatedBy("a-name-the-caller-typed");
+        org.springframework.mock.web.MockHttpServletRequest signedIn =
+                new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/admin/policies");
+        signedIn.setAttribute(com.ws.wsAgenticSecurityGateway.security.admin.AdminActor.ATTR,
+                new com.ws.wsAgenticSecurityGateway.security.admin.AdminActor("svc-1", "service-account-ws-demo-tools",
+                        TENANT, "ws-demo-tools", true));
+        assertThat(controller.createPolicy(dto, signedIn).getBody()).containsEntry("createdBy", "ws-demo-tools (machine)");
+
+        PolicyDto unsigned = new PolicyDto();
+        unsigned.setPolicyName("author-rule-2");
+        unsigned.setPolicyText(good.getPolicyText());
+        unsigned.setCreatedBy("dashboard-user");
+        assertThat(controller.createPolicy(unsigned, new org.springframework.mock.web.MockHttpServletRequest()).getBody())
+                .containsEntry("createdBy", "dashboard-user");
+    }
+
+    @Test
     @DisplayName("POST and PUT refuse a failing text with 400, the first message and every problem")
     void saves() {
         PolicyDto dto = new PolicyDto();
         dto.setPolicyName("hour-rule");
         dto.setPolicyText(BAD);
-        refusedWithTypo(controller.createPolicy(dto), TYPO);
+        refusedWithTypo(controller.createPolicy(dto, null), TYPO);
         refusedWithTypo(controller.updatePolicy(good.getId(), dto), TYPO);
     }
 

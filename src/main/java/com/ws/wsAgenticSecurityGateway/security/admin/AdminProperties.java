@@ -23,6 +23,12 @@ public class AdminProperties {
     /** The dashboard's sign-in client: an admin token must have been issued to it ({@code azp}). */
     private String clientId = "ws-gateway-dashboard";
 
+    /**
+     * Machine clients that may sign in with their own secret (OAuth 2.0 client credentials, RFC 6749 section 4.4) and use
+     * only the admin routes the demo tools call ({@link AdminRoutes#MACHINE}), never a person's account.
+     */
+    private List<String> machineClients = List.of("ws-demo-tools");
+
     /** The audience every admin token carries ({@code aud}). */
     private String audience = "ws-gateway-admin";
 

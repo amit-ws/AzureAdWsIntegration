@@ -72,6 +72,39 @@ class AdminJwtDecoderTest {
     }
 
     @Test
+    @DisplayName("a machine client in the settings is accepted; its sign-in time is when its pass was issued")
+    void machineClient() {
+        Jwt jwt = decoder.decode(token(TestTokens.admin(now).claim("azp", "ws-demo-tools").claim("auth_time", null)));
+        assertThat(AdminJwtDecoder.isMachine(jwt, new AdminProperties())).isTrue();
+        assertThat(AdminJwtDecoder.signInTime(jwt, new AdminProperties())).isEqualTo(now.minusSeconds(10));
+        assertThat(refusal(token(TestTokens.admin(now).claim("azp", "other-machine").claim("auth_time", null))))
+                .isEqualTo(AdminRefusal.WRONG_CLIENT);
+        assertThat(refusal(token(TestTokens.admin(now).claim("azp", "ws-demo-tools").claim("auth_time", null)
+                .claim("realm_access", Map.of("roles", List.of("default-roles-ws-gateway"))))))
+                .isEqualTo(AdminRefusal.NOT_ADMIN);
+        assertThat(refusal(token(TestTokens.admin(now).claim("azp", "ws-demo-tools").claim("auth_time", null)
+                .audience(List.of("account"))))).isEqualTo(AdminRefusal.WRONG_AUDIENCE);
+        // a person's dashboard pass still has to say when they signed in
+        assertThat(refusal(token(TestTokens.admin(now).claim("auth_time", null)))).isEqualTo(AdminRefusal.MISSING_SUBJECT);
+    }
+
+    @Test
+    @DisplayName("with no machine clients set a machine pass is refused, and the dashboard's client is never a machine")
+    void machineClientsFromTheSettings() {
+        AdminProperties none = new AdminProperties();
+        none.setMachineClients(List.of());
+        AdminJwtDecoder strict = new AdminJwtDecoder(none, issuers, verifiers, revocations,
+                Clock.fixed(now, ZoneOffset.UTC));
+        assertThat(refusal(strict, token(TestTokens.admin(now).claim("azp", "ws-demo-tools").claim("auth_time", null))))
+                .isEqualTo(AdminRefusal.WRONG_CLIENT);
+        AdminProperties odd = new AdminProperties();
+        odd.setMachineClients(List.of("ws-gateway-dashboard"));
+        Jwt person = decoder.decode(token(TestTokens.admin(now)));
+        assertThat(AdminJwtDecoder.isMachine(person, odd)).isFalse();
+        assertThat(AdminJwtDecoder.signInTime(person, odd)).isEqualTo(now.minusSeconds(60));
+    }
+
+    @Test
     @DisplayName("a dashboard admin token passes all ten checks")
     void accepted() {
         Jwt jwt = decoder.decode(token(TestTokens.admin(now)));
@@ -256,7 +289,8 @@ class AdminJwtDecoderTest {
             assertThat(r.recorded()).as(r.name()).isNotBlank();
             switch (r) {
                 case KEYS_UNAVAILABLE -> assertThat(r.status()).isEqualTo(503);
-                case NOT_ADMIN, OTHER_TENANT, ACCOUNT_NOT_ACTIVE, OWN_ACCOUNT -> assertThat(r.status()).isEqualTo(403);
+                case NOT_ADMIN, OTHER_TENANT, ACCOUNT_NOT_ACTIVE, OWN_ACCOUNT, MACHINE_NOT_ALLOWED ->
+                        assertThat(r.status()).isEqualTo(403);
                 default -> assertThat(r.status()).as(r.name()).isEqualTo(401);
             }
         }

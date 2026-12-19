@@ -44,9 +44,16 @@ public class AdminRequestFilter extends OncePerRequestFilter {
     private final AdminProperties properties;
     private final AdminResponses responses;
     private final Clock clock;
+    private final MachineSignInRecord machineSignIns;
 
     public AdminRequestFilter(IssuerTenants issuerTenants, GatewayHumanUserRepository people, AdminProperties properties,
                               AdminResponses responses, Clock clock) {
+        this(issuerTenants, people, properties, responses, clock, null);
+    }
+
+    public AdminRequestFilter(IssuerTenants issuerTenants, GatewayHumanUserRepository people, AdminProperties properties,
+                              AdminResponses responses, Clock clock, MachineSignInRecord machineSignIns) {
+        this.machineSignIns = machineSignIns;
         this.issuerTenants = issuerTenants;
         this.people = people;
         this.properties = properties;
@@ -73,9 +80,14 @@ public class AdminRequestFilter extends OncePerRequestFilter {
             responses.refuse(request, response, AdminRefusal.OTHER_TENANT, tenant);
             return;
         }
+        boolean machine = AdminJwtDecoder.isMachine(jwt, properties);
+        if (machine && !AdminRoutes.MACHINE.matches(request)) {
+            responses.refuse(request, response, AdminRefusal.MACHINE_NOT_ALLOWED, tenant);
+            return;
+        }
         List<String> statuses;
         try {
-            statuses = people.findStatusesByIdpSubject(jwt.getSubject());
+            statuses = machine ? List.of() : people.findStatusesByIdpSubject(jwt.getSubject());
         } catch (RuntimeException e) {
             responses.refuse(request, response, AdminRefusal.KEYS_UNAVAILABLE, tenant);
             return;
@@ -85,7 +97,7 @@ public class AdminRequestFilter extends OncePerRequestFilter {
             return;
         }
         if (CHANGES.contains(request.getMethod())) {
-            Instant signedInAt = AdminJwtDecoder.signedInAt(jwt);
+            Instant signedInAt = AdminJwtDecoder.signInTime(jwt, properties);
             if (signedInAt == null || signedInAt.plus(properties.getMaxSignInAge()).isBefore(clock.instant())) {
                 responses.refuse(request, response, AdminRefusal.SIGN_IN_TOO_OLD, tenant);
                 return;
@@ -93,7 +105,11 @@ public class AdminRequestFilter extends OncePerRequestFilter {
         }
         request.setAttribute(TenantInterceptor.ADMIN_TENANT_ATTR, tenant);
         request.setAttribute(AdminActor.ATTR,
-                new AdminActor(jwt.getSubject(), jwt.getClaimAsString("preferred_username"), tenant));
+                new AdminActor(jwt.getSubject(), jwt.getClaimAsString("preferred_username"), tenant,
+                        jwt.getClaimAsString("azp"), machine));
+        if (machine && machineSignIns != null) {
+            machineSignIns.used(jwt, tenant, request);
+        }
         chain.doFilter(request, response);
     }
 

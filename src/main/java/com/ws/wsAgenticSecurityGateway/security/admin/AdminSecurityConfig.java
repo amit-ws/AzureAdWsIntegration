@@ -40,11 +40,13 @@ public class AdminSecurityConfig {
                                                         AdminProperties properties, IssuerTenants issuerTenants,
                                                         GatewayHumanUserRepository people, AdminBootstrap bootstrap,
                                                         AdminRefusalRecorder recorder,
-                                                        ClientAddress clientAddress) throws Exception {
-        log.info("Configuring the admin security chain (intent settings, sign-in settings changes, people changes)");
+                                                        ClientAddress clientAddress,
+                                                        MachineSignInRecord machineSignIns) throws Exception {
+        log.info("Configuring the admin security chain (intent settings, sign-in settings changes, people changes, "
+                + "and every admin call that sends a sign-in)");
         AdminResponses responses = new AdminResponses(recorder, properties, clientAddress);
         http
-            .securityMatcher(AdminRoutes.ALL)
+            .securityMatcher(AdminRoutes.CHAIN)
             .csrf(AbstractHttpConfigurer::disable)
             .cors(Customizer.withDefaults())
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -56,7 +58,8 @@ public class AdminSecurityConfig {
                 .jwt(jwt -> jwt.decoder(decoder))
                 .authenticationEntryPoint(responses)
                 .accessDeniedHandler(responses))
-            .addFilterAfter(new AdminRequestFilter(issuerTenants, people, properties, responses, Clock.systemUTC()),
+            .addFilterAfter(new AdminRequestFilter(issuerTenants, people, properties, responses, Clock.systemUTC(),
+                            machineSignIns),
                     BearerTokenAuthenticationFilter.class)
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(AdminRoutes.AUTH_CONFIG_WRITES).access(signedInOrFirstSetup(bootstrap))

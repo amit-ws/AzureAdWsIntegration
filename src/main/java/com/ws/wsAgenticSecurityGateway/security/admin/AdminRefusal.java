@@ -14,7 +14,7 @@ public enum AdminRefusal {
     KEYS_UNAVAILABLE(503, "The admin sign-in can't be checked right now. Try again shortly.",
             "the identity provider's keys couldn't be fetched"),
     WRONG_AUDIENCE(401, Messages.SIGN_IN, "the sign-in wasn't issued for the gateway's admin routes"),
-    WRONG_CLIENT(401, Messages.SIGN_IN, "the sign-in was issued to a client other than the dashboard"),
+    WRONG_CLIENT(401, Messages.SIGN_IN, "the sign-in was issued to a client other than the dashboard or an allowed machine client"),
     NOT_ACCESS_TOKEN(401, Messages.SIGN_IN, "the token isn't an access token"),
     EXPIRED(401, Messages.SIGN_IN, "the sign-in has expired or isn't valid yet"),
     NOT_ADMIN(403, "Your account isn't a gateway admin.", "the account doesn't have the gateway admin role"),
@@ -27,7 +27,10 @@ public enum AdminRefusal {
     OWN_ACCOUNT(403, "You can't change your own account's status. Another admin has to do it.",
             "an admin tried to approve, block or unblock their own account"),
     SIGN_IN_TOO_OLD(401, "A recent sign-in is required for this change. Sign in again.",
-            "a change was sent with a sign-in older than allowed");
+            "a change was sent with a sign-in older than allowed"),
+    MACHINE_NOT_ALLOWED(403, "This machine sign-in can't be used here. It may only manage policies, capability profiles "
+            + "and tool server reconnects, and read agents and records.",
+            "a machine sign-in was used outside the routes allowed to machines");
 
     /** The status the caller gets. */
     private final int status;

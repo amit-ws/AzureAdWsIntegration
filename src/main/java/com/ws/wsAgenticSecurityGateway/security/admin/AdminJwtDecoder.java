@@ -105,8 +105,8 @@ public class AdminJwtDecoder implements JwtDecoder {
         if (audiences == null || !audiences.contains(properties.getAudience())) {
             throw AdminTokenRefusedException.verified(AdminRefusal.WRONG_AUDIENCE, tenant);
         }
-        // 5: the client
-        if (!properties.getClientId().equals(jwt.getClaimAsString("azp"))) {
+        // 5: the client: the dashboard (a person), or a machine client the settings allow
+        if (!properties.getClientId().equals(jwt.getClaimAsString("azp")) && !isMachine(jwt, properties)) {
             throw AdminTokenRefusedException.verified(AdminRefusal.WRONG_CLIENT, tenant);
         }
         // 6: an access token
@@ -122,7 +122,7 @@ public class AdminJwtDecoder implements JwtDecoder {
             throw AdminTokenRefusedException.verified(AdminRefusal.NOT_ADMIN, tenant);
         }
         // 9: who signed in, and when
-        if (jwt.getSubject() == null || jwt.getSubject().isBlank() || signedInAt(jwt) == null) {
+        if (jwt.getSubject() == null || jwt.getSubject().isBlank() || signInTime(jwt, properties) == null) {
             throw AdminTokenRefusedException.verified(AdminRefusal.MISSING_SUBJECT, tenant);
         }
         // 10: not revoked
@@ -130,6 +130,21 @@ public class AdminJwtDecoder implements JwtDecoder {
             throw AdminTokenRefusedException.verified(AdminRefusal.REVOKED, tenant);
         }
         return jwt;
+    }
+
+    /** Whether the token was issued to one of the machine clients the settings allow (never the dashboard's client). */
+    public static boolean isMachine(Jwt jwt, AdminProperties properties) {
+        String client = jwt == null ? null : jwt.getClaimAsString("azp");
+        return client != null && properties != null && properties.getMachineClients() != null
+                && !client.equals(properties.getClientId()) && properties.getMachineClients().contains(client);
+    }
+
+    /**
+     * When the caller signed in: a person's {@code auth_time}; for a machine client, when its token was issued
+     * ({@code iat}), since a client-credentials token is issued only once the client has proved its own secret.
+     */
+    public static Instant signInTime(Jwt jwt, AdminProperties properties) {
+        return isMachine(jwt, properties) ? jwt.getIssuedAt() : signedInAt(jwt);
     }
 
     /** When the account signed in ({@code auth_time}, seconds since the epoch); null when the token doesn't say. */

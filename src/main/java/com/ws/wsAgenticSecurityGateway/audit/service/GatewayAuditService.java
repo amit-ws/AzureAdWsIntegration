@@ -2649,6 +2649,38 @@ public class GatewayAuditService {
         }
 
         /**
+         * Build order step 2: a machine client (client credentials) used the admin routes with a sign-in the gateway
+         * verified. One record per sign-in it holds (a fresh one every few minutes), naming the client, its tenant, the
+         * address it came from and the first call it made with it.
+         */
+        @Async("auditExecutor")
+        public void auditAdminMachineSignedIn(String clientId, String subject, String tenant, String sourceIp,
+                        String method, String path, java.time.Instant issuedAt, java.time.Instant expiresAt) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("client", clientId != null ? clientId : "");
+                payload.put("firstCall", ((method != null ? method : "") + " " + (path != null ? path : "")).trim());
+                payload.put("issuedAt", issuedAt != null ? issuedAt.toString() : "");
+                payload.put("expiresAt", expiresAt != null ? expiresAt.toString() : "");
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.ADMIN_MACHINE_SIGNED_IN)
+                                .module(AuditModule.AUTH_CONFIG)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(AuditSeverity.INFO)
+                                .correlationId(generateCorrelationId())
+                                .protocol("HTTP")
+                                .protocolMethod("admin")
+                                .sourceIp(cut(sourceIp, 64))
+                                .wsTenantName(tenant != null && !tenant.isBlank() ? tenant : null)
+                                .agentClientId(cut(clientId, 255))
+                                .authIdentity(cut(subject, 255))
+                                .tokenType("MACHINE")
+                                .requestPayload(toJson(payload))
+                                .comment(cut("Machine sign-in " + (clientId != null ? clientId : "(unnamed)")
+                                                + " used the admin routes", 1000))
+                                .build(), RunStamp.NONE);
+        }
+
+        /**
          * Intent engine M0b: a tenant's stored intent state disagrees with its history (someone changed it outside the
          * gateway). The history keeps deciding; this records that the two differ, once per time it's found.
          */

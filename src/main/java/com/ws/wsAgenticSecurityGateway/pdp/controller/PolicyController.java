@@ -2,6 +2,8 @@ package com.ws.wsAgenticSecurityGateway.pdp.controller;
 
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
+import jakarta.servlet.http.HttpServletRequest;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyChatRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyChatResponse;
@@ -110,7 +112,14 @@ public class PolicyController {
     }
 
     @PostMapping
-    public ResponseEntity<Map<String, Object>> createPolicy(@RequestBody PolicyDto dto) {
+    public ResponseEntity<Map<String, Object>> createPolicy(@RequestBody PolicyDto dto, HttpServletRequest request) {
+        // Sent with a sign-in, the policy's author is whoever signed in (a machine names its client), never a name the
+        // caller wrote in the body. Without one the body's name still counts until every change needs a sign-in
+        // (build order steps 3 and 10).
+        AdminActor admin = AdminActor.of(request);
+        if (admin != null && dto != null) {
+            dto.setCreatedBy(admin.recordedName());
+        }
         PolicyCreationResult result = policyService.createPolicy(dto);
         if (result.success()) {
             return ResponseEntity.ok(toMap(result.policy()));
