@@ -123,9 +123,9 @@ class MachineSignInTest {
     void signedInCalls() {
         MockHttpServletRequest sent = call("GET", "/api/admin/audit/logs");
         sent.addHeader("Authorization", "Bearer x.y.z");
-        MockHttpServletRequest lower = call("GET", "/api/admin/policies");
+        MockHttpServletRequest lower = call("GET", "/api/admin/mcp-servers");
         lower.addHeader("Authorization", "bearer x.y.z");
-        MockHttpServletRequest basic = call("GET", "/api/admin/policies");
+        MockHttpServletRequest basic = call("GET", "/api/admin/mcp-servers");
         basic.addHeader("Authorization", "Basic abc");
         MockHttpServletRequest elsewhere = call("GET", "/api/tasks/trace");
         elsewhere.addHeader("Authorization", "Bearer x.y.z");
@@ -135,5 +135,11 @@ class MachineSignInTest {
         assertThat(AdminRoutes.CHAIN.matches(call("GET", "/api/admin/audit/logs"))).isFalse();
         assertThat(AdminRoutes.CHAIN.matches(elsewhere)).isFalse();
         assertThat(AdminRoutes.CHAIN.matches(call("PUT", "/api/admin/intent/mode"))).isTrue();
+        // since build order step 3, with or without a sign-in
+        assertThat(AdminRoutes.CHAIN.matches(call("GET", "/api/admin/policies"))).isTrue();
+        assertThat(AdminRoutes.CHAIN.matches(call("GET", "/api/admin/policies/stats"))).isTrue();
+        assertThat(AdminRoutes.CHAIN.matches(call("GET", "/api/admin/custom-attributes"))).isTrue();
+        assertThat(AdminRoutes.CHAIN.matches(call("DELETE", "/api/admin/capability-profiles/p-1/assign/a-1"))).isTrue();
+        assertThat(AdminRoutes.CHAIN.matches(call("GET", "/api/admin/policies-old"))).isFalse();
     }
 }

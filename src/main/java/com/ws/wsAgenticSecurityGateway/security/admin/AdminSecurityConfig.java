@@ -22,8 +22,9 @@ import org.springframework.security.web.access.intercept.RequestAuthorizationCon
 import java.time.Clock;
 
 /**
- * The admin chain (M0b, step 8), ahead of every other chain: the intent setting routes, and every change to the
- * sign-in settings and to people's status, need a gateway admin's sign-in (see {@link AdminJwtDecoder} and
+ * The admin chain (M0b, step 8), ahead of every other chain: the intent setting routes, every policy, custom attribute
+ * and capability profile route (build order step 3), and every change to the sign-in settings and to people's status,
+ * need a gateway admin's sign-in (see {@link AdminJwtDecoder} and
  * {@link AdminRequestFilter}). Bearer tokens only, so no cookies and no cross-site form posts; browsers may call these
  * routes only from the dashboard's address (the admin rules in the CORS settings).
  *
@@ -42,8 +43,8 @@ public class AdminSecurityConfig {
                                                         AdminRefusalRecorder recorder,
                                                         ClientAddress clientAddress,
                                                         MachineSignInRecord machineSignIns) throws Exception {
-        log.info("Configuring the admin security chain (intent settings, sign-in settings changes, people changes, "
-                + "and every admin call that sends a sign-in)");
+        log.info("Configuring the admin security chain (intent settings, policies, custom attributes, capability "
+                + "profiles, sign-in settings changes, people changes, and every admin call that sends a sign-in)");
         AdminResponses responses = new AdminResponses(recorder, properties, clientAddress);
         http
             .securityMatcher(AdminRoutes.CHAIN)

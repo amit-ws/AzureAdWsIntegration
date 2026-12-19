@@ -224,11 +224,63 @@ class AdminChainMvcTest {
             return seen(request);
         }
 
-        // Routes the demo tools call (build order step 2), open without a sign-in until steps 3 to 5.
+        // What decides who may do what (build order step 3): every call needs a gateway admin, reads included.
         @PostMapping("/api/admin/policies")
         Map<String, Object> policyAdd(HttpServletRequest request) {
             return seen(request);
         }
+
+        @GetMapping("/api/admin/policies")
+        Map<String, Object> policies(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/policies/validate")
+        Map<String, Object> policyValidate(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/policies/chat")
+        Map<String, Object> policyChat(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/policies/chat/save")
+        Map<String, Object> policyChatSave(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/intent/drafts/{id}/check")
+        Map<String, Object> draftCheck(@PathVariable String id, HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/intent/drafts/{id}/approve")
+        Map<String, Object> draftApprove(@PathVariable String id, HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/admin/custom-attributes")
+        Map<String, Object> attributes(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/custom-attributes")
+        Map<String, Object> attributeAdd(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @GetMapping("/api/admin/capability-profiles")
+        Map<String, Object> profiles(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PutMapping("/api/admin/capability-profiles/{id}")
+        Map<String, Object> profileUpdate(@PathVariable String id, HttpServletRequest request) {
+            return seen(request);
+        }
+
+        // Routes the demo tools also call (build order step 2), open without a sign-in until steps 4 and 5.
 
         @GetMapping("/api/admin/audit/logs")
         Map<String, Object> records(HttpServletRequest request) {
@@ -499,6 +551,47 @@ class AdminChainMvcTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.actor").value("gw-admin"));
     }
 
+    @Test
+    @DisplayName("policies, custom attributes and capability profiles need a gateway admin, reads included, and "
+            + "their tenant is the sign-in's")
+    void policyRoutesNeedTheAdmin() throws Exception {
+        MockMvc mvc = mvc();
+        for (var call : java.util.List.of(get("/api/admin/policies"), post("/api/admin/policies"),
+                get("/api/admin/custom-attributes"), post("/api/admin/custom-attributes"),
+                get("/api/admin/capability-profiles"), put("/api/admin/capability-profiles/p-1"))) {
+            mvc.perform(call.header("X-WS-Tenant", TestTokens.TENANT))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(header().string("WWW-Authenticate", "Bearer"))
+                    .andExpect(jsonPath("$.error").value(AdminRefusal.NO_TOKEN.message()));
+        }
+        mvc.perform(bearer(get("/api/admin/policies"), token(TestTokens.console(Instant.now()))))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(bearer(get("/api/admin/policies"), admin()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.actor").value("gw-admin"))
+                .andExpect(jsonPath("$.tenant").value(TestTokens.TENANT));
+        mvc.perform(bearer(get("/api/admin/custom-attributes"), admin()).header("X-WS-Tenant", "someone.else"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value(AdminRefusal.OTHER_TENANT.message()));
+        mvc.perform(bearer(put("/api/admin/capability-profiles/p-1"), admin()).header("X-WS-Tenant", TestTokens.TENANT))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.tenant").value(TestTokens.TENANT));
+    }
+
+    @Test
+    @DisplayName("the demo tools' machine sign-in reads policies and profiles, but never custom attributes or a "
+            + "profile's rules")
+    void machineOnPolicyRoutes() throws Exception {
+        MockMvc mvc = mvc();
+        String pass = token(machine(Instant.now()));
+        mvc.perform(bearer(get("/api/admin/policies"), pass))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.actor").value("ws-demo-tools (machine)"));
+        mvc.perform(bearer(get("/api/admin/capability-profiles"), pass)).andExpect(status().isOk());
+        mvc.perform(bearer(get("/api/admin/custom-attributes"), pass))
+                .andExpect(status().isForbidden()).andExpect(content().string(containsString("machine sign-in")));
+        mvc.perform(bearer(post("/api/admin/custom-attributes"), pass)).andExpect(status().isForbidden());
+        mvc.perform(bearer(put("/api/admin/capability-profiles/p-1"), pass)).andExpect(status().isForbidden());
+    }
+
     // ---- who may read and change
 
     @Test
@@ -619,6 +712,16 @@ class AdminChainMvcTest {
                 .andExpect(header().string("Access-Control-Expose-Headers", containsString("WWW-Authenticate")))
                 .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
         mvc.perform(bearer(get(MODE), stale)).andExpect(status().isOk());
+        // checks and drafts sent as POST change nothing, so they don't need one either; saving still does
+        mvc.perform(bearer(post("/api/admin/policies/validate"), stale)).andExpect(status().isOk());
+        mvc.perform(bearer(post("/api/admin/policies/chat"), stale)).andExpect(status().isOk());
+        mvc.perform(bearer(post("/api/admin/intent/drafts/d-1/check"), stale)).andExpect(status().isOk());
+        for (var change : java.util.List.of(post("/api/admin/policies"), post("/api/admin/policies/chat/save"),
+                post("/api/admin/intent/drafts/d-1/approve"), put("/api/admin/capability-profiles/p-1"),
+                post("/api/admin/custom-attributes"), post("/api/admin/policies/validate/"))) {
+            mvc.perform(bearer(change, stale)).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
+        }
         mvc.perform(bearer(put("/api/admin/intent/probe"), admin()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.actor").value("gw-admin"));
@@ -733,6 +836,22 @@ class AdminChainMvcTest {
         mvc.perform(options(MODE).header("Origin", OLD_DASHBOARD)
                         .header("Access-Control-Request-Method", "GET")
                         .header("Access-Control-Request-Headers", "authorization"))
+                .andExpect(status().isForbidden());
+        // the policy routes follow the same rules as the rest of the admin chain
+        mvc.perform(options("/api/admin/capability-profiles/p-1").header("Origin", DASHBOARD)
+                        .header("Access-Control-Request-Method", "PUT")
+                        .header("Access-Control-Request-Headers", "authorization,content-type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", DASHBOARD))
+                .andExpect(header().doesNotExist("Access-Control-Allow-Credentials"));
+        for (String route : java.util.List.of("/api/admin/policies", "/api/admin/custom-attributes",
+                "/api/admin/capability-profiles")) {
+            mvc.perform(options(route).header("Origin", OLD_DASHBOARD)
+                            .header("Access-Control-Request-Method", "GET")
+                            .header("Access-Control-Request-Headers", "authorization"))
+                    .andExpect(status().isForbidden());
+        }
+        mvc.perform(bearer(get("/api/admin/policies"), admin()).header("Origin", OLD_DASHBOARD))
                 .andExpect(status().isForbidden());
         mvc.perform(bearer(get(MODE), admin()).header("Origin", OLD_DASHBOARD)).andExpect(status().isForbidden());
         mvc.perform(bearer(get(MODE), admin()).header("Origin", DASHBOARD))
