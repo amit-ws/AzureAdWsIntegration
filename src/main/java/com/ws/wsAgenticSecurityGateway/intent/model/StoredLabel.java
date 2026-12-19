@@ -26,11 +26,22 @@ import java.util.UUID;
  * @param reason      why it stands where it stands (the approval's reason, or a draft's note)
  * @param endpointS256   the fingerprint of the address of the server or agent the label was reviewed at
  * @param endpointOrigin that address's scheme://host[:port], for display (never the address itself)
+ * @param inputsChanged  the tool or skill changed since approval and its inputs changed too: it counts as not reviewed
+ *                       until approved again (engine plan Step 40), so the label decides nothing meanwhile
  */
 public record StoredLabel(UUID id, String tenant, String protocol, String owner, String key, int version,
                           LabelStatus status, LabelRiskTier riskTier, ToolLabel label, String pinFormat, String pin,
                           String source, String approvedBy, Instant approvedAt, String reason,
-                          String endpointS256, String endpointOrigin) {
+                          String endpointS256, String endpointOrigin, boolean inputsChanged) {
+
+    /** A label whose inputs are not flagged as changed. */
+    public StoredLabel(UUID id, String tenant, String protocol, String owner, String key, int version,
+                       LabelStatus status, LabelRiskTier riskTier, ToolLabel label, String pinFormat, String pin,
+                       String source, String approvedBy, Instant approvedAt, String reason,
+                       String endpointS256, String endpointOrigin) {
+        this(id, tenant, protocol, owner, key, version, status, riskTier, label, pinFormat, pin, source, approvedBy,
+                approvedAt, reason, endpointS256, endpointOrigin, false);
+    }
 
     /** The name the gateway publishes the tool or skill under. */
     public String publicName() {

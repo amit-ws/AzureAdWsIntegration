@@ -305,6 +305,9 @@ public class LabelReviewView {
         m.put("riskTier", s.riskTier() == null ? null : s.riskTier().name().toLowerCase(Locale.ROOT));
         m.put("note", l.note());
         m.put("status", s.status().name());
+        // The tool changed and its inputs changed too (engine plan Step 40): it counts as not reviewed, so the label
+        // decides nothing until it is approved again.
+        m.put("inputsChanged", s.inputsChanged());
         m.put("version", s.version());
         m.put("source", sourceWords(s.source(), byId));
         m.put("approvedBy", s.approvedBy());
@@ -371,6 +374,8 @@ public class LabelReviewView {
         m.put("labelId", label == null ? null : label.id().toString());
         m.put("labelStatus", label == null ? null : label.status().name());
         m.put("labelVersion", label == null ? null : label.version());
+        // Its inputs changed since the label was approved (engine plan Step 40): not reviewed until approved again.
+        m.put("inputsChanged", label != null && label.inputsChanged());
         return m;
     }
 

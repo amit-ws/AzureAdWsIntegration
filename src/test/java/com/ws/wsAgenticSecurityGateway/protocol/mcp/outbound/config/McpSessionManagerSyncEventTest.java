@@ -139,6 +139,49 @@ class McpSessionManagerSyncEventTest {
     }
 
     @Test
+    @DisplayName("Check again and the nightly check re-list the current session under their own trigger (Step 40)")
+    void aRecheckListsAgainUnderItsTrigger() throws Exception {
+        try (StubbedMcpClient server = new StubbedMcpClient(List.of(StubbedMcpClient.tool("GET_QUOTE", Map.of())))) {
+            manager.connect("broker", config(), "amitdev.local");
+            McpSessionManager.Relisted again = manager.recheck("broker", CapabilitySyncEvent.Trigger.CHECK_AGAIN);
+            McpSessionManager.Relisted nightly = manager.recheck("broker", CapabilitySyncEvent.Trigger.NIGHTLY);
+            assertThat(again).isEqualTo(new McpSessionManager.Relisted(true, true, null));
+            assertThat(nightly.listed()).isTrue();
+        }
+        List<CapabilitySyncEvent> syncs = syncs();
+        assertThat(syncs).extracting(CapabilitySyncEvent::trigger).containsExactly(
+                CapabilitySyncEvent.Trigger.CONNECT, CapabilitySyncEvent.Trigger.CHECK_AGAIN,
+                CapabilitySyncEvent.Trigger.NIGHTLY);
+        assertThat(syncs.get(1).endpointS256()).isEqualTo(syncs.get(0).endpointS256());
+        verify(registrar, times(3)).registerServer(any(), eq("broker"), any(), any(), any(), any(), any(), any(), any(),
+                any());
+        verify(audit, org.mockito.Mockito.never()).auditClientNotificationReceived(anyString(), anyString(),
+                anyString());
+    }
+
+    @Test
+    @DisplayName("a recheck of a server with no session says it isn't connected and lists nothing")
+    void aRecheckWithNoSessionSaysNotConnected() {
+        McpSessionManager.Relisted r = manager.recheck("broker", CapabilitySyncEvent.Trigger.CHECK_AGAIN);
+        assertThat(r).isEqualTo(new McpSessionManager.Relisted(false, false, McpSessionManager.NOT_CONNECTED));
+        assertThat(manager.recheck(null, CapabilitySyncEvent.Trigger.NIGHTLY).connected()).isFalse();
+        verify(registrar, org.mockito.Mockito.never()).registerServer(any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a recheck whose registration fails says the lists weren't read")
+    void aFailedRecheckSaysSo() throws Exception {
+        try (StubbedMcpClient server = new StubbedMcpClient(List.of(StubbedMcpClient.tool("GET_QUOTE", Map.of())))) {
+            manager.connect("broker", config(), "amitdev.local");
+            doThrow(new IllegalStateException("registry down")).when(registrar).registerServer(any(), any(), any(),
+                    any(), any(), any(), any(), any(), any(), any());
+            assertThat(manager.recheck("broker", CapabilitySyncEvent.Trigger.CHECK_AGAIN))
+                    .isEqualTo(new McpSessionManager.Relisted(true, false, McpSessionManager.NOT_LISTED));
+        }
+    }
+
+    @Test
     @DisplayName("registerServer throws: no sync event")
     void noSyncWhenRegistrationFails() throws Exception {
         doThrow(new IllegalStateException("registry down")).when(registrar).registerServer(any(), any(), any(), any(),

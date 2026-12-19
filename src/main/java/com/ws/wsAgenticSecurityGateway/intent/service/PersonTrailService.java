@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEnti
 import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayHumanUserRepository;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditQueryService;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
@@ -36,7 +37,9 @@ import java.util.regex.Pattern;
  * still names them, so it stays, as the trail has always shown it); a policy decision counts when its check does
  * (same correlation id). A refusal by an agent's setup comes before any check or chain, so nothing on
  * it names a chain: it is kept only as the fact that one happened (no agent, tool or reason, the way the console
- * already shows it), and dropped when the gateway filed it for someone else.
+ * already shows it), and dropped when the gateway filed it for someone else. A skill the gateway didn't run because
+ * its agent's card hasn't been read yet or failed its signature check (engine plan, build order step 40) is answered
+ * before any check too, so it is kept the same way, with only the gateway's own code for which of the two it was.
  *
  * <p>A step that needed the person's approval says what became of that (plan section 19, Step 1): whether a card waits
  * for them, or else why the step wasn't run, in the step list's own words ({@link StepWords}). Only a step in On is
@@ -62,6 +65,9 @@ public class PersonTrailService {
     private static final Pattern MARKER = Pattern.compile("[A-Z_]{1,40}");
     private static final Pattern TASK_RULE = Pattern.compile("[a-z0-9-]{1,64}");
     /** What the gateway's hold step records for a step it looked at (HoldService): held, the same hold, or refused. */
+    /** The gateway's answers for a skill whose agent's card can't be used yet (build order step 40). */
+    private static final Set<Integer> CARD_CODES = Set.of(GatewayErrorCode.AGENT_CARD_NOT_READ.getCode(),
+            GatewayErrorCode.AGENT_CARD_SIGNATURE_BAD.getCode());
     private static final Set<AuditEventType> HOLD_EVENTS = Set.of(AuditEventType.INTENT_HOLD_CREATED,
             AuditEventType.INTENT_HOLD_REUSED, AuditEventType.INTENT_HOLD_REFUSED);
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -136,14 +142,19 @@ public class PersonTrailService {
             } else if (type == AuditEventType.STS_TOKEN_MINTED
                     && startsAt(root(r.getResponsePayload(), "act_chain"), p)) {
                 out.add(mintRow(r));
-            } else if (type == AuditEventType.CAPABILITY_ACCESS_DENIED) {
+            } else if (type == AuditEventType.CAPABILITY_ACCESS_DENIED
+                    || (type == AuditEventType.ORCHESTRATION_ERROR && CARD_CODES.contains(r.getErrorCode()))) {
                 String filedFor = r.getHumanUserId();
                 if (filedFor != null && !looked) {
                     me = personId(p);
                     looked = true;
                 }
                 if (filedFor == null || filedFor.equalsIgnoreCase(me)) {
-                    out.add(base(r));
+                    Map<String, Object> row = base(r);
+                    if (type == AuditEventType.ORCHESTRATION_ERROR) {
+                        row.put("errorCode", r.getErrorCode());
+                    }
+                    out.add(row);
                 }
             }
         }

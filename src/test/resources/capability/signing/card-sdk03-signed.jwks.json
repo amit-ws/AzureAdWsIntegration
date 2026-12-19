@@ -1,0 +1,13 @@
+{
+  "keys": [
+    {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "52Zg5TgtcNoPJcAe9UEzQPtgtnB6hyUBBCeMJDLB4D4",
+      "y": "oDBnSZBchbKBePCKIe5lIwINHCaRXyiZVNNBPZosYMo",
+      "kid": "sdk03-test-key",
+      "use": "sig",
+      "alg": "ES256"
+    }
+  ]
+}

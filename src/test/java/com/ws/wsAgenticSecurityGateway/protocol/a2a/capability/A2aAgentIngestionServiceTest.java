@@ -36,7 +36,7 @@ class A2aAgentIngestionServiceTest {
     private final AgentCard card = mock(AgentCard.class);
 
     private final A2aAgentIngestionService service =
-            new A2aAgentIngestionService(directory, registrar, agentRegistryService, auditService,
+            A2aIngestionForTests.service(directory, registrar, agentRegistryService, auditService,
                     mock(AgentCardFetcher.class), mock(ApplicationEventPublisher.class));
     private final A2aAgentIngestionService.PostedCard posted =
             new A2aAgentIngestionService.PostedCard(JsonNodeFactory.instance.objectNode().put("name", "market-data"),

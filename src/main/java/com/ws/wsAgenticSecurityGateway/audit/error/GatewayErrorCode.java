@@ -45,7 +45,12 @@ public enum GatewayErrorCode {
     APPROVAL_REQUIRED(-33020, "Waiting for approval", "Waiting for approval"),
     /** The protocol doors turn a request away while the gateway is starting, or after it stopped taking requests. */
     GATEWAY_NOT_READY(-33021, "The gateway isn't taking requests yet", "Gateway starting"),
-    SESSION_NOT_OPENED(-33022, "The gateway couldn't open the session", "Session couldn't be opened");
+    SESSION_NOT_OPENED(-33022, "The gateway couldn't open the session", "Session couldn't be opened"),
+    /** A skill whose agent's card hasn't been read yet (the gateway tries again by itself; Step 40). */
+    AGENT_CARD_NOT_READ(-33023, "The gateway hasn't read this agent's card yet", "Agent not read yet"),
+    /** A skill whose agent's card failed its signature check (Step 40). */
+    AGENT_CARD_SIGNATURE_BAD(-33024, "This agent's card failed its signature check, so its skills are blocked",
+            "Card signature bad");
 
     private final int code;
     private final String message;

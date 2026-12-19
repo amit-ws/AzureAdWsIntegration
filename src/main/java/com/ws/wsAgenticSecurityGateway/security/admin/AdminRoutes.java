@@ -74,8 +74,10 @@ public final class AdminRoutes {
      * Calls sent as POST that only check or draft and change nothing: a policy's wording and what it reads (validate,
      * check), what the saved policies would decide (test), the policy and capability profile assistants' drafts (chat),
      * what approving an intent label draft would do (check), and whether a tool server answers (Test Connection, for a
-     * form or a saved server). Like reads, they need a gateway admin but not a recent sign-in, so an admin who has been
-     * drafting for a while isn't sent to sign in again before anything is saved.
+     * form or a saved server). Check again on a server or an agent (Step 40) is here too: it reads now what the nightly
+     * check and the gateway's own retries read anyway, and anything changed goes to review, approving nothing. Like
+     * reads, they need a gateway admin but not a recent sign-in, so an admin who has been drafting for a while isn't
+     * sent to sign in again before anything is saved.
      */
     public static final RequestMatcher CHECKS_ONLY = new OrRequestMatcher(
             new AntPathRequestMatcher("/api/admin/policies/validate", "POST"),
@@ -85,7 +87,9 @@ public final class AdminRoutes {
             new AntPathRequestMatcher("/api/admin/capability-profiles/chat", "POST"),
             new AntPathRequestMatcher("/api/admin/intent/setup/drafts/*/check", "POST"),
             new AntPathRequestMatcher("/api/admin/mcp-servers/test", "POST"),
-            new AntPathRequestMatcher("/api/admin/mcp-servers/*/test", "POST"));
+            new AntPathRequestMatcher("/api/admin/mcp-servers/*/test", "POST"),
+            new AntPathRequestMatcher("/api/admin/mcp-servers/*/check", "POST"),
+            new AntPathRequestMatcher("/api/admin/a2a/agents/*/check", "POST"));
 
     /**
      * Calls that only take authority away (build order steps 13 and 39): ending a request, withdrawing one waiting card,

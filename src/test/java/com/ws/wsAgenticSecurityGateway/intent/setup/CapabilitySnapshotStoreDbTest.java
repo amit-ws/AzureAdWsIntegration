@@ -173,6 +173,26 @@ class CapabilitySnapshotStoreDbTest {
                 .extracting(IntentCapabilityEventEntity::getEventType).containsOnly("REMOVED");
     }
 
+    @Test
+    void aServerFoundGoneByTheNightlyCheckIsRemovedTheSameWayAndSaysWhoFoundIt() {
+        String owner = "gone-overnight";
+        keep(listing(owner, 1, SnapshotDiffTest.server("1.0"), SnapshotDiffTest.tool("a", "Reads a")));
+
+        new TransactionTemplate(transactions, requiresNew()).executeWithoutResult(s -> store.remove(
+                new CapabilityOwnerRemovedEvent(TENANT, "MCP", owner, 2, Instant.now(),
+                        CapabilitySyncEvent.Trigger.NIGHTLY_REMOVE), Instant.now()));
+
+        assertThat(rows(owner)).extracting(IntentCapabilitySnapshotEntity::getStatus).containsOnly("REMOVED");
+        IntentCapabilitySyncEntity sync = syncs.findByWsTenantNameAndProtocolAndOwnerNameOrderByAppliedAtDesc(
+                TENANT, "MCP", owner, PageRequest.of(0, 1)).get(0);
+        assertThat(sync.getTrigger()).isEqualTo("NIGHTLY_REMOVE");
+        assertThat(sync.getRemovedCount()).isEqualTo(2);
+        assertThat(syncs.findFirstByWsTenantNameAndProtocolAndOwnerNameAndAppliedTrueAndTriggerNotInOrderByAppliedAtDesc(
+                TENANT, "MCP", owner, CapabilitySnapshotStore.REMOVALS))
+                .as("the last listing is the one before the removal")
+                .hasValueSatisfying(l -> assertThat(l.getTrigger()).isEqualTo("CONNECT"));
+    }
+
     // ── helpers ─────────────────────────────────────────
 
     private void keep(CapabilitySyncEvent event) {

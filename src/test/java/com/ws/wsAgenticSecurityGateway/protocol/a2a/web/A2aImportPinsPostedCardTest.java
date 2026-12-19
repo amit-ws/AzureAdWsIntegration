@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.DeclaredCapability
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aAgentIngestionService;
+import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aIngestionForTests;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aCapabilityRegistrar;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.AgentCardFetcher;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.outbound.A2aAgentDirectory;
@@ -44,10 +45,11 @@ class A2aImportPinsPostedCardTest {
     private final AgentRegistryService agents = mock(AgentRegistryService.class);
     private final List<Object> published = new ArrayList<>();
     private final ApplicationEventPublisher events = published::add;
-    private final A2aAgentIngestionService ingestion = new A2aAgentIngestionService(mock(A2aAgentDirectory.class),
+    private final A2aAgentIngestionService ingestion = A2aIngestionForTests.service(mock(A2aAgentDirectory.class),
             registrar, agents, mock(GatewayAuditService.class), mock(AgentCardFetcher.class), events);
     private final A2aAdminController controller =
-            new A2aAdminController(ingestion, mock(CapabilityRegistryService.class), agents);
+            new A2aAdminController(ingestion, mock(CapabilityRegistryService.class), agents,
+                    mock(com.ws.wsAgenticSecurityGateway.intent.setup.CapabilityChecks.class));
 
     @BeforeEach
     void setUp() {

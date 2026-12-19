@@ -40,7 +40,7 @@ public class IntentCapabilitySyncEntity {
     @Column(name = "owner_name", nullable = false)
     private String ownerName;
 
-    /** CONNECT, SERVER_NOTICE, STARTUP, ADMIN_ADD, ADMIN_IMPORT or ADMIN_REMOVE (NIGHTLY and CHECK_AGAIN later). */
+    /** What made the listing: one of {@code CapabilitySyncEvent.Trigger} (NIGHTLY_REMOVE and ADMIN_REMOVE are removals). */
     @Column(name = "trigger", nullable = false, length = 32)
     private String trigger;
 

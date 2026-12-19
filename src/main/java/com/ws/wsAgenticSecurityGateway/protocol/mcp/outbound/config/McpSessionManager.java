@@ -644,11 +644,72 @@ public class McpSessionManager {
      */
     void relistAfterNotice(String serverName, McpSession session, List<String> notices) {
         try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
-            relistInTenant(serverName, session, notices);
+            relistInTenant(serverName, session, notices, CapabilitySyncEvent.Trigger.SERVER_NOTICE);
         }
     }
 
-    private void relistInTenant(String serverName, McpSession session, List<String> notices) {
+    public static final String NOT_CONNECTED = "The server isn't connected right now, so its lists couldn't be read. The "
+            + "gateway reconnects it by itself.";
+    public static final String NOT_LISTED = "The server's lists couldn't be read just now.";
+
+    /**
+     * What reading a server's lists again came to (engine plan Step 40): whether it had a session, whether its lists
+     * were read and recorded, and the plain reason when something couldn't be read.
+     */
+    public record Relisted(boolean connected, boolean listed, String problem) {
+    }
+
+    /**
+     * Reads a server's tools, resources and prompts again on its current session, as a change notice would, and
+     * records the listing under {@code trigger} (NIGHTLY or CHECK_AGAIN): anything changed goes back to review through
+     * the same path. Holds the server's lock, so it never overlaps a connect or another listing. A server with no
+     * session isn't connected here (its reconnect runs by itself). Never throws.
+     */
+    public Relisted recheck(String serverName, CapabilitySyncEvent.Trigger trigger) {
+        if (serverName == null || !sessions.containsKey(serverName)) {
+            return new Relisted(false, false, NOT_CONNECTED);
+        }
+        java.util.concurrent.atomic.AtomicReference<Relisted> out =
+                new java.util.concurrent.atomic.AtomicReference<>(new Relisted(false, false, NOT_CONNECTED));
+        try {
+            underServerLock(serverName, () -> {
+                McpSession current = sessions.get(serverName);
+                if (current == null) {
+                    return;
+                }
+                try (TenantScope ignored = TenantScope.of(current.getWsTenantName())) {
+                    ListingOutcomes outcomes = relistInTenant(serverName, current, List.of(), trigger);
+                    out.set(outcomes == null ? new Relisted(true, false, NOT_LISTED)
+                            : new Relisted(true, true, unread(outcomes)));
+                }
+            });
+        } catch (RuntimeException e) {
+            log.warn("Reading server '{}''s lists again failed: {}", serverName, e.getMessage());
+            return new Relisted(true, false, NOT_LISTED);
+        }
+        return out.get();
+    }
+
+    /** The lists a listing couldn't read, in plain words, or null when all were read. */
+    static String unread(ListingOutcomes outcomes) {
+        List<String> kinds = new java.util.ArrayList<>();
+        for (Map.Entry<String, ListingOutcome> e : outcomes.asMap().entrySet()) {
+            if (!e.getValue().isComplete()) {
+                kinds.add(switch (e.getKey()) {
+                    case ListingOutcomes.TOOL -> "tools";
+                    case ListingOutcomes.PROMPT -> "prompts";
+                    case ListingOutcomes.RESOURCE -> "resources";
+                    case ListingOutcomes.RESOURCE_TEMPLATE -> "resource templates";
+                    default -> e.getKey().toLowerCase(java.util.Locale.ROOT);
+                });
+            }
+        }
+        return kinds.isEmpty() ? null : "These lists couldn't be read: " + String.join(", ", kinds) + ".";
+    }
+
+    /** Re-lists on the server's current session; returns the outcomes when the listing was registered, else null. */
+    private ListingOutcomes relistInTenant(String serverName, McpSession session, List<String> notices,
+                                           CapabilitySyncEvent.Trigger trigger) {
         for (String notice : notices) {
             auditService.auditClientNotificationReceived(session.getSessionId(), serverName, notice);
         }
@@ -681,19 +742,24 @@ public class McpSessionManager {
                     session.getWsTenantName()
             );
 
- log.info("Server '{}' capabilities refreshed after WS Client-side notification", serverName);
+            if (trigger == CapabilitySyncEvent.Trigger.SERVER_NOTICE) {
+                log.info("Server '{}' capabilities refreshed after WS Client-side notification", serverName);
+            } else {
+                log.info("Server '{}' lists read again ({})", serverName, trigger);
+            }
             registered = true;
 
             eventPublisher.publishEvent(
                     new CapabilityRegistryChangedEvent("SOUTHBOUND_TOOLS_CHANGED", serverName));
 
         } catch (Exception e) {
- log.error("⚠ Failed to handle WS Client-side capability change for '{}': {}",
-                    serverName, e.getMessage(), e);
+            log.error("⚠ Failed to re-list server '{}' ({}): {}", serverName, trigger, e.getMessage(), e);
         }
         if (registered) {
-            publishSync(session, outcomes, CapabilitySyncEvent.Trigger.SERVER_NOTICE);
+            publishSync(session, outcomes, trigger);
+            return outcomes;
         }
+        return null;
     }
 
     /** The server's session if it has one now; never throws for a server that isn't connected. */

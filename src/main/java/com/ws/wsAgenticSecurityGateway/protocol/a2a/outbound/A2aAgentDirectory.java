@@ -44,6 +44,11 @@ public class A2aAgentDirectory {
         return agentName != null ? Optional.ofNullable(agentBaseUrls.get(agentName)) : Optional.empty();
     }
 
+    /** The names of every registered agent, of every tenant. */
+    public java.util.Set<String> names() {
+        return java.util.Set.copyOf(agentBaseUrls.keySet());
+    }
+
     /** Whether an agent is registered (the A2A analogue of "connected" — reachable via a known endpoint). */
     public boolean isKnown(String agentName) {
         return agentName != null && agentBaseUrls.containsKey(agentName);

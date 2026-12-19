@@ -49,6 +49,8 @@ public class CapabilitySnapshotStore {
 
     /** The trigger kept on an admin removal's row. */
     static final String ADMIN_REMOVE = CapabilitySyncEvent.Trigger.ADMIN_REMOVE.name();
+    /** The triggers kept on a removal's row: an admin's, and the nightly check's for settings that are gone. */
+    static final List<String> REMOVALS = List.of(ADMIN_REMOVE, CapabilitySyncEvent.Trigger.NIGHTLY_REMOVE.name());
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -148,7 +150,10 @@ public class CapabilitySnapshotStore {
         return summary(syncId, false, new SnapshotDiff.Result(), e.outcomesText());
     }
 
-    /** An admin removed the owner: every row of it becomes REMOVED, with one event each and one sync row. */
+    /**
+     * The owner was removed (by an admin, or found gone by the nightly check): every row of it becomes REMOVED, with one
+     * event each and one sync row that keeps what removed it.
+     */
     Summary remove(CapabilityOwnerRemovedEvent e, Instant now) {
         UUID syncId = UUID.randomUUID();
         LocalDateTime at = utc(now);
@@ -156,7 +161,7 @@ public class CapabilitySnapshotStore {
                 snapshots.findByWsTenantNameAndProtocolAndOwnerName(e.tenant(), e.protocol(), e.owner());
         SnapshotDiff.Result r = SnapshotDiff.remove(rows, e.tenant(), e.protocol(), e.owner(), syncId, at);
         write(r, syncId, at);
-        IntentCapabilitySyncEntity sync = sync(e.tenant(), e.protocol(), e.owner(), ADMIN_REMOVE, e.sequence(),
+        IntentCapabilitySyncEntity sync = sync(e.tenant(), e.protocol(), e.owner(), e.trigger().name(), e.sequence(),
                 e.removedAt(), at, syncId)
                 .removedCount(r.removedCount)
                 .applied(true)

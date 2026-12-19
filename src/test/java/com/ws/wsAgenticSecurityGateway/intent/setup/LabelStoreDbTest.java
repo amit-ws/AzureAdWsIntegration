@@ -90,6 +90,8 @@ class LabelStoreDbTest {
     @Autowired
     private LabelUpkeep upkeep;
     @Autowired
+    private IntentCapabilityDefinitionRepository definitionRepo;
+    @Autowired
     private org.springframework.context.ApplicationEventPublisher publisher;
 
     private long sequence;
@@ -486,6 +488,88 @@ class LabelStoreDbTest {
     }
 
     @Test
+    void aToolWhoseInputsChangedStopsDecidingUntilItsInputsAreBackOrItIsApprovedAgain() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        StoredLabel order = label(tenant, "broker", "place_order");
+
+        keep(tenant, "broker", changed("place_order"));
+        assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(1, 0, 0));
+        assertThat(row(tenant, "broker", "place_order").getInputsChanged()).as("wording only").isFalse();
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).as("still decides")
+                .isPresent();
+
+        keep(tenant, "broker", withNewInput("place_order", true));
+        assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(1, 0, 0));
+        IntentLabelEntity changedInputs = row(tenant, "broker", "place_order");
+        assertThat(changedInputs.getStatus()).isEqualTo("STALE");
+        assertThat(changedInputs.getInputsChanged()).isTrue();
+        assertThat(label(tenant, "broker", "place_order").inputsChanged()).as("the labels list shows it").isTrue();
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order"))
+                .as("an input change makes the tool not reviewed").isEmpty();
+        assertThat(catalog.deciding(tenant)).noneMatch(l -> l.id().equals(order.id()));
+        assertThat(last(tenant, order.id()).getReason())
+                .startsWith("This tool changed after its label was approved, and its inputs changed too");
+        assertThat(upkeep.upkeep(tenant)).as("nothing is flagged twice").isEqualTo(new LabelUpkeep.Result(0, 0, 0));
+        assertThat(label(tenant, "broker", "send_report").status()).isEqualTo(LabelStatus.APPROVED);
+
+        keep(tenant, "broker", changed("place_order"));
+        assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(1, 0, 0));
+        assertThat(row(tenant, "broker", "place_order").getInputsChanged()).isFalse();
+        assertThat(label(tenant, "broker", "place_order").inputsChanged()).isFalse();
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order"))
+                .as("inputs back, wording still changed: decides, still flagged").isPresent();
+        assertThat(last(tenant, order.id()).getReason()).startsWith("This tool changed again: its inputs are back");
+
+        keep(tenant, "broker", withNewInput("place_order", false));
+        upkeep.upkeep(tenant);
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isEmpty();
+        keep(tenant, "broker", declarations("broker", null));
+        assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(0, 1, 0));
+        IntentLabelEntity back = row(tenant, "broker", "place_order");
+        assertThat(back.getStatus()).isEqualTo("APPROVED");
+        assertThat(back.getInputsChanged()).isFalse();
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isPresent();
+    }
+
+    @Test
+    void whenTheInputsCantBeComparedTheChangedToolCountsAsNotReviewed() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        keep(tenant, "broker", changed("place_order"));
+        IntentCapabilityDefinitionRepository broken = org.mockito.Mockito.mock(
+                IntentCapabilityDefinitionRepository.class);
+        org.mockito.Mockito.when(broken.findBySnapshotIdOrderByFirstSeenAtAsc(org.mockito.ArgumentMatchers.any()))
+                .thenThrow(new IllegalStateException("connection refused"));
+        assertThat(new LabelUpkeep(store, snapshots, broken, true).upkeep(tenant))
+                .isEqualTo(new LabelUpkeep.Result(1, 0, 0));
+        assertThat(row(tenant, "broker", "place_order").getInputsChanged()).isTrue();
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isEmpty();
+        assertThat(last(tenant, row(tenant, "broker", "place_order").getId()).getReason())
+                .contains("can't tell whether its inputs changed");
+    }
+
+    @Test
+    void aSkillWhoseInputModesChangedStopsDeciding() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        IntentLabelEntity before = labelRows.findAll().stream()
+                .filter(r -> tenant.equals(r.getWsTenantName()) && "market-data".equals(r.getOwnerName())
+                        && "SKILL".equals(r.getKind()) && "APPROVED".equals(r.getStatus()))
+                .findFirst().orElse(null);
+        org.junit.jupiter.api.Assumptions.assumeTrue(before != null, "the finance pack labels market-data's skill");
+        keep(tenant, "market-data", withInputModes("market-data", before.getUpstreamKey()));
+        upkeep.upkeep(tenant);
+        IntentLabelEntity after = labelRows.findById(before.getId()).orElseThrow();
+        assertThat(after.getStatus()).isEqualTo("STALE");
+        assertThat(after.getInputsChanged()).isTrue();
+        assertThat(catalog.findByKey(tenant, CapabilityType.SKILL, "market-data", before.getUpstreamKey())).isEmpty();
+    }
+
+    @Test
     void theCheckRunsWhenAServersDeclarationsChangeAndNeverStopsTheListenersAfterIt() {
         String tenant = tenant();
         keepFinance(tenant, Map.of());
@@ -499,12 +583,12 @@ class LabelStoreDbTest {
         org.mockito.Mockito.when(broken.findByWsTenantNameAndKindInAndStatus(org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
                 .thenThrow(new IllegalStateException("connection refused"));
-        assertThat(new LabelUpkeep(store, broken, true).upkeep(tenant)).as("a failed check changes nothing, never "
+        assertThat(new LabelUpkeep(store, broken, definitionRepo, true).upkeep(tenant)).as("a failed check changes nothing, never "
                 + "throws").isEqualTo(new LabelUpkeep.Result(0, 0, 0));
-        assertThat(new LabelUpkeep(store, snapshots, false).upkeep(tenant)).as("off while setup is closed")
+        assertThat(new LabelUpkeep(store, snapshots, definitionRepo, false).upkeep(tenant)).as("off while setup is closed")
                 .isEqualTo(new LabelUpkeep.Result(0, 0, 0));
         keep(tenant, "broker", declarations("broker", null));
-        assertThat(new LabelUpkeep(store, snapshots, false).upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(0, 0, 0));
+        assertThat(new LabelUpkeep(store, snapshots, definitionRepo, false).upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(0, 0, 0));
         assertThat(label(tenant, "broker", "send_report").status()).isEqualTo(LabelStatus.STALE);
     }
 
@@ -707,6 +791,42 @@ class LabelStoreDbTest {
 
     private static String changed(String tool) {
         return declarations("broker", tool);
+    }
+
+    /** The broker's declarations with one tool given a new input (and, when {@code alsoWording}, new wording). */
+    private static String withNewInput(String tool, boolean alsoWording) {
+        try {
+            JsonNode tree = JSON.readTree(read(SAVED.get("broker")));
+            for (JsonNode t : tree.path("tools")) {
+                if (tool.equals(t.path("name").asText())) {
+                    ObjectNode schema = (ObjectNode) t.path("inputSchema");
+                    schema.withObject("properties").putObject("note").put("type", "string");
+                    if (alsoWording) {
+                        ((ObjectNode) t).put("description", t.path("description").asText() + " Changed.");
+                    }
+                    return JSON.writeValueAsString(tree);
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        throw new IllegalArgumentException("no tool " + tool);
+    }
+
+    /** An agent's card with one skill's input modes changed. */
+    private static String withInputModes(String owner, String skillId) {
+        try {
+            JsonNode tree = JSON.readTree(read(SAVED.get(owner)));
+            for (JsonNode skill : tree.path("skills")) {
+                if (skillId.equals(skill.path("id").asText())) {
+                    ((ObjectNode) skill).putArray("inputModes").add("application/json");
+                    return JSON.writeValueAsString(tree);
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        throw new IllegalArgumentException("no skill " + skillId);
     }
 
     /** Keeps every finance owner's declarations for the tenant, with any owner's text replaced. */

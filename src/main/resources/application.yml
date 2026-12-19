@@ -156,6 +156,16 @@ ws:
       ping-when-idle: true              # The health check pings a server that has been quiet for a whole interval, so a dead connection is found before a call needs it
       ping-timeout-seconds: 10          # How long the health check waits for a ping's answer
       startup-wait-seconds: 10          # How long startup waits for tool servers to connect before the gateway takes requests; slower ones finish (or are retried) in the background
+    a2a:
+      card-retry:
+        first-wait-seconds: ${WS_A2A_CARD_RETRY_FIRST_WAIT_SECONDS:5}  # An agent card that couldn't be read (at start, when added, on Check again or nightly) is read again after this wait; the wait doubles after each failed try, with some randomness, until a read works or the agent is removed
+        most-wait-seconds: ${WS_A2A_CARD_RETRY_MOST_WAIT_SECONDS:300}  # Longest wait between two reads of a card that couldn't be read
+      card-signatures:
+        trusted-keys: ${WS_A2A_CARD_TRUSTED_KEYS:}  # A JWKS file of the public keys agent cards may be signed with (read again when it changes); a card signed with a key not here or at key-urls can't be verified, and only a card signed by one of these keys whose signature doesn't match is bad (its skills are blocked). Blank = none
+        key-urls: ${WS_A2A_CARD_KEY_URLS:}  # https addresses, comma-separated, where a card's signature may name its key set (jku): an address ending in / covers what is under it, any other only itself. Blank = none. An entry that isn't a valid https address stops the gateway at start
+        key-url-timeout-ms: ${WS_A2A_CARD_KEY_URL_TIMEOUT_MS:3000}  # How long reading a key set from one of key-urls may take
+    capability-check:
+      nightly: ${WS_CAPABILITY_CHECK_NIGHTLY:0 30 2 * * *}  # When every connected tool server's lists and every agent's card are read again (a cron, in UTC; "-" turns it off); servers and agents whose settings are gone are marked removed
     admin:                             # The admin sign-in for the dashboard's admin pages: intent, policies, tool servers, direct tool runs, agents, identities, people, signing keys, the access map and the calls running now, reads included, and sign-in settings changes (the records and the rest of the overview close in build order step 5)
       client-id: ws-gateway-dashboard  # The dashboard's sign-in client: admin tokens must be issued to it
       audience: ws-gateway-admin       # The audience every admin token carries

@@ -163,6 +163,9 @@ public class LabelStore {
     private TenantLabels load(String tenant, long now) {
         List<StoredLabel> list = new ArrayList<>();
         for (IntentLabelEntity e : labels.findByWsTenantNameAndStatusIn(tenant, DECIDING)) {
+            if (LabelStatus.STALE.name().equals(e.getStatus()) && Boolean.TRUE.equals(e.getInputsChanged())) {
+                continue; // its tool's inputs changed since it was approved: not reviewed until approved again
+            }
             StoredLabel s = stored(e);
             if (s != null) {
                 list.add(s);
@@ -263,7 +266,8 @@ public class LabelStore {
             return new StoredLabel(e.getId(), e.getWsTenantName(), e.getProtocol(), e.getOwnerName(),
                     e.getUpstreamKey(), e.getVersion(), status, LabelRiskTier.valueOf(e.getRiskTier()), label,
                     e.getPinFormat(), e.getPin(), e.getSource(), e.getApprovedBy(), instant(e.getApprovedAt()),
-                    e.getReason(), e.getEndpointS256(), e.getEndpointOrigin());
+                    e.getReason(), e.getEndpointS256(), e.getEndpointOrigin(),
+                    status == LabelStatus.STALE && Boolean.TRUE.equals(e.getInputsChanged()));
         } catch (RuntimeException ex) {
             log.warn("Label {} of tenant '{}' can't be read as a label ({}); it decides nothing", e.getId(),
                     e.getWsTenantName(), ex.getMessage());
@@ -551,8 +555,40 @@ public class LabelStore {
      */
     public boolean markStale(String tenant, UUID id, int version, String actor, String reason, String seenPin,
                              Instant now) {
+        return markStale(tenant, id, version, actor, reason, seenPin, now, false);
+    }
+
+    /**
+     * {@link #markStale}, saying whether the tool's inputs changed too (engine plan Step 40): a Stale label whose
+     * inputs changed decides nothing until someone approves it again.
+     */
+    public boolean markStale(String tenant, UUID id, int version, String actor, String reason, String seenPin,
+                             Instant now, boolean inputsChanged) {
         return flip(tenant, id, version, LabelStatus.APPROVED, LabelStatus.STALE, WENT_STALE, actor, reason, seenPin,
-                now);
+                now, inputsChanged);
+    }
+
+    /**
+     * Records that a Stale label's tool changed again and its inputs now differ from the approved version, or are back
+     * to them (Step 40). False, changing nothing, when the label isn't Stale at this version or already says so.
+     */
+    public boolean markInputs(String tenant, UUID id, int version, boolean inputsChanged, String actor, String reason,
+                              String seenPin, Instant now) {
+        boolean done = change(tenant, id, version, e -> {
+            if (!LabelStatus.STALE.name().equals(e.getStatus())
+                    || Boolean.TRUE.equals(e.getInputsChanged()) == inputsChanged) {
+                return false;
+            }
+            LocalDateTime at = utc(now);
+            e.setInputsChanged(inputsChanged);
+            e.setUpdatedAt(at);
+            record(e, WENT_STALE, LabelStatus.STALE.name(), actor, SYSTEM, reason, seenPin, at);
+            return true;
+        });
+        if (done) {
+            forget(tenant);
+        }
+        return done;
     }
 
     /**
@@ -562,18 +598,19 @@ public class LabelStore {
     public boolean markCurrent(String tenant, UUID id, int version, String actor, String reason, String seenPin,
                                Instant now) {
         return flip(tenant, id, version, LabelStatus.STALE, LabelStatus.APPROVED, MATCHES_AGAIN, actor, reason,
-                seenPin, now);
+                seenPin, now, false);
     }
 
     /** A change of state only: the label's content, version and approver stay as they are. */
     private boolean flip(String tenant, UUID id, int version, LabelStatus from, LabelStatus to, String type,
-                         String actor, String reason, String seenPin, Instant now) {
+                         String actor, String reason, String seenPin, Instant now, boolean inputsChanged) {
         boolean done = change(tenant, id, version, e -> {
             if (!from.name().equals(e.getStatus())) {
                 return false;
             }
             LocalDateTime at = utc(now);
             e.setStatus(to.name());
+            e.setInputsChanged(to == LabelStatus.STALE && inputsChanged);
             // The label keeps the reason it was approved with: a flag is not a decision, and its reason is kept in
             // the history entry.
             e.setUpdatedAt(at);

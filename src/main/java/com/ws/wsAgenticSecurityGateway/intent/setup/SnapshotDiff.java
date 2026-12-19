@@ -310,7 +310,7 @@ final class SnapshotDiff {
         return differ.isEmpty() ? null : String.join(",", differ);
     }
 
-    private static JsonNode object(String text) {
+    static JsonNode object(String text) {
         if (text == null) {
             return null;
         }

@@ -164,6 +164,14 @@ public class IntentLabelEntity {
     @Column(name = "history_count", nullable = false)
     private int historyCount;
 
+    /**
+     * Set while the label is Stale and the tool's inputs differ from the version it was approved for, or that can't be
+     * told (engine plan Step 40): then the label decides nothing and the tool counts as not reviewed until someone
+     * approves it again. Means nothing in any other state.
+     */
+    @Column(name = "inputs_changed")
+    private Boolean inputsChanged;
+
     /** Optimistic lock: two changes to one label never both apply. */
     @Version
     @Column(name = "row_version", nullable = false)

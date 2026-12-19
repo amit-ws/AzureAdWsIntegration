@@ -1,0 +1,37 @@
+{
+  "capabilities": {
+    "streaming": false
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "description": "Reports recent news sentiment for a company.",
+  "name": "News Sentiment Agent",
+  "preferredTransport": "JSONRPC",
+  "protocolVersion": "0.3.0",
+  "signatures": [
+    {
+      "protected": "eyJhbGciOiJFUzI1NiIsImprdSI6bnVsbCwia2lkIjoic2RrMDMtdGVzdC1rZXkiLCJ0eXAiOiJKT1NFIn0",
+      "signature": "0GIRDqXJ5Rxb82g4l1OQsJfiec-CW3YWH7XHB4VaoSI-SijvdiP5tQgBuHFkxiy2XL6KIVA7AjtTNx4erRoqsA"
+    }
+  ],
+  "skills": [
+    {
+      "description": "Recent news sentiment for a ticker.",
+      "examples": [
+        "news on AAPL"
+      ],
+      "id": "news_sentiment",
+      "name": "News sentiment",
+      "tags": [
+        "news",
+        "sentiment"
+      ]
+    }
+  ],
+  "url": "http://127.0.0.1:11104/",
+  "version": "1.0.0"
+}

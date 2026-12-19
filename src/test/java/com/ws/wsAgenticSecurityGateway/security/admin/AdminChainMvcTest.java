@@ -363,6 +363,18 @@ class AdminChainMvcTest {
             return seen(request);
         }
 
+        // Check again (step 40): reads a server's lists or an agent's card now; anything changed goes to review.
+
+        @PostMapping("/api/admin/a2a/agents/{name}/check")
+        Map<String, Object> agentCheck(@PathVariable String name, HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/mcp-servers/{name}/check")
+        Map<String, Object> serverCheck(@PathVariable String name, HttpServletRequest request) {
+            return seen(request);
+        }
+
         @GetMapping("/api/admin/nhis")
         Map<String, Object> identities(HttpServletRequest request) {
             return seen(request);
@@ -884,6 +896,21 @@ class AdminChainMvcTest {
         mvc.perform(bearer(post("/api/admin/intent/approvals/c-1/withdraw"), stale)).andExpect(status().isOk());
         // step 39: taking a mark away only takes authority away too; asking for one loosens, so it needs one
         mvc.perform(bearer(post("/api/admin/intent/setup/marks/m-1/remove"), stale)).andExpect(status().isOk());
+        // step 40: Check again reads now what the nightly check and the retries read anyway, approving nothing
+        mvc.perform(bearer(post("/api/admin/mcp-servers/broker/check"), stale)).andExpect(status().isOk());
+        mvc.perform(bearer(post("/api/admin/a2a/agents/news/check"), stale)).andExpect(status().isOk());
+        for (var check : java.util.List.of(post("/api/admin/mcp-servers/broker/check"),
+                post("/api/admin/a2a/agents/news/check"))) {
+            mvc.perform(check.header("X-WS-Tenant", TestTokens.TENANT)).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.error").value(AdminRefusal.NO_TOKEN.message()));
+        }
+        for (var change : java.util.List.of(post("/api/admin/a2a/agents/news/check/"),
+                put("/api/admin/a2a/agents/news/check"), post("/api/admin/a2a/agents/news/x/check"),
+                post("/api/admin/a2a/agents/check"), post("/api/admin/mcp-servers/broker/check/x"),
+                put("/api/admin/mcp-servers/broker/check"), post("/api/admin/a2a/agents/news"))) {
+            mvc.perform(bearer(change, stale)).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
+        }
         for (var change : java.util.List.of(post("/api/admin/intent/runs/r-1/end/"),
                 post("/api/admin/intent/runs/r-1/x/end"), put("/api/admin/intent/approvals/c-1/withdraw"),
                 post("/api/admin/intent/approvals/c-1/withdraw/x"), post("/api/admin/intent/runs/end"),

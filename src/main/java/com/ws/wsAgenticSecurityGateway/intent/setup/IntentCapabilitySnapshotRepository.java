@@ -46,6 +46,14 @@ public interface IntentCapabilitySnapshotRepository extends JpaRepository<Intent
             + "where s.wsTenantName = :tenant and s.status = 'ACTIVE'")
     List<Object[]> ownerAddresses(@Param("tenant") String tenant);
 
+    /**
+     * The servers and agents of a tenant that still have an item not marked removed: protocol and owner name (the
+     * nightly check marks removed those whose settings are gone, engine plan Step 40).
+     */
+    @Query("select distinct s.protocol, s.ownerName from IntentCapabilitySnapshotEntity s "
+            + "where s.wsTenantName = :tenant and s.status <> 'REMOVED'")
+    List<Object[]> ownersNotRemoved(@Param("tenant") String tenant);
+
     /** Every tenant with kept declarations. */
     @Query("select distinct s.wsTenantName from IntentCapabilitySnapshotEntity s")
     List<String> findTenants();

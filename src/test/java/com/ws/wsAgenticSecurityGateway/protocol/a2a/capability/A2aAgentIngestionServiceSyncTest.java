@@ -35,13 +35,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
  * What adding, importing, activating and removing an agent publishes (engine M2, plan step 28): a listing with a
- * fingerprint per item, its tenant and agent id; the registry's own event only for an admin's change, and only once it
- * is saved; a failed startup read with its reason and no items; nothing for a failed admin add or a detail read. A
- * listener that fails after the save, or a fingerprinting problem, never fails the admin's change.
+ * fingerprint per item, its tenant and agent id; the registry's own event for an admin's change only once it is saved,
+ * and for a read the gateway makes by itself at once (Step 40, so agents' skill access follows a card read after a
+ * retry); a failed read with its reason and no items, also for an admin's add, which saves the agent and tries again
+ * (Step 40); nothing for a detail read. A listener that fails after the save, or a fingerprinting problem, never fails
+ * the admin's change.
  */
 class A2aAgentIngestionServiceSyncTest {
 
@@ -62,7 +66,7 @@ class A2aAgentIngestionServiceSyncTest {
         published.add(event);
     };
     private final A2aAgentIngestionService service =
-            new A2aAgentIngestionService(directory, registrar, agents, audit, fetcher, events);
+            A2aIngestionForTests.service(directory, registrar, agents, audit, fetcher, events);
 
     private ListAppender<ILoggingEvent> warnings;
     private String raw;
@@ -91,7 +95,7 @@ class A2aAgentIngestionServiceSyncTest {
     }
 
     @Test
-    void startupPublishesTheListingWithTenantAndAgentIdAndNoRegistryEvent() {
+    void startupPublishesTheListingWithTenantAndAgentIdAndTheRegistryEvent() {
         when(fetcher.fetch("http://md")).thenReturn(fetched(raw));
 
         service.activate(TENANT, AGENT_ID.toString(), "market-data", "http://md");
@@ -110,7 +114,9 @@ class A2aAgentIngestionServiceSyncTest {
         assertThat(sync.signatureStatus()).isEqualTo("UNSIGNED");
         assertThat(sync.endpointS256()).isNotBlank();
         assertThat(sync.endpointOrigin()).isEqualTo("http://md");
-        assertThat(published).noneMatch(e -> e instanceof CapabilityRegistryChangedEvent);
+        assertThat(only(CapabilityRegistryChangedEvent.class).getReason())
+                .isEqualTo(A2aAgentIngestionService.CARD_READ);
+        assertThat(only(CapabilityRegistryChangedEvent.class).getServerConfigName()).isEqualTo("market-data");
     }
 
     @Test
@@ -141,13 +147,24 @@ class A2aAgentIngestionServiceSyncTest {
     }
 
     @Test
-    void aFailedAdminAddPublishesNothingAndSaysWhy() {
+    void aFailedAdminAddSavesTheAgentPublishesTheFailedReadAndSaysWhy() {
         when(fetcher.fetch("http://far")).thenThrow(new AgentCardFetcher.CardFetchException(
                 AgentCardFetcher.Failure.FETCH_FAILED, AgentCardFetcher.REDIRECT_REFUSED));
 
-        assertThatThrownBy(() -> service.ingest("far-agent", "http://far"))
-                .hasMessage(AgentCardFetcher.REDIRECT_REFUSED);
-        assertThat(published).isEmpty();
+        A2aAgentIngestionService.IngestResult result = service.ingest("far-agent", "http://far");
+
+        assertThat(result.cardRead()).isFalse();
+        assertThat(result.problem()).isEqualTo(AgentCardFetcher.REDIRECT_REFUSED);
+        assertThat(result.skillsRegistered()).isZero();
+        verify(agents).registerA2aEndpoint("far-agent", "http://far");
+        verify(registrar, never()).register(anyString(), any());
+        CapabilitySyncEvent sync = only(CapabilitySyncEvent.class);
+        assertThat(sync.trigger()).isEqualTo(CapabilitySyncEvent.Trigger.ADMIN_ADD);
+        assertThat(sync.items()).isEmpty();
+        assertThat(sync.outcomes().get("CARD").status()).isEqualTo(ListingOutcome.Status.FETCH_FAILED);
+        assertThat(sync.notes()).contains(AgentCardFetcher.REDIRECT_REFUSED);
+        assertThat(service.cardState("far-agent")).get().extracting(AgentCardStates.CardState::state)
+                .isEqualTo(AgentCardStates.State.WAITING);
     }
 
     @Test
@@ -259,7 +276,7 @@ class A2aAgentIngestionServiceSyncTest {
             throw new IllegalStateException("queue away");
         };
         A2aAgentIngestionService fragile =
-                new A2aAgentIngestionService(directory, registrar, agents, audit, fetcher, broken);
+                A2aIngestionForTests.service(directory, registrar, agents, audit, fetcher, broken);
         when(fetcher.fetch("http://md")).thenReturn(fetched(raw));
         assertThat(fragile.ingest("market-data", "http://md").skillsRegistered()).isEqualTo(1);
         fragile.activate(TENANT, "id", "market-data", "http://md");

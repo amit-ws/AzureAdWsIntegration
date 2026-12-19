@@ -234,7 +234,7 @@ class LabelReviewViewTest {
         Map<String, Object> out = view.forTenant(MINE);
         Map<String, Object> quote = byPublicName(rows(out.get("labels")), "alphavantage_GLOBAL_QUOTE");
         assertThat(quote).containsEntry("origin", TestLabels.origin("alphavantage"))
-                .containsEntry("atCurrentAddress", true);
+                .containsEntry("atCurrentAddress", true).containsEntry("inputsChanged", false);
         assertThat(byPublicName(rows(out.get("registered")), "alphavantage_GLOBAL_QUOTE"))
                 .containsEntry("review", "reviewed").containsEntry("labelVersion", 1);
 

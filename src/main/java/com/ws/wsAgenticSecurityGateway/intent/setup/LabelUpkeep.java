@@ -30,7 +30,10 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <ul>
  *   <li><b>Stale.</b> An approved label whose tool, at the label's address, now declares another version than the one
- *       the label was approved for is flagged Stale. It still decides; the flag asks a person to review it again.</li>
+ *       the label was approved for is flagged Stale. It still decides; the flag asks a person to review it again.
+ *       Unless its inputs changed (a tool's input schema, a skill's input modes) or that can't be told: then it decides
+ *       nothing and the tool counts as not reviewed until someone approves it again (engine plan Step 40, until every
+ *       input has a role, M14). A Stale label's tool that changes again is compared again.</li>
  *   <li><b>Approved again.</b> A stale label whose tool is back to the version it was approved for is Approved again:
  *       the approval given holds.</li>
  *   <li><b>Renamed server.</b> A tool of a server or agent that was renamed (same address, same tool, same version,
@@ -50,6 +53,17 @@ public class LabelUpkeep {
 
     static final String STALE_REASON = "This %s changed after its label was approved: what it declares now is not "
             + "the version the label was written for. The label still applies until someone reviews it again.";
+    static final String STALE_INPUTS_REASON = "This %s changed after its label was approved, and its inputs changed "
+            + "too: the label no longer applies, so the %s counts as not reviewed until someone approves it again.";
+    static final String INPUTS_UNCLEAR_REASON = "This %s changed after its label was approved, and the gateway can't "
+            + "tell whether its inputs changed: the label no longer applies, so the %s counts as not reviewed until "
+            + "someone approves it again.";
+    static final String INPUTS_BACK_REASON = "This %s changed again: its inputs are back to the version its label was "
+            + "approved for, so the label applies again until someone reviews it.";
+
+    /** The members of a definition that are a tool's or a skill's inputs (Step 40). */
+    static final Map<String, Set<String>> INPUT_MEMBERS = Map.of("TOOL", Set.of("inputSchema"),
+            "SKILL", Set.of("inputModes"));
     static final String CURRENT_REASON = "This %s is back to the version its label was approved for, so that "
             + "approval holds again.";
     static final String COPY_REASON = "Pre-filled from the reviewed label of the same %s under the earlier name "
@@ -57,17 +71,21 @@ public class LabelUpkeep {
 
     private final LabelStore store;
     private final IntentCapabilitySnapshotRepository snapshots;
+    private final IntentCapabilityDefinitionRepository definitions;
     private final boolean on;
     private final Map<String, ReentrantLock> locks = new ConcurrentHashMap<>();
 
     @Autowired
-    public LabelUpkeep(LabelStore store, IntentCapabilitySnapshotRepository snapshots, SetupGate gate) {
-        this(store, snapshots, gate.isOpen());
+    public LabelUpkeep(LabelStore store, IntentCapabilitySnapshotRepository snapshots,
+                       IntentCapabilityDefinitionRepository definitions, SetupGate gate) {
+        this(store, snapshots, definitions, gate.isOpen());
     }
 
-    LabelUpkeep(LabelStore store, IntentCapabilitySnapshotRepository snapshots, boolean on) {
+    LabelUpkeep(LabelStore store, IntentCapabilitySnapshotRepository snapshots,
+                IntentCapabilityDefinitionRepository definitions, boolean on) {
         this.store = store;
         this.snapshots = snapshots;
+        this.definitions = definitions;
         this.on = on;
     }
 
@@ -155,8 +173,18 @@ public class LabelUpkeep {
             String what = what(l.getKind());
             boolean matches = row.getPin().equals(l.getPin());
             if (LabelStatus.APPROVED.name().equals(l.getStatus()) && !matches) {
-                if (store.markStale(tenant, l.getId(), l.getVersion(), ACTOR, String.format(STALE_REASON, what),
-                        row.getPin(), now)) {
+                Inputs inputs = inputs(l, row);
+                if (store.markStale(tenant, l.getId(), l.getVersion(), ACTOR, staleReason(inputs, what),
+                        row.getPin(), now, inputs != Inputs.SAME)) {
+                    stale++;
+                }
+            } else if (LabelStatus.STALE.name().equals(l.getStatus()) && !matches) {
+                Inputs inputs = inputs(l, row);
+                boolean changed = inputs != Inputs.SAME;
+                if (changed != Boolean.TRUE.equals(l.getInputsChanged())
+                        && store.markInputs(tenant, l.getId(), l.getVersion(), changed, ACTOR,
+                        changed ? staleReason(inputs, what) : String.format(INPUTS_BACK_REASON, what), row.getPin(),
+                        now)) {
                     stale++;
                 }
             } else if (LabelStatus.STALE.name().equals(l.getStatus()) && matches) {
@@ -222,6 +250,63 @@ public class LabelUpkeep {
             }
         }
         return Optional.empty();
+    }
+
+    /** Whether a tool's inputs now are those of the version its label was approved for (Step 40). */
+    enum Inputs { SAME, CHANGED, UNCLEAR }
+
+    /**
+     * Compares the inputs of the version the label was approved for with those of the version listed now, from the
+     * definitions the gateway keeps of each. When either can't be read, that can't be told: the stricter answer.
+     */
+    Inputs inputs(IntentLabelEntity label, IntentCapabilitySnapshotEntity row) {
+        Set<String> members = INPUT_MEMBERS.get(label.getKind());
+        if (members == null || definitions == null) {
+            return Inputs.UNCLEAR;
+        }
+        try {
+            String approved = null;
+            String now = null;
+            for (IntentCapabilityDefinitionEntity d : definitions.findBySnapshotIdOrderByFirstSeenAtAsc(row.getId())) {
+                if (d.getPin() == null || d.getDefinitionText() == null) {
+                    continue;
+                }
+                if (d.getPin().equals(label.getPin())) {
+                    approved = d.getDefinitionText();
+                }
+                if (d.getPin().equals(row.getPin())) {
+                    now = d.getDefinitionText();
+                }
+            }
+            if (approved == null || now == null) {
+                return Inputs.UNCLEAR;
+            }
+            if (SnapshotDiff.object(approved) == null || SnapshotDiff.object(now) == null) {
+                return Inputs.UNCLEAR;
+            }
+            String differ = SnapshotDiff.changedMembers(approved, now);
+            if (differ == null) {
+                return Inputs.SAME;
+            }
+            for (String m : differ.split(",")) {
+                if (members.contains(m)) {
+                    return Inputs.CHANGED;
+                }
+            }
+            return Inputs.SAME;
+        } catch (RuntimeException e) {
+            log.warn("Couldn't compare the inputs of '{}' with its approved version ({}); it counts as not reviewed "
+                    + "until approved again", label.getPublishedName(), e.getClass().getSimpleName());
+            return Inputs.UNCLEAR;
+        }
+    }
+
+    private static String staleReason(Inputs inputs, String what) {
+        return switch (inputs) {
+            case SAME -> String.format(STALE_REASON, what);
+            case CHANGED -> String.format(STALE_INPUTS_REASON, what, what);
+            case UNCLEAR -> String.format(INPUTS_UNCLEAR_REASON, what, what);
+        };
     }
 
     private static String what(String kind) {

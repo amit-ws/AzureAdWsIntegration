@@ -22,7 +22,9 @@ public record ListingOutcome(Status status, int count) {
         /** An agent's card was fetched but couldn't be read. */
         UNREADABLE,
         /** The listing was skipped, for example a card that names a member twice. */
-        SKIPPED
+        SKIPPED,
+        /** An agent's card was read but failed its signature check, so the gateway didn't take it (engine Step 40). */
+        REJECTED
     }
 
     public static final ListingOutcome NOT_OFFERED = new ListingOutcome(Status.NOT_OFFERED, 0);

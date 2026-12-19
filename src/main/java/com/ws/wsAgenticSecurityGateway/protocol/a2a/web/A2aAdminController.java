@@ -12,6 +12,10 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aAgentIngestionService;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.AgentCardFetcher;
+import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.AgentCardStates;
+import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.CardSignature;
+import com.ws.wsAgenticSecurityGateway.intent.setup.CapabilityChecks;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.controller.ServerConfigController;
 import lombok.extern.slf4j.Slf4j;
 import org.a2aproject.sdk.jsonrpc.common.json.JsonUtil;
 import org.a2aproject.sdk.spec.AgentCard;
@@ -53,13 +57,16 @@ public class A2aAdminController {
     private final A2aAgentIngestionService ingestionService;
     private final CapabilityRegistryService registryService;
     private final AgentRegistryService agentRegistryService;
+    private final CapabilityChecks checks;
 
     public A2aAdminController(A2aAgentIngestionService ingestionService,
                              CapabilityRegistryService registryService,
-                             AgentRegistryService agentRegistryService) {
+                             AgentRegistryService agentRegistryService,
+                             CapabilityChecks checks) {
         this.ingestionService = ingestionService;
         this.registryService = registryService;
         this.agentRegistryService = agentRegistryService;
+        this.checks = checks;
     }
 
     /** Ingest (or refresh) a downstream agent. Body: {@code {name, baseUrl}}. */
@@ -78,6 +85,9 @@ public class A2aAdminController {
             out.put("agentName", result.agentName());
             out.put("cardName", result.cardName());
             out.put("skillsRegistered", result.skillsRegistered());
+            out.put("cardRead", result.cardRead());
+            out.put("problem", result.problem());
+            out.put("signature", signatureView(result.signature()));
             return ResponseEntity.ok(out);
         } catch (Exception e) {
             log.warn("A2A ingest failed for '{}' at {}: {}", name, baseUrl, e.getMessage());
@@ -133,6 +143,10 @@ public class A2aAdminController {
                 r.put("cardName", res.cardName());
                 r.put("skillsRegistered", res.skillsRegistered());
                 r.put("registered", true);
+                r.put("signature", signatureView(res.signature()));
+                if (res.problem() != null) {
+                    r.put("problem", res.problem());
+                }
                 registered++;
             } catch (IllegalArgumentException e) {
                 r.put("registered", false);
@@ -235,6 +249,8 @@ public class A2aAdminController {
                     m.put("baseUrl", a.getA2aBaseUrl());
                     m.put("createdAt", a.getFirstSeenAt());
                     m.put("skillCount", skillsOf(a.getAgentName()).size());
+                    m.put("cardState", ingestionService.cardState(a.getAgentName())
+                            .map(st -> st.state().name()).orElse(null));
                     return m;
                 })
                 .toList();
@@ -265,7 +281,60 @@ public class A2aAdminController {
         out.put("reachable", card.isPresent());
         out.put("cardProblem", read.problem());
         out.put("skills", skillsOf(name).stream().map(A2aAdminController::skillView).toList());
+        out.put("card", cardStateView(ingestionService.cardState(name).orElse(null)));
+        out.put("checks", ServerConfigController.checkView(checks.agentChecks(a.getWsTenantName(), name)));
         return ResponseEntity.ok(out);
+    }
+
+    /**
+     * Check again (engine plan Step 40): reads the agent's card now and takes what it says. Anything changed goes back
+     * to review; a card whose signature is bad has its skills blocked; one that can't be read keeps its skills from
+     * the last good read and is tried again by itself. Says what came of it and when the next read is.
+     */
+    @PostMapping("/agents/{name}/check")
+    public ResponseEntity<Map<String, Object>> checkAgain(@PathVariable String name) {
+        log.info("POST /api/admin/a2a/agents/{}/check", name);
+        return checks.checkAgent(name)
+                .map(r -> {
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("read", r.read());
+                    out.put("problem", r.problem());
+                    out.put("card", cardStateView(ingestionService.cardState(name).orElse(null)));
+                    out.put("checks", ServerConfigController.checkView(r.checks()));
+                    return ResponseEntity.ok(out);
+                })
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /** How a card's signature was found, for the dashboard; null when the card wasn't checked. */
+    static Map<String, Object> signatureView(CardSignature s) {
+        if (s == null) {
+            return null;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("status", s.status().name());
+        m.put("reason", s.reason());
+        m.put("keyId", s.kid());
+        m.put("algorithm", s.alg());
+        m.put("signedBy", s.signedBy());
+        return m;
+    }
+
+    /** Where an agent's card stands in this gateway: read, waiting for a read that works, or blocked. */
+    static Map<String, Object> cardStateView(AgentCardStates.CardState st) {
+        if (st == null) {
+            return null;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("state", st.state().name());
+        m.put("signature", signatureView(st.signature()));
+        m.put("skills", st.skills());
+        m.put("lastReadAt", st.lastReadAt() == null ? null : st.lastReadAt().toString());
+        m.put("lastTriedAt", st.lastTriedAt() == null ? null : st.lastTriedAt().toString());
+        m.put("problem", st.problem());
+        m.put("failures", st.failures());
+        m.put("nextTryAt", st.nextTryAt() == null ? null : st.nextTryAt().toString());
+        return m;
     }
 
     /** Reachability check: can the agent's card be fetched right now? If not, {@code cardProblem} says why. */

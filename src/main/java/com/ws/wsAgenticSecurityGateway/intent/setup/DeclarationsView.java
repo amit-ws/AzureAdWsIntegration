@@ -32,7 +32,7 @@ public class DeclarationsView {
     static final int HISTORY_MOST = 50;
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String ADMIN_REMOVE = CapabilitySnapshotStore.ADMIN_REMOVE;
+    private static final List<String> REMOVALS = CapabilitySnapshotStore.REMOVALS;
 
     private final SetupGate gate;
     private final IntentCapabilitySnapshotRepository snapshots;
@@ -226,8 +226,8 @@ public class DeclarationsView {
     }
 
     private Map<String, Object> lastListing(String tenant, String protocol, String owner) {
-        return syncs.findFirstByWsTenantNameAndProtocolAndOwnerNameAndAppliedTrueAndTriggerNotOrderByAppliedAtDesc(
-                tenant, protocol, owner, ADMIN_REMOVE).map(DeclarationsView::listing).orElse(null);
+        return syncs.findFirstByWsTenantNameAndProtocolAndOwnerNameAndAppliedTrueAndTriggerNotInOrderByAppliedAtDesc(
+                tenant, protocol, owner, REMOVALS).map(DeclarationsView::listing).orElse(null);
     }
 
     private static Map<String, Object> listing(IntentCapabilitySyncEntity s) {

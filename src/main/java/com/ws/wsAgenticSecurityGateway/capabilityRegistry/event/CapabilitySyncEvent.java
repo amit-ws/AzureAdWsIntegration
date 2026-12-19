@@ -47,7 +47,11 @@ public record CapabilitySyncEvent(String tenant, String protocol, String owner, 
      * gateway's own reconnect after it lost a tool server (engine plan Step 50).
      */
     public enum Trigger {
-        CONNECT, SERVER_NOTICE, STARTUP, ADMIN_ADD, ADMIN_IMPORT, ADMIN_REMOVE, NIGHTLY, CHECK_AGAIN, RECONNECT
+        CONNECT, SERVER_NOTICE, STARTUP, ADMIN_ADD, ADMIN_IMPORT, ADMIN_REMOVE, NIGHTLY, CHECK_AGAIN, RECONNECT,
+        /** The gateway read an agent's card again by itself, after an earlier read failed (engine Step 40). */
+        RETRY,
+        /** The nightly check found the server's or agent's settings gone and marked what it declared removed. */
+        NIGHTLY_REMOVE
     }
 
     /** An item left out of the listing's fingerprints, by kind and key. */

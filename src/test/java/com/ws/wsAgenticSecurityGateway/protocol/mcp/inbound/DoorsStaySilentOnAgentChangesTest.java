@@ -15,6 +15,7 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityRegist
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aAgentIngestionService;
+import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aIngestionForTests;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aCapabilityRegistrar;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.AgentCardFetcher;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.outbound.A2aAgentDirectory;
@@ -104,7 +105,7 @@ class DoorsStaySilentOnAgentChangesTest {
                 statelessDoor.onCapabilityRegistryChanged(changed);
             }
         };
-        ingestion = new A2aAgentIngestionService(mock(A2aAgentDirectory.class),
+        ingestion = A2aIngestionForTests.service(mock(A2aAgentDirectory.class),
                 new A2aCapabilityRegistrar(registry, audit), agents, audit, fetcher, publisher);
 
         registry.registerServerCapabilities("helpdesk", List.of(tool("helpdesk", "lookup"), tool("helpdesk", "update")));

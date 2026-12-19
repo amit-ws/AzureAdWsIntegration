@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.AgentCardStates;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.NotSentException;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.SessionMissingException;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.OboTokenHolder;
@@ -64,6 +65,8 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -125,6 +128,52 @@ public class HopOrchestrator {
     @Autowired(required = false)
     public void setFrontDoorTaskBinder(FrontDoorTaskBinder frontDoorTaskBinder) {
         this.frontDoorTaskBinder = frontDoorTaskBinder;
+    }
+
+    /** Where each agent's card stands (engine plan Step 40); optional, like the binder above. */
+    private volatile AgentCardStates agentCardStates;
+
+    @Autowired(required = false)
+    public void setAgentCardStates(AgentCardStates agentCardStates) {
+        this.agentCardStates = agentCardStates;
+    }
+
+    /**
+     * A skill that isn't registered because its agent's card hasn't been read yet, or failed its signature check, gets
+     * that answer rather than "not allowed" or "not found" (Step 40). Only for an agent of the caller's tenant; empty
+     * when the skill is registered or its agent's card was read.
+     */
+    private Optional<AgentCardStates.CardState> unusableCard(String publicName) {
+        AgentCardStates states = agentCardStates;
+        if (states == null || publicName == null) {
+            return Optional.empty();
+        }
+        Optional<AgentCardStates.CardState> card = states.forSkill(publicName);
+        if (card.isEmpty() || card.get().state() == AgentCardStates.State.READ) {
+            return Optional.empty();
+        }
+        String tenant = TenantContext.get();
+        if (tenant != null && card.get().tenant() != null && !tenant.equals(card.get().tenant())) {
+            return Optional.empty();
+        }
+        if (lookup(publicName, CapabilityDescriptor.CapabilityType.SKILL).isPresent()) {
+            return Optional.empty();   // still served from an earlier good read
+        }
+        return card;
+    }
+
+    static final DateTimeFormatter NEXT_TRY = DateTimeFormatter.ofPattern("HH:mm:ss 'UTC'").withZone(ZoneOffset.UTC);
+
+    /** Why the skill can't be used now, in plain words: the signature's reason, or the read problem and the next try. */
+    static String cardDetail(AgentCardStates.CardState card) {
+        if (card.state() == AgentCardStates.State.REJECTED) {
+            return card.signature() == null || card.signature().reason() == null
+                    ? "Its card failed its signature check." : card.signature().reason();
+        }
+        String problem = card.problem() == null ? "Its card couldn't be read." : card.problem();
+        return card.nextTryAt() == null
+                ? problem + " The gateway tries again by itself."
+                : problem + " The gateway tries again by itself, next at " + NEXT_TRY.format(card.nextTryAt()) + ".";
     }
 
     /** Runs the front door for this hop, just before its policy check. Never throws (the binder catches all). */
@@ -1641,6 +1690,19 @@ public class HopOrchestrator {
                     denialCode, denialCode.getMessage(), requestId, clientName,
                     LocalDateTime.now(), ++seq);
             return buildSkillError(denialCode, publicName);
+        }
+
+        Optional<AgentCardStates.CardState> unusable = unusableCard(publicName);
+        if (unusable.isPresent()) {
+            AgentCardStates.CardState card = unusable.get();
+            GatewayErrorCode code = card.state() == AgentCardStates.State.REJECTED
+                    ? GatewayErrorCode.AGENT_CARD_SIGNATURE_BAD : GatewayErrorCode.AGENT_CARD_NOT_READ;
+            String detail = cardDetail(card);
+            log.warn("[{}] SKILL UNUSABLE: skill={}, agent={}, card={}", correlationId, publicName, card.agentName(),
+                    card.state());
+            auditService.auditOrchestrationError(correlationId, sessionId, null, publicName, code,
+                    code.getMessage() + ". " + detail, requestId, clientName, LocalDateTime.now(), ++seq);
+            return buildSkillError(code, publicName, card.agentName(), detail);
         }
 
         UUID agentIdForAccess = agentRegistryService.getAgentIdForSession(sessionId);

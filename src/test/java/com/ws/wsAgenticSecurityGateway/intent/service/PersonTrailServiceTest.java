@@ -388,6 +388,34 @@ class PersonTrailServiceTest {
     }
 
     @Test
+    @DisplayName("a skill not run for its agent's card is kept like a setup refusal, with only the gateway's code "
+            + "(build order step 40); other errors never are")
+    void cardRefusals() {
+        UUID mine = UUID.randomUUID();
+        when(humans.findByIdpSubject("sub-amit")).thenReturn(Optional.of(
+                GatewayHumanUserEntity.builder().id(mine).idpSubject("sub-amit").idpIssuer(ISS).build()));
+        cardRefusal("not-read", null, -33023);
+        cardRefusal("blocked", mine.toString(), -33024);
+        cardRefusal("theirs", UUID.randomUUID().toString(), -33023);
+        cardRefusal("other-error", null, -33001);
+
+        List<Map<String, Object>> out = rowsOf(read());
+
+        assertThat(out).extracting(r -> r.get("correlationId")).containsExactly("not-read", "blocked");
+        assertThat(out).extracting(r -> r.get("errorCode")).containsExactly(-33023, -33024);
+        assertThat(out).allSatisfy(r -> assertThat(r)
+                .containsOnlyKeys("eventType", "correlationId", "timestamp", "errorCode")
+                .containsEntry("eventType", "ORCHESTRATION_ERROR"));
+    }
+
+    private void cardRefusal(String corr, String filedFor, int code) {
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.ORCHESTRATION_ERROR).correlationId(corr)
+                .agentName("agent-console").capabilityName("advisor.analyze").humanUserId(filedFor).errorCode(code)
+                .errorMessage("The gateway hasn't read this agent's card yet. Caller-written text.")
+                .timestamp(LocalDateTime.of(2026, 12, 10, 10, 0, 5)).build());
+    }
+
+    @Test
     @DisplayName("when the person's own record can't be found, refusals filed for a person are dropped")
     void unknownPersonDropsFiledRefusals() {
         when(humans.findByIdpSubject(anyString())).thenReturn(Optional.empty());

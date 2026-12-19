@@ -15,6 +15,7 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.PinFormat;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Projection;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.A2aCapabilityRegistrar;
+import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.CardSignature;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.capability.pin.McpDefinitions;
 
 import java.nio.charset.StandardCharsets;
@@ -31,11 +32,16 @@ import java.util.Set;
  *
  * <ul>
  *   <li><b>a2a.card/1</b> (key "card"): every top-level member except signatures, skills and version. Recorded beside
- *       the pin: the version, each signature's protected header (alg, kid, typ, jku) and the signature status
- *       (UNSIGNED, SIGNED_NOT_CHECKED or SIGNATURE_UNREADABLE). Nothing is verified, and no jku is fetched.</li>
+ *       the pin: the version, each signature's protected header (alg, kid, typ, jku) and what the signature check
+ *       found ({@link CardSignature}: VERIFIED, UNSIGNED, UNVERIFIABLE or BAD, with its reason, and for a verified card
+ *       the thumbprints of the keys that signed it). Without a check (a card pinned offline) the status reads as it
+ *       did before signatures were checked: UNSIGNED, SIGNED_NOT_CHECKED or SIGNATURE_UNREADABLE.</li>
  *   <li><b>a2a.skill/1</b> (key = the skill's id): id, name, description, tags, examples, the effective inputModes and
  *       outputModes (the skill's own when declared, else the card's defaults) and the effective security (the skill's
- *       securityRequirements or security, else the card's, as declared).</li>
+ *       securityRequirements or security, else the card's, as declared). For a card whose signature the gateway
+ *       verified, also signedBy: the thumbprints of the keys that signed it, so a card newly signed, signed by another
+ *       key or no longer verified gives its skills new versions, which go back to review (engine plan Step 40). An
+ *       unsigned card, or one whose signature can't be verified, adds nothing, so its pins stay as they were.</li>
  * </ul>
  *
  * <p>The same empty rule as MCP's applies at every named member. The agent's name in the gateway and the address the
@@ -102,13 +108,21 @@ public final class A2aDefinitions {
         return (ObjectNode) node;
     }
 
-    /** Projects an already-read card: the CARD row first, then one SKILL row per skill id. */
+    /** Projects an already-read card whose signature wasn't checked (a card pinned offline). */
     public static Projection of(String agentName, ObjectNode card) {
+        return of(agentName, card, null);
+    }
+
+    /**
+     * Projects an already-read card: the CARD row first, then one SKILL row per skill id. {@code signature} is what the
+     * signature check found, or null when none was made.
+     */
+    public static Projection of(String agentName, ObjectNode card, CardSignature signature) {
         List<DeclaredCapability> items = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         try {
-            items.add(DeclaredCapability.of(PinFormat.A2A_CARD, CARD_KEY, null, card(card), recorded(card)));
+            items.add(DeclaredCapability.of(PinFormat.A2A_CARD, CARD_KEY, null, card(card), recorded(card, signature)));
         } catch (IllegalArgumentException e) {
             skipped.add(CARD_KEY);
         }
@@ -123,7 +137,8 @@ public final class A2aDefinitions {
                 }
                 String key = id.textValue();
                 skills.add(key, () -> DeclaredCapability.of(PinFormat.A2A_SKILL, key,
-                        A2aCapabilityRegistrar.publicName(agentName, key), skill((ObjectNode) skill, card), null));
+                        A2aCapabilityRegistrar.publicName(agentName, key), skill((ObjectNode) skill, card, signature),
+                        null));
             }
         }
         Projection listed = skills.projection();
@@ -145,8 +160,17 @@ public final class A2aDefinitions {
         return d;
     }
 
-    /** What is recorded beside the CARD pin: the version, the signatures' protected headers and their status. */
+    /** What is recorded beside the CARD pin with no signature check: the version, the headers, the old status. */
     static ObjectNode recorded(ObjectNode card) {
+        return recorded(card, null);
+    }
+
+    /**
+     * What is recorded beside the CARD pin: the version, the signatures' protected headers, and what the signature
+     * check found (its status and reason, and for a verified card the keys' thumbprints). With no check, the status
+     * says only whether the card is signed.
+     */
+    static ObjectNode recorded(ObjectNode card, CardSignature signature) {
         ObjectNode r = NODES.objectNode();
         Pins.member(r, "version", card.get("version"));
         JsonNode signatures = card.get("signatures");
@@ -156,8 +180,8 @@ public final class A2aDefinitions {
         } else if (signatures != null && !signatures.isEmpty()) {
             status = SIGNED_NOT_CHECKED;
             ArrayNode headers = NODES.arrayNode();
-            for (JsonNode signature : signatures) {
-                ObjectNode header = protectedHeader(signature);
+            for (JsonNode one : signatures) {
+                ObjectNode header = protectedHeader(one);
                 if (header == null) {
                     status = SIGNATURE_UNREADABLE;
                     headers.addNull();
@@ -167,8 +191,24 @@ public final class A2aDefinitions {
             }
             r.set("signatures", headers);
         }
-        r.put("signatureStatus", status);
+        r.put("signatureStatus", signature == null ? status : signature.status().name());
+        if (signature != null) {
+            String reason = signature.reason();
+            if (reason != null) {
+                r.put("signatureReason", reason.length() > HEADER_VALUE_MOST ? reason.substring(0, HEADER_VALUE_MOST)
+                        : reason);
+            }
+            if (signature.verified() && !signature.signedBy().isEmpty()) {
+                r.set("signedBy", signedBy(signature));
+            }
+        }
         return r;
+    }
+
+    private static ArrayNode signedBy(CardSignature signature) {
+        ArrayNode by = NODES.arrayNode();
+        signature.signedBy().forEach(by::add);
+        return by;
     }
 
     /** One signature's decoded protected header (alg, kid, typ, jku, each cut to 256 characters), or null. */
@@ -198,8 +238,16 @@ public final class A2aDefinitions {
         return kept;
     }
 
-    /** One SKILL definition, with the card's defaults standing in where the skill declares none. */
+    /** One SKILL definition, with no signature check. */
     static ObjectNode skill(ObjectNode skill, ObjectNode card) {
+        return skill(skill, card, null);
+    }
+
+    /**
+     * One SKILL definition, with the card's defaults standing in where the skill declares none, and for a verified
+     * card the thumbprints of the keys that signed it.
+     */
+    static ObjectNode skill(ObjectNode skill, ObjectNode card, CardSignature signature) {
         ObjectNode d = NODES.objectNode();
         Pins.member(d, "id", skill.get("id"));
         Pins.member(d, "name", skill.get("name"));
@@ -210,6 +258,9 @@ public final class A2aDefinitions {
         Pins.member(d, "outputModes", first(skill.get("outputModes"), card.get("defaultOutputModes")));
         Pins.member(d, "security", first(skill.get("securityRequirements"), skill.get("security"),
                 card.get("securityRequirements"), card.get("security")));
+        if (signature != null && signature.verified() && !signature.signedBy().isEmpty()) {
+            Pins.member(d, "signedBy", signedBy(signature));
+        }
         return d;
     }
 
