@@ -132,6 +132,19 @@ public class CustomAttributeService {
             if (!VALID_DATA_TYPES.contains(dt)) {
                 return AttributeResult.error("Invalid dataType: " + dt + ". Must be one of: " + VALID_DATA_TYPES);
             }
+            // C4 (build order step 21): a stored policy that names the attribute was written for its type, so a new
+            // type would leave that policy comparing the wrong kind of value (a number against text, say). The type
+            // stays while any stored policy of the tenant names it. A reserved name never applied, so it may change.
+            if (!dt.equals(attr.getDataType()) && !isReserved(attr.getAttributeName())) {
+                List<String> users = policiesNaming(TenantContext.get(), attr.getAttributeName(), false);
+                if (!users.isEmpty()) {
+                    return AttributeResult.error(users.size() == 1
+                            ? "Policy \"" + users.get(0) + "\" uses this attribute, so its type can't change. Change "
+                                    + "or delete that policy first."
+                            : "Policy \"" + users.get(0) + "\" and " + (users.size() - 1) + " more use this attribute, "
+                                    + "so its type can't change. Change or delete them first.");
+                }
+            }
             attr.setDataType(dt);
         }
 

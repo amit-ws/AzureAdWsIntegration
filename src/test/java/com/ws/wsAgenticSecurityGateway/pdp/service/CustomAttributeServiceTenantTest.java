@@ -159,6 +159,41 @@ class CustomAttributeServiceTenantTest {
     }
 
     @Test
+    @DisplayName("build order step 21: the type stays while any stored policy names the attribute (C4); other changes go")
+    void typeInUse() {
+        GatewayCustomAttributeEntity region = attr(A, "region", "eu", true);
+        owns(A, region);
+        TenantContext.set(A);
+        when(repository.save(any(GatewayCustomAttributeEntity.class))).thenAnswer(i -> i.getArgument(0));
+        policiesOfA(policy("eu-only", "permit(principal, action, resource) when { context.region == \"eu\" };", false));
+        CustomAttributeService.AttributeResult refused = service.update(region.getId(),
+                GatewayCustomAttributeEntity.builder().dataType("integer").build());
+        assertThat(refused.error()).isEqualTo(
+                "Policy \"eu-only\" uses this attribute, so its type can't change. Change or delete that policy first.");
+        assertThat(region.getDataType()).isEqualTo("STRING");
+        verify(repository, never()).save(any());
+
+        policiesOfA(policy("eu-only", "permit(principal, action, resource) when { context.region == \"eu\" };", true),
+                policy("b-rule", "forbid(principal, action, resource) when { context.region != \"eu\" };", false));
+        assertThat(service.update(region.getId(), GatewayCustomAttributeEntity.builder().dataType("BOOLEAN").build())
+                .error()).isEqualTo("Policy \"b-rule\" and 1 more use this attribute, so its type can't change. "
+                + "Change or delete them first.");
+
+        // the same type, and every other change, still go while it's in use
+        CustomAttributeService.AttributeResult same = service.update(region.getId(), GatewayCustomAttributeEntity.builder()
+                .dataType("string").displayName("Region").defaultValue("us").build());
+        assertThat(same.error()).isNull();
+        assertThat(region.getDisplayName()).isEqualTo("Region");
+        assertThat(region.getDefaultValue()).isEqualTo("us");
+
+        // no policy names it: the type changes
+        policiesOfA(policy("c-rule", "forbid(principal, action, resource) when { context.regionCode == \"x\" };", true));
+        assertThat(service.update(region.getId(), GatewayCustomAttributeEntity.builder().dataType("INTEGER")
+                .defaultValue("7").build()).error()).isNull();
+        assertThat(region.getDataType()).isEqualTo("INTEGER");
+    }
+
+    @Test
     @DisplayName("switching off is refused while a switched-on policy names it (C3); switching on always works")
     void switchOffInUse() {
         GatewayCustomAttributeEntity region = attr(A, "region", "eu", true);
