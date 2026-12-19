@@ -14,7 +14,9 @@ import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunRepository;
+import com.ws.wsAgenticSecurityGateway.postprocessor.repository.GatewayResponseClassificationRepository;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -54,6 +56,8 @@ public class RunReportService {
     public static final String FORMAT = "ws-run-report-v1";
 
     private static final int CHUNK = 500;
+    /** The most runs one reference lists (build order step 22). */
+    static final int FOUND_MAX = 20;
     private static final int SUMMARY_FIELDS = 20;
     private static final java.util.regex.Pattern SUMMARY_KEY = java.util.regex.Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,40}");
     private static final java.util.regex.Pattern SUMMARY_TOKEN = java.util.regex.Pattern.compile("[A-Za-z0-9._:+-]{1,40}");
@@ -75,6 +79,8 @@ public class RunReportService {
     private final IntentTaskRepository tasks;
     private final AuditGapTracker gaps;
     private final ZoneId auditZone;
+    /** Where processed data is kept (build order step 22); absent when the post-processor isn't part of the build. */
+    private GatewayResponseClassificationRepository processedData;
 
     @Autowired
     public RunReportService(IntentRunRepository runs, GatewayAuditLogRepository gatewayRows,
@@ -92,6 +98,12 @@ public class RunReportService {
         this.auditZone = auditZone;
     }
 
+    /** Build order step 22: lets a report link a step to its processed data only when there is some. */
+    @Autowired(required = false)
+    void setProcessedData(GatewayResponseClassificationRepository processedData) {
+        this.processedData = processedData;
+    }
+
     /** One of the tenant's runs, or empty: another tenant's run is not found. */
     @Transactional(readOnly = true, timeout = 5)
     public Optional<IntentRunEntity> find(String tenant, UUID runId) {
@@ -103,14 +115,65 @@ public class RunReportService {
 
     // ── The run list ────────────────────────────────────────────────────────────────────────────────────────
 
-    /** One page of the tenant's runs started in [from, to) (UTC), newest first, strictly before the cursor. */
+    /**
+     * One page of the tenant's runs started in [from, to) (UTC), newest first, strictly before the cursor, narrowed by
+     * the filter (build order step 22; null = none).
+     */
     @Transactional(readOnly = true, timeout = 10)
-    public Map<String, Object> page(String tenant, LocalDateTime fromUtc, LocalDateTime toUtc, String door, int limit,
-                                    RunCursor.Position before) {
-        List<IntentRunEntity> found = runs.findPage(tenant, fromUtc, toUtc, door,
+    public Map<String, Object> page(String tenant, LocalDateTime fromUtc, LocalDateTime toUtc, RunFilter filter,
+                                    int limit, RunCursor.Position before) {
+        RunFilter f = filter != null ? filter : RunFilter.NONE;
+        List<IntentRunEntity> found = runs.findPage(tenant, fromUtc, toUtc, f.door(), f.person(), f.state(), f.agent(),
+                f.tool(), f.outcome(), LocalDateTime.now(ZoneOffset.UTC),
                 before != null ? before.startedAt() : END_OF_TIME, before != null ? before.id() : LAST_ID, limit + 1);
         boolean more = found.size() > limit;
         List<IntentRunEntity> shown = more ? found.subList(0, limit) : found;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("runs", rows(tenant, shown));
+        IntentRunEntity last = shown.isEmpty() ? null : shown.get(shown.size() - 1);
+        out.put("next", more && last != null ? RunCursor.encode(last.getStartedAt(), last.getId()) : null);
+        return out;
+    }
+
+    /**
+     * Build order step 22: the tenant's runs one reference points to, newest first: a run id, else the trace id of
+     * its records, else the correlation id of one of its steps. At most {@link #FOUND_MAX} runs, listed as the run
+     * list lists them; empty when the reference matches nothing in the tenant.
+     */
+    @Transactional(readOnly = true, timeout = 10)
+    public List<Map<String, Object>> findByReference(String tenant, String reference) {
+        if (tenant == null || reference == null || reference.isBlank()) {
+            return List.of();
+        }
+        String ref = reference.strip();
+        Set<UUID> ids = new LinkedHashSet<>();
+        uuid(ref).flatMap(id -> runs.findByIdAndWsTenantName(id, tenant)).ifPresent(r -> ids.add(r.getId()));
+        if (ids.isEmpty()) {
+            ids.addAll(gatewayRows.findRunIdsByTrace(tenant, ref, PageRequest.of(0, FOUND_MAX)));
+        }
+        if (ids.isEmpty()) {
+            ids.addAll(gatewayRows.findRunIdsByCorrelation(tenant, ref, PageRequest.of(0, FOUND_MAX)));
+        }
+        List<IntentRunEntity> found = new ArrayList<>();
+        for (UUID id : ids) {
+            runs.findByIdAndWsTenantName(id, tenant).ifPresent(found::add);
+        }
+        found.sort(Comparator.comparing(IntentRunEntity::getStartedAt, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(IntentRunEntity::getId, Comparator.reverseOrder()));
+        return rows(tenant, found.size() > FOUND_MAX ? found.subList(0, FOUND_MAX) : found);
+    }
+
+    private static Optional<UUID> uuid(String text) {
+        try {
+            UUID id = UUID.fromString(text);
+            return id.toString().equalsIgnoreCase(text) ? Optional.of(id) : Optional.empty();
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+
+    /** The list's view of these runs: each run's header, its request as read, what stopped it and its counts. */
+    private List<Map<String, Object>> rows(String tenant, List<IntentRunEntity> shown) {
         List<UUID> ids = shown.stream().map(IntentRunEntity::getId).toList();
 
         Map<UUID, long[]> counts = new HashMap<>();
@@ -150,11 +213,7 @@ public class RunReportService {
             m.put("counts", n);
             rows.add(m);
         }
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("runs", rows);
-        IntentRunEntity last = shown.isEmpty() ? null : shown.get(shown.size() - 1);
-        out.put("next", more && last != null ? RunCursor.encode(last.getStartedAt(), last.getId()) : null);
-        return out;
+        return rows;
     }
 
     // ── One report ──────────────────────────────────────────────────────────────────────────────────────────
@@ -275,9 +334,10 @@ public class RunReportService {
         out.put("notes", notes);
         out.put("counts", counts(steps));
 
+        Set<String> processed = processed(tenant, steps);
         List<Map<String, Object>> shownSteps = new ArrayList<>();
         for (RunSteps.Step s : steps) {
-            shownSteps.add(stepView(s));
+            shownSteps.add(stepView(s, processed));
         }
         out.put("steps", shownSteps);
         out.put("events", events(gateway.values()));
@@ -462,9 +522,30 @@ public class RunReportService {
                 .build();
     }
 
-    private Map<String, Object> stepView(RunSteps.Step s) {
+    /** The steps (correlation ids) whose responses have processed data, or none when that can't be read. */
+    private Set<String> processed(String tenant, List<RunSteps.Step> steps) {
+        List<String> ids = steps.stream().map(RunSteps.Step::correlation).filter(c -> c != null).distinct().toList();
+        if (processedData == null || ids.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> out = new HashSet<>();
+        try {
+            for (int i = 0; i < ids.size(); i += CHUNK) {
+                out.addAll(processedData.findProcessedCorrelationIds(tenant, ids.subList(i, Math.min(ids.size(), i + CHUNK))));
+            }
+        } catch (RuntimeException e) {
+            return Set.of(); // the report still shows; only the links to processed data are left out
+        }
+        return out;
+    }
+
+    private Map<String, Object> stepView(RunSteps.Step s, Set<String> processed) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("at", s.at() != null ? instant(s.at()).toString() : null);
+        // Build order step 22: the dashboard opens a step's own records by the correlation id in its records block;
+        // these say whether it also has a token receipt (a token was issued) and processed data to open.
+        m.put("receipt", s.correlation() != null && s.receipt());
+        m.put("processed", s.correlation() != null && processed.contains(s.correlation()));
         m.put("agent", s.agent());
         m.put("kind", s.kind());
         m.put("resource", s.resource());

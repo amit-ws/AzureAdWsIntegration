@@ -63,6 +63,26 @@ public class AuditQueryService {
                                         LocalDateTime fromDate, LocalDateTime toDate,
                                         String protocol, String capabilityType, Integer errorCode,
                                         PageRequest pageRequest) {
+        return queryLogs(module, eventType, status, severity, serverName, capabilityName, correlationId, traceId,
+                sessionId, agentName, tokenType, userIdentity, sourceIp, search, fromDate, toDate, protocol,
+                capabilityType, errorCode, null, pageRequest);
+    }
+
+    /**
+     * As above, also by run (build order step 22; {@code null} or blank: any): the run's own records and every record
+     * on the correlation ids of its steps, as its report reads them (a hold's records once written without the run
+     * included). A run id that isn't one matches nothing.
+     */
+    public Page<GatewayAuditLog> queryLogs(AuditModule module, AuditEventType eventType,
+                                        AuditStatus status, AuditSeverity severity,
+                                        String serverName, String capabilityName,
+                                        String correlationId, String traceId, String sessionId,
+                                        String agentName, String tokenType,
+                                        String userIdentity, String sourceIp,
+                                        String search,
+                                        LocalDateTime fromDate, LocalDateTime toDate,
+                                        String protocol, String capabilityType, Integer errorCode,
+                                        String runId, PageRequest pageRequest) {
         var spec = GatewayAuditLogSpecification.build(
                 module, eventType, status, severity,
                 serverName, capabilityName, correlationId, traceId, sessionId,
@@ -80,6 +100,27 @@ public class AuditQueryService {
         }
         if (errorCode != null) {
             spec = spec.and((root, q, cb) -> cb.equal(root.get("errorCode"), errorCode));
+        }
+        if (runId != null && !runId.isBlank()) {
+            Optional<UUID> run = runUuid(runId.strip());
+            if (run.isEmpty()) {
+                spec = spec.and((root, q, cb) -> cb.disjunction());
+            } else {
+                UUID id = run.get();
+                String tenant = TenantContext.get();
+                spec = spec.and((root, q, cb) -> {
+                    jakarta.persistence.criteria.Subquery<String> steps = q.subquery(String.class);
+                    jakarta.persistence.criteria.Root<GatewayAuditLog> r = steps.from(GatewayAuditLog.class);
+                    List<jakarta.persistence.criteria.Predicate> where = new ArrayList<>();
+                    where.add(cb.equal(r.get("runId"), id));
+                    where.add(cb.isNotNull(r.get("correlationId")));
+                    if (tenant != null) {
+                        where.add(cb.equal(r.get("wsTenantName"), tenant));
+                    }
+                    steps.select(r.get("correlationId")).where(where.toArray(new jakarta.persistence.criteria.Predicate[0]));
+                    return cb.or(cb.equal(root.get("runId"), id), root.get("correlationId").in(steps));
+                });
+            }
         }
         Page<GatewayAuditLog> page = auditRepo.findAll(spec, pageRequest);
         flagOboReceipts(page.getContent());
@@ -115,6 +156,15 @@ public class AuditQueryService {
                     String tenant = TenantContext.get();
                     return tenant == null || tenant.equals(entry.getWsTenantName());
                 });
+    }
+
+    private static Optional<UUID> runUuid(String text) {
+        try {
+            UUID id = UUID.fromString(text);
+            return id.toString().equalsIgnoreCase(text) ? Optional.of(id) : Optional.empty();
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
     }
 
     public List<GatewayAuditLog> getCorrelationChain(String correlationId) {

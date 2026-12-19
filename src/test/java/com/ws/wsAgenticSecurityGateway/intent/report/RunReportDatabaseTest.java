@@ -10,9 +10,15 @@ import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.entity.PdpAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditQueryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
@@ -21,11 +27,14 @@ import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunKey;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
+import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.IOException;
@@ -195,7 +204,7 @@ class RunReportDatabaseTest {
         assertThat(seen.subList(1, 3)).containsExactlyInAnyOrder(b.id().toString(), c.id().toString());
         assertThat(seen.get(3)).isEqualTo(a.id().toString());
 
-        assertThat(ids(reports.page(tenant, from, to, "support-desk", 25, null))).containsExactly(d.id().toString());
+        assertThat(ids(reports.page(tenant, from, to, RunFilter.door("support-desk"), 25, null))).containsExactly(d.id().toString());
         assertThat(ids(reports.page(tenant, utc(t.minusSeconds(250)), to, null, 25, null)))
                 .hasSize(3).doesNotContain(a.id().toString());
         assertThat(ids(reports.page(other, from, to, null, 25, null))).containsExactly(x.id().toString());
@@ -320,5 +329,170 @@ class RunReportDatabaseTest {
         assertThat(watch.get("checksUs")).isEqualTo(900L);
         assertThat(watch.get("text")).isEqualTo(
                 "Watch only added 1.6 s to read the request and 900 microseconds checking its steps.");
+    }
+
+    // ── Build order step 22: finding runs ──────────────────────────────────────────────────────────────────
+
+    private static final String TASK_S256 = CanonicalJson.s256("the run filters' task");
+
+    @Autowired
+    private HoldStore holdStore;
+    @Autowired
+    private AuditQueryService auditQuery;
+
+    /** A question for the person on one step, stored as the gateway stores it. */
+    private void question(String inTenant, String corr, Instant at) {
+        NewHold h = new NewHold(inTenant, UUID.randomUUID(), TASK_S256, SUB, IDP, HoldKind.BUDGET, HoldCard.BUDGET,
+                List.of(), List.of("intent-call-budget"), "SKILL", "news_sentiment", null, null, "A2A", "advisor",
+                null, null, false, null, null, null, new HoldEnvelope.Flags(false, null, false, true, false, "READ"),
+                null, null, "needs more lookups", corr, null);
+        holdStore.create(h, at);
+    }
+
+    private RunStore.RunRow runOf(String sub, String username, String turn, String mode, Instant at) {
+        return store.findOrCreate(new RunKey(tenant, sub, "agent-console", turn), RunOrigin.CONSOLE, username, mode, at);
+    }
+
+    private List<String> filtered(String inTenant, RunFilter f) {
+        Instant t = now();
+        return ids(reports.page(inTenant, utc(t.minusSeconds(3600)), utc(t.plusSeconds(60)), f, 25, null));
+    }
+
+    private static RunFilter filter(String person, String state, String agent, String tool, String outcome) {
+        return RunFilter.of(null, person, state, agent, tool, outcome).orElseThrow();
+    }
+
+    private List<String> found(String ref) {
+        return reports.findByReference(tenant, ref).stream().map(r -> (String) r.get("id")).toList();
+    }
+
+    private List<UUID> auditOfRun(String runId) {
+        return auditQuery.queryLogs(null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, runId, PageRequest.of(0, 50)).getContent().stream()
+                .map(GatewayAuditLog::getId).toList();
+    }
+
+    @Test
+    @DisplayName("step 22: the run list narrows to a person (sign-in subject, or user name ignoring case), the state at "
+            + "the start, an agent (with or without its version), a tool ignoring case, and each outcome; filters "
+            + "combine; a question answered or out of time no longer waits; another tenant's runs never show")
+    void filters() {
+        Instant t = now();
+        RunStore.RunRow stopped = runOf(SUB, "person", "turn-f1", "ON", t.minusSeconds(500));
+        RunStore.RunRow asked = runOf(SUB, "person", "turn-f2", "WATCH", t.minusSeconds(400));
+        RunStore.RunRow someone = runOf("sub-other-person", "Other.Person", "turn-f3", "OFF", t.minusSeconds(300));
+        RunStore.RunRow approved = runOf(SUB, "person", "turn-f4", "ON", t.minusSeconds(200));
+        RunStore.RunRow ended = runOf(SUB, "person", "turn-f5", "ON", t.minusSeconds(100));
+        RunStore.RunRow elsewhere = store.findOrCreate(new RunKey(other, SUB, "agent-console", "turn-fx"),
+                RunOrigin.CONSOLE, "person", "ON", t.minusSeconds(50));
+
+        save(step(stopped.id(), "c-f1", "get_quote", "ON"),
+                decision(stopped.id(), "c-f1", "DENY", "intent-off-task", null, null));
+        GatewayAuditLog s2 = step(asked.id(), "c-f2", "news_sentiment", "WATCH");
+        s2.setAgentName("news-agent v1.2");
+        save(s2, decision(asked.id(), "c-f2", "REQUIRE_APPROVAL", "orders-need-ok", "DENY", 120));
+        question(tenant, "c-f2", t.minusSeconds(390));
+        GatewayAuditLog s3 = step(someone.id(), "c-f3", "GET_NEWS", "OFF");
+        s3.setAgentName("market-data");
+        save(s3, decision(someone.id(), "c-f3", "ALLOW", "allow-reads", null, null));
+        audit.recordRunReportAccess(AuditEventType.INTENT_RUN_REPORT_VIEWED, tenant, someone.id(), "admin-sub", "Admin",
+                "req-f3");
+        GatewayAuditLog d4 = decision(approved.id(), "c-f4", "REQUIRE_APPROVAL", "orders-need-ok", null, null);
+        d4.setRequestId("hold:" + UUID.randomUUID());
+        save(step(approved.id(), "c-f4", "place_order", "ON"), d4);
+        save(step(ended.id(), "c-f5", "get_quote", "ON"), decision(ended.id(), "c-f5", "ALLOW", "allow-reads", null,
+                null), row(tenant, ended.id(), "c-f5-stop", AuditEventType.INTENT_TASK_STOPPED, AuditModule.INTENT, null));
+        GatewayAuditLog x = row(other, elsewhere.id(), "c-fx", AuditEventType.PDP_EVALUATION_REQUESTED, AuditModule.PDP, 4);
+        x.setAgentName("demo-advisor");
+        x.setCapabilityName("get_quote");
+        GatewayAuditLog xd = row(other, elsewhere.id(), "c-fx", AuditEventType.PDP_DECISION_RENDERED, AuditModule.PDP, 5);
+        xd.setPdpDecision("DENY");
+        save(x, xd);
+        String s = stopped.id().toString();
+        String a = asked.id().toString();
+        String o = someone.id().toString();
+        String p = approved.id().toString();
+        String e = ended.id().toString();
+
+        assertThat(filtered(tenant, RunFilter.NONE)).containsExactlyInAnyOrder(s, a, o, p, e);
+        assertThat(filtered(tenant, filter(SUB, null, null, null, null))).containsExactlyInAnyOrder(s, a, p, e);
+        assertThat(filtered(tenant, filter("other.person", null, null, null, null))).containsExactly(o);
+        assertThat(filtered(tenant, filter("sub-other-person", null, null, null, null))).containsExactly(o);
+        assertThat(filtered(tenant, filter(null, "watch", null, null, null))).containsExactly(a);
+        assertThat(filtered(tenant, filter(null, "OFF", null, null, null))).containsExactly(o);
+        assertThat(filtered(tenant, filter(null, null, "news-agent", null, null))).containsExactly(a);
+        assertThat(filtered(tenant, filter(null, null, "NEWS-AGENT", null, null))).containsExactly(a);
+        assertThat(filtered(tenant, filter(null, null, "news", null, null))).isEmpty();
+        assertThat(filtered(tenant, filter(null, null, "demo-advisor", null, null))).containsExactlyInAnyOrder(s, p, e);
+        assertThat(filtered(tenant, filter(null, null, null, "get_news", null))).containsExactly(o);
+        assertThat(filtered(tenant, filter(null, null, null, "get_quote", null))).containsExactlyInAnyOrder(s, e);
+        assertThat(filtered(tenant, filter(null, null, null, null, "stopped"))).containsExactlyInAnyOrder(s, e);
+        assertThat(filtered(tenant, filter(null, null, null, null, "asked"))).containsExactly(a);
+        assertThat(filtered(tenant, filter(null, null, null, null, "watch"))).containsExactly(a);
+        assertThat(filtered(tenant, filter(null, null, null, null, "waiting"))).containsExactly(a);
+        assertThat(filtered(tenant, filter(null, null, null, null, "unread"))).containsExactlyInAnyOrder(s, a, p, e);
+        assertThat(filtered(tenant, filter(SUB, "on", "demo-advisor", "get_quote", "stopped")))
+                .containsExactlyInAnyOrder(s, e);
+        assertThat(filtered(tenant, filter(SUB, "watch", null, null, "stopped"))).isEmpty();
+        assertThat(filtered(other, filter(null, null, "demo-advisor", "get_quote", "stopped")))
+                .containsExactly(elsewhere.id().toString());
+
+        jdbc.update("update ws_agentic_security.intent_hold set expires_at = ? where ws_tenant_name = ?",
+                LocalDateTime.now(ZoneOffset.UTC).minusSeconds(5), tenant);
+        assertThat(filtered(tenant, filter(null, null, null, null, "waiting"))).isEmpty();
+        jdbc.update("update ws_agentic_security.intent_hold set expires_at = ?, status = 'DONE' where ws_tenant_name = ?",
+                LocalDateTime.now(ZoneOffset.UTC).plusHours(1), tenant);
+        assertThat(filtered(tenant, filter(null, null, null, null, "waiting"))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("step 22: a run is found by its id, by the trace id of its records or by a step's correlation id, "
+            + "whatever its age, in the tenant only, listed like the run list; anything else finds nothing")
+    void findByReference() {
+        Instant t = now();
+        RunStore.RunRow old = run("turn-find", "agent-console", "ON", t.minus(200, ChronoUnit.DAYS));
+        GatewayAuditLog s = step(old.id(), "c-find", "get_quote", "ON");
+        s.setTraceId("trace-find-1");
+        save(s);
+        RunStore.RunRow theirs = store.findOrCreate(new RunKey(other, SUB, "agent-console", "turn-find-x"),
+                RunOrigin.CONSOLE, "person", "ON", t);
+        GatewayAuditLog x = row(other, theirs.id(), "c-find-x", AuditEventType.PDP_EVALUATION_REQUESTED, AuditModule.PDP, 4);
+        x.setTraceId("trace-find-x");
+        save(x);
+        String id = old.id().toString();
+
+        assertThat(found(id)).containsExactly(id);
+        assertThat(found(id.toUpperCase(java.util.Locale.ROOT))).containsExactly(id);
+        assertThat(found("trace-find-1")).containsExactly(id);
+        assertThat(found("c-find")).containsExactly(id);
+        assertThat(found("trace-find-x")).isEmpty();
+        assertThat(found("c-find-x")).isEmpty();
+        assertThat(found(theirs.id().toString())).isEmpty();
+        assertThat(found("nothing-like-it")).isEmpty();
+        assertThat(reports.findByReference(tenant, "trace-find-1").get(0))
+                .containsKeys("id", "startedAt", "person", "request", "counts");
+    }
+
+    @Test
+    @DisplayName("step 22: the Audit Log by run lists the run's records and those on its steps written without the "
+            + "run, never another run's or another tenant's; an id that isn't a run's lists nothing")
+    void auditByRun() {
+        Instant t = now();
+        RunStore.RunRow mine = run("turn-audit", "agent-console", "ON", t);
+        RunStore.RunRow next = run("turn-audit-2", "agent-console", "ON", t.plusSeconds(1));
+        GatewayAuditLog a1 = step(mine.id(), "c-audit", "get_quote", "ON");
+        GatewayAuditLog a2 = row(tenant, null, "c-audit", AuditEventType.INTENT_HOLD_CREATED, AuditModule.INTENT, null);
+        GatewayAuditLog b1 = step(next.id(), "c-audit-2", "get_quote", "ON");
+        GatewayAuditLog x1 = row(other, mine.id(), "c-audit", AuditEventType.PDP_EVALUATION_REQUESTED, AuditModule.PDP, 4);
+        save(a1, a2, b1, x1);
+        TenantContext.set(tenant);
+        try {
+            assertThat(auditOfRun(mine.id().toString())).containsExactlyInAnyOrder(a1.getId(), a2.getId());
+            assertThat(auditOfRun(next.id().toString())).containsExactly(b1.getId());
+            assertThat(auditOfRun("not-a-run")).isEmpty();
+            assertThat(auditOfRun(UUID.randomUUID().toString())).isEmpty();
+        } finally {
+            TenantContext.clear();
+        }
     }
 }

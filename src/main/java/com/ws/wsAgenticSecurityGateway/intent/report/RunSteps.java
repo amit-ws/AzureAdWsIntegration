@@ -91,6 +91,7 @@ public final class RunSteps {
         private String reasonFact;
         private String effect;
         private String holdEnd;
+        private boolean receipt;
         private UUID labelId;
         private Integer labelVersion;
 
@@ -124,6 +125,8 @@ public final class RunSteps {
         /** How a held step ended without an answer on its own records: "expired" or "withdrawn"; null otherwise.
          *  Shown only; not part of the compared contract. */
         public String holdEnd() { return holdEnd; }
+        /** Whether a delegation token was issued for this step, so its token receipt can be opened (step 22). */
+        public boolean receipt() { return receipt; }
         /** The label that decided the step (build order step 35), or null when none applied or its records don't
          *  say. Shown only; not part of the compared contract. */
         public UUID labelId() { return labelId; }
@@ -215,6 +218,8 @@ public final class RunSteps {
                 otherSideFailed |= downstreamFailed(r.getResponsePayload());
             } else if (event == AuditEventType.ORCHESTRATION_ERROR && r.getErrorCode() != null) {
                 step.errorCode = r.getErrorCode();
+            } else if (event == AuditEventType.STS_TOKEN_MINTED) {
+                step.receipt = true;
             } else if (event == AuditEventType.INTENT_HOLD_EXPIRED) {
                 step.holdEnd = "expired";
             } else if (event == AuditEventType.INTENT_HOLD_WITHDRAWN) {

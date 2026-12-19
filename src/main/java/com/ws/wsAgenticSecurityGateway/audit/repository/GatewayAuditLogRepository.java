@@ -417,6 +417,18 @@ public interface GatewayAuditLogRepository
     List<GatewayAuditLog> findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(String wsTenantName,
                                                                                         Collection<String> correlationIds);
 
+    /** Build order step 22: the runs one trace's records belong to, in one tenant (a trace normally belongs to one). */
+    @Query("select distinct g.runId from GatewayAuditLog g where g.wsTenantName = :tenant and g.traceId = :trace "
+            + "and g.runId is not null")
+    List<UUID> findRunIdsByTrace(@Param("tenant") String tenant, @Param("trace") String trace,
+                                 org.springframework.data.domain.Pageable page);
+
+    /** Build order step 22: the runs one step's records (its correlation id) belong to, in one tenant. */
+    @Query("select distinct g.runId from GatewayAuditLog g where g.wsTenantName = :tenant "
+            + "and g.correlationId = :correlation and g.runId is not null")
+    List<UUID> findRunIdsByCorrelation(@Param("tenant") String tenant, @Param("correlation") String correlation,
+                                       org.springframework.data.domain.Pageable page);
+
     /** The records of one kind for a page of one tenant's runs (the run list reads each run's request this way). */
     List<GatewayAuditLog> findByWsTenantNameAndEventTypeAndRunIdIn(String wsTenantName, AuditEventType eventType,
                                                                    Collection<UUID> runIds);

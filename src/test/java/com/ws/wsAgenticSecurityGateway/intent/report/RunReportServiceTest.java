@@ -337,6 +337,26 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("build order step 22: a step says whether it has a token receipt (a token was issued on it) and "
+            + "processed data, read in the tenant; when processed data can't be read, the report still shows")
+    void receiptAndProcessed() throws IOException {
+        com.ws.wsAgenticSecurityGateway.postprocessor.repository.GatewayResponseClassificationRepository processed =
+                mock(com.ws.wsAgenticSecurityGateway.postprocessor.repository.GatewayResponseClassificationRepository.class);
+        service.setProcessedData(processed);
+        when(processed.findProcessedCorrelationIds(eq(TENANT), anyCollection())).thenReturn(List.of("corr-01-lookup"));
+        given(run("ON"), stored("on-lookup-sent", "on-order-held"));
+        Map<String, Object> report = service.report(run("ON"));
+        assertThat(step(report, "corr-01-lookup")).containsEntry("receipt", true).containsEntry("processed", true);
+        assertThat(step(report, "corr-02-order")).containsEntry("receipt", false).containsEntry("processed", false);
+        org.mockito.Mockito.verify(processed).findProcessedCorrelationIds(eq(TENANT),
+                org.mockito.ArgumentMatchers.argThat(ids -> ids.containsAll(List.of("corr-01-lookup", "corr-02-order"))));
+
+        when(processed.findProcessedCorrelationIds(any(), anyCollection())).thenThrow(new IllegalStateException("down"));
+        Map<String, Object> again = service.report(run("ON"));
+        assertThat(step(again, "corr-01-lookup")).containsEntry("receipt", true).containsEntry("processed", false);
+    }
+
+    @Test
     @DisplayName("build order step 35: each step shows the label version that decided it when its records carry one; "
             + "a version below 1 or a half pair shows none")
     void labelVersionPerStep() throws IOException {
@@ -480,7 +500,7 @@ class RunReportServiceTest {
         IntentRunEntity c = run("ON");
         c.setId(UUID.fromString("00000000-0000-4000-8000-000000000003"));
         c.setStartedAt(LocalDateTime.parse("2026-12-12T23:30:00"));
-        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b, c));
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b, c));
         when(gateway.countRunSteps(eq(TENANT), any())).thenReturn(List.<Object[]>of(
                 new Object[]{RUN.toString(), 5L, 1L, 2L, 0L, 0L}));
         when(gateway.findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_CREATED),
@@ -609,7 +629,7 @@ class RunReportServiceTest {
         IntentRunEntity b = run("ON");
         b.setId(UUID.fromString("00000000-0000-4000-8000-000000000002"));
         b.setStartedAt(LocalDateTime.parse("2026-12-12T23:40:00"));
-        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b));
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b));
         when(gateway.countRunSteps(eq(TENANT), any())).thenReturn(List.of());
         when(gateway.findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_CREATED),
                 any())).thenReturn(List.of());
@@ -643,9 +663,9 @@ class RunReportServiceTest {
     @Test
     @DisplayName("an empty list has no next page and reads nothing more")
     void emptyList() {
-        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), anyInt())).thenReturn(List.of());
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt())).thenReturn(List.of());
         Map<String, Object> page = service.page(TENANT, LocalDateTime.parse("2026-12-06T00:00:00"),
-                LocalDateTime.parse("2026-12-13T00:00:00"), "agent-console", 25, null);
+                LocalDateTime.parse("2026-12-13T00:00:00"), RunFilter.door("agent-console"), 25, null);
         assertThat((Collection<?>) page.get("runs")).isEmpty();
         assertThat(page.get("next")).isNull();
         verifyNoMoreInteractions(gateway);

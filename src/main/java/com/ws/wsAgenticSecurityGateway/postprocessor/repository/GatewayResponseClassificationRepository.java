@@ -26,6 +26,13 @@ public interface GatewayResponseClassificationRepository
 
     List<GatewayResponseClassificationEntity> findByWsTenantNameAndCorrelationId(String wsTenantName, String correlationId);
 
+    /** Build order step 22: which of these steps (correlation ids) have processed data in one tenant, so a run report
+     *  links only to processed data that exists. */
+    @Query("select distinct c.correlationId from GatewayResponseClassificationEntity c "
+            + "where c.wsTenantName = :tenant and c.correlationId in :ids")
+    List<String> findProcessedCorrelationIds(@Param("tenant") String tenant,
+                                             @Param("ids") Collection<String> ids);
+
     List<GatewayResponseClassificationEntity> findByWsTenantNameAndTraceId(String wsTenantName, String traceId);
 
     List<GatewayResponseClassificationEntity> findByWsTenantNameAndProducer(String wsTenantName, String producer);

@@ -1208,6 +1208,33 @@ class AdminChainMvcTest {
     }
 
     @Test
+    @DisplayName("build order step 22: a run is found by a reference in the token's tenant; a reference that isn't one "
+            + "is refused before anything is read, and one that matches nothing says so")
+    void findRun() throws Exception {
+        MockMvc mvc = mvc();
+        when(reports().findByReference(TestTokens.TENANT, "trace-abc")).thenReturn(List.of(Map.of("id", "r-1")));
+        when(reports().findByReference(TestTokens.TENANT, "trace-none")).thenReturn(List.of());
+        mvc.perform(bearer(get(RUNS + "/find").param("ref", "trace-abc"), admin()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.runs[0].id").value("r-1"));
+        mvc.perform(bearer(get(RUNS + "/find").param("ref", "trace-none"), admin()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("No run in this tenant matches that id. Paste a run id, or a "
+                        + "trace id or correlation id from the Audit Log."));
+        for (String bad : new String[]{"", "a trace", "x".repeat(129), "-leading", "semi;colon"}) {
+            mvc.perform(bearer(get(RUNS + "/find").param("ref", bad), admin()))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(bearer(get(RUNS + "/find"), admin())).andExpect(status().isBadRequest());
+        mvc.perform(bearer(get(RUNS + "/find").param("ref", "trace-abc"), admin())
+                        .header("X-WS-Tenant", "another-tenant"))
+                .andExpect(status().isForbidden());
+        verify(reports(), times(1)).findByReference(eq(TestTokens.TENANT), eq("trace-abc"));
+        verify(reports(), never()).findByReference(eq("another-tenant"), any());
+    }
+
+    @Test
     @DisplayName("the run list is read in the token's tenant, a page at a time; another tenant's header, bad ranges, page "
             + "sizes, door names and cursors are refused before anything is read")
     void runList() throws Exception {
@@ -1220,9 +1247,11 @@ class AdminChainMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.runs").isArray());
-        verify(reports()).page(eq(TestTokens.TENANT), any(), any(), eq(null), eq(25), eq(null));
+        verify(reports()).page(eq(TestTokens.TENANT), any(), any(),
+                eq(com.ws.wsAgenticSecurityGateway.intent.report.RunFilter.NONE), eq(25), eq(null));
         String[][] bad = {{"limit", "0"}, {"limit", "101"}, {"limit", "ten"}, {"from", "yesterday"},
-                {"before", "not-a-cursor"}, {"door", "a door"}};
+                {"before", "not-a-cursor"}, {"door", "a door"}, {"state", "sometimes"}, {"outcome", "everything"},
+                {"person", "x".repeat(201)}, {"agent", "line\nbreak"}};
         for (String[] q : bad) {
             mvc.perform(bearer(get(RUNS).param(q[0], q[1]), admin()))
                     .andExpect(status().isBadRequest());

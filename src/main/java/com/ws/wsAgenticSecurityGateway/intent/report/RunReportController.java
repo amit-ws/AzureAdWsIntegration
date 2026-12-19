@@ -27,6 +27,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -37,7 +38,10 @@ import java.util.regex.Pattern;
  * the admin's sign-in belongs to, and another tenant's run is simply not found.
  * <ul>
  *   <li>GET /api/admin/intent/runs?from&amp;to&amp;door&amp;limit&amp;before: the tenant's runs, newest first; limit 1
- *       to 100 (25 by default), {@code before} the cursor the previous page gave;</li>
+ *       to 100 (25 by default), {@code before} the cursor the previous page gave; build order step 22 adds
+ *       {@code person}, {@code state}, {@code agent}, {@code tool} and {@code outcome} (see {@link RunFilter});</li>
+ *   <li>GET /api/admin/intent/runs/find?ref: build order step 22, the runs a run id, a trace id or a step's
+ *       correlation id points to, listed as the run list lists them (404 when none);</li>
  *   <li>GET /api/admin/intent/runs/{runId}: one run's report;</li>
  *   <li>GET /api/admin/intent/runs/{runId}/export: the report as a file to save, headed with the run, the tenant, the
  *       admin who saved it and the time.</li>
@@ -54,8 +58,9 @@ public class RunReportController {
     static final int MAX_LIMIT = 100;
     static final Duration DEFAULT_RANGE = Duration.ofDays(7);
     static final Duration MAX_RANGE = Duration.ofDays(92);
-    private static final Pattern DOOR = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
     private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
+    /** A run id, trace id or correlation id as the gateway writes them (build order step 22). */
+    private static final Pattern REFERENCE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
 
     private final RunReportService reports;
     private final GatewayAuditService audit;
@@ -77,6 +82,11 @@ public class RunReportController {
                                   @RequestParam(value = "from", required = false) String from,
                                   @RequestParam(value = "to", required = false) String to,
                                   @RequestParam(value = "door", required = false) String door,
+                                  @RequestParam(value = "person", required = false) String person,
+                                  @RequestParam(value = "state", required = false) String state,
+                                  @RequestParam(value = "agent", required = false) String agent,
+                                  @RequestParam(value = "tool", required = false) String tool,
+                                  @RequestParam(value = "outcome", required = false) String outcome,
                                   @RequestParam(value = "limit", required = false) String limit,
                                   @RequestParam(value = "before", required = false) String before) {
         AdminActor admin = AdminActor.of(request);
@@ -88,19 +98,42 @@ public class RunReportController {
         Optional<Instant> start = from == null || from.isBlank()
                 ? end.map(e -> e.minus(DEFAULT_RANGE)) : instant(from);
         Optional<Integer> size = limit == null || limit.isBlank() ? Optional.of(DEFAULT_LIMIT) : number(limit);
-        String doorName = door == null || door.isBlank() ? null : door.strip();
+        Optional<RunFilter> filter = RunFilter.of(door, person, state, agent, tool, outcome);
         Optional<RunCursor.Position> cursor = before == null || before.isBlank() ? Optional.empty()
                 : RunCursor.decode(before.strip());
         if (start.isEmpty() || end.isEmpty() || !start.get().isBefore(end.get())
                 || Duration.between(start.get(), end.get()).compareTo(MAX_RANGE) > 0
                 || size.isEmpty() || size.get() < 1 || size.get() > MAX_LIMIT
-                || (doorName != null && !DOOR.matcher(doorName).matches())
+                || filter.isEmpty()
                 || (before != null && !before.isBlank() && cursor.isEmpty())) {
             return error(HttpStatus.BAD_REQUEST, RunTexts.BAD_LIST);
         }
-        Map<String, Object> page = reports.page(admin.tenant(), utc(start.get()), utc(end.get()), doorName,
+        Map<String, Object> page = reports.page(admin.tenant(), utc(start.get()), utc(end.get()), filter.get(),
                 size.get(), cursor.orElse(null));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(page);
+    }
+
+    /**
+     * Build order step 22: the runs a reference points to (a run id, a trace id, or a step's correlation id from the
+     * Audit Log), whatever their time; listed like the run list, newest first. Nothing is opened, so nothing is
+     * recorded: opening one of them is.
+     */
+    @GetMapping("/find")
+    public ResponseEntity<?> find(HttpServletRequest request,
+                                  @RequestParam(value = "ref", required = false) String ref) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, RunTexts.NOT_SIGNED_IN);
+        }
+        String text = ref == null ? "" : ref.strip();
+        if (!REFERENCE.matcher(text).matches()) {
+            return error(HttpStatus.BAD_REQUEST, RunTexts.BAD_REFERENCE);
+        }
+        List<Map<String, Object>> found = reports.findByReference(admin.tenant(), text);
+        if (found.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, RunTexts.NOT_FOUND_BY_REFERENCE);
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("runs", found));
     }
 
     @GetMapping("/{runId}")
