@@ -961,7 +961,34 @@ class ApprovalServiceTest {
         assertThat(cards).extracting(c -> c.get("id")).containsExactly(call.toString());
         assertThat(cards.get(0)).containsEntry("title", "An approval rule asks you to confirm this action")
                 .containsEntry("reason", "Quotes need your OK while we test the new data feed.")
-                .containsEntry("reasonBy", "admin");
+                .containsEntry("reasonBy", "admin")
+                .containsEntry("adminReason", null);
+    }
+
+    @Test
+    @DisplayName("build order step 20: an order card the intent check leads also shows the reason of an ask policy "
+            + "that asked with it; an intent rule alone adds none")
+    void orderCardAlsoShowsAdminReason() {
+        holds.setAskReasons((tenant, ref) -> "admin-orders".equals(ref)
+                ? java.util.Optional.of("orders need your OK while we review limits") : java.util.Optional.empty());
+        hold(ORDER, new HashMap<>(Map.of("symbol", "TSLA", "side", "BUY", "quantity", 10)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
+                "admin-orders", "intent-confirm-order");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> card = ((List<Map<String, Object>>) service.list(person, Instant.now()).body()
+                .get("approvals")).get(0);
+        assertThat(card).containsEntry("title", "Confirm this order").containsEntry("reasonBy", null)
+                .containsEntry("adminReason", "Orders need your OK while we review limits.");
+        assertThat(card.get("reason")).isNotEqualTo("Orders need your OK while we review limits.");
+
+        rows.clear();
+        hold(ORDER, new HashMap<>(Map.of("symbol", "TSLA", "side", "BUY", "quantity", 10)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> only = ((List<Map<String, Object>>) service.list(person, Instant.now()).body()
+                .get("approvals")).get(0);
+        assertThat(only).containsEntry("adminReason", null);
     }
 
     @Test

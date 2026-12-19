@@ -551,6 +551,19 @@ public class HoldService {
         return POLICY_REASON;
     }
 
+    /**
+     * The reason an administrator's ask policy gives when it asked along with another reason that leads the card (a
+     * change to confirm, a send): read now from the asking policies, in the card's order; null when none gives one.
+     * A card led by the ask policy itself keeps the reason sealed with it instead.
+     */
+    public String alsoAskedReason(HoldCard card, List<String> asks, String tenant, List<String> askedBy) {
+        if (card == HoldCard.POLICY || asks == null || !asks.contains(HoldCard.POLICY.name())) {
+            return null;
+        }
+        String r = policyReason(tenant, askedBy);
+        return POLICY_REASON.equals(r) ? null : r;
+    }
+
     /** Whether a card's reason is an admin's own words from an ask policy, not one of the gateway's sentences. */
     static boolean adminReason(HoldCard card, String reason) {
         return card == HoldCard.POLICY && reason != null && !reason.isBlank() && !POLICY_REASON.equals(reason);

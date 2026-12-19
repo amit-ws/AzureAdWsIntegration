@@ -963,6 +963,9 @@ public class ApprovalService {
         card.put("reason", sentence(env.reason()));
         // Build order step 20: the reason came from an admin's ask policy, so the page can say whose words they are.
         card.put("reasonBy", HoldService.adminReason(h.card(), env.reason()) ? "admin" : null);
+        // ... and when the ask policy asked along with a reason that leads the card, its reason is shown beside it.
+        String also = holds.alsoAskedReason(h.card(), env.asks(), env.tenant(), env.askedBy());
+        card.put("adminReason", also != null ? sentence(also) : null);
         card.put("tool", tool);
         Map<String, Object> values = r != null && r.args() != null ? r.args() : shownValues(o);
         card.put("values", values);
