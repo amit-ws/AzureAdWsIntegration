@@ -73,7 +73,7 @@ class PackSaysTest {
         assertThat(says(FINANCE, "FORM", "send")).containsExactly(
                 "The part of a request that sends something out, through the action Send a report.",
                 "It keeps the recipient, an email address, exactly as typed.");
-        assertThat(says(SUPPORT, "FORM", "refund")).contains("It keeps the quantity, an amount, no more than asked.");
+        assertThat(says(SUPPORT, "FORM", "refund")).contains("It keeps the amount, a sum of money, no more than asked.");
     }
 
     @Test

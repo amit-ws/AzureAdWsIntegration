@@ -1,0 +1,680 @@
+package com.ws.wsAgenticSecurityGateway.intent.pack;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The config pack validator (build order step 46): a pack that could misread requests is refused with a plain message
+ * before it takes effect, and a money action with no amount always asks. It checks a pack alone (closed catalogues,
+ * short safe shapes, kinds that can't be told apart, open forms that change or send, values above the gateway's own
+ * limits, money actions without an amount) and, in a tenant, against the labels in force (an action relying on a tool
+ * that does more than it says) and what the tools declare (a tool that moves money).
+ *
+ * <p>Each finding names the items it is about, and is either a refusal (the items can't be installed or approved, and
+ * an approved one stops deciding) or a flag (shown, nothing refused). Each rule has its own code and message.
+ */
+public final class PackValidator {
+
+    private PackValidator() {
+    }
+
+    /** A finding's weight. */
+    public enum Level {
+        /** The items can't be installed or approved; an approved one stops deciding. */
+        REFUSE,
+        /** Shown with the items; nothing is refused. */
+        FLAG
+    }
+
+    /**
+     * One finding.
+     *
+     * @param code     which rule, stable for tests and screens
+     * @param level    a refusal or a flag
+     * @param items    the items it is about, each "SECTION/key"
+     * @param headline a few words for a pill
+     * @param text     what is wrong and what to do, in plain words
+     */
+    public record Finding(String code, Level level, List<String> items, String headline, String text) {
+
+        public Finding {
+            items = List.copyOf(items);
+        }
+
+        public boolean refuses() {
+            return level == Level.REFUSE;
+        }
+
+        public boolean about(PackSection section, String key) {
+            return items.contains(ref(section, key));
+        }
+    }
+
+    /**
+     * What the gateway knows, in a tenant, about a tool or skill an item relies on.
+     *
+     * @param name    its public name
+     * @param effects what each label deciding for it now says it does (READ, CHANGE, SEND or HANDOVER); empty when no
+     *                label decides for it
+     * @param money   whether what it declares says it moves money, at the version the item names and at each version
+     *                a label decides for now (the strictest of them), or null when the gateway couldn't read one
+     * @param amount  whether one of its inputs is an amount, at any of those versions
+     * @param otherVersion whether labels decide for it now, but none at the version the item names
+     */
+    public record Tool(String name, Set<String> effects, Boolean money, boolean amount, boolean otherVersion) {
+
+        public Tool {
+            effects = effects == null ? Set.of() : Set.copyOf(effects);
+        }
+    }
+
+    /** What the gateway knows about the tools of one tenant. */
+    @FunctionalInterface
+    public interface Tools {
+        Tool of(PackFile.Need need);
+    }
+
+    /** The gateway's own limits a pack may only lower. */
+    public record Ceilings(Map<String, Integer> limits, int waitMinutes, int slotMost) {
+
+        public Ceilings {
+            limits = Map.copyOf(limits);
+        }
+
+        public static Ceilings of(IntentProperties p) {
+            Map<String, Integer> m = new LinkedHashMap<>();
+            PackCatalog.LIMITS.forEach((k, l) -> m.put(k, l.ceiling().applyAsInt(p)));
+            return new Ceilings(m, PackCatalog.waitCeiling(p), PackCatalog.slotCeiling(p));
+        }
+    }
+
+    // ── Codes ───────────────────────────────────────────────────────────────────────────────────────────
+
+    public static final String UNKNOWN_TEXT = "unknown-text";
+    public static final String TEXT_FILL = "text-fill";
+    public static final String TEXT_ONE = "text-one";
+    public static final String UNKNOWN_LIMIT = "unknown-limit";
+    public static final String LIMIT_UNIT = "limit-unit";
+    public static final String OVER_LIMIT = "over-limit";
+    public static final String UNKNOWN_ROLE = "unknown-role";
+    public static final String ROLE_RULE = "role-rule";
+    public static final String ROLE_KIND = "role-kind";
+    public static final String ROLE_VALUES = "role-values";
+    public static final String UNKNOWN_FIELD = "unknown-field";
+    public static final String WORD_TWICE = "word-twice";
+    public static final String SHAPE_UNSAFE = "shape-unsafe";
+    public static final String KINDS_OVERLAP = "kinds-overlap";
+    public static final String OPEN_CHANGE = "open-change";
+    public static final String REACH = "reach";
+    public static final String NO_AMOUNT = "no-amount";
+    public static final String NO_AMOUNT_ASK = "no-amount-ask";
+    public static final String NOT_CHECKED = "not-checked";
+    public static final String OTHER_VERSION = "other-version";
+
+    private static final Pattern FILL = Pattern.compile("\\{([^{}]*)}");
+
+    /** A few words for each rule, for a pill. */
+    static final Map<String, String> HEADLINES = Map.ofEntries(
+            Map.entry(UNKNOWN_TEXT, "Unknown text"),
+            Map.entry(TEXT_FILL, "Unknown placeholder"),
+            Map.entry(TEXT_ONE, "Wording for one not used"),
+            Map.entry(UNKNOWN_LIMIT, "Unknown limit"),
+            Map.entry(LIMIT_UNIT, "Wrong unit"),
+            Map.entry(OVER_LIMIT, "Above the gateway's limit"),
+            Map.entry(UNKNOWN_ROLE, "Unknown part of a request"),
+            Map.entry(ROLE_RULE, "Wrong rule for this part"),
+            Map.entry(ROLE_KIND, "Kind of value"),
+            Map.entry(ROLE_VALUES, "Values not listed"),
+            Map.entry(UNKNOWN_FIELD, "Unknown field"),
+            Map.entry(WORD_TWICE, "Same word, two meanings"),
+            Map.entry(SHAPE_UNSAFE, "Shape not allowed"),
+            Map.entry(KINDS_OVERLAP, "Kinds can't be told apart"),
+            Map.entry(OPEN_CHANGE, "Open form that acts"),
+            Map.entry(REACH, "Its tool does more"),
+            Map.entry(NO_AMOUNT, "No amount: always asks"),
+            Map.entry(NO_AMOUNT_ASK, "Must ask every time"),
+            Map.entry(NOT_CHECKED, "Couldn't be checked"),
+            Map.entry(OTHER_VERSION, "Written for another tool version"));
+
+    /**
+     * Every name of the closed catalogues: the texts, limits, parts of a request form, action fields, parts, effects,
+     * rules and formats. These are the only names a pack shares with the engine, so the only ones the engine may
+     * name itself; the no-literal-dispatch ratchet holds the engine to that.
+     */
+    public static Set<String> catalogueNames() {
+        Set<String> out = new TreeSet<>();
+        out.addAll(PackCatalog.TEXTS.keySet());
+        out.addAll(PackCatalog.LIMITS.keySet());
+        out.addAll(PackCatalog.ROLES.keySet());
+        out.addAll(PackCatalog.ACTION_WORDS);
+        out.addAll(PackCatalog.ACTION_VALUES.keySet());
+        out.add(PackCatalog.MONEY);
+        out.add(PackCatalog.EFFECT);
+        out.addAll(PackFile.PARTS);
+        out.addAll(PackFile.EFFECTS);
+        out.add("HANDOVER");
+        out.addAll(PackFile.RULES);
+        out.addAll(PackFile.FORMATS);
+        for (PackSection s : PackSection.values()) {
+            out.add(s.name());
+        }
+        return java.util.Collections.unmodifiableSet(out);
+    }
+
+    static String ref(PackSection section, String key) {
+        return section.name() + "/" + key;
+    }
+
+    // ── Checking ────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Checks a pack's items: alone when {@code tools} is null, else also against the tenant's labels and what its
+     * tools declare. Findings come in a stable order: by rule, then by item.
+     */
+    public static List<Finding> check(List<PackFile.Item> items, Ceilings ceilings, Tools tools) {
+        List<Finding> out = new ArrayList<>(alone(items, ceilings));
+        out.addAll(inTenant(items, tools));
+        return List.copyOf(out);
+    }
+
+    /** The checks of a pack alone, without money (which depends on the tenant's tools too). */
+    static List<Finding> alone(List<PackFile.Item> items, Ceilings ceilings) {
+        Pack p = new Pack(items);
+        List<Finding> out = new ArrayList<>();
+        texts(p, out);
+        limits(p, ceilings, out);
+        forms(p, ceilings, out);
+        actions(p, out);
+        kinds(p, out);
+        return out;
+    }
+
+    /** The checks that depend on the tenant: reach (with tools) and money (with tools, or the pack's word alone). */
+    static List<Finding> inTenant(List<PackFile.Item> items, Tools tools) {
+        Pack p = new Pack(items);
+        List<Finding> out = new ArrayList<>();
+        if (tools != null) {
+            reach(p, tools, out);
+            versions(p, tools, out);
+        }
+        money(p, tools, out);
+        return out;
+    }
+
+    /** The items of one pack, by section and key. */
+    private static final class Pack {
+        final List<PackFile.Item> all;
+        final Map<String, PackFile.Item> actions = new LinkedHashMap<>();
+        final List<PackFile.Item> forms = new ArrayList<>();
+        final List<PackFile.Item> kinds = new ArrayList<>();
+        final Set<String> plurals = new LinkedHashSet<>();
+
+        Pack(List<PackFile.Item> items) {
+            this.all = items;
+            for (PackFile.Item i : items) {
+                switch (i.section()) {
+                    case ACTION -> actions.put(i.key(), i);
+                    case FORM -> forms.add(i);
+                    case KIND -> {
+                        kinds.add(i);
+                        String plural = text(i.body(), "plural");
+                        if (plural != null) {
+                            plurals.add(plural);
+                        }
+                    }
+                    default -> {
+                    }
+                }
+            }
+        }
+
+        String effect(String action) {
+            PackFile.Item a = actions.get(action);
+            return a == null ? null : text(a.body(), PackCatalog.EFFECT);
+        }
+    }
+
+    private static void refuse(List<Finding> out, String code, String text, PackFile.Item... about) {
+        List<String> refs = new ArrayList<>();
+        for (PackFile.Item i : about) {
+            refs.add(ref(i.section(), i.key()));
+        }
+        out.add(new Finding(code, Level.REFUSE, refs, HEADLINES.get(code), text));
+    }
+
+    // ── Texts people read ───────────────────────────────────────────────────────────────────────────────
+
+    private static void texts(Pack p, List<Finding> out) {
+        for (PackFile.Item i : p.all) {
+            if (i.section() != PackSection.WORDING) {
+                continue;
+            }
+            PackCatalog.Text t = PackCatalog.TEXTS.get(i.key());
+            if (t == null) {
+                refuse(out, UNKNOWN_TEXT, q(i) + " isn't a text the gateway shows, so nobody would ever read it.", i);
+                continue;
+            }
+            if (i.body().has("textOne") && !t.one()) {
+                refuse(out, TEXT_ONE, q(i) + " has a wording for one, but its text names no number.", i);
+            }
+            Set<String> unknown = new TreeSet<>();
+            for (String field : new String[]{"text", "textOne"}) {
+                String s = text(i.body(), field);
+                if (s == null) {
+                    continue;
+                }
+                Matcher m = FILL.matcher(s);
+                while (m.find()) {
+                    if (!t.fills().contains(m.group(1))) {
+                        unknown.add(m.group(1));
+                    }
+                }
+            }
+            if (!unknown.isEmpty()) {
+                refuse(out, TEXT_FILL, q(i) + " uses " + braces(unknown) + ", which the gateway doesn't fill in for "
+                        + "this text" + (t.fills().isEmpty() ? "" : " (it fills in " + braces(t.fills()) + ")")
+                        + ", so people would read it as written.", i);
+            }
+        }
+    }
+
+    private static String braces(Set<String> names) {
+        List<String> out = new ArrayList<>();
+        new TreeSet<>(names).forEach(n -> out.add("{" + n + "}"));
+        return String.join(", ", out);
+    }
+
+    // ── Limits ──────────────────────────────────────────────────────────────────────────────────────────
+
+    private static void limits(Pack p, Ceilings c, List<Finding> out) {
+        for (PackFile.Item i : p.all) {
+            if (i.section() == PackSection.LIMIT) {
+                PackCatalog.Limit l = PackCatalog.LIMITS.get(i.key());
+                if (l == null) {
+                    refuse(out, UNKNOWN_LIMIT, q(i) + " isn't a limit the gateway has, so it would limit nothing.", i);
+                    continue;
+                }
+                String unit = text(i.body(), "unit");
+                String want = switch (l.unit()) {
+                    case MINUTES -> "minutes".equals(unit) ? null : "minutes";
+                    case CALLS -> "calls".equals(unit) ? null : "calls";
+                    case VALUES -> p.plurals.contains(unit) ? null
+                            : (p.plurals.isEmpty() ? "values of one of the pack's kinds, and the pack has none"
+                            : "one of the pack's kinds (" + String.join(", ", p.plurals) + ")");
+                };
+                if (want != null) {
+                    refuse(out, LIMIT_UNIT, q(i) + " is counted in " + (unit == null ? "nothing" : "\"" + unit + "\"")
+                            + "; it must be counted in " + want + ".", i);
+                    continue;
+                }
+                int value = i.body().path("value").asInt();
+                Integer ceiling = c.limits().get(i.key());
+                if (ceiling != null && value > ceiling) {
+                    refuse(out, OVER_LIMIT, q(i) + " is " + value + " " + unit + ", above the gateway's own limit of "
+                            + ceiling + ". A pack may only lower the gateway's limits.", i);
+                }
+            } else if (i.section() == PackSection.APPROVAL && i.body().has("waitMinutes")) {
+                int wait = i.body().path("waitMinutes").asInt();
+                if (wait > c.waitMinutes()) {
+                    refuse(out, OVER_LIMIT, q(i) + " waits " + wait + " minutes for the person, longer than the "
+                            + "gateway's own " + c.waitMinutes() + " minutes. A pack may only shorten the wait.", i);
+                }
+            }
+        }
+    }
+
+    // ── Request forms ───────────────────────────────────────────────────────────────────────────────────
+
+    private static void forms(Pack p, Ceilings c, List<Finding> out) {
+        for (PackFile.Item f : p.forms) {
+            String action = text(f.body(), "action");
+            String effect = p.effect(action);
+            PackFile.Item act = p.actions.get(action);
+            for (JsonNode s : f.body().path("slots")) {
+                String role = text(s, "role");
+                PackCatalog.Role r = PackCatalog.ROLES.get(role);
+                if (r == null) {
+                    refuse(out, UNKNOWN_ROLE, q(f) + " reads a part called \"" + role + "\", which isn't a part of a "
+                            + "request the gateway reads (" + String.join(", ", PackCatalog.ROLES.keySet()) + ").", f);
+                    continue;
+                }
+                String rule = text(s, "rule");
+                if (!r.rules().contains(rule)) {
+                    refuse(out, ROLE_RULE, q(f) + " reads " + r.plain() + " (" + role + ") as \"" + rule + "\"; it "
+                            + "can only be read as " + quoted(r.rules()) + ".", f);
+                }
+                boolean hasKind = s.hasNonNull("kind");
+                if (r.kinded() == PackCatalog.Kinded.REQUIRED && !hasKind) {
+                    refuse(out, ROLE_KIND, q(f) + " reads " + r.plain() + " (" + role + ") without saying which "
+                            + "kind of value it is.", f);
+                } else if (r.kinded() == PackCatalog.Kinded.NONE && hasKind) {
+                    refuse(out, ROLE_KIND, q(f) + " reads " + r.plain() + " (" + role + ") as a kind of value, but "
+                            + "its values come from its action's own words.", f);
+                }
+                if (r.kinded() == PackCatalog.Kinded.NONE && act != null) {
+                    String field = PackCatalog.ACTION_VALUES.entrySet().stream()
+                            .filter(e -> e.getValue().equals(role)).map(Map.Entry::getKey).findFirst().orElse(null);
+                    if (field == null || !act.body().path(field).isObject() || act.body().path(field).isEmpty()) {
+                        refuse(out, ROLE_VALUES, q(f) + " reads " + r.plain() + " (" + role + "), but its action "
+                                + q(act) + " doesn't list the words people use for each value"
+                                + (field == null ? "." : " (\"" + field + "\")."), f);
+                    }
+                }
+                if (s.has("most") && s.path("most").asInt() > c.slotMost()) {
+                    refuse(out, OVER_LIMIT, q(f) + " lets one request name " + s.path("most").asInt() + " values as "
+                            + r.plain() + ", above the gateway's own limit of " + c.slotMost() + ". A pack may only "
+                            + "lower the gateway's limits.", f);
+                }
+            }
+            boolean open = f.body().has("openWords") || f.body().has("openPhrases");
+            if (open && effect != null && !"READ".equals(effect)) {
+                refuse(out, OPEN_CHANGE, q(f) + " " + does(effect) + ", so it can't reach values a request doesn't "
+                        + "name: remove its open words and phrases. Only a form that reads may be open.", f);
+            }
+        }
+    }
+
+    // ── Actions: their fields and words ─────────────────────────────────────────────────────────────────
+
+    private static void actions(Pack p, List<Finding> out) {
+        Map<String, List<PackFile.Item>> askers = new LinkedHashMap<>();
+        for (PackFile.Item a : p.actions.values()) {
+            Set<String> words = new LinkedHashSet<>();
+            Set<String> nots = new LinkedHashSet<>();
+            for (Iterator<Map.Entry<String, JsonNode>> it = a.body().fields(); it.hasNext(); ) {
+                Map.Entry<String, JsonNode> e = it.next();
+                String field = e.getKey();
+                if (field.equals(PackCatalog.EFFECT) || field.equals(PackCatalog.MONEY)) {
+                    continue;
+                }
+                if (PackCatalog.ACTION_WORDS.contains(field) && e.getValue().isArray()) {
+                    (field.equals(PackCatalog.NOT_WORDS) ? nots : words).addAll(words(e.getValue()));
+                    continue;
+                }
+                if (PackCatalog.ACTION_VALUES.containsKey(field) && e.getValue().isObject()) {
+                    Map<String, String> valueOf = new LinkedHashMap<>();
+                    for (Iterator<Map.Entry<String, JsonNode>> vs = e.getValue().fields(); vs.hasNext(); ) {
+                        Map.Entry<String, JsonNode> v = vs.next();
+                        for (String w : words(v.getValue())) {
+                            String before = valueOf.putIfAbsent(w, v.getKey());
+                            if (before != null && !before.equals(v.getKey())) {
+                                refuse(out, WORD_TWICE, q(a) + ": the word \"" + w + "\" names two of its values ("
+                                        + before + " and " + v.getKey() + "), so the gateway couldn't tell which "
+                                        + "one was asked for.", a);
+                            }
+                            words.add(w);
+                        }
+                    }
+                    continue;
+                }
+                refuse(out, UNKNOWN_FIELD, q(a) + " has \"" + field + "\", which the gateway doesn't read for an "
+                        + "action, so it would be ignored.", a);
+            }
+            for (String w : words) {
+                if (nots.contains(w)) {
+                    refuse(out, WORD_TWICE, q(a) + ": the word \"" + w + "\" is both a word that asks for it and one "
+                            + "that doesn't.", a);
+                }
+                askers.computeIfAbsent(w, k -> new ArrayList<>()).add(a);
+            }
+        }
+        askers.forEach((w, list) -> {
+            if (list.size() > 1) {
+                refuse(out, WORD_TWICE, "The word \"" + w + "\" asks for both " + q(list.get(0)) + " and "
+                        + q(list.get(1)) + ", so the gateway couldn't tell which one a request asks for.",
+                        list.toArray(PackFile.Item[]::new));
+            }
+        });
+    }
+
+    // ── Kinds: safe shapes, and kinds that can't be told apart ──────────────────────────────────────────
+
+    private static void kinds(Pack p, List<Finding> out) {
+        Map<PackFile.Item, ShapeAutomaton> shapes = new LinkedHashMap<>();
+        for (PackFile.Item k : p.kinds) {
+            String shape = text(k.body(), "shape");
+            try {
+                if (shape != null) {
+                    shapes.put(k, ShapeAutomaton.of(shape, k.body().path("capitals").asBoolean(false)));
+                } else {
+                    Integer digits = k.body().has("digitsBeforePointMost")
+                            ? k.body().path("digitsBeforePointMost").asInt() : null;
+                    String own = PackCatalog.formatShape(text(k.body(), "format"), digits);
+                    if (own != null) {
+                        shapes.put(k, ShapeAutomaton.ofTrusted(own));
+                    }
+                }
+            } catch (ShapeAutomaton.Unsafe e) {
+                refuse(out, SHAPE_UNSAFE, q(k) + ": its shape " + e.getMessage() + ".", k);
+            }
+        }
+        List<PackFile.Item> list = new ArrayList<>(shapes.keySet());
+        for (int i = 0; i < list.size(); i++) {
+            for (int j = i + 1; j < list.size(); j++) {
+                PackFile.Item a = list.get(i);
+                PackFile.Item b = list.get(j);
+                if (separated(a, b)) {
+                    continue;
+                }
+                ShapeAutomaton.Overlap o = ShapeAutomaton.overlap(shapes.get(a), shapes.get(b));
+                if (o.gaveUp()) {
+                    refuse(out, KINDS_OVERLAP, q(a) + " and " + q(b) + " couldn't be checked against each other: "
+                            + "their shapes are too large. Keep them shorter.", a, b);
+                } else if (o.overlaps()) {
+                    refuse(out, KINDS_OVERLAP, q(a) + " and " + q(b) + " can both be read from the same text (for "
+                            + "example \"" + o.example() + "\"), so the gateway couldn't tell which one a request "
+                            + "names. Give each its own words people put next to it, or shapes that can't match the "
+                            + "same text.", a, b);
+                }
+            }
+        }
+    }
+
+    /** Two kinds are told apart by their words when each has some and none are shared. */
+    private static boolean separated(PackFile.Item a, PackFile.Item b) {
+        Set<String> wa = new LinkedHashSet<>(words(a.body().path("words")));
+        Set<String> wb = new LinkedHashSet<>(words(b.body().path("words")));
+        if (wa.isEmpty() || wb.isEmpty()) {
+            return false;
+        }
+        wa.retainAll(wb);
+        return wa.isEmpty();
+    }
+
+    // ── In a tenant: what an action's tools do ─────────────────────────────────────────────────────────
+
+    private static void reach(Pack p, Tools tools, List<Finding> out) {
+        for (PackFile.Item i : p.all) {
+            String effect = switch (i.section()) {
+                case ACTION -> text(i.body(), PackCatalog.EFFECT);
+                case FORM -> p.effect(text(i.body(), "action"));
+                default -> null;
+            };
+            if (effect == null) {
+                continue;
+            }
+            for (PackFile.Need n : i.needs()) {
+                Tool t = tools.of(n);
+                if (t == null) {
+                    continue;
+                }
+                String beyond = t.effects().stream().filter(e -> !allowed(effect, e))
+                        .min(java.util.Comparator.comparing(PackValidator::rank)).orElse(null);
+                if (beyond == null) {
+                    continue;
+                }
+                refuse(out, REACH, q(i) + " " + does(effect) + ", but it relies on " + t.name() + ", whose label "
+                        + "says it " + does(beyond) + "." + ("READ".equals(effect)
+                        ? " A request the gateway reads as asking only to read would reach it."
+                        : " An item must say everything the tools it relies on do."), i);
+            }
+        }
+    }
+
+    /** An item written for a version of its tool that no label decides for now is checked against both: flagged. */
+    private static void versions(Pack p, Tools tools, List<Finding> out) {
+        for (PackFile.Item i : p.all) {
+            Set<String> named = new LinkedHashSet<>();
+            for (PackFile.Need n : i.needs()) {
+                Tool t = tools.of(n);
+                if (t != null && t.otherVersion()) {
+                    named.add(t.name());
+                }
+            }
+            if (!named.isEmpty()) {
+                out.add(new Finding(OTHER_VERSION, Level.FLAG, List.of(ref(i.section(), i.key())),
+                        HEADLINES.get(OTHER_VERSION), q(i) + " was written for another version of "
+                        + String.join(", ", named) + " than the one its label decides for now. The gateway checks it "
+                        + "against what both versions declare."));
+            }
+        }
+    }
+
+    /** The order effects are named in, for a stable message. */
+    private static int rank(String effect) {
+        return switch (effect) {
+            case "READ" -> 0;
+            case "HANDOVER" -> 1;
+            case "CHANGE" -> 2;
+            case "SEND" -> 3;
+            default -> 4;
+        };
+    }
+
+    /** What an item that says it does this may rely on: reads, and tools that do the same as it. */
+    private static boolean allowed(String effect, String tool) {
+        return "READ".equals(tool) || (!"HANDOVER".equals(tool) && effect.equals(tool));
+    }
+
+    private static String does(String effect) {
+        return switch (effect) {
+            case "READ" -> "only reads";
+            case "CHANGE" -> "changes things";
+            case "SEND" -> "sends things";
+            case "HANDOVER" -> "hands work to another agent";
+            default -> "does something the gateway doesn't know";
+        };
+    }
+
+    // ── Money: no amount means always ask ───────────────────────────────────────────────────────────────
+
+    private static void money(Pack p, Tools tools, List<Finding> out) {
+        for (PackFile.Item a : p.actions.values()) {
+            String effect = text(a.body(), PackCatalog.EFFECT);
+            if ("READ".equals(effect)) {
+                continue;
+            }
+            boolean known = a.body().path(PackCatalog.MONEY).asBoolean(false);
+            boolean maybe = false;
+            if (tools != null) {
+                for (PackFile.Need n : a.needs()) {
+                    Tool t = tools.of(n);
+                    if (t == null || t.money() == null) {
+                        maybe = true; // what the tool declares couldn't be read: the strictest reading counts
+                    } else if (t.money() || t.amount()) {
+                        known = true;
+                    }
+                }
+            }
+            if (!known && !maybe) {
+                continue;
+            }
+            List<PackFile.Item> itsForms = p.forms.stream()
+                    .filter(f -> a.key().equals(text(f.body(), "action"))).toList();
+            boolean amountSlot = itsForms.stream().anyMatch(f -> {
+                for (JsonNode s : f.body().path("slots")) {
+                    if (PackCatalog.AMOUNT.equals(text(s, "role"))) {
+                        return true;
+                    }
+                }
+                return false;
+            });
+            if (amountSlot && PackCatalog.AMOUNTS_CHECKED) {
+                continue;
+            }
+            String moves = known ? "moves money" : "may move money (what its tool declares couldn't be read)";
+            String why = amountSlot
+                    ? "the gateway doesn't check the amount its request names yet"
+                    : "its request names no amount";
+            boolean asks = p.all.stream().anyMatch(i -> i.section() == PackSection.APPROVAL
+                    && a.key().equals(text(i.body(), "action")) && "every time".equals(text(i.body(), "asks")));
+            List<PackFile.Item> about = new ArrayList<>();
+            about.add(a);
+            about.addAll(itsForms);
+            List<String> refs = new ArrayList<>();
+            about.forEach(i -> refs.add(ref(i.section(), i.key())));
+            out.add(new Finding(NO_AMOUNT, Level.FLAG, refs, HEADLINES.get(NO_AMOUNT),
+                    q(a) + " " + moves + " and " + why + ", so it asks the person every time."));
+            if (!asks) {
+                refuse(out, NO_AMOUNT_ASK, q(a) + " " + moves + " and " + why + ", so it must ask the person every "
+                        + "time: the pack needs an approval for it that asks every time.",
+                        about.toArray(PackFile.Item[]::new));
+            }
+        }
+    }
+
+    /**
+     * The approval item a money action with no amount needs in force before the action or its form can decide, or
+     * null when the item needs none. Used by the store to keep the order of approvals right.
+     */
+    static PackFile.Item askingApproval(List<PackFile.Item> items, PackFile.Item item, List<Finding> findings) {
+        String action = switch (item.section()) {
+            case ACTION -> item.key();
+            case FORM -> text(item.body(), "action");
+            default -> null;
+        };
+        if (action == null) {
+            return null;
+        }
+        boolean noAmount = findings.stream().anyMatch(f -> NO_AMOUNT.equals(f.code())
+                && f.about(PackSection.ACTION, action));
+        if (!noAmount) {
+            return null;
+        }
+        return items.stream().filter(i -> i.section() == PackSection.APPROVAL
+                        && action.equals(text(i.body(), "action")) && "every time".equals(text(i.body(), "asks")))
+                .findFirst().orElse(null);
+    }
+
+    // ── Helpers ─────────────────────────────────────────────────────────────────────────────────────────
+
+    private static String q(PackFile.Item i) {
+        return "\"" + i.title() + "\"";
+    }
+
+    private static String quoted(Set<String> rules) {
+        List<String> out = new ArrayList<>();
+        new TreeSet<>(rules).forEach(r -> out.add("\"" + r + "\""));
+        return String.join(" or ", out);
+    }
+
+    static String text(JsonNode n, String field) {
+        JsonNode v = n == null ? null : n.get(field);
+        return v != null && v.isTextual() ? v.asText() : null;
+    }
+
+    /** A list of words, each stripped and in lower case. */
+    private static List<String> words(JsonNode list) {
+        List<String> out = new ArrayList<>();
+        if (list != null && list.isArray()) {
+            for (JsonNode w : list) {
+                if (w.isTextual() && !w.asText().isBlank()) {
+                    out.add(w.asText().strip().toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return out;
+    }
+}

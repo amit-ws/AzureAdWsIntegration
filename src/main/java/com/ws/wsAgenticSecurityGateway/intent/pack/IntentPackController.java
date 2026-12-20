@@ -286,6 +286,12 @@ public class IntentPackController {
             return error(HttpStatus.BAD_REQUEST, i.message());
         }
         if (r instanceof PackStore.Refused f) {
+            if (!f.details().isEmpty()) {
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("error", f.message());
+                out.put("details", f.details());
+                return ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).body(out);
+            }
             return error(HttpStatus.CONFLICT, f.message());
         }
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5")
@@ -349,11 +355,14 @@ public class IntentPackController {
 
         List<Map<String, Object>> shipped = new ArrayList<>();
         for (PackFile f : packs.shipped()) {
+            List<PackValidator.Finding> found = packs.shippedChecks(f);
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("name", f.name());
             m.put("version", f.packVersion());
             m.put("about", f.about());
             m.put("items", f.items().size());
+            m.put("installable", found.stream().noneMatch(PackValidator.Finding::refuses));
+            m.put("checks", checks(found));
             shipped.add(m);
         }
         out.put("shipped", shipped);
@@ -398,6 +407,11 @@ public class IntentPackController {
         if (i.causeText() != null) {
             m.put("why", i.causeText());
         }
+        m.put("checks", checks(i.checks()));
+        if (i.waitsFor() != null) {
+            m.put("waitsFor", i.waitsFor());
+            m.put("waitsForKey", i.waitsForKey()); // approving several approves that approval item first
+        }
         if (i.flagged() != null) {
             m.put("flag", i.flagged());
         }
@@ -415,6 +429,24 @@ public class IntentPackController {
         m.put("reason", r.getReason());
         m.put("source", "Version " + r.getPackVersion() + " of the " + r.getPackName() + " config pack");
         return m;
+    }
+
+    /** What the gateway's checks found, for people: refusals first, each with a few words and what to do. */
+    static List<Map<String, Object>> checks(List<PackValidator.Finding> found) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (PackValidator.Level level : PackValidator.Level.values()) {
+            for (PackValidator.Finding f : found) {
+                if (f.level() != level) {
+                    continue;
+                }
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("level", f.level().name());
+                m.put("headline", f.headline());
+                m.put("text", f.text());
+                out.add(m);
+            }
+        }
+        return out;
     }
 
     private static String what(String kind) {

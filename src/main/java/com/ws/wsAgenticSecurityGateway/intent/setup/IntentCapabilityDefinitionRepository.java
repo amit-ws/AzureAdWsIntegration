@@ -38,6 +38,18 @@ public interface IntentCapabilityDefinitionRepository extends JpaRepository<Inte
                                                                @Param("protocol") String protocol,
                                                                @Param("owner") String owner);
 
+    /**
+     * What one tool or skill declared at one version (build order step 46): the kept definitions of the row with this
+     * key whose pin is this one. Rows of one key keep one definition per declared digest, so this is one text, or none
+     * when the gateway never kept that version.
+     */
+    @Query("select d.definitionText from IntentCapabilityDefinitionEntity d, IntentCapabilitySnapshotEntity s "
+            + "where d.snapshotId = s.id and s.wsTenantName = :tenant and s.protocol = :protocol "
+            + "and s.ownerName = :owner and s.kind = :kind and s.upstreamKeyS256 = :keyS256 and d.pin = :pin")
+    List<String> definitionsAt(@Param("tenant") String tenant, @Param("protocol") String protocol,
+                               @Param("owner") String owner, @Param("kind") String kind,
+                               @Param("keyS256") String keyS256, @Param("pin") String pin);
+
     /** How many versions one row keeps. */
     long countBySnapshotId(UUID snapshotId);
 

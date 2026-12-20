@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "pack": "broken-reach",
+  "packVersion": 1,
+  "about": "A test pack with one mistake, for the config pack validator's tests: a read relying on a tool whose label changes things.",
+  "items": [
+    {"section": "KIND", "key": "ticket", "title": "A ticket", "body": {"plural": "tickets", "shape": "^T-[0-9]{4,8}$", "capitals": true}},
+    {"section": "ACTION", "key": "read-ticket", "title": "Read tickets", "body": {"effect": "READ"}, "needs": [{"protocol": "MCP", "owner": "helpdesk", "key": "refund", "pinFormat": "mcp.tool/1", "pin": "SyntheticRefundToolPin000000000000000000001"}]},
+    {"section": "FORM", "key": "tickets", "title": "Tickets to read", "body": {"part": "read", "action": "read-ticket", "slots": [{"role": "target", "kind": "ticket", "rule": "is", "most": 5}]}},
+    {"section": "WORDING", "key": "request-read", "title": "A request that only reads", "body": {"text": "ticket review"}},
+    {"section": "LIMIT", "key": "named-most", "title": "Tickets one request may name", "body": {"value": 5, "unit": "tickets"}}
+  ]
+}

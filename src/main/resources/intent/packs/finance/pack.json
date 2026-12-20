@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 1,
-  "about": "The finance demo's config pack, version 1: what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read, the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 2,
+  "about": "The finance demo's config pack, version 2: what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read, the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -56,6 +56,7 @@
       "title": "Place an order",
       "body": {
         "effect": "CHANGE",
+        "money": true,
         "directions": {
           "BUY": [
             "buy",

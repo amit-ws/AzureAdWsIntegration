@@ -8,7 +8,8 @@ Each folder here holds one reference setup in two files:
 - `pack.json`: the config pack, the business's setup for the requests people make at a door (see "Config packs"
   below).
 
-`finance/` is the finance demo's setup: one label per tool or skill of the finance demo, and its config pack.
+`finance/` is the finance demo's setup: one label per tool or skill of the finance demo, and its config pack (version
+2: placing an order moves money, so it asks the person every time).
 
 ## What a file holds
 
@@ -63,9 +64,11 @@ so a typo never passes silently.
 The sections:
 
 - `KIND`: a kind of value people name, with its `shape` (a pattern from `^` to `$`) or a `format` (`number`, `email`),
-  and how it is read (`capitals`, `nameMayBeRead`, `digitsBeforePointMost`, `selfWords` such as "me").
-- `ACTION`: something people can ask for, with its `effect` (`READ`, `CHANGE` or `SEND`) and the words that ask for it
-  or tell its ways apart (for an order, the buy and sell words).
+  and how it is read (`capitals`, `nameMayBeRead`, `digitsBeforePointMost`, `selfWords` such as "me", and `words`
+  people put next to its values, which tell it apart from a kind of the same shape).
+- `ACTION`: something people can ask for, with its `effect` (`READ`, `CHANGE` or `SEND`), `money: true` when it moves
+  money, the `words` that ask for it and the `notWords` that look like asking but don't, and `directions`: the words
+  for each of its ways (for an order, the buy and sell words).
 - `FORM`: one part of a request the door reads (`read`, `change` or `send`, at most one form each), through one of the
   pack's actions with a matching effect. Its `slots` say which roles it keeps, of which kind, and how (`is`,
   `exactly`, `as typed`, `at most`); `openWords` and `openPhrases` let a read reach values the request doesn't name.
@@ -73,6 +76,32 @@ The sections:
 - `LIMIT`: a number (`value`, `unit`). A pack may lower the gateway's own limits, never raise them.
 - `APPROVAL`: an action that asks the person (`asks`) and how long its card waits (`waitMinutes`).
 - `RELATION`: which tool returns which kind of value, and in which field.
+
+### What the gateway checks
+
+Before a pack is installed, and again whenever an admin approves an item and while items are in force, the gateway
+checks it. A pack that could misread requests is refused with a plain message naming what to fix:
+
+- Only names the gateway knows: its texts (and the placeholders each fills in), its limits and their units, the parts
+  of a request a form may read and the rule each is read by, and the fields of an action.
+- Shapes from a safe set: anchored, short, with no look-around, back-references or repeats of a group without end.
+- Kinds that can be read from the same text (for example "T-0000" for a ticket and a case) are refused unless each has
+  its own `words` and they share none.
+- A form that changes or sends never reaches values the request doesn't name: only a read may be open.
+- An item may rely only on tools whose labels say they do no more than it says: a read relies on reads only, a change
+  on reads and changes, a send on reads and sends, and nothing relies on a tool that hands work to another agent.
+- A pack may only lower the gateway's limits, shorten its wait for the person and narrow how many values one request
+  names.
+- An action that moves money (the pack says so, or what its tool declares does, or that can't be read) asks the person
+  every time: the gateway doesn't check the amount a request names yet, so the pack needs an approval for it that asks
+  every time, and its form and action decide only while that approval is in force. Such an action is flagged
+  "No amount: always asks".
+- An item written for another version of a tool than its label decides for now is flagged, and checked against what
+  both versions declare.
+
+A shipped pack the checks refuse is listed as one that can't be installed, with its messages. An approved item that
+stops passing stops deciding, and decides again by itself once it passes; each stop and return is in its history. If
+the checks can't run at all, nothing decides until they can.
 
 ### How the gateway uses a pack
 

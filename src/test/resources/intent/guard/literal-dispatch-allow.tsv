@@ -1,0 +1,11 @@
+# LiteralDispatchRatchetTest allow list: the places engine code still names a name a config pack defines.
+# Columns (tab-separated): path under the main Java root, the name, how many times, and a reason citing the plan item (M<n>) that takes it out.
+intent/capture/CaptureValidator.java	BUY	3	M12: today's capture form reads an order's side as BUY or SELL; the generated capture form (CaptureValidator v3) takes the values from the pack's directions
+intent/capture/CaptureValidator.java	SELL	3	M12: today's capture form reads an order's side as BUY or SELL; the generated capture form (CaptureValidator v3) takes the values from the pack's directions
+intent/service/IntentFactsService.java	BUY	1	M12: the facts read today's order side as BUY or SELL; rules v2 read the values from the pack's directions
+intent/service/IntentFactsService.java	SELL	1	M12: the facts read today's order side as BUY or SELL; rules v2 read the values from the pack's directions
+intent/service/TaskSummary.java	BUY	1	M7: the task summary shows today's order side; task APIs return text rendered from the pack's wording
+intent/service/TaskSummary.java	SELL	1	M7: the task summary shows today's order side; task APIs return text rendered from the pack's wording
+intent/service/TaskSummary.java	order	1	M7: the task summary names a request's kind as order or research; task APIs return text rendered from the pack's wording and a rule kind
+intent/service/TaskSummary.java	research	1	M7: the task summary names a request's kind as order or research; task APIs return text rendered from the pack's wording and a rule kind
+postprocessor/classifier/ValueShapes.java	refund	1	M1 item 1: a money word the built-in recognisers look for in an unreviewed tool's input names, not dispatch on a pack's action; it stays

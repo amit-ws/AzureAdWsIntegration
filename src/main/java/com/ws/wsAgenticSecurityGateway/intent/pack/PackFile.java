@@ -281,7 +281,7 @@ public final class PackFile {
         switch (item.section()) {
             case KIND -> {
                 onlyFields(b, at, Set.of("plural", "shape", "format", "capitals", "nameMayBeRead",
-                        "digitsBeforePointMost", "selfWords"));
+                        "digitsBeforePointMost", "selfWords", "words"));
                 line(b, "plural", at, 80, true);
                 String shape = text(b, "shape");
                 String format = text(b, "format");
@@ -306,6 +306,7 @@ public final class PackFile {
                 flag(b, "nameMayBeRead", at);
                 whole(b, "digitsBeforePointMost", at, 1, 30, false);
                 words(b, "selfWords", at, false);
+                words(b, "words", at, false); // words people put next to a value of this kind (step 46)
             }
             case ACTION -> {
                 String effect = text(b, "effect");
@@ -315,6 +316,10 @@ public final class PackFile {
                 for (Iterator<Map.Entry<String, JsonNode>> it = b.fields(); it.hasNext(); ) {
                     Map.Entry<String, JsonNode> f = it.next();
                     if (f.getKey().equals("effect")) {
+                        continue;
+                    }
+                    if (f.getKey().equals("money")) {
+                        flag(b, "money", at); // the action moves money (step 46)
                         continue;
                     }
                     JsonNode v = f.getValue();

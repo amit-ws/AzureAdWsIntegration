@@ -1,11 +1,14 @@
 package com.ws.wsAgenticSecurityGateway.intent.pack;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStore;
@@ -25,7 +28,10 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,8 +39,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
@@ -54,6 +62,11 @@ import java.util.function.Function;
  * item version the page showed, and a change made from an older page is refused. Every change is written to the
  * item's history and mirrored into the audit trail. The upkeep records when items stop and start deciding.
  *
+ * <p>Every pack is checked by the config pack validator (build order step 46, {@link PackValidator}) before it takes
+ * effect: a shipped pack with a refusal can't be installed, an item with one can't be approved, and an approved item
+ * that fails a check later stops deciding. An action that moves money with no amount in its request decides only
+ * while its approval that asks the person every time is in force.
+ *
  * <p>What the gateway reads from a door's pack today is its request forms ({@link #forms}); the other sections are
  * stored and approved, and used by the checks as the engine plan moves each of them onto the pack.
  */
@@ -70,6 +83,10 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     public static final String LABEL_CHANGED = "label-changed";
     public static final String LABEL_NOT_APPROVED = "label-not-approved";
     public static final String LABEL_DIFFERENT = "label-different";
+    /** It fails one of the gateway's checks (build order step 46). */
+    public static final String FAILS_CHECKS = "fails-checks";
+    /** It moves money with no amount, and the approval that asks the person every time isn't in force. */
+    public static final String APPROVAL_NOT_IN_FORCE = "approval-not-in-force";
 
     static final String SYSTEM = "system";
     static final String DEV_ACTOR = "Automatic development setup";
@@ -84,6 +101,14 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     static final String NOTHING_TO_REMOVE = "This door has no config pack.";
     static final String NOTHING_TO_APPROVE = "There's nothing to approve on this door.";
     static final String BAD_REASON = "Give a reason of 10 to 500 characters.";
+    static final String CANT_INSTALL = "This config pack can't be installed: the gateway's checks refuse it for what "
+            + "is listed. Fix the pack's file first.";
+    static final String WAITS_FOR = "Approve \"%s\" first. %s";
+    static final String WAITS_TEXT = "It decides only while \"%s\" is in force, so the person is asked every time; "
+            + "that approval isn't in force now.";
+    static final String FAILS_TEXT = "It fails the gateway's checks: %s";
+    /** How many packs' checks of the pack alone are kept. */
+    static final int KEPT_CHECKS = 64;
 
     /** An admin's reason: 10 to 500 characters once trimmed. */
     static boolean validReason(String reason) {
@@ -125,14 +150,28 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     /**
      * One item as an admin sees it.
      *
-     * @param cause      why a suspended item decides nothing (a code), or null
-     * @param causeText  the same, in plain words
-     * @param canApprove whether the labels it needs decide now, so an admin can approve it (drafts, and suspended
-     *                   items an admin can approve again)
-     * @param flagged    plain words for an item in force whose label's tool changed only in wording, or null
+     * @param cause       why a suspended item decides nothing (a code), or null
+     * @param causeText   the same, in plain words
+     * @param canApprove  whether an admin can approve it now: the labels it needs decide, the gateway's checks refuse
+     *                    nothing about it and nothing it waits for is missing (drafts, and suspended items an admin
+     *                    can approve again)
+     * @param flagged     plain words for an item in force whose label's tool changed only in wording, or null
+     * @param checks      what the gateway's checks found about it: refusals and flags
+     * @param waitsFor    the title of the approval item it decides only with, while that item isn't in force, or null
+     * @param waitsForKey that item's key, or null
      */
     public record ItemView(IntentPackItemEntity row, PackSection section, State state, String cause, String causeText,
-                           boolean canApprove, String flagged, List<NeedView> needs) {
+                           boolean canApprove, String flagged, List<NeedView> needs, List<PackValidator.Finding> checks,
+                           String waitsFor, String waitsForKey) {
+
+        public ItemView {
+            checks = checks == null ? List.of() : List.copyOf(checks);
+        }
+
+        /** The first refusal of the gateway's checks about it, or null. */
+        public PackValidator.Finding refusal() {
+            return checks.stream().filter(PackValidator.Finding::refuses).findFirst().orElse(null);
+        }
     }
 
     /** A door's pack: its name and version (null when it has none) and its items, drafts and approved. */
@@ -185,8 +224,16 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     public record NotFound() implements Result {
     }
 
-    /** Refused, with a plain message. */
-    public record Refused(String message) implements Result {
+    /** Refused, with a plain message and, when there is more than one reason, each of them. */
+    public record Refused(String message, List<String> details) implements Result {
+
+        public Refused {
+            details = details == null ? List.of() : List.copyOf(details);
+        }
+
+        public Refused(String message) {
+            this(message, List.of());
+        }
     }
 
     /** The store couldn't be written. */
@@ -204,19 +251,37 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private final TransactionOperations transactions;
     private final Clock clock;
     private final boolean backgroundJobs;
+    private final PackValidator.Ceilings ceilings;
+    private final BiFunction<String, PackFile.Need, PackToolFacts.Declared> declared;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    private final Map<String, List<PackValidator.Finding>> checkedAlone = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, List<PackValidator.Finding>> eldest) {
+                    return size() > KEPT_CHECKS;
+                }
+            });
+    private volatile Instant lastCheckWarn = Instant.EPOCH;
     private volatile Instant lastReadWarn = Instant.EPOCH;
 
     @Autowired
     public PackStore(IntentPackItemRepository items, IntentPackEventRepository events, PackFiles files,
                      LabelStore labels, GatewayAuditService audit, PlatformTransactionManager transactionManager,
-                     IntentProperties properties) {
+                     IntentProperties properties, PackToolFacts toolFacts) {
         this(items, events, files, labels, audit, changeTransactions(transactionManager), Clock.systemUTC(),
-                properties.isBackgroundJobs());
+                properties.isBackgroundJobs(), PackValidator.Ceilings.of(properties), toolFacts::of);
+    }
+
+    /** For tests: the gateway's default limits, and every tool a pack relies on known to move no money. */
+    PackStore(IntentPackItemRepository items, IntentPackEventRepository events, PackFiles files, LabelStore labels,
+              GatewayAuditService audit, TransactionOperations transactions, Clock clock, boolean backgroundJobs) {
+        this(items, events, files, labels, audit, transactions, clock, backgroundJobs,
+                PackValidator.Ceilings.of(new IntentProperties()), (tenant, need) -> PackToolFacts.Declared.NO_MONEY);
     }
 
     PackStore(IntentPackItemRepository items, IntentPackEventRepository events, PackFiles files, LabelStore labels,
-              GatewayAuditService audit, TransactionOperations transactions, Clock clock, boolean backgroundJobs) {
+              GatewayAuditService audit, TransactionOperations transactions, Clock clock, boolean backgroundJobs,
+              PackValidator.Ceilings ceilings, BiFunction<String, PackFile.Need, PackToolFacts.Declared> declared) {
         this.items = items;
         this.events = events;
         this.files = files;
@@ -225,6 +290,8 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         this.transactions = transactions;
         this.clock = clock;
         this.backgroundJobs = backgroundJobs;
+        this.ceilings = ceilings;
+        this.declared = declared;
     }
 
     private static TransactionOperations changeTransactions(PlatformTransactionManager transactionManager) {
@@ -245,6 +312,13 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         if (keys != 1) {
             throw new IllegalStateException("The config pack table is missing its key uk_intent_pack_item_door_key");
         }
+        for (PackFile p : files.all()) {
+            List<String> refusals = refusals(shippedChecks(p));
+            if (!refusals.isEmpty()) {
+                log.warn("Config pack \"{}\" version {} is shipped but can't be installed until its file is fixed: {}",
+                        p.name(), p.packVersion(), String.join(" ", refusals));
+            }
+        }
     }
 
     // ── Reading ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -252,6 +326,19 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     /** The shipped packs an admin can install. */
     public List<PackFile> shipped() {
         return files.all();
+    }
+
+    /**
+     * What the gateway's checks find in a shipped pack before it is installed: the pack alone, with its actions'
+     * money as the pack says it (its tools are checked once it is on a door). Never throws.
+     */
+    public List<PackValidator.Finding> shippedChecks(PackFile p) {
+        return checks(null, p.items(), null);
+    }
+
+    /** The refusals' texts among findings. */
+    static List<String> refusals(List<PackValidator.Finding> findings) {
+        return findings.stream().filter(PackValidator.Finding::refuses).map(PackValidator.Finding::text).toList();
     }
 
     /**
@@ -336,7 +423,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
 
     DoorPack view(String tenant, String door, List<IntentPackItemEntity> all) {
         LabelStore.TenantLabels deciding = labels.deciding(tenant);
-        List<ItemView> out = new ArrayList<>();
+        List<IntentPackItemEntity> mine = new ArrayList<>();
         String pack = null;
         Integer version = null;
         for (IntentPackItemEntity r : all) {
@@ -345,8 +432,9 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             }
             pack = r.getPackName();
             version = r.getPackVersion();
-            out.add(itemView(r, deciding));
+            mine.add(r);
         }
+        List<ItemView> out = new ArrayList<>(views(tenant, mine, deciding));
         out.sort(Comparator.comparing((ItemView i) -> i.section().ordinal())
                 .thenComparing(i -> i.row().getItemKey()));
         return new DoorPack(door, pack, version, List.copyOf(out));
@@ -366,14 +454,225 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         }
         boolean labelsDecide = blocked == null;
         if (!IntentPackItemEntity.APPROVED.equals(r.getStatus())) {
-            return new ItemView(r, section, State.DRAFT, null, null, labelsDecide, null, List.copyOf(needViews));
+            return new ItemView(r, section, State.DRAFT, null, null, labelsDecide, null, List.copyOf(needViews),
+                    List.of(), null, null);
         }
         Check c = check(boundOf(r), deciding);
         if (c.cause() == null) {
-            return new ItemView(r, section, State.IN_FORCE, null, null, false, c.flagged(), List.copyOf(needViews));
+            return new ItemView(r, section, State.IN_FORCE, null, null, false, c.flagged(), List.copyOf(needViews),
+                    List.of(), null, null);
         }
         return new ItemView(r, section, State.SUSPENDED, c.cause(), c.text(), labelsDecide, null,
-                List.copyOf(needViews));
+                List.copyOf(needViews), List.of(), null, null);
+    }
+
+    /**
+     * Where an item stands with the gateway's checks too: a refusal stops an approved item and keeps a draft from
+     * being approved, and an item that waits for an approval item decides only while that item is in force.
+     *
+     * @param about     the findings about it
+     * @param asks      the approval item it decides only with, or null
+     * @param asksView  where that item stands, or null when the door doesn't have it
+     */
+    ItemView itemView(IntentPackItemEntity r, LabelStore.TenantLabels deciding, List<PackValidator.Finding> about,
+                      PackFile.Item asks, ItemView asksView) {
+        ItemView base = itemView(r, deciding);
+        PackValidator.Finding refusal = about.stream().filter(PackValidator.Finding::refuses).findFirst()
+                .orElse(null);
+        boolean waits = asks != null && (asksView == null || asksView.state() != State.IN_FORCE);
+        String waitsFor = waits ? asks.title() : null;
+        String waitsKey = waits ? asks.key() : null;
+        boolean blocked = refusal != null || waits;
+        if (base.state() == State.DRAFT || base.state() == State.SUSPENDED) {
+            return new ItemView(r, base.section(), base.state(), base.cause(), base.causeText(),
+                    base.canApprove() && !blocked, null, base.needs(), about, waitsFor, waitsKey);
+        }
+        if (refusal != null) {
+            return new ItemView(r, base.section(), State.SUSPENDED, FAILS_CHECKS,
+                    String.format(FAILS_TEXT, refusal.text()), false, null, base.needs(), about, waitsFor, waitsKey);
+        }
+        if (waits) {
+            return new ItemView(r, base.section(), State.SUSPENDED, APPROVAL_NOT_IN_FORCE,
+                    String.format(WAITS_TEXT, asks.title()), false, null, base.needs(), about, waitsFor, waitsKey);
+        }
+        return new ItemView(r, base.section(), State.IN_FORCE, null, null, false, base.flagged(), base.needs(), about,
+                null, null);
+    }
+
+    /**
+     * Each of a door's items as an admin sees it, in the order given (the door's items that aren't removed). The
+     * approval items come first, since a form or action that moves money with no amount decides only while its
+     * approval item is in force.
+     */
+    List<ItemView> views(String tenant, List<IntentPackItemEntity> mine, LabelStore.TenantLabels deciding) {
+        List<PackFile.Item> asItems = new ArrayList<>(mine.size());
+        for (IntentPackItemEntity r : mine) {
+            asItems.add(asItem(r));
+        }
+        List<PackValidator.Finding> findings = checks(tenant, asItems, deciding);
+        ItemView[] out = new ItemView[mine.size()];
+        Map<String, ItemView> approvals = new HashMap<>();
+        for (int pass = 0; pass < 2; pass++) {
+            for (int k = 0; k < mine.size(); k++) {
+                PackFile.Item it = asItems.get(k);
+                boolean dependent = it.section() == PackSection.FORM || it.section() == PackSection.ACTION;
+                if (dependent != (pass == 1)) {
+                    continue;
+                }
+                List<PackValidator.Finding> about = findings.stream().filter(f -> f.about(it.section(), it.key()))
+                        .toList();
+                PackFile.Item asks = dependent ? PackValidator.askingApproval(asItems, it, findings) : null;
+                ItemView v = itemView(mine.get(k), deciding, about, asks, asks == null ? null
+                        : approvals.get(asks.key()));
+                if (it.section() == PackSection.APPROVAL) {
+                    approvals.put(it.key(), v);
+                }
+                out[k] = v;
+            }
+        }
+        return List.of(out);
+    }
+
+    /** One item of a door as an admin sees it, with the door's other items around it. */
+    private ItemView viewOf(String tenant, String door, IntentPackItemEntity r, LabelStore.TenantLabels deciding) {
+        List<IntentPackItemEntity> mine = new ArrayList<>();
+        int at = -1;
+        for (IntentPackItemEntity x : items.findByDoor(tenant, door)) {
+            if (IntentPackItemEntity.RETIRED.equals(x.getStatus())) {
+                continue;
+            }
+            if (x.getId().equals(r.getId())) {
+                at = mine.size();
+                mine.add(r);
+            } else {
+                mine.add(x);
+            }
+        }
+        if (at < 0) {
+            at = mine.size();
+            mine.add(r);
+        }
+        return views(tenant, mine, deciding).get(at);
+    }
+
+    /** A stored item, read back as the item of the pack file it was installed from. */
+    static PackFile.Item asItem(IntentPackItemEntity r) {
+        JsonNode body;
+        try {
+            body = MAPPER.readTree(r.getBody());
+        } catch (Exception e) {
+            throw new IllegalStateException("A stored config pack item can't be read", e);
+        }
+        if (!(body instanceof ObjectNode o)) {
+            throw new IllegalStateException("A stored config pack item can't be read");
+        }
+        return new PackFile.Item(PackSection.of(r.getSection()), r.getItemKey(), r.getTitle(), o, r.getBodyS256(),
+                needsOf(r));
+    }
+
+    /**
+     * The gateway's checks of a pack's items (build order step 46): the pack alone, kept per content, and in a tenant
+     * also against the labels that decide there and what their tools declare. Never throws: checks that can't run
+     * refuse everything, so nothing decides on a pack the gateway couldn't check.
+     *
+     * @param deciding the tenant's labels, or null to check the pack alone (with its money as the pack says it)
+     */
+    List<PackValidator.Finding> checks(String tenant, List<PackFile.Item> items, LabelStore.TenantLabels deciding) {
+        try {
+            List<PackValidator.Finding> out = new ArrayList<>(checkedAlone(items));
+            out.addAll(PackValidator.inTenant(items, deciding == null ? null
+                    : need -> tool(tenant, need, deciding)));
+            return List.copyOf(out);
+        } catch (RuntimeException e) {
+            Instant now = clock.instant();
+            if (now.isAfter(lastCheckWarn.plusSeconds(60))) {
+                lastCheckWarn = now;
+                log.warn("A config pack couldn't be checked ({}); none of its items decides until it can be",
+                        e.getClass().getSimpleName());
+            }
+            List<String> all = items.stream().map(i -> PackValidator.ref(i.section(), i.key())).toList();
+            return List.of(new PackValidator.Finding(PackValidator.NOT_CHECKED, PackValidator.Level.REFUSE, all,
+                    PackValidator.HEADLINES.get(PackValidator.NOT_CHECKED),
+                    "The gateway couldn't check this pack, so none of its items decides until it can."));
+        }
+    }
+
+    private List<PackValidator.Finding> checkedAlone(List<PackFile.Item> items) {
+        StringBuilder sb = new StringBuilder();
+        for (PackFile.Item i : items) {
+            sb.append(i.section().name()).append('\u0000').append(i.key()).append('\u0000').append(i.title())
+                    .append('\u0000').append(i.bodyJson()).append('\u0000').append(json(i.needs())).append('\n');
+        }
+        String key = CanonicalJson.s256(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        List<PackValidator.Finding> held = checkedAlone.get(key);
+        if (held != null) {
+            return held;
+        }
+        List<PackValidator.Finding> found = List.copyOf(PackValidator.alone(items, ceilings));
+        checkedAlone.put(key, found);
+        return found;
+    }
+
+    /**
+     * What the gateway knows in a tenant about a tool a pack relies on: what each label deciding for it says it does,
+     * and what it declares at the version the pack names and at each version a label decides for now. The strictest
+     * reading counts: a version that moves money makes it move money; a version whose definition can't be read makes
+     * it "may move money", unless that is only the pack's own version while labels decide for other versions whose
+     * definitions are known (the versions the gateway lets through are then known).
+     */
+    private PackValidator.Tool tool(String tenant, PackFile.Need n, LabelStore.TenantLabels deciding) {
+        CapabilityType type = typeOf(n.protocol());
+        String name = publicName(n.protocol(), n.owner(), n.key());
+        Set<String> effects = new TreeSet<>();
+        PackToolFacts.Declared atPin = declared(tenant, n);
+        boolean moves = Boolean.TRUE.equals(atPin.money());
+        boolean unknown = false;
+        boolean amount = atPin.amount();
+        boolean atItsPin = false;
+        List<StoredLabel> now = deciding.byKey(type, n.owner(), n.key());
+        for (StoredLabel s : now) {
+            if (s.label() != null && s.label().effect() != null) {
+                effects.add(effectWord(s.label().effect()));
+            }
+            if (s.publicName() != null) {
+                name = s.publicName();
+            }
+            if (n.pin().equals(s.pin())) {
+                atItsPin = true;
+                continue;
+            }
+            PackToolFacts.Declared other = declared(tenant, new PackFile.Need(n.protocol(), n.owner(), n.key(),
+                    s.pinFormat(), s.pin()));
+            moves |= Boolean.TRUE.equals(other.money());
+            unknown |= other.money() == null;
+            amount |= other.amount();
+        }
+        if (atPin.money() == null && (atItsPin || now.isEmpty())) {
+            unknown = true;
+        }
+        Boolean money = moves ? Boolean.TRUE : unknown ? null : Boolean.FALSE;
+        return new PackValidator.Tool(name, effects, money, amount, !now.isEmpty() && !atItsPin);
+    }
+
+    private PackToolFacts.Declared declared(String tenant, PackFile.Need n) {
+        PackToolFacts.Declared d = declared == null ? null : declared.apply(tenant, n);
+        return d == null ? PackToolFacts.Declared.UNKNOWN : d;
+    }
+
+    /** A label's effect in the words a pack uses. */
+    static String effectWord(ToolEffect e) {
+        return switch (e) {
+            case READ -> "READ";
+            case WRITE -> "CHANGE";
+            case SEND -> "SEND";
+            case HANDOVER -> "HANDOVER";
+        };
+    }
+
+    /** Why an item waits for its approval item, for a refusal: the gateway's flag about it. */
+    private static String waitReason(ItemView v) {
+        return v.checks().stream().filter(f -> PackValidator.NO_AMOUNT.equals(f.code()))
+                .map(PackValidator.Finding::text).findFirst().orElse("");
     }
 
     private NeedView needView(PackFile.Need n, LabelStore.TenantLabels deciding) {
@@ -435,6 +734,10 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             return new Invalid(NO_PACK);
         }
         PackFile p = file.get();
+        List<String> refused = refusals(shippedChecks(p));
+        if (!refused.isEmpty()) {
+            return new Refused(CANT_INSTALL, refused);
+        }
         String why = reason.strip();
         return write(tenant, (at) -> {
             List<IntentPackItemEntity> rows = items.findByDoor(tenant, door);
@@ -511,9 +814,20 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                 return new Refused(RETIRED_ITEM);
             }
             LabelStore.TenantLabels deciding = labels.deciding(tenant);
-            ItemView v = itemView(r, deciding);
+            ItemView v = viewOf(tenant, door, r, deciding);
             if (v.state() == State.IN_FORCE) {
                 return new Unchanged();
+            }
+            PackValidator.Finding refusal = v.refusal();
+            if (refusal != null) {
+                return new Refused(refusal.text());
+            }
+            String labelsMissing = missingLabels(r, deciding);
+            if (labelsMissing != null) {
+                return new Refused(labelsMissing);
+            }
+            if (v.waitsFor() != null) {
+                return new Refused(String.format(WAITS_FOR, v.waitsFor(), waitReason(v)).strip());
             }
             String refused = approveOne(r, deciding, at, adminSub, adminName, why);
             if (refused != null) {
@@ -525,7 +839,8 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
 
     /**
      * An admin approves every draft and suspended item of a door that the page showed at these versions and whose
-     * labels decide; the others are skipped, with why.
+     * labels decide; the others are skipped, with why. Approval items go first, so a form or action that decides
+     * only with its approval item in force can be approved with it.
      */
     public Result approveAll(String tenant, String door, Map<UUID, Long> seen, String reason, String adminSub,
                              String adminName, String requestId) {
@@ -540,11 +855,29 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             LabelStore.TenantLabels deciding = labels.deciding(tenant);
             List<IntentPackItemEntity> changed = new ArrayList<>();
             Map<String, String> skipped = new LinkedHashMap<>();
+            List<IntentPackItemEntity> mine = new ArrayList<>();
             for (IntentPackItemEntity r : items.findByDoor(tenant, door)) {
-                if (IntentPackItemEntity.RETIRED.equals(r.getStatus()) || !seen.containsKey(r.getId())) {
+                if (!IntentPackItemEntity.RETIRED.equals(r.getStatus())) {
+                    mine.add(r);
+                }
+            }
+            List<ItemView> views = views(tenant, mine, deciding);
+            Map<UUID, ItemView> viewOf = new HashMap<>();
+            Set<String> approvalsInForce = new HashSet<>();
+            for (int k = 0; k < mine.size(); k++) {
+                ItemView v = views.get(k);
+                viewOf.put(mine.get(k).getId(), v);
+                if (v.section() == PackSection.APPROVAL && v.state() == State.IN_FORCE) {
+                    approvalsInForce.add(v.row().getItemKey());
+                }
+            }
+            List<IntentPackItemEntity> ordered = new ArrayList<>(mine);
+            ordered.sort(Comparator.comparing(r -> PackSection.APPROVAL.name().equals(r.getSection()) ? 0 : 1));
+            for (IntentPackItemEntity r : ordered) {
+                if (!seen.containsKey(r.getId())) {
                     continue;
                 }
-                ItemView v = itemView(r, deciding);
+                ItemView v = viewOf.get(r.getId());
                 if (v.state() == State.IN_FORCE) {
                     continue;
                 }
@@ -552,12 +885,33 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     skipped.put(r.getTitle(), "it changed since the page was read");
                     continue;
                 }
+                PackValidator.Finding refusal = v.refusal();
+                if (refusal != null) {
+                    skipped.put(r.getTitle(), refusal.text());
+                    continue;
+                }
+                String labelsMissing = missingLabels(r, deciding);
+                if (labelsMissing != null) {
+                    skipped.put(r.getTitle(), labelsMissing);
+                    continue;
+                }
+                boolean waits = v.waitsForKey() != null && !approvalsInForce.contains(v.waitsForKey());
+                if (waits) {
+                    skipped.put(r.getTitle(), String.format(WAITS_FOR, v.waitsFor(), waitReason(v)).strip());
+                    continue;
+                }
+                if (APPROVAL_NOT_IN_FORCE.equals(v.cause())) {
+                    continue; // approved already: it decides again by itself now that its approval item is in force
+                }
                 String refused = approveOne(r, deciding, at, adminSub, adminName, why);
                 if (refused != null) {
                     skipped.put(r.getTitle(), refused);
                     continue;
                 }
                 changed.add(r);
+                if (PackSection.APPROVAL.name().equals(r.getSection())) {
+                    approvalsInForce.add(r.getItemKey());
+                }
             }
             if (changed.isEmpty()) {
                 return skipped.isEmpty() ? new Refused(NOTHING_TO_APPROVE) : new Done(List.of(), skipped);
@@ -598,29 +952,37 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         }, done -> audit(tenant, door, "REMOVED", done, pack[0], version[0], adminSub, adminName, why, requestId));
     }
 
-    /** Approves one item in the open transaction: null when done, else why it can't be. */
-    private String approveOne(IntentPackItemEntity r, LabelStore.TenantLabels deciding, LocalDateTime at,
-                              String adminSub, String adminName, String reason) {
-        List<Bound> bound = new ArrayList<>();
+    /** Why an item can't be approved for its labels, or null when every label it relies on decides now. */
+    private static String missingLabels(IntentPackItemEntity r, LabelStore.TenantLabels deciding) {
         List<String> missing = new ArrayList<>();
         String why = null;
         for (PackFile.Need n : needsOf(r)) {
             CapabilityType type = typeOf(n.protocol());
-            String name = publicName(n.protocol(), n.owner(), n.key());
-            List<StoredLabel> now = deciding.changedByKey(type, n.owner(), n.key()).isEmpty()
-                    ? deciding.byKey(type, n.owner(), n.key()) : List.of();
-            if (now.isEmpty()) {
-                missing.add(name);
-                why = why != null ? why : (deciding.changedByKey(type, n.owner(), n.key()).isEmpty()
-                        ? "its label isn't approved" : "its tool changed since its label was approved");
-                continue;
+            boolean changed = !deciding.changedByKey(type, n.owner(), n.key()).isEmpty();
+            if (changed || deciding.byKey(type, n.owner(), n.key()).isEmpty()) {
+                missing.add(publicName(n.protocol(), n.owner(), n.key()));
+                why = why != null ? why : (changed ? "its tool changed since its label was approved"
+                        : "its label isn't approved");
             }
+        }
+        return missing.isEmpty() ? null : String.format(NEEDS_LABELS, String.join(", ", missing), why);
+    }
+
+    /** Approves one item in the open transaction: null when done, else why it can't be. */
+    private String approveOne(IntentPackItemEntity r, LabelStore.TenantLabels deciding, LocalDateTime at,
+                              String adminSub, String adminName, String reason) {
+        String labelsMissing = missingLabels(r, deciding);
+        if (labelsMissing != null) {
+            return labelsMissing;
+        }
+        List<Bound> bound = new ArrayList<>();
+        for (PackFile.Need n : needsOf(r)) {
+            CapabilityType type = typeOf(n.protocol());
+            String name = publicName(n.protocol(), n.owner(), n.key());
+            List<StoredLabel> now = deciding.byKey(type, n.owner(), n.key());
             StoredLabel pick = now.stream().filter(s -> n.pin().equals(s.pin())).findFirst().orElse(now.get(0));
             bound.add(new Bound(n.protocol(), n.owner(), n.key(), pick.publicName() != null ? pick.publicName() : name,
                     pick.pinFormat(), pick.pin(), meaning(pick)));
-        }
-        if (!missing.isEmpty()) {
-            return String.format(NEEDS_LABELS, String.join(", ", missing), why);
         }
         r.setBound(json(bound));
         r.setStatus(IntentPackItemEntity.APPROVED);
@@ -662,13 +1024,21 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         int approved = 0;
         LabelStore.TenantLabels deciding = labels.deciding(tenant);
         Map<UUID, Long> mine = new LinkedHashMap<>();
+        List<IntentPackItemEntity> rows = new ArrayList<>();
         for (IntentPackItemEntity r : items.findByDoor(tenant, door)) {
-            if (!packName.equals(r.getPackName()) || IntentPackItemEntity.RETIRED.equals(r.getStatus())
-                    || !SYSTEM.equals(r.getChangedBy())) {
+            if (!IntentPackItemEntity.RETIRED.equals(r.getStatus())) {
+                rows.add(r);
+            }
+        }
+        List<ItemView> views = views(tenant, rows, deciding);
+        for (int k = 0; k < rows.size(); k++) {
+            IntentPackItemEntity r = rows.get(k);
+            if (!packName.equals(r.getPackName()) || !SYSTEM.equals(r.getChangedBy())) {
                 continue;
             }
-            ItemView v = itemView(r, deciding);
-            if (v.state() != State.IN_FORCE && v.canApprove()) {
+            ItemView v = views.get(k);
+            // An item waiting for its approval item goes with it: approving several approves approval items first.
+            if (v.state() != State.IN_FORCE && v.refusal() == null && (v.canApprove() || v.waitsFor() != null)) {
                 mine.put(r.getId(), r.getVersion());
             }
         }
@@ -714,37 +1084,50 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         Result r = write(tenant, (at) -> {
             LabelStore.TenantLabels deciding = labels.deciding(tenant);
             List<IntentPackItemEntity> changed = new ArrayList<>();
+            Map<String, List<IntentPackItemEntity>> byDoor = new LinkedHashMap<>();
             for (IntentPackItemEntity row : items.findByTenant(tenant)) {
-                if (!IntentPackItemEntity.APPROVED.equals(row.getStatus())) {
+                if (!IntentPackItemEntity.RETIRED.equals(row.getStatus())) {
+                    byDoor.computeIfAbsent(row.getDoorClientId(), d -> new ArrayList<>()).add(row);
+                }
+            }
+            for (List<IntentPackItemEntity> mine : byDoor.values()) {
+                if (mine.stream().noneMatch(x -> IntentPackItemEntity.APPROVED.equals(x.getStatus()))) {
                     continue;
                 }
-                Check c = check(boundOf(row), deciding);
-                String was = row.getSuspendedCause();
-                if (Objects.equals(was, c.cause())) {
-                    continue;
-                }
-                if (c.cause() != null) {
-                    row.setSuspendedCause(c.cause());
-                    row.setSuspendedSince(at);
-                    row.setSuspendedDetail(cut(c.text(), 300));
-                    // The gateway's sentence is the entry's reason; the cause code says which kind of stop it was.
-                    event(row, IntentPackEventEntity.SUSPENDED, at, SYSTEM, null, cut(c.text(), 500), null,
-                            c.cause());
-                    if (was == null) {
-                        counts[0]++;
-                        notes.computeIfAbsent(row.getDoorClientId(), d -> new ArrayList<>())
-                                .add(new String[]{"SUSPENDED", row.getTitle(), c.text()});
+                List<ItemView> views = views(tenant, mine, deciding);
+                for (int k = 0; k < mine.size(); k++) {
+                    IntentPackItemEntity row = mine.get(k);
+                    if (!IntentPackItemEntity.APPROVED.equals(row.getStatus())) {
+                        continue;
                     }
-                } else {
-                    clearSuspension(row);
-                    event(row, IntentPackEventEntity.RESUMED, at, SYSTEM, null,
-                            "Every label it relies on decides as when it was approved.", null, null);
-                    counts[1]++;
-                    notes.computeIfAbsent(row.getDoorClientId(), d -> new ArrayList<>())
-                            .add(new String[]{"RESUMED", row.getTitle(), null});
+                    ItemView v = views.get(k);
+                    String cause = v.state() == State.SUSPENDED ? v.cause() : null;
+                    String text = v.state() == State.SUSPENDED ? v.causeText() : null;
+                    String was = row.getSuspendedCause();
+                    if (Objects.equals(was, cause)) {
+                        continue;
+                    }
+                    if (cause != null) {
+                        row.setSuspendedCause(cause);
+                        row.setSuspendedSince(at);
+                        row.setSuspendedDetail(cut(text, 300));
+                        // The gateway's sentence is the entry's reason; the cause code says which kind of stop it was.
+                        event(row, IntentPackEventEntity.SUSPENDED, at, SYSTEM, null, cut(text, 500), null, cause);
+                        if (was == null) {
+                            counts[0]++;
+                            notes.computeIfAbsent(row.getDoorClientId(), d -> new ArrayList<>())
+                                    .add(new String[]{"SUSPENDED", row.getTitle(), text});
+                        }
+                    } else {
+                        clearSuspension(row);
+                        event(row, IntentPackEventEntity.RESUMED, at, SYSTEM, null, resumedWhy(was), null, null);
+                        counts[1]++;
+                        notes.computeIfAbsent(row.getDoorClientId(), d -> new ArrayList<>())
+                                .add(new String[]{"RESUMED", row.getTitle(), null});
+                    }
+                    items.save(row);
+                    changed.add(row);
                 }
-                items.save(row);
-                changed.add(row);
             }
             return changed.isEmpty() ? new Unchanged() : new Done(changed, Map.of());
         }, done -> notes.forEach((door, list) -> {
@@ -763,6 +1146,17 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             throw new IllegalStateException("the config pack store couldn't be written");
         }
         return counts;
+    }
+
+    /** Why an item decides again, for its history: what had stopped it is gone. */
+    static String resumedWhy(String was) {
+        if (FAILS_CHECKS.equals(was)) {
+            return "It passes the gateway's checks again.";
+        }
+        if (APPROVAL_NOT_IN_FORCE.equals(was)) {
+            return "The approval item it decides with is in force again.";
+        }
+        return "Every label it relies on decides as when it was approved.";
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────────────────────────────────────

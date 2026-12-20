@@ -49,8 +49,8 @@ class PackFileTest {
     void financePackLoads() throws Exception {
         PackFile p = PackFile.read(finance());
         assertThat(p.name()).isEqualTo("finance");
-        assertThat(p.packVersion()).isEqualTo(1);
-        assertThat(p.source()).isEqualTo("pack:finance/1");
+        assertThat(p.packVersion()).isEqualTo(2);
+        assertThat(p.source()).isEqualTo("pack:finance/2");
         Map<PackSection, Integer> counts = new EnumMap<>(PackSection.class);
         p.items().forEach(i -> counts.merge(i.section(), 1, Integer::sum));
         assertThat(counts).containsEntry(PackSection.KIND, 3).containsEntry(PackSection.ACTION, 3)

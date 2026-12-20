@@ -60,6 +60,8 @@ class PackStoreDbTest {
     private PlatformTransactionManager transactions;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private PackToolFacts toolFacts;
 
     private final String tenant = "packs-" + UUID.randomUUID().toString().substring(0, 8);
     private final AtomicReference<LabelStore.TenantLabels> labelsNow = new AtomicReference<>();
@@ -71,7 +73,7 @@ class PackStoreDbTest {
         when(labels.deciding(anyString())).thenAnswer(inv -> labelsNow.get());
         deciding();
         store = new PackStore(items, events, files, labels, mock(GatewayAuditService.class), transactions,
-                new IntentProperties());
+                new IntentProperties(), toolFacts);
     }
 
     @AfterEach
@@ -130,6 +132,11 @@ class PackStoreDbTest {
                 .isEqualTo(new PackStore.DoorForms(Set.of(), "finance"));
 
         UUID order = row(tenant, "FORM", "order").getId();
+        assertThat(store.approve(tenant, DOOR, order, 1L, WHY, "sub-1", "gw-admin", "req-2"))
+                .as("its approval item goes first").isEqualTo(new PackStore.Refused(PackStoreTest.ORDER_WAITS));
+        UUID asks = row(tenant, "APPROVAL", "order").getId();
+        assertThat(store.approve(tenant, DOOR, asks, 1L, WHY, "sub-1", "gw-admin", "req-2"))
+                .isInstanceOf(PackStore.Done.class);
         assertThat(store.approve(tenant, DOOR, order, 1L, WHY, "sub-1", "gw-admin", "req-2"))
                 .isInstanceOf(PackStore.Done.class);
         IntentPackItemEntity approved = items.findById(order).orElseThrow();
@@ -216,6 +223,47 @@ class PackStoreDbTest {
         assertThat(kinds(order.getId())).containsExactly("RESUMED", "SUSPENDED", "APPROVED", "INSTALLED");
         assertThat(store.forms(tenant, DOOR)).isEqualTo(new PackStore.DoorForms(Set.of("read", "change", "send"),
                 "finance"));
+    }
+
+    @Test
+    @DisplayName("An order decides only while its approval item is: a lower gateway limit stops both, and both return")
+    void approvalItemCarriesTheOrder() {
+        store.install(tenant, DOOR, "finance", WHY, "sub-1", "gw-admin", null);
+        store.approveAll(tenant, DOOR, seen(), WHY, "sub-1", "gw-admin", null);
+        assertThat(store.forms(tenant, DOOR).parts()).containsExactlyInAnyOrder("read", "change", "send");
+
+        // The gateway's own wait for a person's answer is lowered below the 10 minutes the pack's approvals wait.
+        IntentProperties lower = new IntentProperties();
+        lower.setApprovalTtl(java.time.Duration.ofMinutes(5));
+        LabelStore labels = mock(LabelStore.class);
+        when(labels.deciding(anyString())).thenAnswer(inv -> labelsNow.get());
+        PackStore stricter = new PackStore(items, events, files, labels, mock(GatewayAuditService.class),
+                new org.springframework.transaction.support.TransactionTemplate(transactions),
+                java.time.Clock.systemUTC(), true, PackValidator.Ceilings.of(lower), toolFacts::of);
+        assertThat(stricter.upkeep(tenant)).containsExactly(6, 0);
+        IntentPackItemEntity asks = row(tenant, "APPROVAL", "order");
+        IntentPackItemEntity order = row(tenant, "FORM", "order");
+        assertThat(asks.getSuspendedCause()).isEqualTo(PackStore.FAILS_CHECKS);
+        assertThat(asks.getSuspendedDetail()).isEqualTo("It fails the gateway's checks: \"Orders ask the person\" "
+                + "waits 10 minutes for the person, longer than the gateway's own 5 minutes. A pack may only shorten "
+                + "the wait.");
+        assertThat(order.getSuspendedCause()).isEqualTo(PackStore.APPROVAL_NOT_IN_FORCE);
+        assertThat(row(tenant, "ACTION", "order").getSuspendedCause()).isEqualTo(PackStore.APPROVAL_NOT_IN_FORCE);
+        assertThat(stricter.forms(tenant, DOOR).parts()).as("nothing that moves money is read")
+                .containsExactlyInAnyOrder("read");
+        assertThat(jdbc.queryForObject("select count(*) from ws_agentic_security.intent_pack_event where "
+                + "ws_tenant_name = ? and kind = 'SUSPENDED' and cause = ?", Long.class, tenant,
+                PackStore.APPROVAL_NOT_IN_FORCE)).isEqualTo(4L);
+
+        // The gateway's own limits again: everything decides again by itself, each return in its history.
+        assertThat(store.upkeep(tenant)).containsExactly(0, 6);
+        assertThat(store.forms(tenant, DOOR).parts()).containsExactlyInAnyOrder("read", "change", "send");
+        assertThat(store.history(tenant, order.getId(), 1)).singleElement().satisfies(e -> {
+            assertThat(e.getKind()).isEqualTo("RESUMED");
+            assertThat(e.getReason()).isEqualTo("The approval item it decides with is in force again.");
+        });
+        assertThat(store.history(tenant, asks.getId(), 1)).singleElement()
+                .satisfies(e -> assertThat(e.getReason()).isEqualTo("It passes the gateway's checks again."));
     }
 
     @Test

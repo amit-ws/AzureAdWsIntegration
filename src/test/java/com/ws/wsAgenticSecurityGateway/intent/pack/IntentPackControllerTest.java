@@ -133,7 +133,13 @@ class IntentPackControllerTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> shipped = (List<Map<String, Object>>) b.get("shipped");
         assertThat(shipped).extracting(m -> m.get("name")).containsExactly("finance", "support-desk");
-        assertThat(shipped.get(0)).containsEntry("version", 1).containsEntry("items", 33);
+        assertThat(shipped.get(0)).containsEntry("version", 2).containsEntry("items", 33)
+                .containsEntry("installable", true);
+        assertThat(shipped.get(0).get("checks")).as("the order is flagged, nothing refused").isEqualTo(List.of(Map.of(
+                "level", "FLAG", "headline", "No amount: always asks",
+                "text", "\"Place an order\" moves money and its request names no amount, so it asks the person every "
+                        + "time.")));
+        assertThat(shipped.get(1)).containsEntry("installable", true);
         @SuppressWarnings("unchecked")
         Map<String, Object> door = (Map<String, Object>) b.get("door");
         assertThat(door).containsEntry("app", "agent-console").containsEntry("name", "Agent console")
@@ -151,7 +157,7 @@ class IntentPackControllerTest {
         Map<String, Object> b = body(r);
         @SuppressWarnings("unchecked")
         Map<String, Object> pack = (Map<String, Object>) b.get("pack");
-        assertThat(pack).containsEntry("name", "finance").containsEntry("version", 1);
+        assertThat(pack).containsEntry("name", "finance").containsEntry("version", 2);
         assertThat((String) pack.get("about")).startsWith("The finance demo's config pack");
         assertThat(b.get("counts")).isEqualTo(Map.of("draft", 33L, "inForce", 0L, "suspended", 0L));
         assertThat(sections(r)).extracting(s -> s.get("title")).containsExactly("Kinds", "Actions", "Request forms",
@@ -161,7 +167,13 @@ class IntentPackControllerTest {
         assertThat(order).containsEntry("title", "An order").containsEntry("state", "DRAFT")
                 .containsEntry("stateText", "Waiting for approval").containsEntry("version", 1L)
                 .containsEntry("canApprove", false).containsEntry("changedBy", "gw-admin")
-                .containsEntry("reason", WHY).containsEntry("source", "Version 1 of the finance config pack");
+                .containsEntry("reason", WHY).containsEntry("source", "Version 2 of the finance config pack")
+                .containsEntry("waitsFor", "Orders ask the person").containsEntry("waitsForKey", "order");
+        assertThat(order.get("checks")).isEqualTo(List.of(Map.of("level", "FLAG", "headline",
+                "No amount: always asks", "text", "\"Place an order\" moves money and its request names no amount, "
+                        + "so it asks the person every time.")));
+        assertThat(item(r, "FORM", "research").get("checks")).isEqualTo(List.of());
+        assertThat(item(r, "FORM", "research")).doesNotContainKeys("waitsFor", "waitsForKey");
         assertThat(order.get("needs")).isEqualTo(List.of(Map.of("name", "broker_place_order",
                 "state", "its label isn't approved", "decides", false)));
         assertThat(order.get("says")).isEqualTo(List.of(
@@ -184,6 +196,30 @@ class IntentPackControllerTest {
         assertThat(other.getStatusCode().value()).isEqualTo(409);
         assertThat(body(other)).containsEntry("error", "This door has the finance config pack. Remove it before "
                 + "installing another one.");
+    }
+
+    @Test
+    @DisplayName("A shipped pack the checks refuse is listed as one that can't be installed; installing it says what to fix")
+    void brokenShippedPack() {
+        PackFiles withBroken = new PackFiles(List.of(PackFile.read(PackFileTest.finance()),
+                PackFiles.load("classpath*:intent/testpacks-broken/broken-over-limit/pack.json").get(0)));
+        IntentPackController c = new IntentPackController(doors, new PackStore(f.items, f.history, withBroken,
+                f.labels, f.audit, PackStoreTest.direct(), f.clock, true));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> shipped = (List<Map<String, Object>>) body(c.view(signedIn(), CONSOLE_ID))
+                .get("shipped");
+        assertThat(shipped).extracting(m -> m.get("installable")).containsExactly(true, false);
+        assertThat(shipped.get(1).get("checks")).isEqualTo(List.of(Map.of("level", "REFUSE",
+                "headline", "Above the gateway's limit", "text", PackStoreTest.OVER_LIMIT)));
+
+        ResponseEntity<?> r = c.install(signedIn(), CONSOLE_ID, "req-1",
+                new IntentPackController.InstallRequest("broken-over-limit", WHY));
+        assertThat(r.getStatusCode().value()).isEqualTo(409);
+        assertThat(r.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(body(r)).containsEntry("error", PackStore.CANT_INSTALL)
+                .containsEntry("details", List.of(PackStoreTest.OVER_LIMIT));
+        assertThat(String.valueOf(body(r))).doesNotContain("over-limit").doesNotContain("LIMIT/");
+        assertThat(f.rows).isEmpty();
     }
 
     @Test

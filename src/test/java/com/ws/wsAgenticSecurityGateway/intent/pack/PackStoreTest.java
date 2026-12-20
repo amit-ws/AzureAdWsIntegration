@@ -58,6 +58,8 @@ class PackStoreTest {
     static final String REASON = "Reviewed with the business owner.";
     static final String ORDER_PIN = "RSZ4JzdyIQEgZuPyz9T3sPW0yEsMIJFqWk9mY8uAtUg";
     static final String SEND_PIN = "ilN42pc1kZz2Az7TvFPhaMtVJW0TMlS9hMMmqJGkltU";
+    static final String ORDER_WAITS = "Approve \"Orders ask the person\" first. \"Place an order\" moves money and its "
+            + "request names no amount, so it asks the person every time.";
 
     final Map<UUID, IntentPackItemEntity> rows = new LinkedHashMap<>();
     final List<IntentPackEventEntity> events = new ArrayList<>();
@@ -125,13 +127,13 @@ class PackStoreTest {
         assertThat(rows.values()).allSatisfy(row -> {
             assertThat(row.getStatus()).isEqualTo(IntentPackItemEntity.DRAFT);
             assertThat(row.getVersion()).isEqualTo(1L);
-            assertThat(row.getSource()).isEqualTo("pack:finance/1");
+            assertThat(row.getSource()).isEqualTo("pack:finance/2");
             assertThat(row.getBound()).isNull();
             assertThat(row.getReason()).isEqualTo(REASON);
             assertThat(row.getChangedBy()).isEqualTo("sub-admin");
         });
         assertThat(events).hasSize(33).allSatisfy(e -> assertThat(e.getKind()).isEqualTo("INSTALLED"));
-        verify(audit, times(1)).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(1), eq("INSTALLED"),
+        verify(audit, times(1)).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(2), eq("INSTALLED"),
                 argThat(l -> l.size() == 33), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-1"));
 
         PackStore.DoorForms forms = store.forms(TENANT, CONSOLE);
@@ -151,12 +153,12 @@ class PackStoreTest {
 
         assertThat(install(CONSOLE, "support-desk")).isEqualTo(new PackStore.Refused(
                 "This door has the finance config pack. Remove it before installing another one."));
-        PackFiles v2 = new PackFiles(List.of(PackFile.read(PackFileTest.edit(PackFileTest.finance(),
-                root -> root.put("packVersion", 2)))));
-        PackStore newer = new PackStore(items, history, v2, labels, audit, direct(), clock, true);
+        PackFiles v3 = new PackFiles(List.of(PackFile.read(PackFileTest.edit(PackFileTest.finance(),
+                root -> root.put("packVersion", 3)))));
+        PackStore newer = new PackStore(items, history, v3, labels, audit, direct(), clock, true);
         assertThat(newer.install(TENANT, CONSOLE, "finance", REASON, "sub-admin", "Admin A", "req-2"))
-                .isEqualTo(new PackStore.Refused("This door has version 1 of the finance config pack. A pack can't be "
-                        + "updated in place yet: remove it, then install version 2."));
+                .isEqualTo(new PackStore.Refused("This door has version 2 of the finance config pack. A pack can't be "
+                        + "updated in place yet: remove it, then install version 3."));
         assertThat(install(CONSOLE, "playbook")).isEqualTo(new PackStore.Invalid(PackStore.NO_PACK));
         assertThat(store.install(TENANT, CONSOLE, "finance", "short", "sub-admin", "Admin A", "r"))
                 .isEqualTo(new PackStore.Invalid(PackStore.BAD_REASON));
@@ -179,6 +181,9 @@ class PackStoreTest {
         assertThat(order.getStatus()).isEqualTo(IntentPackItemEntity.DRAFT);
 
         labelsNow.set(TenantLabelsFixture.of(List.of(placeOrder(LabelStatus.APPROVED, null, "symbol")), List.of()));
+        // An order moves money and names no amount: its form decides only with its approval in force.
+        assertThat(approve(order)).isEqualTo(new PackStore.Refused(ORDER_WAITS));
+        assertThat(approve(row(CONSOLE, "APPROVAL", "order"))).isInstanceOf(PackStore.Done.class);
         assertThat(approve(order)).isInstanceOf(PackStore.Done.class);
         assertThat(order.getStatus()).isEqualTo(IntentPackItemEntity.APPROVED);
         assertThat(order.getVersion()).isEqualTo(2L);
@@ -262,9 +267,14 @@ class PackStoreTest {
         PackStore.ItemView order = view(CONSOLE, "FORM", "order");
         assertThat(order.state()).isEqualTo(PackStore.State.SUSPENDED);
         assertThat(order.cause()).isEqualTo(PackStore.LABEL_DIFFERENT);
-        assertThat(order.canApprove()).isTrue();
+        assertThat(order.canApprove()).as("its approval item goes first").isFalse();
+        assertThat(order.waitsFor()).isEqualTo("Orders ask the person");
+        assertThat(view(CONSOLE, "APPROVAL", "order").canApprove()).isTrue();
         assertThat(store.forms(TENANT, CONSOLE).has("change")).isFalse();
 
+        assertThat(approve(row(CONSOLE, "FORM", "order"))).isEqualTo(new PackStore.Refused(ORDER_WAITS));
+        assertThat(approve(row(CONSOLE, "APPROVAL", "order"))).isInstanceOf(PackStore.Done.class);
+        assertThat(view(CONSOLE, "FORM", "order").canApprove()).isTrue();
         assertThat(approve(row(CONSOLE, "FORM", "order"))).isInstanceOf(PackStore.Done.class);
         assertThat(view(CONSOLE, "FORM", "order").state()).isEqualTo(PackStore.State.IN_FORCE);
         assertThat(store.forms(TENANT, CONSOLE).has("change")).isTrue();
@@ -354,7 +364,7 @@ class PackStoreTest {
                 .hasSize(4);
         assertThat(done.changed()).hasSize(29);
         assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactly("send");
-        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(1), eq("APPROVED"),
+        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(2), eq("APPROVED"),
                 argThat(l -> l.size() == 29), eq(done.skipped()), eq("sub-admin"), eq("Admin A"), eq(REASON),
                 eq("req-3"));
         assertThat(store.approveAll(TENANT, CONSOLE, Map.of(), REASON, "s", "n", "r"))
@@ -373,7 +383,7 @@ class PackStoreTest {
         assertThat(store.forms(TENANT, CONSOLE).pack()).isNull();
         assertThat(store.door(TENANT, CONSOLE).pack()).isNull();
         assertThat(store.door(TENANT, CONSOLE).items()).isEmpty();
-        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(1), eq("REMOVED"),
+        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(2), eq("REMOVED"),
                 argThat(l -> l.size() == 33), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-4"));
         assertThat(store.remove(TENANT, CONSOLE, REASON, "sub-admin", "Admin A", "r"))
                 .isEqualTo(new PackStore.Refused(PackStore.NOTHING_TO_REMOVE));
@@ -512,7 +522,188 @@ class PackStoreTest {
                 .hasMessageContaining("uk_intent_pack_item_door_key");
     }
 
+    // ── The gateway's checks (step 46) ──────────────────────────────────────────────────────────────────
+
+    static final String OVER_LIMIT = "\"Tickets one request may name\" is 50 tickets, above the gateway's own limit of "
+            + "10. A pack may only lower the gateway's limits.";
+    static final String NOTE_MUST_ASK = "\"Send a note\" moves money and its request names no amount, so it must ask "
+            + "the person every time: the pack needs an approval for it that asks every time.";
+    static final String OTHER_SEND_PIN = "AnotherVersionOfSendReportxxxxxxxxxxxxxxxxx";
+
+    @Test
+    @DisplayName("A shipped pack the checks refuse can't be installed: the refusal lists what to fix, nothing is written")
+    void brokenPackCantBeInstalled() {
+        PackFiles broken = new PackFiles(PackFiles.load("classpath*:intent/testpacks-broken/broken-over-limit/pack.json"));
+        PackStore s = new PackStore(items, history, broken, labels, audit, direct(), clock, true);
+        assertThat(PackStore.refusals(s.shippedChecks(broken.find("broken-over-limit").orElseThrow())))
+                .containsExactly(OVER_LIMIT);
+        assertThat(s.install(TENANT, DESK, "broken-over-limit", REASON, "sub-admin", "Admin A", "r"))
+                .isEqualTo(new PackStore.Refused(PackStore.CANT_INSTALL, List.of(OVER_LIMIT)));
+        assertThat(rows).isEmpty();
+        assertThat(events).isEmpty();
+        verify(audit, never()).auditIntentPackChanged(any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                any(), any(), any());
+        s.afterSingletonsInstantiated(); // warns about the pack; the gateway still starts
+        assertThat(PackStore.refusals(store.shippedChecks(files.find("finance").orElseThrow()))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("An item the checks refuse in the tenant can't be approved; approved, it stops until it passes again")
+    void itemsFailingChecks() {
+        AtomicReference<Boolean> noteMovesMoney = new AtomicReference<>(true);
+        store = withFacts((tenant, n) -> "notify".equals(n.key())
+                ? new PackToolFacts.Declared(noteMovesMoney.get(), false) : PackToolFacts.Declared.NO_MONEY);
+        install(DESK, "support-desk");
+        labelsNow.set(TenantLabelsFixture.of(List.of(
+                tool("helpdesk", "refund", "SyntheticRefundToolPin000000000000000000001", ToolEffect.WRITE),
+                tool("helpdesk", "notify", "SyntheticNotifyToolPin000000000000000000001", ToolEffect.SEND),
+                tool("helpdesk", "find_tickets", "SyntheticFindToolPin00000000000000000000001", ToolEffect.READ)),
+                List.of()));
+
+        // The note's tool declares that it moves money, and the pack has no approval that asks for it.
+        PackStore.ItemView note = view(DESK, "FORM", "note-sent");
+        assertThat(note.canApprove()).isFalse();
+        assertThat(note.refusal()).isNotNull();
+        assertThat(note.checks()).filteredOn(PackValidator.Finding::refuses).singleElement()
+                .satisfies(f -> assertThat(f.text()).isEqualTo(NOTE_MUST_ASK));
+        assertThat(approve(row(DESK, "FORM", "note-sent"))).isEqualTo(new PackStore.Refused(NOTE_MUST_ASK));
+        PackStore.Done done = (PackStore.Done) store.approveAll(TENANT, DESK, seen(DESK), REASON, "sub-admin",
+                "Admin A", "r");
+        assertThat(done.skipped()).isEqualTo(Map.of("A note sent", NOTE_MUST_ASK, "Send a note", NOTE_MUST_ASK));
+        assertThat(done.changed()).hasSize(13);
+        assertThat(store.forms(TENANT, DESK).parts()).containsExactlyInAnyOrder("read", "change");
+
+        // It declares no money after all: everything is approved.
+        noteMovesMoney.set(false);
+        assertThat(((PackStore.Done) store.approveAll(TENANT, DESK, seen(DESK), REASON, "sub-admin", "Admin A",
+                "r")).changed()).hasSize(2);
+        assertThat(store.forms(TENANT, DESK).parts()).containsExactlyInAnyOrder("read", "change", "send");
+
+        // It declares money again: the upkeep stops both items, records why once, and they return when it passes.
+        noteMovesMoney.set(true);
+        clock.move(60);
+        int before = events.size();
+        assertThat(store.upkeep(TENANT)).containsExactly(2, 0);
+        assertThat(events.subList(before, events.size())).hasSize(2).allSatisfy(e -> {
+            assertThat(e.getKind()).isEqualTo("SUSPENDED");
+            assertThat(e.getCause()).isEqualTo(PackStore.FAILS_CHECKS);
+            assertThat(e.getReason()).isEqualTo("It fails the gateway's checks: " + NOTE_MUST_ASK);
+        });
+        assertThat(view(DESK, "FORM", "note-sent").state()).isEqualTo(PackStore.State.SUSPENDED);
+        assertThat(view(DESK, "FORM", "note-sent").causeText()).isEqualTo("It fails the gateway's checks: " + NOTE_MUST_ASK);
+        assertThat(store.forms(TENANT, DESK).parts()).containsExactlyInAnyOrder("read", "change");
+        assertThat(store.upkeep(TENANT)).as("no new change").containsExactly(0, 0);
+
+        noteMovesMoney.set(false);
+        clock.move(60);
+        assertThat(store.upkeep(TENANT)).containsExactly(0, 2);
+        assertThat(store.history(TENANT, row(DESK, "FORM", "note-sent").getId(), 1)).singleElement()
+                .satisfies(e -> assertThat(e.getReason()).isEqualTo("It passes the gateway's checks again."));
+        assertThat(store.forms(TENANT, DESK).parts()).containsExactlyInAnyOrder("read", "change", "send");
+    }
+
+    @Test
+    @DisplayName("An order's form and action wait for its approval item; approving all approves that item first")
+    void ordersWaitForTheirApproval() {
+        install(CONSOLE, "finance");
+        labelsNow.set(TenantLabelsFixture.of(List.of(placeOrder(LabelStatus.APPROVED, null, "symbol"),
+                sendReport(LabelStatus.APPROVED)), List.of()));
+        PackStore.ItemView form = view(CONSOLE, "FORM", "order");
+        assertThat(form.canApprove()).isFalse();
+        assertThat(form.waitsFor()).isEqualTo("Orders ask the person");
+        assertThat(form.checks()).singleElement().satisfies(f -> {
+            assertThat(f.refuses()).isFalse();
+            assertThat(f.headline()).isEqualTo("No amount: always asks");
+        });
+        assertThat(view(CONSOLE, "ACTION", "order").waitsFor()).isEqualTo("Orders ask the person");
+        assertThat(view(CONSOLE, "FORM", "research").waitsFor()).isNull();
+        assertThat(view(CONSOLE, "FORM", "research").checks()).isEmpty();
+
+        PackStore.Done done = (PackStore.Done) store.approveAll(TENANT, CONSOLE, seen(CONSOLE), REASON, "sub-admin",
+                "Admin A", "r");
+        assertThat(done.skipped()).isEmpty();
+        assertThat(done.changed()).hasSize(33);
+        assertThat(view(CONSOLE, "FORM", "order").state()).isEqualTo(PackStore.State.IN_FORCE);
+        assertThat(view(CONSOLE, "FORM", "order").waitsFor()).isNull();
+        assertThat(view(CONSOLE, "FORM", "order").checks()).as("still flagged: it always asks").hasSize(1);
+    }
+
+    @Test
+    @DisplayName("A tool whose label decides for another version is flagged, and what both versions declare counts")
+    void otherVersion() {
+        store = withFacts((tenant, n) -> OTHER_SEND_PIN.equals(n.pin()) ? new PackToolFacts.Declared(true, false)
+                : PackToolFacts.Declared.NO_MONEY);
+        approveFinance();
+        assertThat(view(CONSOLE, "ACTION", "send").checks()).isEmpty();
+
+        // The report tool's label is approved again for another version; what the label says is the same.
+        labelsNow.set(TenantLabelsFixture.of(List.of(placeOrder(LabelStatus.APPROVED, null, "symbol"),
+                withNoteAndPin(sendReport(LabelStatus.APPROVED), "Another note.", OTHER_SEND_PIN)), List.of()));
+        PackStore.ItemView send = view(CONSOLE, "ACTION", "send");
+        assertThat(send.state()).isEqualTo(PackStore.State.IN_FORCE);
+        assertThat(send.checks()).extracting(PackValidator.Finding::text).containsExactlyInAnyOrder(
+                "\"Send a report\" was written for another version of broker_send_report than the one its label "
+                        + "decides for now. The gateway checks it against what both versions declare.",
+                "\"Send a report\" moves money and its request names no amount, so it asks the person every time.");
+        assertThat(view(CONSOLE, "APPROVAL", "send").checks()).singleElement()
+                .satisfies(f -> assertThat(f.headline()).isEqualTo("Written for another tool version"));
+        assertThat(view(CONSOLE, "FORM", "send").state()).as("its approval item is in force")
+                .isEqualTo(PackStore.State.IN_FORCE);
+        assertThat(view(CONSOLE, "FORM", "order").checks()).singleElement()
+                .satisfies(f -> assertThat(f.headline()).isEqualTo("No amount: always asks"));
+    }
+
+    @Test
+    @DisplayName("A tool whose definition can't be read may move money; its pack's own version alone doesn't count")
+    void unknownFacts() {
+        store = withFacts((tenant, n) -> OTHER_SEND_PIN.equals(n.pin()) ? PackToolFacts.Declared.NO_MONEY
+                : PackToolFacts.Declared.UNKNOWN);
+        install(CONSOLE, "finance");
+        labelsNow.set(TenantLabelsFixture.of(List.of(placeOrder(LabelStatus.APPROVED, null, "symbol"),
+                sendReport(LabelStatus.APPROVED)), List.of()));
+        assertThat(view(CONSOLE, "ACTION", "send").checks()).extracting(PackValidator.Finding::text).containsExactly(
+                "\"Send a report\" may move money (what its tool declares couldn't be read) and its request names no "
+                        + "amount, so it asks the person every time.");
+        assertThat(view(CONSOLE, "FORM", "send").waitsFor()).isEqualTo("Reports sent ask the person");
+
+        // Its label decides for another version, whose definition is known: what the gateway lets through is known.
+        labelsNow.set(TenantLabelsFixture.of(List.of(placeOrder(LabelStatus.APPROVED, null, "symbol"),
+                withNoteAndPin(sendReport(LabelStatus.APPROVED), "Another note.", OTHER_SEND_PIN)), List.of()));
+        assertThat(view(CONSOLE, "ACTION", "send").checks()).extracting(PackValidator.Finding::headline)
+                .containsExactly("Written for another tool version");
+        assertThat(view(CONSOLE, "FORM", "send").waitsFor()).isNull();
+    }
+
+    @Test
+    @DisplayName("When the checks themselves fail, every item is refused: nothing is approved unchecked")
+    void checksThatFailCloseTheDoor() {
+        store = withFacts((tenant, n) -> {
+            throw new IllegalStateException("definitions down");
+        });
+        install(CONSOLE, "finance");
+        labelsNow.set(TenantLabelsFixture.of(List.of(placeOrder(LabelStatus.APPROVED, null, "symbol"),
+                sendReport(LabelStatus.APPROVED)), List.of()));
+        assertThat(store.door(TENANT, CONSOLE).items()).hasSize(33).allSatisfy(i -> {
+            assertThat(i.canApprove()).isFalse();
+            assertThat(i.refusal()).isNotNull().satisfies(f -> assertThat(f.headline()).isEqualTo("Couldn't be checked"));
+        });
+        assertThat(approve(row(CONSOLE, "FORM", "research"))).isInstanceOf(PackStore.Refused.class);
+        assertThat(store.forms(TENANT, CONSOLE).any()).isFalse();
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────────────────────────────────────
+
+    PackStore withFacts(java.util.function.BiFunction<String, PackFile.Need, PackToolFacts.Declared> declared) {
+        return new PackStore(items, history, files, labels, audit, direct(), clock, true,
+                PackValidator.Ceilings.of(new com.ws.wsAgenticSecurityGateway.intent.IntentProperties()), declared);
+    }
+
+    Map<UUID, Long> seen(String door) {
+        Map<UUID, Long> seen = new LinkedHashMap<>();
+        rows.values().stream().filter(r -> r.getDoorClientId().equals(door)).forEach(r -> seen.put(r.getId(),
+                r.getVersion()));
+        return seen;
+    }
 
     PackStore.Result install(String door, String pack) {
         return store.install(TENANT, door, pack, REASON, "sub-admin", "Admin A", "req-1");

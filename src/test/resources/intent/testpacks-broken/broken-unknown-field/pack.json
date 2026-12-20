@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "pack": "broken-unknown-field",
+  "packVersion": 1,
+  "about": "A test pack with one mistake, for the config pack validator's tests: an action field the gateway doesn't read.",
+  "items": [
+    {"section": "KIND", "key": "ticket", "title": "A ticket", "body": {"plural": "tickets", "shape": "^T-[0-9]{4,8}$", "capitals": true}},
+    {"section": "ACTION", "key": "read-ticket", "title": "Read tickets", "body": {"effect": "READ", "synonyms": ["look", "view"]}},
+    {"section": "FORM", "key": "tickets", "title": "Tickets to read", "body": {"part": "read", "action": "read-ticket", "slots": [{"role": "target", "kind": "ticket", "rule": "is", "most": 5}]}},
+    {"section": "WORDING", "key": "request-read", "title": "A request that only reads", "body": {"text": "ticket review"}},
+    {"section": "LIMIT", "key": "named-most", "title": "Tickets one request may name", "body": {"value": 5, "unit": "tickets"}}
+  ]
+}
