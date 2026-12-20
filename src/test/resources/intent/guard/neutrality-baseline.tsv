@@ -1,7 +1,7 @@
 # NeutralityRatchetTest baseline: finance words left in engine code. Rows may only be lowered or deleted.
 # format	1
 # tokens	sha256:a0d5f56cdcd400db1beccf64f90bb29e17b047f1cd37a29d9cf7863c9fc3da4c
-# totals	id=83	str=87	shape=1	com=99	res=0
+# totals	id=77	str=56	shape=1	com=96	res=0
 intent/IntentProperties.java	str	console	1
 intent/IntentProperties.java	com	company	1
 intent/capture/CaptureOutput.java	id	side	3
@@ -59,8 +59,6 @@ intent/model/IntentFacts.java	com	research	2
 intent/model/IntentFacts.java	com	trade	2
 intent/model/IntentReservation.java	com	companies	4
 intent/model/IntentRules.java	id	research	3
-intent/model/IntentRules.java	str	company	1
-intent/model/IntentRules.java	str	order	3
 intent/model/IntentRules.java	str	research	1
 intent/model/IntentRules.java	com	lookups	1
 intent/model/TaskMode.java	com	research	1
@@ -79,43 +77,24 @@ intent/model/ToolLabel.java	com	trade	1
 intent/service/ApprovalGuard.java	str	console	3
 intent/service/ApprovalService.java	id	research	1
 intent/service/ApprovalService.java	str	console	1
-intent/service/ApprovalService.java	str	lookup	3
-intent/service/ApprovalService.java	str	lookups	4
-intent/service/ApprovalService.java	str	news	1
-intent/service/ApprovalService.java	str	order	2
-intent/service/ApprovalService.java	str	research	1
 intent/service/ApprovalService.java	com	lookups	2
 intent/service/FrontDoorTaskBinder.java	id	ticker	1
 intent/service/FrontDoorTaskBinder.java	com	company	1
 intent/service/HoldService.java	id	research	2
-intent/service/HoldService.java	str	lookups	1
 intent/service/HoldService.java	com	company	1
 intent/service/HoldService.java	com	research	1
-intent/service/IntentFactsService.java	id	company	2
 intent/service/IntentFactsService.java	id	research	6
 intent/service/IntentFactsService.java	id	side	17
 intent/service/IntentFactsService.java	id	ticker	1
 intent/service/IntentFactsService.java	str	buy	1
-intent/service/IntentFactsService.java	str	companies	1
-intent/service/IntentFactsService.java	str	company	3
-intent/service/IntentFactsService.java	str	console	2
-intent/service/IntentFactsService.java	str	lookups	1
-intent/service/IntentFactsService.java	str	order	4
-intent/service/IntentFactsService.java	str	orders	1
-intent/service/IntentFactsService.java	str	research	1
 intent/service/IntentFactsService.java	str	sell	1
-intent/service/IntentFactsService.java	str	side	2
 intent/service/IntentFactsService.java	com	buy	2
-intent/service/IntentFactsService.java	com	companies	6
-intent/service/IntentFactsService.java	com	company	5
+intent/service/IntentFactsService.java	com	companies	5
+intent/service/IntentFactsService.java	com	company	4
 intent/service/IntentFactsService.java	com	msft	2
 intent/service/IntentFactsService.java	com	sell	2
-intent/service/IntentFactsService.java	com	ticker	1
 intent/service/IntentFactsService.java	com	tickers	1
 intent/service/IntentFactsService.java	com	tsla	2
-intent/service/StepWords.java	id	lookups	4
-intent/service/StepWords.java	str	console	1
-intent/service/StepWords.java	str	lookups	2
 intent/service/StepWords.java	com	tickers	1
 intent/service/TaskStore.java	id	side	1
 intent/service/TaskStore.java	str	side	1
@@ -135,4 +114,5 @@ intent/service/TaskSummary.java	com	company	2
 intent/service/TaskSummary.java	com	sell	1
 intent/service/TaskSummary.java	com	ticker	1
 intent/service/TaskViewService.java	id	ticker	1
+intent/wording/ReasonCode.java	str	console	3
 orchestration/adapter/A2aAdapter.java	com	advisor	1

@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -77,6 +78,9 @@ public final class IntentValueCatalog {
         e.add(new Entry(IntentFacts.REASON, TEXT, List.of(),
                 "The gateway's short reason for this step, in plain words; \"" + IntentFacts.Values.ON_TASK
                         + "\" when nothing is wrong."));
+        e.add(new Entry(IntentFacts.REASON_CODE, TEXT, ReasonCode.factCodes().stream().map(Enum::name).toList(),
+                "The stable code of the step's reason, such as ON_TASK or SEND_NOT_ASKED: the same whatever words "
+                        + "the app's config pack gives the reason, so records can be searched and counted by it."));
         e.add(yesNo(IntentFacts.OFF_TASK,
                 "A value on this step, such as a target, a quantity or a recipient, isn't what the person asked for."));
         e.add(yesNo(IntentFacts.CHANGE_IN_RESEARCH, "A change in a request that only asked to read and look things up."));

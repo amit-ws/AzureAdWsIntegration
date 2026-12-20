@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.intent.contract.IntentFactContract.Change
 import com.ws.wsAgenticSecurityGateway.intent.contract.IntentFactContract.Contract;
 import com.ws.wsAgenticSecurityGateway.intent.contract.IntentFactContract.Fact;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
@@ -61,7 +62,8 @@ class IntentFactContractTest {
             2, "a9d3c9d1df4fe7461def5bdce6c4114e008cea182529f7cb674bbe2fd2efb7ad",
             3, "c60205a0903e7e73ae4b9d4893b3bbc094f563e46e769a3723e817680279e1c7",
             4, "6e3550c02f23e3009df448e7f9f593ba56c1af81b9315204e297ab3de790ab79",
-            5, "94eae159ee14c6a18c527be110dd4ec948d4c78cc83a3492e5ee6ec803d4b619");
+            5, "94eae159ee14c6a18c527be110dd4ec948d4c78cc83a3492e5ee6ec803d4b619",
+            6, "c8a8145304378132b02ea5a247d61d655e7bf7b38377fa4cbcc2bc488adbbf4a");
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")
@@ -123,6 +125,7 @@ class IntentFactContractTest {
         out.put(IntentFacts.SEAL_OUTCOME, names(SealOutcome.Outcome.values(), IntentFacts.Values.UNKNOWN));
         out.put(IntentFacts.TASK_MODE, names(TaskMode.values(), IntentFacts.Values.UNKNOWN));
         out.put(IntentFacts.EFFECT, names(ToolEffect.values(), IntentFacts.Values.UNKNOWN));
+        out.put(IntentFacts.REASON_CODE, ReasonCode.factCodes().stream().map(Enum::name).toList());
         return out;
     }
 
@@ -586,6 +589,7 @@ class IntentFactContractTest {
             f.put("intentSealOutcome", "NONE");
             f.put("intentWordsWrongPlace", false);
             f.put("intentReason", "this step isn't part of a request from the console");
+            f.put("intentReasonCode", "NO_TASK");
             f.put("intentTaskValid", false);
             return f;
         }
@@ -597,6 +601,7 @@ class IntentFactContractTest {
             f.put("intentWordsOutcome", "REUSED");
             f.put("intentSealOutcome", "CARRIED");
             f.put("intentReason", "on task");
+            f.put("intentReasonCode", "ON_TASK");
             f.put("intentTaskMode", "READ");
             for (String b : List.of("intentOpenTask", "intentFallback", "intentUnlabelled", "intentLabelBroken",
                     "intentOffTask", "intentSendNotAsked", "intentChangeInResearch", "intentChangeNotConfirmed",
@@ -618,8 +623,30 @@ class IntentFactContractTest {
         void good() {
             assertThat(IntentFactContract.conformance(onTask(), contract)).isEmpty();
             assertThat(IntentFactContract.conformance(noTask(), contract)).isEmpty();
-            assertThat(IntentFactContract.conformance(Map.of("intentOn", true, "intentTaskValid", false), contract))
+            assertThat(IntentFactContract.conformance(Map.of("intentOn", true, "intentTaskValid", false,
+                    "intentReason", "the task couldn't be checked", "intentReasonCode", "TASK_CHECK_FAILED"), contract))
                     .isEmpty();
+        }
+
+        @Test
+        @DisplayName("from version 6 every step's facts carry a reason code, the bare shape included")
+        void everyShapeHasItsCode() {
+            Map<String, Object> f = onTask();
+            f.remove("intentReasonCode");
+            assertThat(IntentFactContract.conformance(f, contract))
+                    .containsExactly("intentReasonCode is always written but is missing");
+            f.put("intentReasonCode", "SOMETHING_ELSE");
+            assertThat(IntentFactContract.conformance(f, contract)).singleElement()
+                    .satisfies(m -> assertThat(m).startsWith("intentReasonCode is 'SOMETHING_ELSE', not one of ["));
+            assertThat(IntentFactContract.conformance(Map.of("intentOn", true, "intentTaskValid", false), contract))
+                    .as("the bare shape without its code").contains("intentReasonCode is always written but is missing");
+            assertThat(IntentFactContract.conformance(Map.of("intentOn", true, "intentTaskValid", false,
+                    "intentReason", "the task couldn't be checked", "intentReasonCode", "NO_TASK"), contract))
+                    .as("the bare shape with another code").isNotEmpty();
+            IntentFactContract.Contract v5 = IntentFactContract.loadAll().stream()
+                    .filter(c -> c.version() == 5).findFirst().orElseThrow();
+            assertThat(IntentFactContract.conformance(Map.of("intentOn", true, "intentTaskValid", false), v5))
+                    .as("before version 6 the bare shape had no reason").isEmpty();
         }
 
         @Test

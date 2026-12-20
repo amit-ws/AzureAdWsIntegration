@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.report;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -198,6 +199,76 @@ class RunReportServiceTest {
         assertThat(held.get("hold")).isEqualTo("Held for the person's answer (reference 243de31d)");
         assertThat(held.get("decidedBy")).isEqualTo("Intent rule: A change in a request for information");
         assertThat(held.get("reason")).isEqualTo("Your request was research-only");
+    }
+
+    @Test
+    @DisplayName("each step's reason shows its code beside it (build order step 52): the code decides whether the reason "
+            + "is the step's own; anything but a code, and records from before codes, go by the words and show none")
+    void reasonCodes() throws IOException {
+        String rule = RunTexts.ruleText(IntentRules.find(IntentRules.CHANGE_IN_RESEARCH).orElseThrow());
+        Object[][] cases = {
+                {"READ_ONLY_REQUEST", "Your request was research-only", "READ_ONLY_REQUEST"},
+                {"ON_TASK", rule, null},
+                {"<b>X</b>", "Your request was research-only", null},
+                {null, "Your request was research-only", null}};
+        for (Object[] c : cases) {
+            Stored s = stored("on-order-held");
+            for (GatewayAuditLog r : s.byCorrelation()) {
+                JsonNode attrs = r.getRequestPayload() == null ? null : r.getRequestPayload().get("customAttributes");
+                if (attrs instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.has("intentReason")) {
+                    if (c[0] == null) {
+                        o.remove("intentReasonCode");
+                    } else {
+                        o.put("intentReasonCode", (String) c[0]);
+                    }
+                }
+            }
+            given(run("WATCH"), s);
+            Map<String, Object> held = step(service.report(run("WATCH")), "corr-02-order");
+            assertThat(held.get("reason")).as(String.valueOf(c[0])).isEqualTo(c[1]);
+            assertThat(held).as(String.valueOf(c[0])).containsEntry("reasonCode", c[2]);
+        }
+        assertThat(rule).isEqualTo("Asks the person before any change in a request that only asked for information.");
+    }
+
+    @Test
+    @DisplayName("a refused step no intent rule decided gets the code the person's step list and the Audit page use "
+            + "(build order step 52): an administrator's policy, no policy, a check that couldn't finish; an allowed "
+            + "step and an earlier answer get none")
+    void decisionCodes() throws IOException {
+        Object[][] cases = {
+                {"DENY", "fin-block-news", "Policy fin-block-news", "RULE_BLOCKED"},
+                {"DENY", "fin-block-news,other-rule", "Policy fin-block-news; Policy other-rule", "RULE_BLOCKED"},
+                {"DENY", "DEFAULT_DENY", "No policy allows this step", "NO_RULE_ALLOWS"},
+                {"DENY", "EVAL_ERROR", "The policy check couldn't finish", "CHECK_FAILED"},
+                {"ALLOW", "fin-advisor-to-av", "Policy fin-advisor-to-av", null}};
+        for (Object[] c : cases) {
+            Stored s = stored("on-lookup-sent");
+            for (GatewayAuditLog r : s.byCorrelation()) {
+                if (r.getEventType() == AuditEventType.PDP_DECISION_RENDERED
+                        && "corr-01-lookup".equals(r.getCorrelationId())) {
+                    r.setPdpDecision((String) c[0]);
+                    r.setPdpPolicyId((String) c[1]);
+                }
+            }
+            for (PdpAuditLog l : s.ledger()) {
+                if ("corr-01-lookup".equals(l.getCorrelationId())) {
+                    l.setPdpDecision((String) c[0]);
+                    l.setPdpPolicyId((String) c[1]);
+                }
+            }
+            given(run("ON"), s);
+            Map<String, Object> lookup = step(service.report(run("ON")), "corr-01-lookup");
+            assertThat(lookup).as((String) c[1]).containsEntry("decision", c[0]).containsEntry("decidedBy", c[2])
+                    .containsEntry("reason", null).containsEntry("reasonCode", c[3]);
+        }
+        assertThat(RunTexts.decisionCode("DENY", null, null, null)).isEqualTo("NO_RULE_ALLOWS");
+        assertThat(RunTexts.decisionCode("DENY", List.of("NO_POLICIES"), null, null)).isEqualTo("NO_RULE_ALLOWS");
+        assertThat(RunTexts.decisionCode("DENY", List.of(RunSteps.ONCE_ONLY), null, null)).isNull();
+        assertThat(RunTexts.decisionCode("REQUIRE_APPROVAL", List.of("fin-orders"), null, null)).isNull();
+        assertThat(RunTexts.decisionCode("DENY", List.of(IntentRules.OFF_TASK, "fin-block-news"),
+                "the assistant tried to look up F", "LOOKUP_NOT_NAMED"))
+                .as("an intent rule decided too: the code of the reason shown").isEqualTo("LOOKUP_NOT_NAMED");
     }
 
     @Test

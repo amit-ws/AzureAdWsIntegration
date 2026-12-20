@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.golden;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -800,6 +801,8 @@ class FinanceGoldenNetTest {
             RecordingHoldStore store = new RecordingHoldStore(holdRows, crypto, keys, props);
             HoldService holdService = new HoldService(props, store, keys, registry, labels, audit);
             IntentFactsService facts = new IntentFactsService(props, taskStore, registry, labels);
+            // The console's words: the finance pack's, as the development setup approves them (build order step 52).
+            facts.setWording(FinanceWording.renderer());
             facts.setHoldService(holdService);
             facts.setTrustMarks(pack.marksForHandovers());
             orchestrator.setIntentFactsService(facts);
@@ -807,6 +810,7 @@ class FinanceGoldenNetTest {
             this.holds = store;
             approvals = new ApprovalService(store, holdService, taskStore, registry, orchestrator, audit, props,
                     labels);
+            approvals.setWording(FinanceWording.renderer());
             stops = new RequestStopService(taskStore, registry, holdService, new PendingTurnStops(), audit, props);
             stops.setIntentModeSource(Steps.modes(mode));
 

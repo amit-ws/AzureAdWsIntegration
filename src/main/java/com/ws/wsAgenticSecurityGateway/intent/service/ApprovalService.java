@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
@@ -92,7 +95,8 @@ public class ApprovalService {
     static final String USE_APPROVE = "Answer this one with Approve or Decline.";
     static final String USE_DECLINE = "Use Decline for this one.";
     static final String DECLINED = "Declined. It won't run.";
-    static final String CONTINUED = "Continued: more lookups are allowed for this request.";
+    /** After Continue (build order step 52: in the words of the person's app, "more steps" when it has none). */
+    static final String CONTINUED = "Continued: more %s are allowed for this request.";
     /** "Recent" on the approvals page (piece 13): answered or ended actions of the last day, newest first. */
     static final int MAX_RECENT = 20;
     static final java.time.Duration RECENT_WINDOW = java.time.Duration.ofHours(24);
@@ -183,6 +187,45 @@ public class ApprovalService {
     }
 
     private volatile CardWords words;
+    /** The words of the app each person answers in (build order step 52): neutral until it is set. */
+    private volatile WordingRenderer wording = WordingRenderer.NEUTRAL;
+
+    /**
+     * Where the cards' and answers' words come from: the config pack of the door each card's request came through.
+     */
+    @Autowired(required = false)
+    public void setWording(WordingRenderer wording) {
+        this.wording = wording != null ? wording : WordingRenderer.NEUTRAL;
+    }
+
+    /**
+     * The words a card and the answers about it are read in (build order step 52): the config pack of the door its
+     * request came through, so a card reads the same in every app that answers it, whichever doors that app serves.
+     * When the card's door can't be read, the app the person answers in.
+     */
+    private Wording wordsOf(ApprovalGuard.Person p, Owned o) {
+        String door = cardDoor(o);
+        return wording.forDoor(o.env().tenant(), door != null ? door : appOf(p));
+    }
+
+    /** As {@link #wordsOf(ApprovalGuard.Person, Owned)}, read once for each request in a list. */
+    private Wording wordsOf(ApprovalGuard.Person p, Owned o, Map<UUID, Wording> byTask) {
+        UUID task = o.hold().taskId();
+        if (task == null) {
+            return wordsOf(p, o);
+        }
+        Wording w = byTask.get(task);
+        if (w == null) {
+            w = wordsOf(p, o);
+            byTask.put(task, w);
+        }
+        return w;
+    }
+
+    /** "Continued: more ... are allowed for this request.", in the person's words. */
+    static String continued(Wording w) {
+        return String.format(CONTINUED, w.calls());
+    }
 
     /**
      * Where a card's plain words come from (engine plan step 16): the request the action belongs to, the label that
@@ -243,13 +286,14 @@ public class ApprovalService {
     public Reply list(ApprovalGuard.Person p, Instant now) {
         List<Map<String, Object>> cards = new ArrayList<>();
         Map<String, String> agentNames = new HashMap<>(); // each assistant looked up once per list
+        Map<UUID, Wording> words = new HashMap<>(); // each request's door words read once per list
         for (StoredHold row : store.pendingForOwner(p.tenant(), p.sub(), now)) {
             if (cards.size() >= MAX_LIST) {
                 break;
             }
             Owned o = owned(p, store.verify(row.id()));
             if (o != null && o.hold().pendingAt(now) && answeredHere(p, o)) {
-                cards.add(card(o, now, agentNames));
+                cards.add(card(o, now, agentNames, wordsOf(p, o, words)));
             }
         }
         Map<String, Object> signIn = new LinkedHashMap<>();
@@ -272,6 +316,7 @@ public class ApprovalService {
      */
     private List<Map<String, Object>> recent(ApprovalGuard.Person p, Instant now) {
         List<Map<String, Object>> out = new ArrayList<>();
+        Map<UUID, Wording> words = new HashMap<>(); // each request's door words read once per list
         try {
             for (StoredHold row : store.recentForOwner(p.tenant(), p.sub(), now.minus(RECENT_WINDOW))) {
                 if (out.size() >= MAX_RECENT) {
@@ -288,10 +333,11 @@ public class ApprovalService {
                 item.put("id", o.hold().id().toString());
                 item.put("ref", ref(o.hold().id()));
                 item.put("kind", o.hold().kind() == HoldKind.BUDGET ? "continue" : "action");
-                item.put("title", title(o.hold().card()));
+                Wording w = wordsOf(p, o, words);
+                item.put("title", title(o.hold().card(), w));
                 item.put("tool", tool);
                 item.put("status", statusWord(o.hold(), now));
-                item.put("message", statusMessage(o, now));
+                item.put("message", statusMessage(o, now, w));
                 if (withdrawn(o.hold())) {
                     item.put("withdrawn", true);
                 }
@@ -318,7 +364,7 @@ public class ApprovalService {
         body.put("ref", ref(o.hold().id()));
         body.put("kind", o.hold().kind() == HoldKind.BUDGET ? "continue" : "action");
         body.put("status", statusWord(o.hold(), now));
-        body.put("message", statusMessage(o, now));
+        body.put("message", statusMessage(o, now, wordsOf(p, o)));
         if (withdrawn(o.hold())) {
             body.put("withdrawn", true);
         }
@@ -440,7 +486,7 @@ public class ApprovalService {
             Object ranWord = body.remove("outcome");
             body.put("outcome", "continued");
             body.put("ran", ranWord);
-            body.put("message", CONTINUED + " " + body.get("message"));
+            body.put("message", continued(wordsOf(p, o)) + " " + body.get("message"));
             body.put("ref", ref(o.hold().id()));
             return ok(body);
         }
@@ -557,7 +603,7 @@ public class ApprovalService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", "continued");
         body.put("ran", null);
-        body.put("message", CONTINUED);
+        body.put("message", continued(wordsOf(p, o)));
         body.put("result", null);
         body.put("ref", ref(o.hold().id()));
         return ok(body);
@@ -574,15 +620,16 @@ public class ApprovalService {
         if (claim != HoldService.Claim.WON) {
             return claimLost(p, o, answer, claim, now);
         }
-        finishQuietly(o.hold().id(), HoldStatus.FAILED, "continued; the waiting lookup was not run", now);
+        Wording w = wordsOf(p, o);
+        finishQuietly(o.hold().id(), HoldStatus.FAILED, "continued; the waiting " + w.call() + " was not run", now);
         answered(p, o, answer, null, null, Map.of("ran", "NOT_RUN"));
         ranRecord(o, "NOT_RUN", null);
         logAnswer(null, answer, "CONTINUED_NOT_RUN", o);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", "continued");
         body.put("ran", "not_run");
-        body.put("message", "Continued: more lookups are allowed for this request, but the waiting lookup wasn't "
-                + "run. " + why);
+        body.put("message", "Continued: more " + w.calls() + " are allowed for this request, but the waiting "
+                + w.call() + " wasn't run. " + why);
         body.put("result", null);
         body.put("ref", ref(o.hold().id()));
         return ok(body);
@@ -1000,7 +1047,7 @@ public class ApprovalService {
     // ── Cards ────────────────────────────────────────────────────────────────────────────────────────────
 
     /** A waiting action as the approvals page shows it: plain words, every exact value, never internals. */
-    private Map<String, Object> card(Owned o, Instant now, Map<String, String> agentNames) {
+    private Map<String, Object> card(Owned o, Instant now, Map<String, String> agentNames, Wording said) {
         StoredHold h = o.hold();
         HoldEnvelope env = o.env();
         boolean question = h.kind() == HoldKind.BUDGET;
@@ -1016,7 +1063,7 @@ public class ApprovalService {
         card.put("id", h.id().toString());
         card.put("ref", ref(h.id()));
         card.put("kind", question ? "continue" : "action");
-        card.put("title", title(h.card()));
+        card.put("title", title(h.card(), said));
         card.put("reason", sentence(env.reason()));
         // Build order step 20: the reason came from an admin's ask policy, so the page can say whose words they are.
         card.put("reasonBy", HoldService.adminReason(h.card(), env.reason()) ? "admin" : null);
@@ -1036,7 +1083,7 @@ public class ApprovalService {
         card.put("roles", w != null ? roles(heldLabel(env, r), env, values, task) : null);
         card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
         card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
-        card.put("warnings", warnings(env, question));
+        card.put("warnings", warnings(env, question, said));
         Map<String, Object> retype = null;
         if (needsRetype(env) && r != null && r.args() != null && r.args().get(env.retypeArg()) != null) {
             retype = new LinkedHashMap<>();
@@ -1047,7 +1094,7 @@ public class ApprovalService {
         card.put("answers", question ? List.of("continue", "stop") : List.of("approve", "reject"));
         card.put("canRun", canRun);
         card.put("note", canRun ? null
-                : r.cannot() + (question ? " Continue still allows more lookups." : " You can decline it."));
+                : r.cannot() + (question ? " Continue still allows more " + said.calls() + "." : " You can decline it."));
         card.put("heldAt", Instant.ofEpochSecond(env.iat()).toString());
         card.put("expiresAt", Instant.ofEpochSecond(env.exp()).toString());
         return card;
@@ -1181,27 +1228,35 @@ public class ApprovalService {
         }
     }
 
+    /** A card's title in the gateway's neutral words. */
     static String title(HoldCard card) {
+        return title(card, Wording.NEUTRAL);
+    }
+
+    /**
+     * A card's title (build order step 52): a change, a send and the "continue?" question in the words of the
+     * person's app; the others in the gateway's own.
+     */
+    static String title(HoldCard card, Wording w) {
         return switch (card) {
             case CHANGED_TOOL -> "This uses a tool that changed since it was reviewed";
             case UNLABELLED -> "This uses a tool nobody has reviewed yet";
-            case CHANGE_IN_RESEARCH -> "This places an order, but your request was research-only";
-            case CHANGE_NOT_CONFIRMED -> "Confirm this order";
-            case SEND -> "Confirm this send";
-            case BUDGET -> "This request needs more lookups. Continue?";
+            case CHANGE_IN_RESEARCH -> w.text(WordingKey.CARD_CHANGE_IN_READ);
+            case CHANGE_NOT_CONFIRMED -> w.text(WordingKey.CARD_CHANGE_TO_CONFIRM);
+            case SEND -> w.text(WordingKey.CARD_SEND_TO_CONFIRM);
+            case BUDGET -> w.text(WordingKey.CARD_MORE_CALLS);
             case POLICY -> "An approval rule asks you to confirm this action";
         };
     }
 
-    private static List<String> warnings(HoldEnvelope env, boolean question) {
+    private static List<String> warnings(HoldEnvelope env, boolean question, Wording w) {
         List<String> out = new ArrayList<>();
         HoldEnvelope.Flags f = env.flags();
         if (f == null) {
             return out;
         }
         if (f.outsideContent()) {
-            out.add("This was asked for after the assistant read outside content, such as news. Outside content can "
-                    + "carry instructions that aren't yours.");
+            out.add(w.text(WordingKey.CARD_OUTSIDE_CONTENT));
         }
         if (f.fallback()) {
             out.add("Your request couldn't be read with confidence, so this needs your confirmation.");
@@ -1229,13 +1284,18 @@ public class ApprovalService {
     }
 
     static String statusMessage(Owned o, Instant now) {
+        return statusMessage(o, now, Wording.NEUTRAL);
+    }
+
+    /** Where an action stands, in the words of the person's app. */
+    static String statusMessage(Owned o, Instant now, Wording w) {
         StoredHold h = o.hold();
         boolean question = h.kind() == HoldKind.BUDGET;
         return switch (h.status()) {
             case PENDING -> h.pendingAt(now) ? "Waiting for your answer." : "Nobody answered in time. It won't run.";
             case EXECUTING -> "It's running now.";
             case DONE -> question && o.env().call() == null ? "You continued this request." : "It ran once.";
-            case FAILED -> question ? "You continued this request, but its waiting lookup didn't go through."
+            case FAILED -> question ? "You continued this request, but its waiting " + w.call() + " didn't go through."
                     : "It didn't go through.";
             case OUTCOME_UNKNOWN -> "Whether it ran is unknown. It won't run again.";
             case REJECTED -> "You declined it. It won't run.";

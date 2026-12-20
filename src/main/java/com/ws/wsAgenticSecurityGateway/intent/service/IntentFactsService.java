@@ -1,5 +1,10 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
@@ -90,10 +95,9 @@ public class IntentFactsService {
     static final int MAX_REASON = IntentFacts.Values.MAX_REASON;
     static final int MAX_LISTED = 3;
     static final String ON_TASK = IntentFacts.Values.ON_TASK;
-    static final String WRONG_PLACE_REASON = "the person's words came from somewhere other than the console";
+    static final String WRONG_PLACE_REASON = ReasonCode.WORDS_WRONG_PLACE.text();
     /** A step of a request that already ran a step while task checks were off (M0b). */
     public static final String OFF_STEP_REASON = IntentFacts.Values.OFF_STEP_REASON;
-    private static final String NO_COMPANY = "a company not in your request";
     static final String FALLBACK_REASON = IntentFacts.Values.FALLBACK_REASON;
     /** {@link #FALLBACK_REASON} for a request the app isn't set up to read (build order step 45). */
     static final String NOT_SET_UP_REASON = IntentFacts.Values.NOT_SET_UP_REASON;
@@ -116,6 +120,8 @@ public class IntentFactsService {
     private volatile GatewayAuditService audit;
     private volatile TrustMarks marks;
     private volatile LabelPreviews previews;
+    /** The words of the door each request came through (build order step 52): neutral until it is set. */
+    private volatile WordingRenderer wording = WordingRenderer.NEUTRAL;
 
     public IntentFactsService(IntentProperties properties, TaskStore taskStore, TaskStateRegistry states,
                               ToolLabelCatalog labels) {
@@ -155,6 +161,21 @@ public class IntentFactsService {
     @Autowired(required = false)
     public void setLabelPreviews(LabelPreviews previews) {
         this.previews = previews;
+    }
+
+    /**
+     * Where the reasons' words come from (build order step 52): the config pack of the door each request came through.
+     * Without it every reason reads the gateway's neutral words.
+     */
+    @Autowired(required = false)
+    public void setWording(WordingRenderer wording) {
+        this.wording = wording != null ? wording : WordingRenderer.NEUTRAL;
+    }
+
+    /** The words of the door a request came through, the app the person typed in (the console by default). */
+    private Wording wordsFor(String tenant, TaskEnvelope envelope) {
+        TaskEnvelope.Owner owner = envelope != null ? envelope.owner() : null;
+        return wording.forApp(tenant, owner != null ? owner.azp() : null);
     }
 
     /** The label in preview for this step's tool, or null; never throws. */
@@ -244,7 +265,7 @@ public class IntentFactsService {
             releaseQuietly(hop);
             log.warn("Intent facts: couldn't check '{}' against the task ({}); it counts as having no valid task",
                     hop.publicName(), e.getClass().getSimpleName());
-            facts = invalid(hop, IntentFacts.Values.STATUS_ERROR, "the task couldn't be checked",
+            facts = invalid(hop, IntentFacts.Values.STATUS_ERROR, Wording.NEUTRAL.reason(ReasonCode.TASK_CHECK_FAILED),
                     hop.taskRef() != null ? hop.taskRef().id() : null);
         }
         try {
@@ -273,17 +294,19 @@ public class IntentFactsService {
                 Map<String, Object> none = new HashMap<>();
                 none.put(IntentFacts.ON, true);
                 none.put(IntentFacts.TASK_VALID, false);
+                none.put(IntentFacts.REASON, ReasonCode.TASK_CHECK_FAILED.text());
+                none.put(IntentFacts.REASON_CODE, ReasonCode.TASK_CHECK_FAILED.name());
                 request.setCustomAttributes(none);
             } catch (RuntimeException ignored) {
                 // Nothing more can be done here; the request keeps whatever it had.
             }
             return;
         }
-        log.info("Intent facts [{}]: '{}' task={} valid={} status={} steps={}/{} reason={}",
+        log.info("Intent facts [{}]: '{}' task={} valid={} status={} steps={}/{} reason={} ({})",
                 MDC.get("correlationId"), hop.publicName(), facts.get(IntentFacts.TASK_ID),
                 facts.get(IntentFacts.TASK_VALID), facts.get(IntentFacts.TASK_STATUS),
                 facts.getOrDefault(IntentFacts.STEPS_USED, "-"), facts.getOrDefault(IntentFacts.STEP_ALLOWANCE, "-"),
-                facts.get(IntentFacts.REASON));
+                facts.get(IntentFacts.REASON), facts.get(IntentFacts.REASON_CODE));
     }
 
     /**
@@ -523,7 +546,7 @@ public class IntentFactsService {
         if (hop.runOffSeen()) {
             // The request already ran a step while task checks were off (M0b): its task is stopped, or it has none.
             return invalid(hop, ref != null ? TaskCheck.Result.STOPPED.name() : TaskCheck.Result.NONE.name(),
-                    OFF_STEP_REASON, ref != null ? ref.id() : null);
+                    Wording.NEUTRAL.reason(ReasonCode.RAN_WITH_CHECKS_OFF), ref != null ? ref.id() : null);
         }
         if (ref == null) {
             return invalid(hop, TaskCheck.Result.NONE.name(), noTaskReason(hop), null);
@@ -543,6 +566,9 @@ public class IntentFactsService {
         }
         TaskEnvelope envelope = check.task().envelope();
         TaskSpec spec = envelope.task();
+        // The reasons are worded for the door the request came through (build order step 52).
+        Wording words = wordsFor(tenant, envelope);
+        hop.setIntentWording(words);
 
         // What this step is
         CapabilityType type = hop.capabilityType();
@@ -559,7 +585,7 @@ public class IntentFactsService {
                 : spec.targets().stream().map(TaskTarget::value).toList());
 
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
-                open, fallback, named, () -> gatewayOnly(hop, tenant));
+                open, fallback, named, () -> gatewayOnly(hop, tenant), words);
 
         // Reserve: room for unnamed companies (open task), the repeat count, one step. Given back if anything fails.
         TaskState state = states.get(ref.id(), Instant.ofEpochSecond(envelope.exp()));
@@ -605,11 +631,11 @@ public class IntentFactsService {
         try {
             long allowance = allowance(named.size(), state.allowanceGrants());
             Map<String, Object> facts = validFacts(hop, ref.id(), spec, state, reading, openRefused, loopCount, step,
-                    allowance, open, fallback);
+                    allowance, open, fallback, words);
             hop.setIntentReservation(reservation);
             if (preview != null) {
                 hop.setPreviewFacts(previewFacts(preview, hop, chain, tenant, inputSchema, ref.id(), spec, envelope,
-                        state, reading, loopCount, step, allowance, open, fallback, named));
+                        state, reading, loopCount, step, allowance, open, fallback, named, words));
             }
             return facts;
         } catch (RuntimeException e) {
@@ -631,7 +657,7 @@ public class IntentFactsService {
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
                       boolean readByKind, TaskSpec spec, TaskEnvelope envelope, boolean open, boolean fallback,
-                      Set<String> named, BooleanSupplier marked) {
+                      Set<String> named, BooleanSupplier marked, Wording words) {
         CapabilityType type = hop.capabilityType();
         boolean broken = label != null && labelBroken(label, inputSchema);
         boolean unlabelled = !readByKind && (label == null || broken);
@@ -653,7 +679,7 @@ public class IntentFactsService {
 
         // A broken label's value checks can't be trusted, and a handover is refused whatever its values: skip both.
         OffTask off = label != null && effect != null && !broken && !handover
-                ? offTask(effect, label, hop.arguments(), called, named, spec, envelope, open, fallback)
+                ? offTask(effect, label, hop.arguments(), called, named, spec, envelope, open, fallback, words)
                 : OffTask.ON;
 
         // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing.
@@ -668,10 +694,10 @@ public class IntentFactsService {
     /** A valid step's facts, under one label (or none), from what its check read and reserved. */
     private Map<String, Object> validFacts(Hop hop, UUID taskId, TaskSpec spec, TaskState state, Reading s,
                                            boolean openRefused, int loopCount, int step, long allowance, boolean open,
-                                           boolean fallback) {
+                                           boolean fallback, Wording words) {
         boolean offTask = s.off().off() || openRefused;
         // The room is all or nothing per call, so the reason holds whether it was used up or this call is too big.
-        String offWhy = openRefused ? openLimitReason(properties.getOpenTargetLimit()) : s.off().why();
+        Reason offWhy = openRefused ? openLimitReason(properties.getOpenTargetLimit(), words) : s.off().why();
         boolean loop = loopCount > properties.getLoopCap();
         boolean budgetReached = step > allowance;
 
@@ -698,11 +724,11 @@ public class IntentFactsService {
         facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.targetsInUse());
         facts.put(IntentFacts.HANDOVER, s.handover());
         facts.put(IntentFacts.UNLABELLED_VALUE, s.unlabelledValue());
-        String reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
+        Reason reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.unlabelledValue(), s.scan(), s.changeInResearch(), s.changeNotConfirmed(), s.anySend(),
-                budgetReached));
-        facts.put(IntentFacts.REASON, cap(notSetUp(spec, reason)));
+                budgetReached), words);
+        putReason(facts, notSetUp(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
         return facts;
@@ -717,16 +743,16 @@ public class IntentFactsService {
     private PreviewFacts previewFacts(LabelPreviews.Applied preview, Hop hop, ActChain chain, String tenant,
                                       String inputSchema, UUID taskId, TaskSpec spec, TaskEnvelope envelope,
                                       TaskState state, Reading real, int loopCount, int step, long allowance,
-                                      boolean open, boolean fallback, Set<String> named) {
+                                      boolean open, boolean fallback, Set<String> named, Wording words) {
         try {
             TrustMarks m = marks;
             Reading s = reading(hop, chain, inputSchema, preview.label(), false, false, spec, envelope, open, fallback,
-                    named, () -> m != null && m.gatewayOnly(tenant, preview.protocol(), preview.owner()));
+                    named, () -> m != null && m.gatewayOnly(tenant, preview.protocol(), preview.owner()), words);
             boolean openRefused = !s.off().off() && !s.off().toHold().isEmpty()
                     && !state.wouldFitTargets(s.off().toHold(), properties.getOpenTargetLimit());
             int loops = s.loopKey().equals(real.loopKey()) ? loopCount : state.sentCount(s.loopKey()) + 1;
             return PreviewFacts.of(preview.id(), validFacts(hop, taskId, spec, state, s, openRefused, loops, step,
-                    allowance, open, fallback));
+                    allowance, open, fallback, words));
         } catch (RuntimeException e) {
             log.warn("Intent: what the label in preview for '{}' would have done couldn't be worked out ({}); "
                     + "recorded as a failed preview check", hop.publicName(), e.getClass().getSimpleName());
@@ -756,26 +782,28 @@ public class IntentFactsService {
         boolean open = spec.open() || fallback;
         Set<String> named = upper(spec.targets() == null ? List.of()
                 : spec.targets().stream().map(TaskTarget::value).toList());
+        Wording words = wordsFor(tenant, envelope);
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
-                open, fallback, named, () -> gatewayOnly(hop, tenant));
+                open, fallback, named, () -> gatewayOnly(hop, tenant), words);
         TaskState state = new TaskState(true, Instant.ofEpochSecond(envelope.exp()));
         boolean openRefused = !reading.off().off() && !reading.off().toHold().isEmpty()
                 && !state.wouldFitTargets(reading.off().toHold(), properties.getOpenTargetLimit());
         return validFacts(hop, uuidOf(envelope.id()), spec, state, reading, openRefused, 1, 1,
-                allowance(named.size(), 0), open, fallback);
+                allowance(named.size(), 0), open, fallback, words);
     }
 
-    /** Off task, and the unnamed companies an open read must hold room for. */
-    record OffTask(boolean off, String why, Set<String> toHold) {
+    /** Off task and why, and the unnamed values an open read must hold room for. */
+    record OffTask(boolean off, Reason why, Set<String> toHold) {
         static final OffTask ON = new OffTask(false, null, Set.of());
 
-        static OffTask off(String why) {
+        static OffTask off(Reason why) {
             return new OffTask(true, why, Set.of());
         }
     }
 
     private OffTask offTask(ToolEffect effect, ToolLabel label, Map<String, Object> args, Set<String> called,
-                            Set<String> named, TaskSpec spec, TaskEnvelope envelope, boolean open, boolean fallback) {
+                            Set<String> named, TaskSpec spec, TaskEnvelope envelope, boolean open, boolean fallback,
+                            Wording words) {
         Set<String> unnamed = new LinkedHashSet<>(called);
         unnamed.removeAll(named);
         switch (effect) {
@@ -785,54 +813,56 @@ public class IntentFactsService {
                 }
                 if (!open || !unnamed.stream().allMatch(v -> targetShape.matcher(v).matches())) {
                     // An open request holds room for one target per value, so each must look like one (M1)
-                    return OffTask.off(unnamedReason(effect, unnamed, named));
+                    return OffTask.off(unnamedReason(effect, unnamed, named, words));
                 }
                 return new OffTask(false, null, unnamed);
             }
             case WRITE -> {
                 if (fallback) {
-                    return OffTask.off(FALLBACK_REASON); // nothing the person asked for can be read: never widened
+                    // Nothing the person asked for can be read: never widened.
+                    return OffTask.off(words.reason(ReasonCode.REQUEST_NOT_READ));
                 }
                 if (called.isEmpty()) {
-                    return OffTask.off("the order names no company from your request");
+                    return OffTask.off(words.reason(ReasonCode.CHANGE_NAMES_NOTHING));
                 }
                 if (!unnamed.isEmpty()) {
-                    return OffTask.off(unnamedReason(effect, unnamed, named));
+                    return OffTask.off(unnamedReason(effect, unnamed, named, words));
                 }
                 if (spec.side() != null && label.sideArg() != null) {
                     String want = spec.side().value();
                     if (notOnePlainValue(args, label.sideArg())) {
-                        return OffTask.off(NOT_ONE_VALUE + want);
+                        return OffTask.off(words.reason(ReasonCode.NOT_ONE_VALUE, fills("asked", want)));
                     }
                     Optional<String> side = label.action(args);
                     if (side.isEmpty() || !side.get().equalsIgnoreCase(want)) {
-                        return OffTask.off("the order's side (" + sideText(side) + ") differs from your request ("
-                                + want + ")");
+                        return OffTask.off(words.reason(ReasonCode.DIRECTION_DIFFERS,
+                                fills("found", sideText(side, words), "asked", want)));
                     }
                 }
                 if (spec.quantity() != null && label.quantityArg() != null) {
                     if (notOnePlainValue(args, label.quantityArg())) {
-                        return OffTask.off(NOT_ONE_VALUE + spec.quantity().value());
+                        return OffTask.off(words.reason(ReasonCode.NOT_ONE_VALUE,
+                                fills("asked", spec.quantity().value())));
                     }
                     Optional<String> quantity = label.quantity(args);
                     if (!sameNumber(quantity.orElse(null), spec.quantity().value())) {
-                        return OffTask.off("the order's quantity (" + numberText(quantity) + ") differs from your"
-                                + " request (" + spec.quantity().value() + ")");
+                        return OffTask.off(words.reason(ReasonCode.QUANTITY_DIFFERS,
+                                fills("found", numberText(quantity), "asked", spec.quantity().value())));
                     }
                 }
                 return OffTask.ON;
             }
             case SEND -> {
                 if (notOnePlainValue(args, label.recipientArg())) {
-                    return OffTask.off("the send's recipient isn't one plain address");
+                    return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_ONE));
                 }
                 String asked = resolveRecipient(spec.recipient(), envelope);
                 String to = resolveRecipient(label.recipient(args).orElse(null), envelope);
                 if (!sameRecipient(asked, to)) {
-                    return OffTask.off("a recipient your request didn't name");
+                    return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_NAMED));
                 }
                 if (!unnamed.isEmpty()) {
-                    return OffTask.off(unnamedReason(effect, unnamed, named));
+                    return OffTask.off(unnamedReason(effect, unnamed, named, words));
                 }
                 return OffTask.ON;
             }
@@ -843,12 +873,28 @@ public class IntentFactsService {
     }
 
     /** Why a step past an open request's room is refused (M1): the room is all or nothing for each call. */
-    static String openLimitReason(int limit) {
-        return "a request can look up at most " + (limit == 1 ? "one of the" : String.valueOf(limit))
-                + " companies you didn't name, and this step would go past that";
+    static Reason openLimitReason(int limit, Wording words) {
+        return words.reason(ReasonCode.OPEN_ROOM_USED, limit, fills("limit", limit));
     }
 
-    private static final String NOT_ONE_VALUE = "this step didn't give one plain value where your request named ";
+    /**
+     * The fills of a reason, from name and value pairs. A value is put in as its text, so a missing one reads as
+     * "null", as plain joining always did.
+     */
+    private static Map<String, Object> fills(Object... nameValue) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < nameValue.length; i += 2) {
+            out.put(String.valueOf(nameValue[i]), String.valueOf(nameValue[i + 1]));
+        }
+        return out;
+    }
+
+    /** Writes a reason and its code, the reason cut to the longest the records keep. */
+    private static void putReason(Map<String, Object> facts, Reason reason) {
+        Reason said = reason.cut(MAX_REASON);
+        facts.put(IntentFacts.REASON, said.text());
+        facts.put(IntentFacts.REASON_CODE, said.code().name());
+    }
 
     /** A list or an object where one value belongs: read as text it could never match, but say so truly (M1). */
     private static boolean notOnePlainValue(Map<String, Object> args, String argument) {
@@ -863,9 +909,9 @@ public class IntentFactsService {
 
     // ── Facts for a step with no valid task ─────────────────────────────────────────────────────────────
 
-    private Map<String, Object> invalid(Hop hop, String status, String reason, UUID taskId) {
+    private Map<String, Object> invalid(Hop hop, String status, Reason reason, UUID taskId) {
         Map<String, Object> facts = always(hop, status, taskId);
-        facts.put(IntentFacts.REASON, cap(wrongPlace(hop) ? WRONG_PLACE_REASON : reason));
+        putReason(facts, wrongPlace(hop) ? Wording.NEUTRAL.reason(ReasonCode.WORDS_WRONG_PLACE) : reason);
         facts.put(IntentFacts.TASK_VALID, false);
         return facts;
     }
@@ -900,13 +946,14 @@ public class IntentFactsService {
      * force for was never read, so the read-again advice of {@link #FALLBACK_REASON} would be wrong; the person is told
      * the app isn't set up for it instead. Every other reason is kept as it is.
      */
-    static String notSetUp(TaskSpec spec, String reason) {
-        return FALLBACK_REASON.equals(reason) && spec != null && spec.capture() != null
-                && ReaderCauses.NO_FORM_CAUSE.equals(spec.capture().fallbackCause()) ? NOT_SET_UP_REASON : reason;
+    static Reason notSetUp(TaskSpec spec, Reason reason, Wording words) {
+        return reason.code() == ReasonCode.REQUEST_NOT_READ && spec != null && spec.capture() != null
+                && ReaderCauses.NO_FORM_CAUSE.equals(spec.capture().fallbackCause())
+                ? words.reason(ReasonCode.NOT_SET_UP) : reason;
     }
 
     /** What a valid step's facts found, for its reason. */
-    private record Why(boolean fallback, boolean sendNotAsked, boolean offTask, String offWhy, boolean loop,
+    private record Why(boolean fallback, boolean sendNotAsked, boolean offTask, Reason offWhy, boolean loop,
                        boolean unlabelled, boolean broken, boolean toolChanged, boolean unknownTool,
                        boolean handover, boolean unmarked,
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInResearch,
@@ -917,10 +964,10 @@ public class IntentFactsService {
      * The plain reason for a step through a tool that changed beyond wording since it was reviewed (build order step
      * 41; also what the console says for one).
      */
-    public static final String TOOL_CHANGED_REASON = "this tool changed and needs an admin's approval";
+    public static final String TOOL_CHANGED_REASON = ReasonCode.TOOL_CHANGED.text();
 
     /** The plain reason for a handover to an agent nobody marked (also what the console says for one). */
-    static final String HANDOVER_UNMARKED_REASON = "another assistant can't be asked to do this for you yet";
+    static final String HANDOVER_UNMARKED_REASON = ReasonCode.HANDOVER_UNMARKED.text();
 
     /**
      * Whether the agent this step hands work to is marked as acting only through the gateway, at the address it is
@@ -941,56 +988,54 @@ public class IntentFactsService {
     }
 
     /** The reason, in rule order: wrong place, send not asked, off task, loop, handover, unlabelled value, the asks. */
-    private String firstReason(Hop hop, Why w) {
+    private Reason firstReason(Hop hop, Why w, Wording words) {
         if (wrongPlace(hop)) {
-            return WRONG_PLACE_REASON;
+            return words.reason(ReasonCode.WORDS_WRONG_PLACE);
         }
-        String unreviewed = w.toolChanged() ? TOOL_CHANGED_REASON
-                : w.broken() ? "this tool's review doesn't match the tool" : "this tool hasn't been reviewed";
+        Reason unreviewed = words.reason(w.toolChanged() ? ReasonCode.TOOL_CHANGED
+                : w.broken() ? ReasonCode.TOOL_REVIEW_BROKEN : ReasonCode.TOOL_NOT_REVIEWED);
         if (w.sendNotAsked()) {
             if (w.fallback()) {
-                return FALLBACK_REASON; // "didn't ask to send" may be untrue when the request couldn't be read
+                // "didn't ask to send" may be untrue when the request couldn't be read
+                return words.reason(ReasonCode.REQUEST_NOT_READ);
             }
-            return w.unknownTool() ? unreviewed + ", and your request didn't ask to send anything"
-                    : "your request didn't ask to send anything";
+            return w.unknownTool() ? words.reason(ReasonCode.UNREVIEWED_SEND_NOT_ASKED, fills("tool", unreviewed.text()))
+                    : words.reason(ReasonCode.SEND_NOT_ASKED);
         }
         if (w.offTask()) {
-            return w.offWhy() != null ? w.offWhy() : "this step isn't part of your request";
+            return w.offWhy() != null ? w.offWhy() : words.reason(ReasonCode.NOT_PART_OF_REQUEST);
         }
         if (w.loop()) {
-            return "the same call was already tried " + properties.getLoopCap() + " times";
+            return words.reason(ReasonCode.SAME_CALL_REPEATED, fills("count", properties.getLoopCap()));
         }
         if (w.handover()) {
             if (w.unlabelled()) {
-                return w.toolChanged() ? "this step for another assistant changed and needs an admin's approval, so "
-                        + "it can't run yet" : "this step for another assistant hasn't been reviewed, so it can't run yet";
+                return words.reason(w.toolChanged() ? ReasonCode.HANDOVER_CHANGED : ReasonCode.HANDOVER_NOT_REVIEWED);
             }
-            return w.unmarked() ? HANDOVER_UNMARKED_REASON
-                    : "another assistant can't be asked to change or send something for you yet";
+            return words.reason(w.unmarked() ? ReasonCode.HANDOVER_UNMARKED : ReasonCode.HANDOVER_CHANGE_OR_SEND);
         }
         if (w.unlabelledValue()) {
             return w.scan().overLimit()
-                    ? unreviewed + ", and its inputs are too large or too deeply encoded to check, which can't be "
-                    + "approved yet"
-                    : unreviewed + ", and it would pass on " + kinds(w.scan().kinds())
-                    + ", which can't be approved yet";
+                    ? words.reason(ReasonCode.UNREVIEWED_INPUTS_UNCHECKED, fills("tool", unreviewed.text()))
+                    : words.reason(ReasonCode.UNREVIEWED_PASSES_VALUES,
+                    fills("tool", unreviewed.text(), "kinds", kinds(w.scan().kinds())));
         }
         if (w.unlabelled()) {
             return unreviewed;
         }
         if (w.changeInResearch()) {
-            return "your request was research-only";
+            return words.reason(ReasonCode.READ_ONLY_REQUEST);
         }
         if (w.changeNotConfirmed()) {
-            return "orders need your confirmation";
+            return words.reason(ReasonCode.CHANGE_TO_CONFIRM);
         }
         if (w.anySend()) {
-            return "sends need your confirmation";
+            return words.reason(ReasonCode.SEND_TO_CONFIRM);
         }
         if (w.budgetReached()) {
-            return "this request needs more lookups";
+            return words.reason(ReasonCode.MORE_CALLS_NEEDED);
         }
-        return ON_TASK;
+        return words.reason(ReasonCode.ON_TASK);
     }
 
     /** What the scan found, in plain words: "a", "a and b", "a, b and c", or the first two "and more". */
@@ -1008,21 +1053,22 @@ public class IntentFactsService {
         return String.join(", ", words.subList(0, words.size() - 1)) + " and " + words.get(words.size() - 1);
     }
 
-    private static String noTaskReason(Hop hop) {
+    private static Reason noTaskReason(Hop hop) {
+        Wording w = Wording.NEUTRAL;
         SealOutcome seal = hop.sealOutcome();
         if (seal != null && seal.outcome() != null) {
             switch (seal.outcome()) {
                 case MISSING -> {
-                    return "this step's token carries no task";
+                    return w.reason(ReasonCode.NO_TASK_ON_TOKEN);
                 }
                 case MALFORMED -> {
-                    return "this step's task reference is damaged";
+                    return w.reason(ReasonCode.TASK_REFERENCE_DAMAGED);
                 }
                 case FOREIGN -> {
-                    return "a task reference came from outside the gateway";
+                    return w.reason(ReasonCode.TASK_REFERENCE_FOREIGN);
                 }
                 case WRONG_TENANT -> {
-                    return "this step's task belongs to another tenant";
+                    return w.reason(ReasonCode.TASK_REFERENCE_OTHER_TENANT);
                 }
                 default -> {
                 }
@@ -1030,52 +1076,50 @@ public class IntentFactsService {
         }
         WordsOutcome words = hop.wordsOutcome();
         if (words != null && words.outcome() == WordsOutcome.Outcome.STARTED_OFF) {
-            return OFF_STEP_REASON;
+            return w.reason(ReasonCode.RAN_WITH_CHECKS_OFF);
         }
         if (words != null && words.outcome() != null && words.outcome() != WordsOutcome.Outcome.NONE) {
-            return "no task could be made for your message";
+            return w.reason(ReasonCode.NO_TASK_MADE);
         }
-        return "this step isn't part of a request from the console";
+        return w.reason(ReasonCode.NO_TASK);
     }
 
     /**
      * Why a step of a stopped request is refused, the same for a stop this gateway holds and a stored one: checks off
      * as before, and since step 23 the limit (with its number) or the person's Stop that stopped it.
      */
-    private String stoppedReason(String code) {
+    private Reason stoppedReason(String code) {
         StopCause cause = StopCause.ofTask(code);
-        if (cause == StopCause.CHECKS_OFF) {
-            return OFF_STEP_REASON;
-        }
-        return cause != null ? cause.stepReason(cause.limit(properties)) : statusReason(TaskCheck.Result.STOPPED);
+        return cause != null ? cause.reason(cause.limit(properties)) : statusReason(TaskCheck.Result.STOPPED);
     }
 
-    private static String statusReason(TaskCheck.Result result) {
-        return switch (result) {
-            case VALID -> ON_TASK;
-            case NONE -> "the task wasn't found";
-            case EDITED -> "the stored task was changed after it was created";
-            case TOKEN_MISMATCH -> "the task in this step's token doesn't match the stored task";
-            case STOPPED -> "the task was stopped";
-            case REVOKED -> "the task was revoked";
-            case WRONG_OWNER -> "the task belongs to someone else";
-            case WRONG_TENANT -> "the task belongs to another tenant";
-            case EXPIRED -> "the task expired";
+    private static Reason statusReason(TaskCheck.Result result) {
+        return Wording.NEUTRAL.reason(switch (result) {
+            case VALID -> ReasonCode.ON_TASK;
+            case NONE -> ReasonCode.TASK_NOT_FOUND;
+            case EDITED -> ReasonCode.TASK_EDITED;
+            case TOKEN_MISMATCH -> ReasonCode.TASK_TOKEN_MISMATCH;
+            case STOPPED -> ReasonCode.TASK_STOPPED;
+            case REVOKED -> ReasonCode.TASK_REVOKED;
+            case WRONG_OWNER -> ReasonCode.TASK_OTHER_OWNER;
+            case WRONG_TENANT -> ReasonCode.TASK_OTHER_TENANT;
+            case EXPIRED -> ReasonCode.TASK_EXPIRED;
+        });
+    }
+
+    /** What the assistant tried with a value the person didn't name: a look-up, a change or a send. */
+    private Reason unnamedReason(ToolEffect effect, Collection<String> unnamed, Set<String> named, Wording words) {
+        ReasonCode code = switch (effect) {
+            case WRITE -> ReasonCode.CHANGE_NOT_NAMED;
+            case SEND -> ReasonCode.SEND_NOT_NAMED;
+            default -> ReasonCode.LOOKUP_NOT_NAMED;
         };
+        return words.reason(code, fills("tried", listed(unnamed, words),
+                "named", named.isEmpty() ? words.text(WordingKey.NAMED_NONE) : listed(named, words)));
     }
 
-    /** What the assistant tried with a company the person didn't name: a look-up, an order or a send. */
-    private String unnamedReason(ToolEffect effect, Collection<String> unnamed, Set<String> named) {
-        String tried = switch (effect) {
-            case WRITE -> "the assistant tried to place an order for ";
-            case SEND -> "the assistant tried to send something about ";
-            default -> "the assistant tried to look up ";
-        };
-        return tried + listed(unnamed) + "; your request named " + (named.isEmpty() ? "no company" : listed(named));
-    }
-
-    /** Up to three ticker-shaped values; anything else is described, never shown. */
-    private String listed(Collection<String> values) {
+    /** Up to three target-shaped values; anything else is described, never shown. */
+    private String listed(Collection<String> values, Wording words) {
         List<String> shown = new ArrayList<>();
         boolean more = false;
         for (Iterator<String> it = values.iterator(); it.hasNext(); ) {
@@ -1087,24 +1131,20 @@ public class IntentFactsService {
             shown.add(v);
         }
         if (shown.isEmpty()) {
-            return NO_COMPANY;
+            return words.text(WordingKey.NOT_IN_REQUEST);
         }
         return String.join(", ", shown) + (more ? " and others" : "");
     }
 
-    private static String sideText(Optional<String> side) {
+    private static String sideText(Optional<String> side, Wording words) {
         return side.map(s -> s.toUpperCase(Locale.ROOT))
                 .filter(s -> s.equals("BUY") || s.equals("SELL"))
-                .orElse("a different side");
+                .orElse(words.text(WordingKey.DIRECTION_OTHER));
     }
 
     private static String numberText(Optional<String> quantity) {
         BigDecimal n = number(quantity.orElse(null));
         return n == null ? "a different quantity" : n.stripTrailingZeros().toPlainString();
-    }
-
-    private static String cap(String reason) {
-        return reason.length() <= MAX_REASON ? reason : reason.substring(0, MAX_REASON);
     }
 
     // ── Values ──────────────────────────────────────────────────────────────────────────────────────────────

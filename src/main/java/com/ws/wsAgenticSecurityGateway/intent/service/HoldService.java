@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
@@ -96,7 +97,8 @@ public class HoldService {
             + "whether to continue (ref %s). If they do, this call runs once and the result goes to them. Do not retry it.";
     static final String BUDGET_ASKED_STEP = "This request has used its allowance of steps, so the person was asked "
             + "whether to continue (ref %s). This step was not run; it can be tried again once they continue.";
-    static final String BUDGET_WAITING = "Waiting for the person to allow more lookups (ref %s). This step was not run.";
+    /** Waiting on the "continue?" question (build order step 52: its steps in the words of the request's door). */
+    static final String BUDGET_WAITING = "Waiting for the person to allow more %s (ref %s). This step was not run.";
     static final String ALREADY_HANDLED = "This exact action was already approved and handled for this request (ref %s)."
             + " It will not run again.";
     static final String DECLINED = "The person declined this action (ref %s). It was not run and won't be.";
@@ -326,7 +328,7 @@ public class HoldService {
             if (budgetAsked) {
                 Optional<StoredHold> waiting = liveQuestion(q, ref.id(), state, now);
                 if (waiting.isPresent()) {
-                    return budgetWaiting(waiting.get());
+                    return budgetWaiting(waiting.get(), q.hop().intentWording());
                 }
                 if (onlyBudget) {
                     return askToContinue(q, r, ref, f, askedBy, tool, callMac, argsJson, now);
@@ -395,7 +397,7 @@ public class HoldService {
                     state.questionOpened(h.id());
                     return tool && Objects.equals(callMac, h.callMac())
                             ? new HoldOutcome(HoldOutcome.Result.SAME, h.id(), true, String.format(HELD, h.id()))
-                            : budgetWaiting(h);
+                            : budgetWaiting(h, q.hop().intentWording());
                 }
                 // A question past its expiry still holds the slot: expire it, then ask again (once).
                 if (store.expire(h.id(), "nobody answered in time", now)) {
@@ -439,9 +441,9 @@ public class HoldService {
         }
     }
 
-    private static HoldOutcome budgetWaiting(StoredHold question) {
+    private static HoldOutcome budgetWaiting(StoredHold question, Wording words) {
         return new HoldOutcome(HoldOutcome.Result.BUDGET_WAITING, question.id(), true,
-                String.format(BUDGET_WAITING, question.id()));
+                String.format(BUDGET_WAITING, words.calls(), question.id()));
     }
 
     /** Whether the step has a valid task this hold can be bound to (the same one the facts were worked out for). */

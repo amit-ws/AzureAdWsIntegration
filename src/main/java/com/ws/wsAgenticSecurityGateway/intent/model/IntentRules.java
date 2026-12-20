@@ -107,8 +107,8 @@ public final class IntentRules {
                     "The person didn't ask for anything to be sent, so this step was not run.",
                     "A send, or an unreviewed tool, the person didn't ask for"),
             new Rule(OFF_TASK, 23, Kind.DENY, IntentFacts.OFF_TASK,
-                    "Blocks a step outside what the person asked for, such as a company they didn't name, a "
-                            + "different order or another recipient." + APPLIES,
+                    "Blocks a step outside what the person asked for, such as a value they didn't name, a "
+                            + "different change or another recipient." + APPLIES,
                     "This step is outside what the person asked for, so it was not run.",
                     "Outside the request"),
             new Rule(LOOP, 24, Kind.DENY, IntentFacts.LOOP,
@@ -134,11 +134,11 @@ public final class IntentRules {
                     "Asks the person before a tool the gateway has no label for is used." + APPLIES, null,
                     "A tool with no label"),
             new Rule(CHANGE_IN_RESEARCH, 41, Kind.ASK, IntentFacts.CHANGE_IN_RESEARCH,
-                    "Asks the person before any change, such as an order, in a request that only asked for "
-                            + "information." + APPLIES, null,
+                    "Asks the person before any change in a request that only asked for information." + APPLIES,
+                    null,
                     "A change in a request for information"),
             new Rule(CHANGE_NOT_CONFIRMED, 42, Kind.ASK, IntentFacts.CHANGE_NOT_CONFIRMED,
-                    "Asks the person to confirm every change they asked for, such as an order." + APPLIES, null,
+                    "Asks the person to confirm every change they asked for." + APPLIES, null,
                     "A change to confirm"),
             new Rule(ANY_SEND, 43, Kind.ASK, IntentFacts.ANY_SEND,
                     "Asks the person before anything is sent." + APPLIES, null,

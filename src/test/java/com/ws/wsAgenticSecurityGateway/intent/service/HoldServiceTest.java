@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import ch.qos.logback.classic.Logger;
@@ -157,6 +159,7 @@ class HoldServiceTest {
         h.setTaskRef(new TaskRef(taskId, S256));
         h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Set.of(), false, false, name,
                 envelope));
+        h.setIntentWording(FinanceWording.get()); // the console's words, as the facts service sets them (step 52)
         return h;
     }
 
@@ -527,6 +530,9 @@ class HoldServiceTest {
         assertThat(next.detail()).isEqualTo("Waiting for the person to allow more lookups (ref " + o.holdId()
                 + "). This step was not run.");
         assertThat(store.created).hasSize(1);
+        assertThat(String.format(HoldService.BUDGET_WAITING, Wording.NEUTRAL.calls(), o.holdId()))
+                .as("a door without the finance wording").isEqualTo("Waiting for the person to allow more steps (ref "
+                        + o.holdId() + "). This step was not run.");
     }
 
     @Test

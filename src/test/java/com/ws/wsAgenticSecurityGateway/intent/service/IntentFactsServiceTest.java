@@ -1,5 +1,10 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
+import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TrustMarks;
@@ -124,6 +129,8 @@ class IntentFactsServiceTest {
         fake = TestLabels.fake();
         labels.values().forEach(fake::put);
         service = new IntentFactsService(props, store, registry, fake.catalog());
+        // The finance demo's words, as a door with the finance pack in force reads them (build order step 52).
+        service.setWording(FinanceWording.renderer());
         taskId = UUID.randomUUID();
         exp = Instant.now().getEpochSecond() + 900;
 
@@ -163,8 +170,13 @@ class IntentFactsServiceTest {
     }
 
     private void givenTask(TaskSpec spec, String ownerEmail) {
+        givenTask(spec, ownerEmail, "agent-console");
+    }
+
+    /** A request typed in at a door (the app the person signed in to). */
+    private void givenTask(TaskSpec spec, String ownerEmail, String door) {
         TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
-                new TaskEnvelope.Owner(SUB, IDP, "agent-console", ownerEmail), "turn-1", "w", spec,
+                new TaskEnvelope.Owner(SUB, IDP, door, ownerEmail), "turn-1", "w", spec,
                 exp - 900, exp);
         when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), anyBoolean()))
                 .thenReturn(new TaskCheck(TaskCheck.Result.VALID, new StoredTask(taskId, env, "ACTIVE", "trace")));
@@ -421,15 +433,47 @@ class IntentFactsServiceTest {
     }
 
     @Test
+    @DisplayName("the words come from the door the request came through (build order step 52): the console's finance "
+            + "pack, another app's neutral defaults, the same code for both; a step's hold words follow its door")
+    void wordsByDoor() {
+        service.setWording(new WordingRenderer((tenant, door) ->
+                "agent-console".equals(door) ? FinanceWording.get() : Wording.NEUTRAL));
+        givenTask(research());
+        for (int i = 0; i < 3; i++) {
+            sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor");
+        }
+        Hop console = tool(QUOTE, args("symbol", "CO3"));
+        assertThat(facts(console)).containsEntry(IntentFacts.REASON, ROOM_REASON)
+                .containsEntry(IntentFacts.REASON_CODE, "OPEN_ROOM_USED");
+        assertThat(console.intentWording().calls()).isEqualTo("lookups");
+
+        taskId = UUID.randomUUID();
+        givenTask(research(), EMAIL, "helpdesk-app");
+        for (int i = 0; i < 3; i++) {
+            sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor");
+        }
+        Hop other = tool(QUOTE, args("symbol", "CO3"));
+        assertThat(facts(other)).containsEntry(IntentFacts.REASON,
+                        "a request can look up at most 3 values you didn't name, and this step would go past that")
+                .containsEntry(IntentFacts.REASON_CODE, "OPEN_ROOM_USED");
+        assertThat(other.intentWording().calls()).isEqualTo("steps");
+    }
+
+    @Test
     @DisplayName("the open-limit reason reads right for every allowed limit")
     void openLimitReasonWording() {
-        assertThat(IntentFactsService.openLimitReason(1))
+        Wording finance = FinanceWording.get();
+        assertThat(IntentFactsService.openLimitReason(1, finance).text())
                 .isEqualTo("a request can look up at most one of the companies you didn't name, and this step would go "
                         + "past that");
-        assertThat(IntentFactsService.openLimitReason(2))
+        assertThat(IntentFactsService.openLimitReason(2, finance).text())
                 .isEqualTo("a request can look up at most 2 companies you didn't name, and this step would go past "
                         + "that");
-        assertThat(IntentFactsService.openLimitReason(3)).isEqualTo(ROOM_REASON);
+        assertThat(IntentFactsService.openLimitReason(3, finance).text()).isEqualTo(ROOM_REASON);
+        assertThat(IntentFactsService.openLimitReason(3, finance).code()).isEqualTo(ReasonCode.OPEN_ROOM_USED);
+        assertThat(IntentFactsService.openLimitReason(2, Wording.NEUTRAL).text())
+                .as("without a pack: the gateway's neutral words")
+                .isEqualTo("a request can look up at most 2 values you didn't name, and this step would go past that");
         props.setOpenTargetLimit(1);
         givenTask(research());
         sent(tool(QUOTE, args("symbol", "GM")), "advisor");
@@ -580,10 +624,11 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.REASON, IntentFacts.Values.ON_TASK);
         assertThat(notSetUp).hasSizeLessThanOrEqualTo(IntentFacts.Values.MAX_REASON).doesNotContain("again")
                 .isEqualTo(IntentFacts.Values.NOT_SET_UP_REASON);
+        Reason readAgain = Wording.NEUTRAL.reason(ReasonCode.REQUEST_NOT_READ);
         assertThat(IntentFactsService.notSetUp(spec(TaskMode.READ, true, null, null, false, null,
-                CaptureMethod.FALLBACK), FALLBACK_REASON)).as("any other fallback keeps the read-again advice")
-                .isEqualTo(FALLBACK_REASON);
-        assertThat(IntentFactsService.notSetUp(null, FALLBACK_REASON)).isEqualTo(FALLBACK_REASON);
+                CaptureMethod.FALLBACK), readAgain, Wording.NEUTRAL)).as("any other fallback keeps the read-again advice")
+                .isEqualTo(new Reason(ReasonCode.REQUEST_NOT_READ, FALLBACK_REASON));
+        assertThat(IntentFactsService.notSetUp(null, readAgain, Wording.NEUTRAL)).isEqualTo(readAgain);
     }
 
     @Test
@@ -1055,7 +1100,9 @@ class IntentFactsServiceTest {
                 .when(request).getCustomAttributes();
         service.apply(tool(QUOTE, args("symbol", "TSLA")), chain("advisor"), TENANT, request, QUOTE_SCHEMA);
         assertThat(request.getCustomAttributes()).containsExactlyInAnyOrderEntriesOf(
-                Map.of(IntentFacts.ON, true, IntentFacts.TASK_VALID, false));
+                Map.of(IntentFacts.ON, true, IntentFacts.TASK_VALID, false,
+                        IntentFacts.REASON, "the task couldn't be checked",
+                        IntentFacts.REASON_CODE, "TASK_CHECK_FAILED"));
         assertThat(state().stepsUsed()).as("the reserved step was given back").isZero();
     }
 

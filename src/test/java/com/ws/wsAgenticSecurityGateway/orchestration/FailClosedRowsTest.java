@@ -169,7 +169,7 @@ class FailClosedRowsTest {
             assertThat(StepWords.of(false, false, false, h.policyDecision(), h.decidedBy(), null, t, Map.of()))
                     .as("the person's step list").satisfies(o -> {
                         assertThat(o.status()).isEqualTo(TaskStep.Status.NOT_RUN);
-                        assertThat(o.reason()).isEqualTo("the gateway couldn't finish checking it");
+                        assertThat(o.text()).isEqualTo("the gateway couldn't finish checking it");
                     });
         }
         verify(engine, never()).evaluate(any(), any(), any(), any());

@@ -39,6 +39,11 @@ public final class IntentFacts {
     public static final String WORDS_WRONG_PLACE = "intentWordsWrongPlace";
     /** A short plain-words reason for screens; never the person's words. */
     public static final String REASON = "intentReason";
+    /**
+     * The reason's stable code (build order step 52): one of the decision codes of the gateway's reason codes, the
+     * same whatever words the door's config pack gives the reason, so records can be searched and counted by it.
+     */
+    public static final String REASON_CODE = "intentReasonCode";
 
     // Written only for a valid task
     /** READ (research) or WRITE (trade). */

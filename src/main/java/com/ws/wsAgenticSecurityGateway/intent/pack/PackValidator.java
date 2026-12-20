@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.pack;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingLint;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -105,6 +106,7 @@ public final class PackValidator {
     public static final String UNKNOWN_TEXT = "unknown-text";
     public static final String TEXT_FILL = "text-fill";
     public static final String TEXT_ONE = "text-one";
+    public static final String TEXT_INTERNAL = "text-internal";
     public static final String UNKNOWN_LIMIT = "unknown-limit";
     public static final String LIMIT_UNIT = "limit-unit";
     public static final String OVER_LIMIT = "over-limit";
@@ -130,6 +132,7 @@ public final class PackValidator {
             Map.entry(UNKNOWN_TEXT, "Unknown text"),
             Map.entry(TEXT_FILL, "Unknown placeholder"),
             Map.entry(TEXT_ONE, "Wording for one not used"),
+            Map.entry(TEXT_INTERNAL, "Shows the gateway's own details"),
             Map.entry(UNKNOWN_LIMIT, "Unknown limit"),
             Map.entry(LIMIT_UNIT, "Wrong unit"),
             Map.entry(OVER_LIMIT, "Above the gateway's limit"),
@@ -286,6 +289,16 @@ public final class PackValidator {
                 refuse(out, TEXT_FILL, q(i) + " uses " + braces(unknown) + ", which the gateway doesn't fill in for "
                         + "this text" + (t.fills().isEmpty() ? "" : " (it fills in " + braces(t.fills()) + ")")
                         + ", so people would read it as written.", i);
+            }
+            // People never read the gateway's own details (build order step 52): ids, rule ids, fact or code names,
+            // file paths.
+            Set<String> internal = new java.util.LinkedHashSet<>();
+            for (String field : new String[]{"text", "textOne"}) {
+                internal.addAll(WordingLint.problems(text(i.body(), field), null));
+            }
+            if (!internal.isEmpty()) {
+                refuse(out, TEXT_INTERNAL, q(i) + " would show people " + String.join(", ", internal)
+                        + ", which is the gateway's own detail; word it in plain words.", i);
             }
         }
     }

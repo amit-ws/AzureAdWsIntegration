@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
@@ -101,6 +103,15 @@ public class TaskViewService {
             body.put("noRequest", noRequest);
         }
         return new ApprovalService.Reply(404, body, null);
+    }
+
+    /** The words of the app each person reads their request in (build order step 52): neutral until it is set. */
+    private volatile WordingRenderer wording = WordingRenderer.NEUTRAL;
+
+    /** Where the request's card titles and messages are worded from: the config pack of the door it came through. */
+    @Autowired(required = false)
+    public void setWording(WordingRenderer wording) {
+        this.wording = wording != null ? wording : WordingRenderer.NEUTRAL;
     }
 
     /** The door the person's turns are at: the app they signed in to (build order step 44), the console by default. */
@@ -232,6 +243,7 @@ public class TaskViewService {
         row.put("fromYou", s.fromYou());
         row.put("status", s.status().name().toLowerCase(Locale.ROOT));
         row.put("reason", s.reason());
+        row.put("reasonCode", s.reasonCode());
         row.put("approvalId", s.holdId() != null ? s.holdId().toString() : null);
         return row;
     }
@@ -239,6 +251,9 @@ public class TaskViewService {
     /** The task's approvals, oldest first: what each is and where it stands. Never values or results. */
     private List<Map<String, Object>> approvals(ApprovalGuard.Person p, StoredTask t, Instant now) {
         List<Map<String, Object>> out = new ArrayList<>();
+        // The words of the door the request came through (build order step 52), as its cards read everywhere.
+        String door = t.envelope() != null && t.envelope().owner() != null ? t.envelope().owner().azp() : null;
+        Wording w = wording.forDoor(p.tenant(), door != null && !door.isBlank() ? door : doorOf(p));
         try {
             for (StoredHold row : holds.forTask(t.id())) {
                 ApprovalService.Owned o = ApprovalService.owned(p, holds.verify(row.id()));
@@ -252,9 +267,9 @@ public class TaskViewService {
                 a.put("id", o.hold().id().toString());
                 a.put("ref", ApprovalService.ref(o.hold().id()));
                 a.put("kind", o.hold().kind() == HoldKind.BUDGET ? "continue" : "action");
-                a.put("title", ApprovalService.title(o.hold().card()));
+                a.put("title", ApprovalService.title(o.hold().card(), w));
                 a.put("status", ApprovalService.statusWord(o.hold(), now));
-                a.put("message", ApprovalService.statusMessage(o, now));
+                a.put("message", ApprovalService.statusMessage(o, now, w));
                 if (ApprovalService.withdrawn(o.hold())) {
                     a.put("withdrawn", true);
                 }

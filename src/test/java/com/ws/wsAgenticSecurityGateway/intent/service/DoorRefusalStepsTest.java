@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
@@ -127,21 +129,21 @@ class DoorRefusalStepsTest {
     @Test
     void eachWhoIsAskingRefusalHasItsOwnWords() {
         assertThat(StepWords.refusedAtDoor(GatewayErrorCode.HUMAN_BLOCKED))
-                .isEqualTo("your account was blocked by an administrator");
+                .isEqualTo(new Reason(ReasonCode.DOOR_PERSON_BLOCKED, "your account was blocked by an administrator"));
         assertThat(StepWords.refusedAtDoor(GatewayErrorCode.HUMAN_PENDING_APPROVAL))
-                .isEqualTo("your account was waiting for an administrator's approval");
+                .isEqualTo(new Reason(ReasonCode.DOOR_PERSON_WAITING, "your account was waiting for an administrator's approval"));
         assertThat(StepWords.refusedAtDoor(GatewayErrorCode.TOKEN_REVOKED))
-                .isEqualTo("an administrator revoked this request's access");
+                .isEqualTo(new Reason(ReasonCode.DOOR_ACCESS_REVOKED, "an administrator revoked this request's access"));
         assertThat(StepWords.refusedAtDoor(GatewayErrorCode.NHI_BLOCKED))
-                .isEqualTo("the calling agent's service identity was blocked by an administrator");
+                .isEqualTo(new Reason(ReasonCode.DOOR_SERVICE_BLOCKED, "the calling agent's service identity was blocked by an administrator"));
         assertThat(StepWords.refusedAtDoor(GatewayErrorCode.NHI_PENDING_APPROVAL))
-                .isEqualTo("the calling agent's service identity was waiting for an administrator's approval");
+                .isEqualTo(new Reason(ReasonCode.DOOR_SERVICE_WAITING, "the calling agent's service identity was waiting for an administrator's approval"));
         assertThat(StepWords.refusedAtDoor(GatewayErrorCode.AGENT_BLOCKED))
-                .isEqualTo("the calling agent was blocked by an administrator");
+                .isEqualTo(new Reason(ReasonCode.DOOR_AGENT_BLOCKED, "the calling agent was blocked by an administrator"));
         assertThat(StepWords.refusedAtDoor(GatewayErrorCode.AGENT_PENDING_APPROVAL))
-                .isEqualTo("the calling agent was waiting for an administrator's approval");
+                .isEqualTo(new Reason(ReasonCode.DOOR_AGENT_WAITING, "the calling agent was waiting for an administrator's approval"));
         assertThat(StepWords.refusedAtDoor(GatewayErrorCode.AGENT_DEPROVISIONED))
-                .isEqualTo("the calling agent was removed by an administrator");
+                .isEqualTo(new Reason(ReasonCode.DOOR_AGENT_REMOVED, "the calling agent was removed by an administrator"));
         // A session's own refusals, the tenant rule and everything else aren't about who is asking: nothing is filed.
         for (GatewayErrorCode other : List.of(GatewayErrorCode.REQUEST_TIMEOUT, GatewayErrorCode.TENANT_MISMATCH,
                 GatewayErrorCode.TENANT_UNKNOWN, GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION,

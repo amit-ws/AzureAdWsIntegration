@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -47,6 +48,7 @@ public final class Hop {
     private volatile boolean downstreamFailed;  // ...but the server or agent itself reported a failure (piece 13)
     private volatile Map<String, Object> intentFacts; // intent: the facts this step was decided on (piece 13)
     private volatile Instant intentFactsAt;           // ...and when
+    private volatile Wording intentWording;           // ...and the words of the door its request came through
     private volatile boolean policyRequested;         // the permission check's request was recorded for this step
     private volatile String policyDecision;           // the policy answer (ALLOW, DENY, REQUIRE_APPROVAL), piece 13
     private volatile String decidedBy;                // ...and the rule ids or basis that decided it
@@ -163,6 +165,14 @@ public final class Hop {
     public Instant intentFactsAt() { return intentFactsAt; }
 
     /** Set by the intent facts, once they are on the policy request. */
+    /**
+     * The words of the door this step's request came through (build order step 52), for the person's step list:
+     * the neutral words when the step has no valid request.
+     */
+    public Wording intentWording() { return intentWording != null ? intentWording : Wording.NEUTRAL; }
+
+    public void setIntentWording(Wording wording) { this.intentWording = wording; }
+
     public void setIntentFacts(Map<String, Object> facts, Instant at) {
         this.intentFacts = facts;
         this.intentFactsAt = at;

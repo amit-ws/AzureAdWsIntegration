@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.report;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
@@ -89,6 +90,7 @@ public final class RunSteps {
         private Integer errorCode;
         private JsonNode arguments;
         private String reasonFact;
+        private String reasonCode;
         private String effect;
         private String holdEnd;
         private boolean receipt;
@@ -119,6 +121,8 @@ public final class RunSteps {
         public JsonNode arguments() { return arguments; }
         /** The intent check's own reason for this step (only while intent was on), or null. */
         public String reasonFact() { return reasonFact; }
+        /** The code of the check's reason (build order step 52), or null on records from before codes. */
+        public String reasonCode() { return reasonCode; }
         /**
          * What the step does: READ, WRITE, SEND, HANDOVER or UNKNOWN (not reviewed), or null when its records don't
          * say.
@@ -176,6 +180,8 @@ public final class RunSteps {
             if (attrs != null && attrs.isObject() && attrs.path("intentOn").isBoolean()
                     && attrs.path("intentOn").booleanValue()) {
                 s.reasonFact = cut(textOf(attrs.get("intentReason")), 200);
+                // Only a code the gateway knows: anything else in the records is ignored.
+                s.reasonCode = ReasonCode.of(textOf(attrs.get("intentReasonCode"))).map(Enum::name).orElse(null);
                 if (s.effect == null) {
                     s.effect = effect(textOf(attrs.get("intentEffect"))); // On's fact, on records from before the column
                 }

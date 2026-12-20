@@ -1,13 +1,17 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayHumanUserRepository;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditQueryService;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -39,7 +43,13 @@ class PersonTrailServiceTest {
 
     private final AuditQueryService audit = mock(AuditQueryService.class);
     private final GatewayHumanUserRepository humans = mock(GatewayHumanUserRepository.class);
-    private final PersonTrailService trail = new PersonTrailService(audit, humans);
+    private final PersonTrailService trail = financeWorded(new PersonTrailService(audit, humans));
+
+    /** The trail as an app with the finance pack in force words it (build order step 52). */
+    private static PersonTrailService financeWorded(PersonTrailService t) {
+        t.setWording(FinanceWording.renderer());
+        return t;
+    }
     private final List<GatewayAuditLog> rows = new ArrayList<>();
 
     // ── Records as the gateway writes them ─────────────────────────────────────────────────────────────────
@@ -196,9 +206,11 @@ class PersonTrailServiceTest {
                 .containsEntry("protocol", "A2A").containsEntry("pdpDecision", "DENY");
         @SuppressWarnings("unchecked")
         Map<String, Object> outcome = (Map<String, Object>) row.get("responsePayload");
-        assertThat(outcome).containsOnlyKeys("decision", "denied", "decisionBasis", "hasErrors", "matchedPolicies");
+        assertThat(outcome).containsOnlyKeys("decision", "denied", "decisionBasis", "hasErrors", "matchedPolicies",
+                "reason", "reasonCode");
         assertThat(outcome).containsEntry("decision", "DENY").containsEntry("denied", true)
-                .containsEntry("decisionBasis", "POLICY_MATCH").containsEntry("hasErrors", false);
+                .containsEntry("decisionBasis", "POLICY_MATCH").containsEntry("hasErrors", false)
+                .containsEntry("reason", "an access rule blocked it").containsEntry("reasonCode", "RULE_BLOCKED");
         assertThat(outcome.get("matchedPolicies")).isEqualTo(List.of(PersonTrailService.ACCESS_RULE,
                 "intent-off-task", "DEFAULT_DENY"));
         assertThat(row.toString()).doesNotContain("p-finance-7", "internal stack", "Denied by policy");
@@ -218,6 +230,75 @@ class PersonTrailServiceTest {
         assertThat(decisionOf(body, "c1")).containsEntry("notice", "TOOL_CHANGED");
         assertThat(decisionOf(body, "c2")).doesNotContainKey("notice");
         assertThat(rowsOf(body).toString()).doesNotContain("x.example");
+    }
+
+    /** A check as the gateway writes it, with the facts it wrote on the step. */
+    private void checkWith(String corr, String rootJson, Map<String, Object> facts) {
+        ObjectNode payload = (ObjectNode) json("{'agentName':'advisor','argumentsFlat':'secret words','actChain':["
+                + rootJson + ",{'id':'advisor','type':'agent','verified':true}]}");
+        payload.set("customAttributes", JSON.valueToTree(facts));
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.PDP_EVALUATION_REQUESTED).correlationId(corr)
+                .requestPayload(payload).timestamp(LocalDateTime.of(2026, 12, 10, 10, 0, 1)).build());
+    }
+
+    private static Map<String, Object> valid(ReasonCode code, String reason) {
+        return Map.of("intentTaskValid", true, "intentTaskStatus", "VALID", "intentReasonCode", code.name(),
+                "intentReason", reason);
+    }
+
+    @Test
+    @DisplayName("Build order step 52: a refused step says why as the step list does, with its code; a rule's name never")
+    void aRefusedStepSaysWhy() {
+        String me = root("sub-amit", true, ISS);
+        String notSetUp = Wording.NEUTRAL.reason(ReasonCode.NOT_SET_UP).text();
+        checkWith("c1", me, valid(ReasonCode.READ_ONLY_REQUEST, "your request was research-only"));
+        decision("c1", "{'decision':'DENY','matchedPolicies':['intent-change-in-research']}");
+        checkWith("c2", me, valid(ReasonCode.NOT_SET_UP, notSetUp));
+        decision("c2", "{'decision':'DENY','matchedPolicies':['intent-off-task']}");
+        checkWith("c3", me, valid(ReasonCode.ON_TASK, "on task"));
+        decision("c3", "{'decision':'DENY','matchedPolicies':['live-check-block-news']}");
+        check("c4", me);
+        decision("c4", "{'decision':'DENY','decisionBasis':'DEFAULT_DENY'}");
+        check("c5", me);
+        decision("c5", "{'decision':'DENY','hasErrors':true}");
+        checkWith("c6", me, Map.of("intentTaskValid", false, "intentTaskStatus", "EXPIRED"));
+        decision("c6", "{'decision':'DENY','matchedPolicies':['intent-no-valid-task']}");
+        checkWith("c7", me, Map.of("intentTaskValid", true, "intentWordsWrongPlace", true,
+                "intentReasonCode", "OFF_TASK", "intentReason", "the words went somewhere else"));
+        decision("c7", "{'decision':'DENY','matchedPolicies':['intent-words-wrong-place']}");
+        checkWith("c8", me, valid(ReasonCode.ON_TASK, "on task"));
+        decision("c8", "{'decision':'ALLOW','matchedPolicies':['p-allow-all']}");
+
+        Map<String, Object> body = read();
+
+        assertThat(decisionOf(body, "c1")).containsEntry("reason", "your request was research-only")
+                .containsEntry("reasonCode", "READ_ONLY_REQUEST");
+        assertThat(decisionOf(body, "c2")).containsEntry("reason", notSetUp).containsEntry("reasonCode", "NOT_SET_UP");
+        assertThat(decisionOf(body, "c3")).containsEntry("reason", "an access rule blocked it")
+                .containsEntry("reasonCode", "RULE_BLOCKED");
+        assertThat(decisionOf(body, "c4")).containsEntry("reason", "no access rule allows this step")
+                .containsEntry("reasonCode", "NO_RULE_ALLOWS");
+        assertThat(decisionOf(body, "c5")).containsEntry("reasonCode", "CHECK_FAILED")
+                .containsEntry("reason", Wording.NEUTRAL.reason(ReasonCode.CHECK_FAILED).text());
+        assertThat(decisionOf(body, "c6")).containsEntry("reason", "your request had already ended")
+                .containsEntry("reasonCode", "REQUEST_HAD_ENDED");
+        assertThat(decisionOf(body, "c7")).containsEntry("reasonCode", "WORDS_PASSED_ON");
+        assertThat(decisionOf(body, "c8")).doesNotContainKeys("reason", "reasonCode");
+        assertThat(rowsOf(body).toString()).doesNotContain("live-check-block-news", "p-allow-all", "secret words",
+                "the words went somewhere else");
+    }
+
+    @Test
+    @DisplayName("Build order step 52: the reason comes from the person's own check, never another chain's facts")
+    void theReasonIsFromTheirOwnCheck() {
+        checkWith("c1", root("sub-someone-else", true, ISS), valid(ReasonCode.READ_ONLY_REQUEST,
+                "your request was research-only"));
+        check("c1", root("sub-amit", true, ISS));
+        decision("c1", "{'decision':'DENY','matchedPolicies':['intent-change-in-research']}");
+
+        Map<String, Object> outcome = decisionOf(read(), "c1");
+        assertThat(outcome).containsEntry("reasonCode", "NO_CURRENT_REQUEST");
+        assertThat(outcome.toString()).doesNotContain("research-only", "READ_ONLY_REQUEST");
     }
 
     @SuppressWarnings("unchecked")
@@ -302,7 +383,7 @@ class PersonTrailServiceTest {
         assertThat(approvalOf(body, "odd")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HELD));
         assertThat(approvalOf(body, "budget-tool")).isEqualTo(Map.of("waiting", true));
         assertThat(approvalOf(body, "budget-skill")).isEqualTo(Map.of("waiting", false,
-                "reason", StepWords.MORE_LOOKUPS_ASKED));
+                "reason", "this request needed your OK for more lookups"));
         assertThat(approvalOf(body, "same")).isEqualTo(Map.of("waiting", true));
         assertThat(approvalOf(body, "declined")).isEqualTo(Map.of("waiting", false,
                 "reason", StepWords.DECLINED_EARLIER));

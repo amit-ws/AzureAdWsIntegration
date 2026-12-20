@@ -627,12 +627,35 @@ class IntentRulesOrchestrationTest {
                         .isEqualTo(r.agentReason());
             }
         }
+        // An administrator's rule is never named to the agent, in any mode (build order step 52): plain words only.
         PolicyEvaluationResult other = PolicyEvaluationResult.deny(Set.of("blocking-policy"), 1L);
-        assertThat(HopOrchestrator.agentDenyReason(other)).isEqualTo(other.getReason());
+        assertThat(other.getReason()).contains("blocking-policy");
+        assertThat(HopOrchestrator.agentDenyReason(other)).isEqualTo(HopOrchestrator.ACCESS_RULE_TEXT)
+                .isEqualTo("An access rule blocked this step, so it was not run.").doesNotContain("blocking-policy");
         PolicyEvaluationResult none = PolicyEvaluationResult.deny(Set.of(), 1L);
-        assertThat(HopOrchestrator.agentDenyReason(none)).isEqualTo(none.getReason());
+        assertThat(HopOrchestrator.agentDenyReason(none)).isEqualTo(HopOrchestrator.NO_ACCESS_RULE_TEXT)
+                .isEqualTo("No access rule allows this step, so it was not run.");
         PolicyEvaluationResult ask = PolicyEvaluationResult.requireApproval(Set.of(IntentRules.CALL_BUDGET), 1L);
-        assertThat(HopOrchestrator.agentDenyReason(ask)).isEqualTo(ask.getReason());
+        assertThat(HopOrchestrator.agentDenyReason(ask)).doesNotContain(IntentRules.CALL_BUDGET);
+        // With an administrator's rule and the gateway's own, the gateway's own sentence: the first in its rules'
+        // order, whatever order the ids came in.
+        assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(
+                new java.util.LinkedHashSet<>(List.of("blocking-policy", IntentRules.OFF_TASK)), 1L)))
+                .isEqualTo("This step is outside what the person asked for, so it was not run.");
+        List<IntentRules.Rule> denying = IntentRules.ALL.stream().filter(r -> r.agentReason() != null).toList();
+        IntentRules.Rule first = denying.get(0);
+        IntentRules.Rule last = denying.get(denying.size() - 1);
+        assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(
+                new java.util.LinkedHashSet<>(List.of(last.id(), "blocking-policy", first.id())), 1L)))
+                .isEqualTo(first.agentReason());
+        // Every reply to an agent, whatever matched, names no rule.
+        for (Set<String> ids : List.of(Set.of("blocking-policy"), Set.of("allow-reads", "block-sells"), Set.<String>of(),
+                Set.of(IntentRules.OFF_TASK, "block-sells"))) {
+            for (String id : ids) {
+                assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(ids, 1L))).as(ids.toString())
+                        .doesNotContain(id);
+            }
+        }
     }
 
     @Test
@@ -641,8 +664,8 @@ class IntentRulesOrchestrationTest {
     void agentDenyReasonWhenTheRequestCouldNotBeRead() {
         for (String rule : List.of(IntentRules.OFF_TASK, IntentRules.SEND_NOT_ASKED)) {
             Hop step = new Hop(CapabilityType.TOOL, "broker_send_report", Map.of(), null, RequestContext.empty());
-            step.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.FALLBACK_REASON),
-                    Instant.now());
+            step.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.FALLBACK_REASON,
+                    IntentFacts.REASON_CODE, "REQUEST_NOT_READ"), Instant.now());
             assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(rule), 1L), step)).as(rule)
                     .isEqualTo(HopOrchestrator.FALLBACK_STEP_TEXT)
                     .isEqualTo("This request couldn't be read with confidence, so nothing can be changed or sent for "
@@ -650,16 +673,28 @@ class IntentRulesOrchestrationTest {
         }
         Hop limit = new Hop(CapabilityType.TOOL, "broker_market_data", Map.of(), null, RequestContext.empty());
         limit.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON,
-                "a request can look up at most 3 companies you didn't name, and this step would go past that"),
-                Instant.now());
+                "a request can look up at most 3 companies you didn't name, and this step would go past that",
+                IntentFacts.REASON_CODE, "OPEN_ROOM_USED"), Instant.now());
         assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.OFF_TASK), 1L),
                 limit)).as("any other off-task refusal keeps the rule's sentence")
                 .isEqualTo("This step is outside what the person asked for, so it was not run.");
         Hop other = new Hop(CapabilityType.TOOL, "broker_send_report", Map.of(), null, RequestContext.empty());
-        other.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.FALLBACK_REASON),
-                Instant.now());
+        other.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.FALLBACK_REASON,
+                IntentFacts.REASON_CODE, "REQUEST_NOT_READ"), Instant.now());
         assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.ANY_SEND), 1L),
                 other)).as("only the two rules that refuse it").isNotEqualTo(HopOrchestrator.FALLBACK_STEP_TEXT);
+        // The code decides, never the words (build order step 52): the same words with another code, or with no code
+        // (facts from before codes), keep the rule's sentence.
+        Hop wordsOnly = new Hop(CapabilityType.TOOL, "broker_send_report", Map.of(), null, RequestContext.empty());
+        wordsOnly.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.FALLBACK_REASON),
+                Instant.now());
+        Hop otherCode = new Hop(CapabilityType.TOOL, "broker_send_report", Map.of(), null, RequestContext.empty());
+        otherCode.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.FALLBACK_REASON,
+                IntentFacts.REASON_CODE, "SEND_NOT_ASKED"), Instant.now());
+        for (Hop h : List.of(wordsOnly, otherCode)) {
+            assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.OFF_TASK), 1L),
+                    h)).isEqualTo("This step is outside what the person asked for, so it was not run.");
+        }
     }
 
     @Test
@@ -669,15 +704,15 @@ class IntentRulesOrchestrationTest {
         for (String rule : List.of(IntentRules.OFF_TASK, IntentRules.SEND_NOT_ASKED)) {
             Hop step = new Hop(CapabilityType.TOOL, "broker_place_order", Map.of(), null, RequestContext.empty());
             step.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON,
-                    IntentFacts.Values.NOT_SET_UP_REASON), Instant.now());
+                    IntentFacts.Values.NOT_SET_UP_REASON, IntentFacts.REASON_CODE, "NOT_SET_UP"), Instant.now());
             assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(rule), 1L), step)).as(rule)
                     .isEqualTo(HopOrchestrator.NOT_SET_UP_STEP_TEXT)
                     .isEqualTo("This app isn't set up to read requests like this one yet, so nothing can be changed or "
                             + "sent for it. Sending the message again won't help until an administrator sets it up.");
         }
         Hop other = new Hop(CapabilityType.TOOL, "broker_send_report", Map.of(), null, RequestContext.empty());
-        other.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.NOT_SET_UP_REASON),
-                Instant.now());
+        other.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.NOT_SET_UP_REASON,
+                IntentFacts.REASON_CODE, "NOT_SET_UP"), Instant.now());
         assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.ANY_SEND), 1L),
                 other)).as("only the two rules that refuse it").isNotEqualTo(HopOrchestrator.NOT_SET_UP_STEP_TEXT);
     }

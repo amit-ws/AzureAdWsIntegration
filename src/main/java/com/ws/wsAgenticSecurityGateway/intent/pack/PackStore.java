@@ -12,6 +12,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStore;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -109,6 +111,8 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     static final String FAILS_TEXT = "It fails the gateway's checks: %s";
     /** How many packs' checks of the pack alone are kept. */
     static final int KEPT_CHECKS = 64;
+    /** The most doors whose words are kept worked out at once; past it they are worked out again. */
+    static final int KEPT_WORDING = 256;
 
     /** An admin's reason: 10 to 500 characters once trimmed. */
     static boolean validReason(String reason) {
@@ -243,6 +247,10 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private record Cached(List<IntentPackItemEntity> rows, long loadedAt) {
     }
 
+    /** A door's words, worked out from one copy of the tenant's items. */
+    private record WordingFor(List<IntentPackItemEntity> rows, Wording wording) {
+    }
+
     private final IntentPackItemRepository items;
     private final IntentPackEventRepository events;
     private final PackFiles files;
@@ -254,6 +262,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private final PackValidator.Ceilings ceilings;
     private final BiFunction<String, PackFile.Need, PackToolFacts.Declared> declared;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    private final Map<String, WordingFor> worded = new ConcurrentHashMap<>();
     private final Map<String, List<PackValidator.Finding>> checkedAlone = Collections.synchronizedMap(
             new LinkedHashMap<>(16, 0.75f, true) {
                 @Override
@@ -365,6 +374,59 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             warnRead(tenant, e);
             return DoorForms.NONE;
         }
+    }
+
+    /**
+     * The words a door's pack has in force (build order step 52): its WORDING items an admin approved, over the
+     * gateway's neutral defaults. Worked out once for each copy of the tenant's items, so a step pays a map look-up.
+     * Never throws: when the items can't be read and none were read before, the door reads the neutral defaults.
+     */
+    public Wording wording(String tenant, String door) {
+        if (tenant == null || tenant.isBlank() || door == null || door.isBlank()) {
+            return Wording.NEUTRAL;
+        }
+        try {
+            List<IntentPackItemEntity> rows = rows(tenant);
+            String at = tenant + '\u0000' + door;
+            WordingFor held = worded.get(at);
+            if (held != null && held.rows() == rows) {
+                return held.wording();
+            }
+            Wording w = wordingOf(view(tenant, door, rows));
+            if (worded.size() >= KEPT_WORDING) {
+                worded.clear();
+            }
+            worded.put(at, new WordingFor(rows, w));
+            return w;
+        } catch (Exception e) {
+            warnRead(tenant, e);
+            return Wording.NEUTRAL;
+        }
+    }
+
+    /** A door's WORDING items in force, as words. An item whose text can't be read is left out (its default shows). */
+    static Wording wordingOf(DoorPack p) {
+        Map<WordingKey, Wording.Text> texts = new java.util.EnumMap<>(WordingKey.class);
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.WORDING || i.state() != State.IN_FORCE) {
+                continue;
+            }
+            Optional<WordingKey> key = WordingKey.of(i.row().getItemKey());
+            if (key.isEmpty()) {
+                continue;
+            }
+            try {
+                JsonNode body = MAPPER.readTree(i.row().getBody());
+                String text = body.path("text").asText(null);
+                String one = body.path("textOne").asText(null);
+                if (text != null && !text.isBlank()) {
+                    texts.put(key.get(), new Wording.Text(text, key.get().one() ? one : null));
+                }
+            } catch (Exception e) {
+                // Left out: its neutral default shows.
+            }
+        }
+        return Wording.of(texts, p.pack());
     }
 
     /** A door's pack as an admin sees it: drafts and approved items, with where each stands now. */

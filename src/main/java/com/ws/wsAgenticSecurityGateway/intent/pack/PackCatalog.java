@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.pack;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -27,27 +28,17 @@ final class PackCatalog {
     record Text(Set<String> fills, boolean one) {
     }
 
-    /** The texts the gateway shows, by key. */
+    /**
+     * The texts the gateway shows, by key: the wording keys (build order step 52), each with the fills the gateway
+     * fills in for it, the call nouns included.
+     */
     static final Map<String, Text> TEXTS;
 
     static {
         Map<String, Text> t = new LinkedHashMap<>();
-        t.put("request-read", new Text(Set.of(), false));
-        t.put("request-change", new Text(Set.of(), false));
-        t.put("not-in-request", new Text(Set.of(), false));
-        t.put("change-names-nothing", new Text(Set.of(), false));
-        t.put("direction-differs", new Text(Set.of("found", "asked"), false));
-        t.put("quantity-differs", new Text(Set.of("found", "asked"), false));
-        t.put("read-only-request", new Text(Set.of(), false));
-        t.put("change-to-confirm", new Text(Set.of(), false));
-        t.put("open-room", new Text(Set.of("limit"), true));
-        t.put("send-to-confirm", new Text(Set.of(), false));
-        t.put("recipient-not-named", new Text(Set.of(), false));
-        t.put("more-calls-needed", new Text(Set.of(), false));
-        t.put("card-change-in-read", new Text(Set.of(), false));
-        t.put("card-change-to-confirm", new Text(Set.of(), false));
-        t.put("card-send-to-confirm", new Text(Set.of(), false));
-        t.put("card-more-calls", new Text(Set.of(), false));
+        for (WordingKey k : WordingKey.values()) {
+            t.put(k.key(), new Text(k.allowedFills(), k.one()));
+        }
         TEXTS = java.util.Collections.unmodifiableMap(t);
     }
 

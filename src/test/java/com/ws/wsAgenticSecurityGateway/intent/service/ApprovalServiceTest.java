@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
+import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStore;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
@@ -156,6 +159,7 @@ class ApprovalServiceTest {
         orchestrator = mock(HopOrchestrator.class);
         audit = mock(GatewayAuditService.class);
         service = new ApprovalService(store, holds, tasks, registry, orchestrator, audit, props, labels);
+        service.setWording(FinanceWording.renderer()); // the finance demo's words (build order step 52)
 
         taskId = UUID.randomUUID();
         long exp = Instant.now().getEpochSecond() + 900;
@@ -715,7 +719,10 @@ class ApprovalServiceTest {
         ApprovalService.Reply r = service.continueRequest(person, q.toString(), null, Instant.now());
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.body()).containsEntry("outcome", "continued").containsEntry("ran", null)
-                .containsEntry("message", ApprovalService.CONTINUED);
+                .containsEntry("message", "Continued: more lookups are allowed for this request.")
+                .containsEntry("message", ApprovalService.continued(FinanceWording.get()));
+        assertThat(ApprovalService.continued(com.ws.wsAgenticSecurityGateway.intent.wording.Wording.NEUTRAL))
+                .as("a door without the finance wording").isEqualTo("Continued: more steps are allowed for this request.");
         assertThat(status(q)).isEqualTo(HoldStatus.DONE);
         assertThat(state.allowanceGrants()).isEqualTo(1);
         assertThat(state.budgetQuestionPending()).isFalse();
@@ -1152,6 +1159,46 @@ class ApprovalServiceTest {
         assertThat((List<?>) card.get("warnings")).anySatisfy(w -> assertThat((String) w).contains("outside content"));
     }
 
+    @Test
+    @DisplayName("a card reads the words of the door its request came through (build order step 52), in every app "
+            + "that answers it; a request from a door without wording of its own reads the neutral words")
+    @SuppressWarnings("unchecked")
+    void cardWordsFollowTheCardsDoor() {
+        service.setWording(new WordingRenderer((tenant, door) ->
+                "agent-console".equals(door) ? FinanceWording.get() : Wording.NEUTRAL));
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.answers(eq(TENANT), any(), any())).thenReturn(true);
+        service.setDoorRegistry(doors);
+        ApprovalGuard.Person portal = new ApprovalGuard.Person(SUB, IDP, TENANT, "amit",
+                Instant.now().minusSeconds(30), "approvals-portal");
+
+        hold(ORDER, new HashMap<>(Map.of("symbol", "TSLA", "side", "BUY", "quantity", 10)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+        when(tasks.findInTenant(TENANT, taskId)).thenReturn(Optional.of(new StoredTask(taskId, envelope, "ACTIVE",
+                "trace")));
+        for (ApprovalGuard.Person who : List.of(person, portal)) {
+            Map<String, Object> card = ((List<Map<String, Object>>) service.list(who, Instant.now()).body()
+                    .get("approvals")).get(0);
+            assertThat(card).as(String.valueOf(who.client())).containsEntry("title", "Confirm this order");
+        }
+
+        rows.clear();
+        newTaskState();
+        envelope = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "support-portal",
+                EMAIL), "turn", "w", envelope.task(), envelope.iat(), envelope.exp());
+        hold(ORDER, new HashMap<>(Map.of("symbol", "TSLA", "side", "BUY", "quantity", 10)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+        when(tasks.findInTenant(TENANT, taskId)).thenReturn(Optional.of(new StoredTask(taskId, envelope, "ACTIVE",
+                "trace")));
+        for (ApprovalGuard.Person who : List.of(person, portal)) {
+            Map<String, Object> card = ((List<Map<String, Object>>) service.list(who, Instant.now()).body()
+                    .get("approvals")).get(0);
+            assertThat(card).as(String.valueOf(who.client())).containsEntry("title", "Confirm this change");
+        }
+    }
+
     // ── What a card says first (engine plan step 16) ───────────────────────────────────────────────────────
 
     /** The card's word sources on, with the asking assistant registered under this name, in this tenant. */
@@ -1462,8 +1509,10 @@ class ApprovalServiceTest {
 
     private TaskViewService view() {
         ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
-        return new TaskViewService(tasks, registry, store, new IntentFactsService(props, tasks, registry, labels),
-                props);
+        TaskViewService v = new TaskViewService(tasks, registry, store,
+                new IntentFactsService(props, tasks, registry, labels), props);
+        v.setWording(FinanceWording.renderer());
+        return v;
     }
 
     private void ownTurn(TaskSpec spec, String status, long iat, long exp) {

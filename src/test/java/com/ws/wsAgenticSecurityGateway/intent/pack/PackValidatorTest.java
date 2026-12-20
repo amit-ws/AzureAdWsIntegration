@@ -32,7 +32,10 @@ class PackValidatorTest {
                     "\"A greeting\" isn't a text the gateway shows, so nobody would ever read it."}),
             entry("broken-text-fill", new String[]{PackValidator.TEXT_FILL,
                     "\"Another direction\" uses {verb}, which the gateway doesn't fill in for this text (it fills in "
-                            + "{asked}, {found}), so people would read it as written."}),
+                            + "{asked}, {call}, {calls}, {found}), so people would read it as written."}),
+            entry("broken-text-internal", new String[]{PackValidator.TEXT_INTERNAL,
+                    "\"Another direction\" would show people a rule id, which is the gateway's own detail; word it in "
+                            + "plain words."}),
             entry("broken-text-one", new String[]{PackValidator.TEXT_ONE,
                     "\"A request that only reads\" has a wording for one, but its text names no number."}),
             entry("broken-unknown-limit", new String[]{PackValidator.UNKNOWN_LIMIT,
@@ -170,6 +173,27 @@ class PackValidatorTest {
                 .extracting(PackFile.Item::key, PackFile.Item::section).containsExactly("order", PackSection.APPROVAL);
         assertThat(PackValidator.askingApproval(items, item(items, PackSection.FORM, "research"), found)).isNull();
         assertThat(PackValidator.check(items, GATEWAY, null)).as("the pack alone: the same").isEqualTo(found);
+    }
+
+    @Test
+    @DisplayName("A text people read may not show the gateway's own details, in its text or its wording for one")
+    void textsShowNoInternalDetail() {
+        List<PackFile.Item> items = edited(PackFileTest.finance(), root -> {
+            ObjectNode body = (ObjectNode) itemOf(root, "WORDING", "open-room").get("body");
+            body.put("text", "up to {limit} more (OPEN_ROOM_USED)");
+            body.put("textOne", "one more, see 3f2b8c1e-9a4d-4c2b-8e7f-1a2b3c4d5e6f and OPEN_ROOM_USED");
+        });
+        String title = item(items, PackSection.WORDING, "open-room").title();
+        assertThat(refusals(PackValidator.check(items, GATEWAY, PackValidatorTest::finance))).singleElement()
+                .satisfies(f -> {
+                    assertThat(f.code()).isEqualTo(PackValidator.TEXT_INTERNAL);
+                    assertThat(f.headline()).isEqualTo("Shows the gateway's own details");
+                    assertThat(f.items()).containsExactly("WORDING/open-room");
+                    assertThat(f.text()).isEqualTo("\"" + title + "\" would show people a code name, an internal id, "
+                            + "which is the gateway's own detail; word it in plain words.");
+                });
+        assertThat(refusals(PackValidator.check(PackFile.read(PackFileTest.finance()).items(), GATEWAY,
+                PackValidatorTest::finance))).as("the shipped finance pack").isEmpty();
     }
 
     @Test

@@ -49,12 +49,12 @@ class PackFileTest {
     void financePackLoads() throws Exception {
         PackFile p = PackFile.read(finance());
         assertThat(p.name()).isEqualTo("finance");
-        assertThat(p.packVersion()).isEqualTo(2);
-        assertThat(p.source()).isEqualTo("pack:finance/2");
+        assertThat(p.packVersion()).isEqualTo(3);
+        assertThat(p.source()).isEqualTo("pack:finance/3");
         Map<PackSection, Integer> counts = new EnumMap<>(PackSection.class);
         p.items().forEach(i -> counts.merge(i.section(), 1, Integer::sum));
         assertThat(counts).containsEntry(PackSection.KIND, 3).containsEntry(PackSection.ACTION, 3)
-                .containsEntry(PackSection.FORM, 3).containsEntry(PackSection.WORDING, 16)
+                .containsEntry(PackSection.FORM, 3).containsEntry(PackSection.WORDING, 21)
                 .containsEntry(PackSection.LIMIT, 6).containsEntry(PackSection.APPROVAL, 2)
                 .doesNotContainKey(PackSection.RELATION);
         assertThat(p.items().stream().filter(i -> i.section() == PackSection.FORM)

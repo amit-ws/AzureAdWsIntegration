@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.contract;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
@@ -652,16 +653,29 @@ public final class IntentFactContract {
      * Whether one step's facts are what the contract promises: only contract names; every always-written fact; the
      * valid-task facts exactly when the task is valid; the task id whenever the task is valid (a step with no valid
      * task may or may not have one); each value of its type, in its set and within its length. The one other shape
-     * the gateway writes is {intentOn, intentTaskValid=false} alone, when it couldn't add the facts at all.
+     * the gateway writes is when it couldn't add the facts at all: {intentOn, intentTaskValid=false} alone, and from
+     * version 6 with the reason it gives then (the task couldn't be checked) and that reason's code, so the decision
+     * still has its code.
      */
+    /** The shape written when the facts couldn't be added at all (see {@link #conformance}). */
+    static boolean bare(Map<String, Object> facts, Contract c) {
+        if (!Boolean.TRUE.equals(facts.get(IntentFacts.ON)) || !Boolean.FALSE.equals(facts.get(IntentFacts.TASK_VALID))) {
+            return false;
+        }
+        if (c.version() < 6) {
+            return facts.size() == 2;
+        }
+        return facts.size() == 4 && ReasonCode.TASK_CHECK_FAILED.name().equals(facts.get(IntentFacts.REASON_CODE))
+                && ReasonCode.TASK_CHECK_FAILED.text().equals(facts.get(IntentFacts.REASON));
+    }
+
     public static List<String> conformance(Map<String, Object> facts, Contract c) {
         List<String> out = new ArrayList<>();
         if (facts == null || facts.isEmpty()) {
             out.add("no facts at all");
             return out;
         }
-        if (facts.size() == 2 && Boolean.TRUE.equals(facts.get(IntentFacts.ON))
-                && Boolean.FALSE.equals(facts.get(IntentFacts.TASK_VALID))) {
+        if (bare(facts, c)) {
             return out;
         }
         for (String key : facts.keySet()) {

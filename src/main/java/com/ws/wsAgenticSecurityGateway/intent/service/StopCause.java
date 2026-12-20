@@ -3,6 +3,11 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
+
+import java.util.Map;
 
 /**
  * Why a person's request was stopped (build order step 23), by one plain name that every screen and record words the
@@ -212,10 +217,21 @@ public enum StopCause {
 
     /** Why a step of a stopped request is refused, as the person reads it on the step. Not for checks off. */
     public String stepReason(Integer limit) {
+        return reason(limit).text();
+    }
+
+    /**
+     * Why a step of a stopped request is refused, with its code (build order step 52): the person's or an
+     * administrator's stop, or the limit with its number; for checks off, the request that ran with them off.
+     */
+    public Reason reason(Integer limit) {
+        Wording w = Wording.NEUTRAL;
         return switch (this) {
-            case PERSON -> "you stopped this request";
-            case ADMIN -> "an administrator ended this request";
-            default -> "this request was stopped because " + because(limit);
+            case PERSON -> w.reason(ReasonCode.STOPPED_BY_PERSON);
+            case ADMIN -> w.reason(ReasonCode.STOPPED_BY_ADMIN);
+            case REPEAT_LIMIT -> w.reason(ReasonCode.STOPPED_REPEAT_LIMIT, Map.of("because", because(limit)));
+            case REFUSAL_LIMIT -> w.reason(ReasonCode.STOPPED_REFUSAL_LIMIT, Map.of("because", because(limit)));
+            case CHECKS_OFF -> w.reason(ReasonCode.RAN_WITH_CHECKS_OFF);
         };
     }
 

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.report;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
@@ -147,19 +148,72 @@ final class RunTexts {
 
     /** Why, for a decision by an intent rule: the check's own reason when it gave one, else what the rule does. */
     static String reason(List<String> ids, String reasonFact) {
+        return reason(ids, reasonFact, null);
+    }
+
+    /**
+     * As {@link #reason(List, String)}, with the code of the check's reason (build order step 52), which decides
+     * whether it is a reason at all; records from before reason codes go by its words.
+     */
+    static String reason(List<String> ids, String reasonFact, String reasonCode) {
         if (ids == null) {
             return null;
         }
         for (String id : ids) {
             var rule = IntentRules.find(id);
             if (rule.isPresent()) {
-                if (reasonFact != null && !reasonFact.isBlank() && !"on task".equals(reasonFact)) {
+                if (ownReason(reasonFact, reasonCode)) {
                     return capital(reasonFact);
                 }
                 return ruleText(rule.get());
             }
         }
         return null;
+    }
+
+    /**
+     * The code of the reason {@link #reason(List, String, String)} shows (build order step 52): the check's own
+     * reason's code when it shows that, else null (what a rule does has no code).
+     */
+    static String reasonCode(List<String> ids, String reasonFact, String reasonCode) {
+        if (ids == null || reasonCode == null) {
+            return null;
+        }
+        for (String id : ids) {
+            if (IntentRules.find(id).isPresent()) {
+                return ownReason(reasonFact, reasonCode) ? reasonCode : null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The code of a step's decision (build order step 52), in the words of the person's step list and the Audit page:
+     * for a step an intent rule decided, the code of the check's own reason ({@link #reasonCode}); for a refused step
+     * no intent rule decided, CHECK_FAILED when the policy check couldn't finish, NO_RULE_ALLOWS when no policy allows
+     * it and RULE_BLOCKED when an administrator's policy refused it. Null for any other step, and for a step an
+     * earlier answer decided (its hold line says what happened).
+     */
+    static String decisionCode(String decision, List<String> ids, String reasonFact, String reasonCode) {
+        if (!"DENY".equalsIgnoreCase(decision)
+                || ids != null && ids.stream().anyMatch(id -> IntentRules.find(id).isPresent())) {
+            return reasonCode(ids, reasonFact, reasonCode);
+        }
+        if (ids == null || ids.isEmpty() || ids.equals(List.of("DEFAULT_DENY")) || ids.equals(List.of("NO_POLICIES"))) {
+            return ReasonCode.NO_RULE_ALLOWS.name();
+        }
+        if (ids.contains(RunSteps.ONCE_ONLY)) {
+            return null;
+        }
+        return ids.equals(List.of("EVAL_ERROR")) ? ReasonCode.CHECK_FAILED.name() : ReasonCode.RULE_BLOCKED.name();
+    }
+
+    /** Whether the check gave a reason of its own: by its code, or by its words on records from before codes. */
+    private static boolean ownReason(String reasonFact, String reasonCode) {
+        if (reasonFact == null || reasonFact.isBlank()) {
+            return false;
+        }
+        return reasonCode != null ? !ReasonCode.ON_TASK.name().equals(reasonCode) : !"on task".equals(reasonFact);
     }
 
     /** What an intent rule does, without the note that it applies only while the checks are on. */

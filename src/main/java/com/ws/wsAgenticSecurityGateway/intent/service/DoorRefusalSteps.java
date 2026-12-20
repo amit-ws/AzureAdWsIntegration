@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
@@ -123,7 +124,7 @@ public class DoorRefusalSteps {
     public void refused(Map<?, ?> claims, String issuer, String tenant, CapabilityType type, String publicName,
                         GatewayErrorCode code) {
         try {
-            String reason = StepWords.refusedAtDoor(code);
+            Reason reason = StepWords.refusedAtDoor(code);
             if (reason == null || claims == null || issuer == null || sts == null || !sts.handles(issuer)) {
                 return;
             }
@@ -163,7 +164,8 @@ public class DoorRefusalSteps {
                 }
             }
             state.get().recordStep(TaskStep.of(Instant.now(), StepWords.kindOf(type), StepWords.plainName(service),
-                    StepWords.plainName(action), false, TaskStep.Status.NOT_RUN, reason, null));
+                    StepWords.plainName(action), false, TaskStep.Status.NOT_RUN, reason.text(), reason.code().name(),
+                    null));
             log.info("Door: a refused call was filed on request {} as not run ({})", ref.get().id(), code.name());
         } catch (RuntimeException e) {
             log.warn("Door: couldn't file a refused call on the person's request ({})", e.getClass().getSimpleName());

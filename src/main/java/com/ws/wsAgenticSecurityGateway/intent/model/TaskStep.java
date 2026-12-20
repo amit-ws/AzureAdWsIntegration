@@ -15,11 +15,12 @@ import java.util.UUID;
  * @param action  what was called on it (tool, skill or prompt name), or null when its name isn't plain
  * @param fromYou whether this was the console's own step, carrying the person's message
  * @param status  what happened
- * @param reason  why, in plain lower-case words; null for a plain success or a waiting step
- * @param holdId  the approval the person can answer or answered, or null
+ * @param reason     why, in plain lower-case words; null for a plain success or a waiting step
+ * @param reasonCode the reason's stable code (build order step 52), or null with no reason
+ * @param holdId     the approval the person can answer or answered, or null
  */
 public record TaskStep(Instant at, Instant lastAt, int count, String kind, String service, String action,
-                       boolean fromYou, Status status, String reason, UUID holdId) {
+                       boolean fromYou, Status status, String reason, String reasonCode, UUID holdId) {
 
     /** What happened to the step. */
     public enum Status {
@@ -35,21 +36,27 @@ public record TaskStep(Instant at, Instant lastAt, int count, String kind, Strin
         NOT_RUN
     }
 
-    /** A first occurrence. */
+    /** A first occurrence, its reason with its code. */
+    public static TaskStep of(Instant at, String kind, String service, String action, boolean fromYou, Status status,
+                              String reason, String reasonCode, UUID holdId) {
+        return new TaskStep(at, at, 1, kind, service, action, fromYou, status, reason, reasonCode, holdId);
+    }
+
+    /** A first occurrence whose reason has no code (rows from before reason codes). */
     public static TaskStep of(Instant at, String kind, String service, String action, boolean fromYou, Status status,
                               String reason, UUID holdId) {
-        return new TaskStep(at, at, 1, kind, service, action, fromYou, status, reason, holdId);
+        return of(at, kind, service, action, fromYou, status, reason, null, holdId);
     }
 
     /** Identical steps share this key, and are shown as one row with a count. */
     public String mergeKey() {
         return kind + '\u0000' + service + '\u0000' + action + '\u0000' + fromYou + '\u0000' + status + '\u0000'
-                + reason + '\u0000' + holdId;
+                + reason + '\u0000' + reasonCode + '\u0000' + holdId;
     }
 
     /** This row, standing for one more identical step decided at {@code when}. */
     public TaskStep again(Instant when) {
         Instant last = when != null && (lastAt == null || when.isAfter(lastAt)) ? when : lastAt;
-        return new TaskStep(at, last, count + 1, kind, service, action, fromYou, status, reason, holdId);
+        return new TaskStep(at, last, count + 1, kind, service, action, fromYou, status, reason, reasonCode, holdId);
     }
 }

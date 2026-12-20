@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
@@ -726,10 +727,20 @@ public class HopOrchestrator {
     }
 
     /**
+     * What an agent is told when an administrator's access rule blocked its step (build order step 52): never the
+     * rule's id or name, in any mode.
+     */
+    static final String ACCESS_RULE_TEXT = "An access rule blocked this step, so it was not run.";
+
+    /** What an agent is told when no access rule allows its step (build order step 52), in any mode. */
+    static final String NO_ACCESS_RULE_TEXT = "No access rule allows this step, so it was not run.";
+
+    /**
      * What the agent is told on a DENY (piece 12). When one of the gateway's own intent rules decided, a plain
-     * sentence for that rule: no rule id, and nothing from the person's request. When the rules engine itself failed,
-     * the plain fail-closed sentence, never the engine's error (M1, in every state). Any other deny keeps its reason,
-     * so for a step in Off every other reply is exactly as before.
+     * sentence for that rule: no rule id, and nothing from the person's request; with several, the first in the
+     * rules' order. When the rules engine itself failed, the plain fail-closed sentence, never the engine's error
+     * (M1, in every state). Any other deny reads one of two fixed sentences, an administrator's rule or no rule
+     * (build order step 52): an agent never sees a rule's id or name, in any mode.
      */
     static String agentDenyReason(PolicyEvaluationResult result) {
         return agentDenyReason(result, null);
@@ -756,21 +767,23 @@ public class HopOrchestrator {
         if (result.isDenied() && PolicyEvaluationResult.NOTICE_TOOL_CHANGED.equals(result.getNotice())) {
             return TOOL_CHANGED_TEXT;
         }
-        java.util.Set<String> ids = result.getMatchedPolicies();
-        if (result.isDenied() && ids != null && ids.size() == 1) {
-            String id = ids.iterator().next();
+        java.util.Set<String> ids = result.getMatchedPolicies() != null ? result.getMatchedPolicies() : Set.of();
+        // The gateway's own rule that decided, the first in the rules' order when several did.
+        Optional<IntentRules.Rule> rule = IntentRules.ALL.stream()
+                .filter(r -> ids.contains(r.id()) && r.agentReason() != null)
+                .findFirst();
+        if (rule.isPresent()) {
+            String id = rule.get().id();
             if (IntentRules.NO_VALID_TASK.equals(id) && ranWithChecksOff(hop)) {
                 return OFF_STEP_TEXT;
             }
             if ((IntentRules.OFF_TASK.equals(id) || IntentRules.SEND_NOT_ASKED.equals(id)) && couldNotBeRead(hop)) {
                 return notSetUp(hop) ? NOT_SET_UP_STEP_TEXT : FALLBACK_STEP_TEXT;
             }
-            Optional<IntentRules.Rule> rule = IntentRules.find(id);
-            if (rule.isPresent() && rule.get().agentReason() != null) {
-                return rule.get().agentReason();
-            }
+            return rule.get().agentReason();
         }
-        return result.getReason();
+        boolean byRule = ids.stream().anyMatch(id -> id != null && !id.isBlank());
+        return byRule ? ACCESS_RULE_TEXT : NO_ACCESS_RULE_TEXT;
     }
 
     /**
@@ -790,15 +803,19 @@ public class HopOrchestrator {
      * the app isn't set up for it (build order step 45).
      */
     private static boolean couldNotBeRead(Hop hop) {
-        Map<String, Object> facts = hop == null ? null : hop.intentFacts();
-        return facts != null && (IntentFacts.Values.FALLBACK_REASON.equals(facts.get(IntentFacts.REASON))
-                || IntentFacts.Values.NOT_SET_UP_REASON.equals(facts.get(IntentFacts.REASON)));
+        ReasonCode code = reasonCode(hop);
+        return code == ReasonCode.REQUEST_NOT_READ || code == ReasonCode.NOT_SET_UP;
     }
 
     /** Whether the step's request wasn't read because the app isn't set up for it (build order step 45). */
     private static boolean notSetUp(Hop hop) {
+        return reasonCode(hop) == ReasonCode.NOT_SET_UP;
+    }
+
+    /** The code of the step's reason (build order step 52), or null: the code decides, never the words. */
+    private static ReasonCode reasonCode(Hop hop) {
         Map<String, Object> facts = hop == null ? null : hop.intentFacts();
-        return facts != null && IntentFacts.Values.NOT_SET_UP_REASON.equals(facts.get(IntentFacts.REASON));
+        return facts == null ? null : ReasonCode.of(facts.get(IntentFacts.REASON_CODE)).orElse(null);
     }
 
     /** Whether the step's request already ran a step while task checks were off (M0b). */
@@ -806,9 +823,7 @@ public class HopOrchestrator {
         if (hop == null) {
             return false;
         }
-        Map<String, Object> facts = hop.intentFacts();
-        return hop.runOffSeen()
-                || (facts != null && IntentFacts.Values.OFF_STEP_REASON.equals(facts.get(IntentFacts.REASON)));
+        return hop.runOffSeen() || reasonCode(hop) == ReasonCode.RAN_WITH_CHECKS_OFF;
     }
 
     /** What the records say about a step whose request was stopped after the step was decided (M1). */

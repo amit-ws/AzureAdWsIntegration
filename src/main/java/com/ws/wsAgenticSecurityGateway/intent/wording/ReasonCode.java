@@ -1,0 +1,299 @@
+package com.ws.wsAgenticSecurityGateway.intent.wording;
+
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Why a step went the way it did, as a stable code (engine plan M7, build order step 52). Every decision about a step
+ * carries one beside its sentence: the decision's records ({@link IntentFacts#REASON_CODE}), the person's step list
+ * and the admin screens show it, and code that needs to know why compares codes, never sentences. A code never changes
+ * meaning; a new reason gets a new code, and a code taken out of use is never given to another reason.
+ *
+ * <p>Each code has one sentence: the gateway's neutral default here, in plain lower-case words with {fills} the
+ * gateway fills in. A code with a {@link #key() wording key} is worded by the door's config pack when the pack has
+ * that text in force, so a business's own words come from its pack and never from the engine. {@link Wording} picks
+ * the pack's text or the default. Several codes may read the same to the person, where the records need the finer
+ * cause.
+ */
+public enum ReasonCode {
+
+    // ── The step's decision (the intentReasonCode fact) ──────────────────────────────────────────────────────
+
+    /** Nothing is wrong with the step: the fixed word screens and policies compare against. */
+    ON_TASK(Group.CLEAR, IntentFacts.Values.ON_TASK),
+
+    /** The person's words came in on a call other than the one meant for them. */
+    WORDS_WRONG_PLACE(Group.REQUEST, "the person's words came from somewhere other than the console"),
+    /** The step's sign-in carries no request. */
+    NO_TASK_ON_TOKEN(Group.REQUEST, "this step's token carries no task"),
+    /** The step's request reference can't be read. */
+    TASK_REFERENCE_DAMAGED(Group.REQUEST, "this step's task reference is damaged"),
+    /** The step's request reference wasn't made by this gateway. */
+    TASK_REFERENCE_FOREIGN(Group.REQUEST, "a task reference came from outside the gateway"),
+    /** The step's request reference names another tenant. */
+    TASK_REFERENCE_OTHER_TENANT(Group.REQUEST, "this step's task belongs to another tenant"),
+    /** The request already ran a step while task checks were off. */
+    RAN_WITH_CHECKS_OFF(Group.REQUEST, IntentFacts.Values.OFF_STEP_REASON),
+    /** The person's words came in, but no request could be made from them. */
+    NO_TASK_MADE(Group.REQUEST, "no task could be made for your message"),
+    /** The step isn't part of a request that came in through a door. */
+    NO_TASK(Group.REQUEST, "this step isn't part of a request from the console"),
+    /** The step's request couldn't be checked. */
+    TASK_CHECK_FAILED(Group.REQUEST, "the task couldn't be checked"),
+    /** The stored request wasn't found. */
+    TASK_NOT_FOUND(Group.REQUEST, "the task wasn't found"),
+    /** The stored request was changed after it was made. */
+    TASK_EDITED(Group.REQUEST, "the stored task was changed after it was created"),
+    /** The request on the step's sign-in isn't the stored one. */
+    TASK_TOKEN_MISMATCH(Group.REQUEST, "the task in this step's token doesn't match the stored task"),
+    /** The request was stopped, by a cause the gateway didn't record. */
+    TASK_STOPPED(Group.REQUEST, "the task was stopped"),
+    /** The request was revoked. */
+    TASK_REVOKED(Group.REQUEST, "the task was revoked"),
+    /** The request belongs to someone else. */
+    TASK_OTHER_OWNER(Group.REQUEST, "the task belongs to someone else"),
+    /** The request belongs to another tenant. */
+    TASK_OTHER_TENANT(Group.REQUEST, "the task belongs to another tenant"),
+    /** The request expired. */
+    TASK_EXPIRED(Group.REQUEST, "the task expired"),
+    /** The person stopped the request. */
+    STOPPED_BY_PERSON(Group.REQUEST, "you stopped this request"),
+    /** An administrator ended the request. */
+    STOPPED_BY_ADMIN(Group.REQUEST, "an administrator ended this request"),
+    /** The request was stopped when the same call was repeated too often ({because} says how often). */
+    STOPPED_REPEAT_LIMIT(Group.REQUEST, "this request was stopped because {because}"),
+    /** The request was stopped when too many of its steps were refused ({because} says how many). */
+    STOPPED_REFUSAL_LIMIT(Group.REQUEST, "this request was stopped because {because}"),
+    /** The request couldn't be read with confidence, so nothing is changed or sent for it. */
+    REQUEST_NOT_READ(Group.REQUEST, IntentFacts.Values.FALLBACK_REASON),
+    /** The door isn't set up to read requests like this one. */
+    NOT_SET_UP(Group.REQUEST, IntentFacts.Values.NOT_SET_UP_REASON),
+
+    /** A send in a request that didn't ask for one. */
+    SEND_NOT_ASKED(Group.OUTSIDE, "your request didn't ask to send anything"),
+    /** A tool nobody can rely on ({tool} says why) in a request that didn't ask to send anything. */
+    UNREVIEWED_SEND_NOT_ASKED(Group.OUTSIDE, "{tool}, and your request didn't ask to send anything"),
+    /** A step outside the request, with no finer reason. */
+    NOT_PART_OF_REQUEST(Group.OUTSIDE, "this step isn't part of your request"),
+    /** A look-up of values the request didn't name. */
+    LOOKUP_NOT_NAMED(Group.OUTSIDE, "the assistant tried to look up {tried}; your request named {named}"),
+    /** A change about values the request didn't name. */
+    CHANGE_NOT_NAMED(Group.OUTSIDE, WordingKey.CHANGE_NOT_NAMED),
+    /** A send about values the request didn't name. */
+    SEND_NOT_NAMED(Group.OUTSIDE, "the assistant tried to send something about {tried}; your request named {named}"),
+    /** A change that names nothing the request named. */
+    CHANGE_NAMES_NOTHING(Group.OUTSIDE, WordingKey.CHANGE_NAMES_NOTHING),
+    /** A step that gave more than one value, or none, where the request named one ({asked}). */
+    NOT_ONE_VALUE(Group.OUTSIDE, "this step didn't give one plain value where your request named {asked}"),
+    /** A change that goes the other way from the request. */
+    DIRECTION_DIFFERS(Group.OUTSIDE, WordingKey.DIRECTION_DIFFERS),
+    /** A change of another size than the request. */
+    QUANTITY_DIFFERS(Group.OUTSIDE, WordingKey.QUANTITY_DIFFERS),
+    /** A send whose recipient isn't one plain address. */
+    RECIPIENT_NOT_ONE(Group.OUTSIDE, "the send's recipient isn't one plain address"),
+    /** A send to someone the request didn't name. */
+    RECIPIENT_NOT_NAMED(Group.OUTSIDE, WordingKey.RECIPIENT_NOT_NAMED),
+    /** A step past the room an open request has for values it didn't name. */
+    OPEN_ROOM_USED(Group.OUTSIDE, WordingKey.OPEN_ROOM),
+
+    /** The step's tool changed beyond its wording since it was reviewed. */
+    TOOL_CHANGED(Group.TOOL, "this tool changed and needs an admin's approval"),
+    /** The step's tool's review doesn't match the tool. */
+    TOOL_REVIEW_BROKEN(Group.TOOL, "this tool's review doesn't match the tool"),
+    /** The step's tool hasn't been reviewed. */
+    TOOL_NOT_REVIEWED(Group.TOOL, "this tool hasn't been reviewed"),
+    /** A tool nobody can rely on ({tool}) whose inputs are too large or too deeply encoded to check. */
+    UNREVIEWED_INPUTS_UNCHECKED(Group.TOOL,
+            "{tool}, and its inputs are too large or too deeply encoded to check, which can't be approved yet"),
+    /** A tool nobody can rely on ({tool}) that would pass on values such as an address ({kinds}). */
+    UNREVIEWED_PASSES_VALUES(Group.TOOL, "{tool}, and it would pass on {kinds}, which can't be approved yet"),
+    /** The same call was already tried the most times allowed ({count}). */
+    SAME_CALL_REPEATED(Group.TOOL, "the same call was already tried {count} times"),
+
+    /** Work for another agent through a skill that changed since it was reviewed. */
+    HANDOVER_CHANGED(Group.HANDOVER,
+            "this step for another assistant changed and needs an admin's approval, so it can't run yet"),
+    /** Work for another agent through a skill nobody reviewed. */
+    HANDOVER_NOT_REVIEWED(Group.HANDOVER, "this step for another assistant hasn't been reviewed, so it can't run yet"),
+    /** Work for an agent two admins haven't marked as acting only through the gateway. */
+    HANDOVER_UNMARKED(Group.HANDOVER, "another assistant can't be asked to do this for you yet"),
+    /** A change or a send handed to another agent. */
+    HANDOVER_CHANGE_OR_SEND(Group.HANDOVER, "another assistant can't be asked to change or send something for you yet"),
+
+    /** A change in a request that only asked to read. */
+    READ_ONLY_REQUEST(Group.ASK, WordingKey.READ_ONLY_REQUEST),
+    /** A change the person asked for, to confirm. */
+    CHANGE_TO_CONFIRM(Group.ASK, WordingKey.CHANGE_TO_CONFIRM),
+    /** A send, to confirm. */
+    SEND_TO_CONFIRM(Group.ASK, WordingKey.SEND_TO_CONFIRM),
+    /** The request used its allowance of calls. */
+    MORE_CALLS_NEEDED(Group.ASK, WordingKey.MORE_CALLS_NEEDED),
+
+    // ── The person's step list ──────────────────────────────────────────────────────────────────────────────
+
+    /** The person's words were passed on by something other than the app they typed in. */
+    WORDS_PASSED_ON(Group.STEP, "your words were passed on by something other than this console"),
+    /** The request had already been stopped. */
+    REQUEST_HAD_STOPPED(Group.STEP, "your request had already been stopped"),
+    /** The request ran a step while task checks were off. */
+    REQUEST_RAN_UNCHECKED(Group.STEP, "your request ran while task checks were off; send your message again"),
+    /** The request had already ended. */
+    REQUEST_HAD_ENDED(Group.STEP, "your request had already ended"),
+    /** No current request of the person covered the step. */
+    NO_CURRENT_REQUEST(Group.STEP, "no current request of yours covered this step"),
+    /** Outside the request, with no finer reason. */
+    OUTSIDE_REQUEST(Group.STEP, "it's outside what you asked for"),
+
+    /** An administrator's access rule blocked the step. */
+    RULE_BLOCKED(Group.RULE, "an access rule blocked it"),
+    /** No access rule allows the step. */
+    NO_RULE_ALLOWS(Group.RULE, "no access rule allows this step"),
+    /** The gateway couldn't finish checking the step. */
+    CHECK_FAILED(Group.RULE, "the gateway couldn't finish checking it"),
+
+    /** Sent, and the other side reported a problem. */
+    REPORTED_PROBLEM(Group.OUTCOME, "it was sent, but the other side reported a problem"),
+    /** Sent, and no clear answer came back. */
+    NO_CLEAR_ANSWER(Group.OUTCOME, "it was sent, but no clear answer came back"),
+    /** Allowed, but not sent. */
+    NOT_SENT(Group.OUTCOME, "it was allowed, but couldn't be sent (the service may not be connected)"),
+
+    /** The request asked the person whether it may use more calls. */
+    MORE_CALLS_ASKED(Group.HOLD, "this request needed your OK for more {calls}"),
+    /** More calls waited for the person's OK. */
+    MORE_CALLS_WAITING(Group.HOLD, "more {calls} needed your OK"),
+    /** This exact action was already handled for the request. */
+    ALREADY_HANDLED(Group.HOLD, "this exact action was already handled for this request"),
+    /** The person declined this exact action earlier. */
+    DECLINED_EARLIER(Group.HOLD, "you declined this exact action earlier"),
+    /** Nobody approved this exact action in time. */
+    EXPIRED_EARLIER(Group.HOLD, "nobody approved this exact action in time"),
+    /** The request was stopped while the step waited. */
+    REQUEST_WAS_STOPPED(Group.HOLD, "your request was stopped"),
+    /** The step needed approval this kind of step can't get yet. */
+    NOT_HOLDABLE(Group.HOLD, "it needed your approval, which can't be given for this kind of step yet"),
+    /** Too many actions of the request were already waiting. */
+    HOLD_CAP_REACHED(Group.HOLD, "too many actions in this request were already waiting for you"),
+    /** The request had already asked about too many actions. */
+    HOLD_LIMIT_REACHED(Group.HOLD, "this request had already asked you about too many actions"),
+    /** The step was too large to hold. */
+    TOO_LARGE_TO_HOLD(Group.HOLD, "it was too large to hold for your approval"),
+    /** The step couldn't be checked against the person's earlier answers. */
+    ANSWERS_NOT_CHECKED(Group.HOLD, "it couldn't be checked against your earlier answers"),
+    /** The step needed approval but couldn't be held. */
+    NOT_HELD(Group.HOLD, "it needed your approval but couldn't be held for it"),
+
+    /** The person was blocked (a door refused the call; build order step 48). */
+    DOOR_PERSON_BLOCKED(Group.DOOR, "your account was blocked by an administrator"),
+    /** The person was waiting for approval. */
+    DOOR_PERSON_WAITING(Group.DOOR, "your account was waiting for an administrator's approval"),
+    /** The request's access was revoked. */
+    DOOR_ACCESS_REVOKED(Group.DOOR, "an administrator revoked this request's access"),
+    /** The calling agent's service identity was blocked. */
+    DOOR_SERVICE_BLOCKED(Group.DOOR, "the calling agent's service identity was blocked by an administrator"),
+    /** The calling agent's service identity was waiting for approval. */
+    DOOR_SERVICE_WAITING(Group.DOOR,
+            "the calling agent's service identity was waiting for an administrator's approval"),
+    /** The calling agent was blocked. */
+    DOOR_AGENT_BLOCKED(Group.DOOR, "the calling agent was blocked by an administrator"),
+    /** The calling agent was waiting for approval. */
+    DOOR_AGENT_WAITING(Group.DOOR, "the calling agent was waiting for an administrator's approval"),
+    /** The calling agent was removed. */
+    DOOR_AGENT_REMOVED(Group.DOOR, "the calling agent was removed by an administrator");
+
+    /** Where a reason comes from. Codes of the first groups are the decision's own (the intentReasonCode fact). */
+    public enum Group {
+        /** Nothing is wrong with the step. */
+        CLEAR(true),
+        /** Whether the step belongs to a current request. */
+        REQUEST(true),
+        /** A step outside what the person asked for. */
+        OUTSIDE(true),
+        /** The step's tool. */
+        TOOL(true),
+        /** Work handed to another agent. */
+        HANDOVER(true),
+        /** A step the person is asked about. */
+        ASK(true),
+        /** The person's step list, about the request. */
+        STEP(false),
+        /** An access rule. */
+        RULE(false),
+        /** What came back from a step that was sent. */
+        OUTCOME(false),
+        /** A step held, or not, for the person's approval. */
+        HOLD(false),
+        /** A call a door refused for who was asking. */
+        DOOR(false);
+
+        private final boolean fact;
+
+        Group(boolean fact) {
+            this.fact = fact;
+        }
+
+        /** Whether codes of this group are written as the decision's own reason (the intentReasonCode fact). */
+        public boolean fact() {
+            return fact;
+        }
+    }
+
+    private static final List<ReasonCode> FACT_CODES =
+            Arrays.stream(values()).filter(c -> c.group.fact()).toList();
+
+    private final Group group;
+    private final WordingKey key;
+    private final String text;
+
+    ReasonCode(Group group, String text) {
+        this.group = group;
+        this.key = null;
+        this.text = text;
+    }
+
+    ReasonCode(Group group, WordingKey key) {
+        this.group = group;
+        this.key = key;
+        this.text = key.neutral();
+    }
+
+    /** Where the reason comes from. */
+    public Group group() {
+        return group;
+    }
+
+    /** The config pack wording key that may reword this reason, or null when only the default is used. */
+    public WordingKey key() {
+        return key;
+    }
+
+    /** The neutral default sentence, with the gateway's {fills}. */
+    public String text() {
+        return text;
+    }
+
+    /** The neutral default for a count of one, or null when the reason counts nothing. */
+    public String textOne() {
+        return key != null ? key.neutralOne() : null;
+    }
+
+    /** The codes a step's decision may carry (the values of the intentReasonCode fact), in declaration order. */
+    public static List<ReasonCode> factCodes() {
+        return FACT_CODES;
+    }
+
+    /** The code of this name, if there is one. */
+    public static Optional<ReasonCode> of(Object name) {
+        if (!(name instanceof String s) || s.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(valueOf(s));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+}

@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
+import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
@@ -73,6 +76,7 @@ class TaskViewServiceTest {
         registry = new TaskStateRegistry(props);
         IntentFactsService facts = new IntentFactsService(props, tasks, registry, mock(ToolLabelCatalog.class));
         view = new TaskViewService(tasks, registry, holds, facts, props);
+        view.setWording(FinanceWording.renderer()); // the finance demo's words (build order step 52)
         when(holds.forTask(any())).thenReturn(List.of());
     }
 
@@ -329,7 +333,7 @@ class TaskViewServiceTest {
             assertThat(rows).extracting(r -> r.get("status"))
                     .containsExactly("done", "failed", "blocked", "waiting", "not_run");
             assertThat(rows.get(0).keySet()).containsExactly("at", "lastAt", "count", "kind", "service", "action",
-                    "fromYou", "status", "reason", "approvalId");
+                    "fromYou", "status", "reason", "reasonCode", "approvalId");
             assertThat(rows.get(0).get("at")).isEqualTo(Instant.ofEpochSecond(IAT + 1).toString());
             assertThat(rows.get(0).get("approvalId")).isNull();
             assertThat(rows.get(3).get("approvalId")).isEqualTo(hold.toString());
@@ -418,6 +422,28 @@ class TaskViewServiceTest {
             assertThat(a.get(0).get("tool")).isEqualTo(Map.of("service", "broker", "action", "place_order"));
             assertThat(a.get(1).get("kind")).isEqualTo("continue");
             assertThat(a.get(1).get("carriesCall")).isEqualTo(false);
+        }
+
+        @Test
+        @DisplayName("the request's cards read the words of the door it came through (build order step 52); a door "
+                + "without wording of its own reads the neutral words")
+        void wordsOfTheRequestsDoor() {
+            view.setWording(new WordingRenderer((tenant, door) ->
+                    FRONT_DOOR.equals(door) ? FinanceWording.get() : Wording.NEUTRAL));
+            hold(HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, HoldStatus.PENDING);
+            hold(HoldKind.BUDGET, HoldCard.BUDGET, HoldStatus.PENDING);
+            assertThat(approvals(DURING)).extracting(m -> m.get("title"))
+                    .containsExactly("Confirm this order", "This request needs more lookups. Continue?");
+
+            TaskEnvelope there = envelope(taskId, order("TSLA", "BUY", "10").build()).times(IAT, EXP)
+                    .frontDoor("support-portal").build();
+            when(tasks.findOwnTurn(TENANT, SUB, IDP, "support-portal", TURN))
+                    .thenReturn(Optional.of(stored(there, "ACTIVE")));
+            ApprovalGuard.Person inPortal = new ApprovalGuard.Person(SUB, IDP, TENANT, "person", DURING,
+                    "support-portal");
+            assertThat(list(view.forTurn(inPortal, TURN, DURING).body().get("approvals")))
+                    .extracting(m -> map(m).get("title"))
+                    .containsExactly("Confirm this change", "This request needs more steps. Continue?");
         }
 
         @ParameterizedTest

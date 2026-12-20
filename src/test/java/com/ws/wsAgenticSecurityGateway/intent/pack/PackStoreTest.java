@@ -1,5 +1,9 @@
 package com.ws.wsAgenticSecurityGateway.intent.pack;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
+import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
@@ -123,23 +127,23 @@ class PackStoreTest {
     void installDraftsEverything() {
         PackStore.Result r = install(CONSOLE, "finance");
         assertThat(r).isInstanceOf(PackStore.Done.class);
-        assertThat(((PackStore.Done) r).changed()).hasSize(33);
+        assertThat(((PackStore.Done) r).changed()).hasSize(38);
         assertThat(rows.values()).allSatisfy(row -> {
             assertThat(row.getStatus()).isEqualTo(IntentPackItemEntity.DRAFT);
             assertThat(row.getVersion()).isEqualTo(1L);
-            assertThat(row.getSource()).isEqualTo("pack:finance/2");
+            assertThat(row.getSource()).isEqualTo("pack:finance/3");
             assertThat(row.getBound()).isNull();
             assertThat(row.getReason()).isEqualTo(REASON);
             assertThat(row.getChangedBy()).isEqualTo("sub-admin");
         });
-        assertThat(events).hasSize(33).allSatisfy(e -> assertThat(e.getKind()).isEqualTo("INSTALLED"));
-        verify(audit, times(1)).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(2), eq("INSTALLED"),
-                argThat(l -> l.size() == 33), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-1"));
+        assertThat(events).hasSize(38).allSatisfy(e -> assertThat(e.getKind()).isEqualTo("INSTALLED"));
+        verify(audit, times(1)).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(3), eq("INSTALLED"),
+                argThat(l -> l.size() == 38), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-1"));
 
         PackStore.DoorForms forms = store.forms(TENANT, CONSOLE);
         assertThat(forms.any()).isFalse();
         assertThat(forms.pack()).isEqualTo("finance");
-        assertThat(store.door(TENANT, CONSOLE).count(PackStore.State.DRAFT)).isEqualTo(33);
+        assertThat(store.door(TENANT, CONSOLE).count(PackStore.State.DRAFT)).isEqualTo(38);
     }
 
     @Test
@@ -147,18 +151,18 @@ class PackStoreTest {
     void installRefusals() {
         install(CONSOLE, "finance");
         assertThat(install(CONSOLE, "finance")).isInstanceOf(PackStore.Unchanged.class);
-        assertThat(events).hasSize(33);
+        assertThat(events).hasSize(38);
         verify(audit, times(1)).auditIntentPackChanged(any(), any(), any(), anyInt(), any(), any(), any(), any(),
                 any(), any(), any());
 
         assertThat(install(CONSOLE, "support-desk")).isEqualTo(new PackStore.Refused(
                 "This door has the finance config pack. Remove it before installing another one."));
-        PackFiles v3 = new PackFiles(List.of(PackFile.read(PackFileTest.edit(PackFileTest.finance(),
-                root -> root.put("packVersion", 3)))));
-        PackStore newer = new PackStore(items, history, v3, labels, audit, direct(), clock, true);
+        PackFiles v4 = new PackFiles(List.of(PackFile.read(PackFileTest.edit(PackFileTest.finance(),
+                root -> root.put("packVersion", 4)))));
+        PackStore newer = new PackStore(items, history, v4, labels, audit, direct(), clock, true);
         assertThat(newer.install(TENANT, CONSOLE, "finance", REASON, "sub-admin", "Admin A", "req-2"))
-                .isEqualTo(new PackStore.Refused("This door has version 2 of the finance config pack. A pack can't be "
-                        + "updated in place yet: remove it, then install version 3."));
+                .isEqualTo(new PackStore.Refused("This door has version 3 of the finance config pack. A pack can't be "
+                        + "updated in place yet: remove it, then install version 4."));
         assertThat(install(CONSOLE, "playbook")).isEqualTo(new PackStore.Invalid(PackStore.NO_PACK));
         assertThat(store.install(TENANT, CONSOLE, "finance", "short", "sub-admin", "Admin A", "r"))
                 .isEqualTo(new PackStore.Invalid(PackStore.BAD_REASON));
@@ -362,10 +366,10 @@ class PackStoreTest {
                 .containsEntry("An order", "Approve the label of broker_place_order on the Intent setup page first: "
                         + "its label isn't approved.")
                 .hasSize(4);
-        assertThat(done.changed()).hasSize(29);
+        assertThat(done.changed()).hasSize(34);
         assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactly("send");
-        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(2), eq("APPROVED"),
-                argThat(l -> l.size() == 29), eq(done.skipped()), eq("sub-admin"), eq("Admin A"), eq(REASON),
+        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(3), eq("APPROVED"),
+                argThat(l -> l.size() == 34), eq(done.skipped()), eq("sub-admin"), eq("Admin A"), eq(REASON),
                 eq("req-3"));
         assertThat(store.approveAll(TENANT, CONSOLE, Map.of(), REASON, "s", "n", "r"))
                 .isEqualTo(new PackStore.Refused(PackStore.NOTHING_TO_APPROVE));
@@ -383,8 +387,8 @@ class PackStoreTest {
         assertThat(store.forms(TENANT, CONSOLE).pack()).isNull();
         assertThat(store.door(TENANT, CONSOLE).pack()).isNull();
         assertThat(store.door(TENANT, CONSOLE).items()).isEmpty();
-        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(2), eq("REMOVED"),
-                argThat(l -> l.size() == 33), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-4"));
+        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(3), eq("REMOVED"),
+                argThat(l -> l.size() == 38), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-4"));
         assertThat(store.remove(TENANT, CONSOLE, REASON, "sub-admin", "Admin A", "r"))
                 .isEqualTo(new PackStore.Refused(PackStore.NOTHING_TO_REMOVE));
         assertThat(approve(order)).isEqualTo(new PackStore.Refused(PackStore.RETIRED_ITEM));
@@ -447,7 +451,7 @@ class PackStoreTest {
     @DisplayName("The development setup installs once and approves what its labels allow; a removed pack stays removed")
     void developmentSetup() {
         labelsNow.set(TenantLabelsFixture.of(List.of(sendReport(LabelStatus.APPROVED)), List.of()));
-        assertThat(store.devSeed(TENANT, CONSOLE, "finance")).containsExactly(33, 30);
+        assertThat(store.devSeed(TENANT, CONSOLE, "finance")).containsExactly(38, 35);
         assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactlyInAnyOrder("read", "send");
         assertThat(row(CONSOLE, "FORM", "send").getApprovedByName()).isEqualTo("Automatic development setup");
         assertThat(store.devSeed(TENANT, CONSOLE, "finance")).as("nothing more to do").containsExactly(0, 0);
@@ -622,7 +626,7 @@ class PackStoreTest {
         PackStore.Done done = (PackStore.Done) store.approveAll(TENANT, CONSOLE, seen(CONSOLE), REASON, "sub-admin",
                 "Admin A", "r");
         assertThat(done.skipped()).isEmpty();
-        assertThat(done.changed()).hasSize(33);
+        assertThat(done.changed()).hasSize(38);
         assertThat(view(CONSOLE, "FORM", "order").state()).isEqualTo(PackStore.State.IN_FORCE);
         assertThat(view(CONSOLE, "FORM", "order").waitsFor()).isNull();
         assertThat(view(CONSOLE, "FORM", "order").checks()).as("still flagged: it always asks").hasSize(1);
@@ -683,7 +687,7 @@ class PackStoreTest {
         install(CONSOLE, "finance");
         labelsNow.set(TenantLabelsFixture.of(List.of(placeOrder(LabelStatus.APPROVED, null, "symbol"),
                 sendReport(LabelStatus.APPROVED)), List.of()));
-        assertThat(store.door(TENANT, CONSOLE).items()).hasSize(33).allSatisfy(i -> {
+        assertThat(store.door(TENANT, CONSOLE).items()).hasSize(38).allSatisfy(i -> {
             assertThat(i.canApprove()).isFalse();
             assertThat(i.refusal()).isNotNull().satisfies(f -> assertThat(f.headline()).isEqualTo("Couldn't be checked"));
         });
@@ -715,6 +719,53 @@ class PackStoreTest {
     }
 
     /** Finance installed on the console, its labels approved, and every item approved. */
+    // ── The door's words (build order step 52) ───────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("A door reads its pack's wording once it is in force; drafts, other doors and tenants, and a removed "
+            + "pack read the neutral words")
+    void wordingInForceOnly() {
+        assertThat(store.wording(TENANT, CONSOLE)).isSameAs(Wording.NEUTRAL);
+        install(CONSOLE, "finance");
+        Wording drafted = store.wording(TENANT, CONSOLE);
+        assertThat(drafted.pack()).isEqualTo("finance");
+        for (WordingKey k : WordingKey.values()) {
+            assertThat(drafted.has(k)).as("a draft: " + k.key()).isFalse();
+        }
+        assertThat(drafted.reason(ReasonCode.MORE_CALLS_NEEDED).text()).isEqualTo("this request needs more steps");
+        store.remove(TENANT, CONSOLE, REASON, "sub-admin", "Admin A", "r");
+
+        approveFinance(); // installed again and approved
+        Wording w = store.wording(TENANT, CONSOLE);
+        Wording finance = FinanceWording.get();
+        for (WordingKey k : WordingKey.values()) {
+            assertThat(w.has(k)).as(k.key()).isTrue();
+            assertThat(w.text(k, java.util.Map.of("found", "a", "asked", "b", "limit", 2, "tried", "F", "named", "T")))
+                    .as(k.key()).isEqualTo(finance.text(k, java.util.Map.of("found", "a", "asked", "b", "limit", 2,
+                            "tried", "F", "named", "T")));
+        }
+        assertThat(w.calls()).isEqualTo("lookups");
+        assertThat(w.call()).isEqualTo("lookup");
+        assertThat(store.wording(TENANT, CONSOLE)).as("read again: the same words").isSameAs(w);
+        assertThat(store.wording(TENANT, "helpdesk-app")).as("another door").isSameAs(Wording.NEUTRAL);
+        assertThat(store.wording("another-tenant", CONSOLE)).as("another tenant").isSameAs(Wording.NEUTRAL);
+        assertThat(store.wording(TENANT, null)).isSameAs(Wording.NEUTRAL);
+        assertThat(store.wording(null, CONSOLE)).isSameAs(Wording.NEUTRAL);
+
+        store.remove(TENANT, CONSOLE, REASON, "sub-admin", "Admin A", "r2");
+        assertThat(store.wording(TENANT, CONSOLE).has(WordingKey.CALLS)).as("removed").isFalse();
+        assertThat(store.wording(TENANT, CONSOLE).calls()).isEqualTo("steps");
+    }
+
+    @Test
+    @DisplayName("Reading a door's words never fails a step: when the store can't be read, the neutral words")
+    void wordingNeverFails() {
+        approveFinance();
+        when(items.findByTenant(TENANT)).thenThrow(new IllegalStateException("connection refused"));
+        store.forget(TENANT);
+        assertThat(store.wording(TENANT, CONSOLE)).isSameAs(Wording.NEUTRAL);
+    }
+
     void approveFinance() {
         install(CONSOLE, "finance");
         labelsNow.set(TenantLabelsFixture.of(List.of(placeOrder(LabelStatus.APPROVED, null, "symbol"),
@@ -723,7 +774,7 @@ class PackStoreTest {
         rows.values().stream().filter(r -> r.getDoorClientId().equals(CONSOLE))
                 .forEach(r -> seen.put(r.getId(), r.getVersion()));
         PackStore.Result r = store.approveAll(TENANT, CONSOLE, seen, REASON, "sub-admin", "Admin A", "req-9");
-        assertThat(((PackStore.Done) r).changed()).hasSize(33);
+        assertThat(((PackStore.Done) r).changed()).hasSize(38);
     }
 
     IntentPackItemEntity row(String door, String section, String key) {

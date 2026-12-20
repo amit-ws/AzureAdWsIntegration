@@ -1,4 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
+import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
@@ -380,8 +381,11 @@ class GovernedFlowCharacterizationTest {
         intentRegistry = registry;
         intentLabelStore = TestLabels.fake();
         intentLabels = intentLabelStore.catalog(registryService);
-        hopOrchestrator.setIntentFactsService(new com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService(
-                props, store, registry, intentLabels));
+        com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService intentFacts =
+                new com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService(props, store, registry,
+                        intentLabels);
+        intentFacts.setWording(FinanceWording.renderer()); // the finance demo's words (build order step 52)
+        hopOrchestrator.setIntentFactsService(intentFacts);
 
         com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder binder =
                 mock(com.ws.wsAgenticSecurityGateway.intent.service.FrontDoorTaskBinder.class);

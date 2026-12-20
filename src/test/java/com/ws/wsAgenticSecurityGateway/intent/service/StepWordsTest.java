@@ -5,6 +5,10 @@ import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import org.junit.jupiter.api.DisplayName;
@@ -24,13 +28,25 @@ class StepWordsTest {
 
     private static final UUID HOLD = UUID.randomUUID();
 
+    /** A valid task's facts; "on task" carries its code, any other reason none (pass one with the other form). */
     private static Map<String, Object> valid(String reason) {
+        return valid(reason, "on task".equals(reason) ? ReasonCode.ON_TASK : null);
+    }
+
+    private static Map<String, Object> valid(String reason, ReasonCode code) {
         Map<String, Object> f = new HashMap<>();
         f.put(IntentFacts.ON, true);
         f.put(IntentFacts.TASK_VALID, true);
         f.put(IntentFacts.TASK_STATUS, "VALID");
         f.put(IntentFacts.REASON, reason);
+        if (code != null) {
+            f.put(IntentFacts.REASON_CODE, code.name());
+        }
         return f;
+    }
+
+    private static StepWords.Outcome outcome(TaskStep.Status status, ReasonCode code, String text, UUID hold) {
+        return new StepWords.Outcome(status, new Reason(code, text), hold);
     }
 
     private static Map<String, Object> invalid(String status) {
@@ -48,40 +64,45 @@ class StepWordsTest {
     private static StepWords.Outcome held(HoldOutcome.Result result, CapabilityType type) {
         return StepWords.of(false, false, false, "REQUIRE_APPROVAL", IntentRules.CHANGE_IN_RESEARCH,
                 new HoldOutcome(result, HOLD, result == HoldOutcome.Result.HELD, "detail"), type,
-                valid("your request was research-only"));
+                valid("your request was research-only", ReasonCode.READ_ONLY_REQUEST));
     }
 
     @Test
     @DisplayName("M1: another agent's error answer reads 'reported a problem', not 'no clear answer'")
     void peerErrorReadsReportedProblem() {
         assertThat(StepWords.of(true, false, true, "ALLOW", "p", null, CapabilityType.SKILL, valid("on task")))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.FAILED, StepWords.REPORTED_PROBLEM, null));
+                .isEqualTo(outcome(TaskStep.Status.FAILED, ReasonCode.REPORTED_PROBLEM, StepWords.REPORTED_PROBLEM, null));
     }
 
     @Test
     @DisplayName("M1: the step that stopped its request says so, whatever rule refused it; other steps don't")
     void suffixFollowsTheStopNotTheRule() {
-        Hop offTask = refusedStep(IntentRules.OFF_TASK, "the assistant tried to look up F; your request named TSLA");
+        Hop offTask = refusedStep(IntentRules.OFF_TASK, "the assistant tried to look up F; your request named TSLA",
+                ReasonCode.LOOKUP_NOT_NAMED);
         offTask.markStoppedTheRequest(true);
-        assertThat(StepWords.step(offTask, offTask.intentFacts()).reason())
+        TaskStep stopped = StepWords.step(offTask, offTask.intentFacts());
+        assertThat(stopped.reason())
                 .isEqualTo("the assistant tried to look up F; your request named TSLA; your request was stopped");
+        assertThat(stopped.reasonCode()).as("the suffix keeps the reason's code").isEqualTo("LOOKUP_NOT_NAMED");
 
-        Hop admin = refusedStep("fin-block-sells", "on task");
+        Hop admin = refusedStep("fin-block-sells", "on task", ReasonCode.ON_TASK);
         admin.markStoppedTheRequest(true);
         assertThat(StepWords.step(admin, admin.intentFacts()).reason())
                 .isEqualTo(StepWords.OTHER_RULE + "; your request was stopped");
+        assertThat(StepWords.step(admin, admin.intentFacts()).reasonCode()).isEqualTo("RULE_BLOCKED");
 
-        Hop loopNotStopping = refusedStep(IntentRules.LOOP, "the same call was already tried 5 times");
+        Hop loopNotStopping = refusedStep(IntentRules.LOOP, "the same call was already tried 5 times",
+                ReasonCode.SAME_CALL_REPEATED);
         assertThat(StepWords.step(loopNotStopping, loopNotStopping.intentFacts()).reason())
                 .as("a loop whose request another step already stopped").isEqualTo(
                         "the same call was already tried 5 times");
     }
 
-    private static Hop refusedStep(String by, String reason) {
+    private static Hop refusedStep(String by, String reason, ReasonCode code) {
         Hop h = new Hop(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE", Map.of(), null, null);
         h.resolve("alphavantage", "GLOBAL_QUOTE");
         h.notePolicyDecision("DENY", by);
-        h.setIntentFacts(valid(reason), Instant.parse("2026-12-13T10:00:00Z"));
+        h.setIntentFacts(valid(reason, code), Instant.parse("2026-12-13T10:00:00Z"));
         return h;
     }
 
@@ -91,55 +112,79 @@ class StepWordsTest {
         assertThat(StepWords.of(true, true, false, "ALLOW", "p", null, CapabilityType.TOOL, valid("on task")))
                 .isEqualTo(new StepWords.Outcome(TaskStep.Status.DONE, null, null));
         assertThat(StepWords.of(true, true, true, "ALLOW", "p", null, CapabilityType.SKILL, valid("on task")))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.FAILED, StepWords.REPORTED_PROBLEM, null));
+                .isEqualTo(outcome(TaskStep.Status.FAILED, ReasonCode.REPORTED_PROBLEM, StepWords.REPORTED_PROBLEM, null));
         assertThat(StepWords.of(true, false, false, "ALLOW", "p", null, CapabilityType.TOOL, valid("on task")))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.FAILED, StepWords.NO_CLEAR_ANSWER, null));
+                .isEqualTo(outcome(TaskStep.Status.FAILED, ReasonCode.NO_CLEAR_ANSWER, StepWords.NO_CLEAR_ANSWER, null));
     }
 
     @Test
     @DisplayName("blocked by an intent rule on a valid task: the facts' own plain reason (whether the step stopped "
             + "the request is the step's, not the rule's: see suffixFollowsTheStopNotTheRule)")
     void blockedByIntentRule() {
-        assertThat(deny(IntentRules.OFF_TASK, valid("the assistant tried to look up F; your request named TSLA")))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.BLOCKED,
+        assertThat(deny(IntentRules.OFF_TASK, valid("the assistant tried to look up F; your request named TSLA",
+                ReasonCode.LOOKUP_NOT_NAMED)))
+                .isEqualTo(outcome(TaskStep.Status.BLOCKED, ReasonCode.LOOKUP_NOT_NAMED,
                         "the assistant tried to look up F; your request named TSLA", null));
-        Map<String, Object> loop = valid("the same call was already tried 5 times");
+        Map<String, Object> loop = valid("the same call was already tried 5 times", ReasonCode.SAME_CALL_REPEATED);
         loop.put(IntentFacts.LOOP, true);
-        assertThat(deny(IntentRules.LOOP, loop).reason()).isEqualTo("the same call was already tried 5 times");
-        assertThat(deny(IntentRules.OFF_TASK, valid("on task")).reason()).isEqualTo(StepWords.OUTSIDE);
-        assertThat(deny(IntentRules.OFF_TASK, valid(null)).reason()).isEqualTo(StepWords.OUTSIDE);
+        assertThat(deny(IntentRules.LOOP, loop).text()).isEqualTo("the same call was already tried 5 times");
+        assertThat(deny(IntentRules.OFF_TASK, valid("on task")).reason())
+                .isEqualTo(new Reason(ReasonCode.OUTSIDE_REQUEST, StepWords.OUTSIDE));
+        assertThat(deny(IntentRules.OFF_TASK, valid(null)).text()).isEqualTo(StepWords.OUTSIDE);
         Map<String, Object> wrongPlace = valid("x");
         wrongPlace.put(IntentFacts.WORDS_WRONG_PLACE, true);
-        assertThat(deny(IntentRules.WORDS_WRONG_PLACE, wrongPlace).reason()).isEqualTo(StepWords.WRONG_PLACE);
+        assertThat(deny(IntentRules.WORDS_WRONG_PLACE, wrongPlace).reason())
+                .isEqualTo(new Reason(ReasonCode.WORDS_PASSED_ON, StepWords.WRONG_PLACE));
+    }
+
+    @Test
+    @DisplayName("step 52: the reason's code decides, never its words: words with no code, or the on-task code, read "
+            + "as outside the request")
+    void theCodeDecides() {
+        assertThat(deny(IntentRules.OFF_TASK, valid("the assistant tried to look up F; your request named TSLA"))
+                .reason()).as("words with no code (an older record)")
+                .isEqualTo(new Reason(ReasonCode.OUTSIDE_REQUEST, StepWords.OUTSIDE));
+        assertThat(deny(IntentRules.OFF_TASK, valid("anything at all", ReasonCode.ON_TASK)).reason())
+                .isEqualTo(new Reason(ReasonCode.OUTSIDE_REQUEST, StepWords.OUTSIDE));
+        assertThat(deny(IntentRules.OFF_TASK, valid("worded by a pack", ReasonCode.CHANGE_NOT_NAMED)).reason())
+                .as("a pack's words with their code").isEqualTo(new Reason(ReasonCode.CHANGE_NOT_NAMED,
+                        "worded by a pack"));
+        Map<String, Object> unknown = valid("x");
+        unknown.put(IntentFacts.REASON_CODE, "NOT_A_CODE");
+        assertThat(deny(IntentRules.OFF_TASK, unknown).code()).isEqualTo(ReasonCode.OUTSIDE_REQUEST);
     }
 
     @Test
     @DisplayName("no valid task: stopped, revoked, ended, or none of the person's requests")
     void noValidTask() {
-        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("STOPPED")).reason()).isEqualTo(StepWords.STOPPED);
-        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("REVOKED")).reason()).isEqualTo(StepWords.STOPPED);
-        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("EXPIRED")).reason()).isEqualTo(StepWords.ENDED);
-        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("NONE")).reason()).isEqualTo(StepWords.NO_REQUEST);
+        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("STOPPED")).reason())
+                .isEqualTo(new Reason(ReasonCode.REQUEST_HAD_STOPPED, StepWords.STOPPED));
+        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("REVOKED")).text()).isEqualTo(StepWords.STOPPED);
+        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("EXPIRED")).reason())
+                .isEqualTo(new Reason(ReasonCode.REQUEST_HAD_ENDED, StepWords.ENDED));
+        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("NONE")).reason())
+                .isEqualTo(new Reason(ReasonCode.NO_CURRENT_REQUEST, StepWords.NO_REQUEST));
     }
 
     @Test
     @DisplayName("any other rule: one plain sentence; no rule or default deny; a check that didn't finish")
     void otherRules() {
         assertThat(deny("fin-block-sells", valid("on task")))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.BLOCKED, StepWords.OTHER_RULE, null));
-        assertThat(deny(IntentRules.OFF_TASK + ",fin-block-sells", valid("x")).reason())
+                .isEqualTo(outcome(TaskStep.Status.BLOCKED, ReasonCode.RULE_BLOCKED, StepWords.OTHER_RULE, null));
+        assertThat(deny(IntentRules.OFF_TASK + ",fin-block-sells", valid("x")).text())
                 .as("an intent id next to another rule's id").isEqualTo(StepWords.OTHER_RULE);
-        assertThat(deny("DEFAULT_DENY", valid("x")).reason()).isEqualTo(StepWords.NO_RULE);
-        assertThat(deny("NO_POLICIES", valid("x")).reason()).isEqualTo(StepWords.NO_RULE);
-        assertThat(deny(null, valid("x")).reason()).isEqualTo(StepWords.NO_RULE);
+        assertThat(deny("DEFAULT_DENY", valid("x")).reason())
+                .isEqualTo(new Reason(ReasonCode.NO_RULE_ALLOWS, StepWords.NO_RULE));
+        assertThat(deny("NO_POLICIES", valid("x")).text()).isEqualTo(StepWords.NO_RULE);
+        assertThat(deny(null, valid("x")).text()).isEqualTo(StepWords.NO_RULE);
         assertThat(deny("EVAL_ERROR", valid("x")))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.NOT_RUN, StepWords.CHECK_FAILED, null));
+                .isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.CHECK_FAILED, StepWords.CHECK_FAILED, null));
         assertThat(StepWords.of(false, false, false, null, null, null, CapabilityType.TOOL, valid("x")))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.NOT_RUN, StepWords.CHECK_FAILED, null));
+                .isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.CHECK_FAILED, StepWords.CHECK_FAILED, null));
         assertThat(StepWords.of(false, false, false, "ALLOW", "p", null, CapabilityType.TOOL, valid("x")))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.NOT_RUN, StepWords.NOT_SENT, null));
+                .isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.NOT_SENT, StepWords.NOT_SENT, null));
         assertThat(StepWords.of(false, false, false, "REQUIRE_APPROVAL", "x", null, CapabilityType.TOOL, valid("x")))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.NOT_RUN, StepWords.NOT_HELD, null));
+                .isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.NOT_HELD, StepWords.NOT_HELD, null));
     }
 
     @Test
@@ -151,19 +196,36 @@ class StepWordsTest {
         assertThat(held(HoldOutcome.Result.BUDGET_ASKED, CapabilityType.TOOL))
                 .isEqualTo(new StepWords.Outcome(TaskStep.Status.WAITING, null, HOLD));
         assertThat(held(HoldOutcome.Result.BUDGET_ASKED, CapabilityType.SKILL))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.NOT_RUN, StepWords.MORE_LOOKUPS_ASKED, HOLD));
+                .as("the gateway's neutral words").isEqualTo(outcome(TaskStep.Status.NOT_RUN,
+                        ReasonCode.MORE_CALLS_ASKED, "this request needed your OK for more steps", HOLD));
         assertThat(held(HoldOutcome.Result.BUDGET_WAITING, CapabilityType.TOOL))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.NOT_RUN, StepWords.MORE_LOOKUPS_WAITING, HOLD));
-        assertThat(held(HoldOutcome.Result.DECLINED, CapabilityType.TOOL).reason())
+                .isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.MORE_CALLS_WAITING,
+                        "more steps needed your OK", HOLD));
+        assertThat(held(HoldOutcome.Result.DECLINED, CapabilityType.TOOL).text())
                 .isEqualTo(StepWords.DECLINED_EARLIER);
         assertThat(held(HoldOutcome.Result.NOT_HOLDABLE, CapabilityType.SKILL))
-                .isEqualTo(new StepWords.Outcome(TaskStep.Status.NOT_RUN, StepWords.NOT_HOLDABLE, null));
+                .isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.NOT_HOLDABLE, StepWords.NOT_HOLDABLE, null));
         assertThat(StepWords.of(false, false, false, "ALLOW", "p", HoldOutcome.notChecked(), CapabilityType.TOOL,
-                valid("x"))).isEqualTo(new StepWords.Outcome(TaskStep.Status.NOT_RUN, StepWords.NOT_CHECKED, null));
+                valid("x"))).isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.ANSWERS_NOT_CHECKED,
+                StepWords.NOT_CHECKED, null));
         assertThat(StepWords.of(false, false, false, "REQUIRE_APPROVAL", "x", HoldOutcome.notHeld(),
-                CapabilityType.TOOL, valid("x")).reason()).isEqualTo(StepWords.NOT_HELD);
+                CapabilityType.TOOL, valid("x")).text()).isEqualTo(StepWords.NOT_HELD);
         assertThat(StepWords.of(false, false, false, "DENY", "fin-x", HoldOutcome.off(), CapabilityType.TOOL,
-                valid("x")).reason()).as("intent off for holds: the decision speaks").isEqualTo(StepWords.OTHER_RULE);
+                valid("x")).text()).as("intent off for holds: the decision speaks").isEqualTo(StepWords.OTHER_RULE);
+    }
+
+    @Test
+    @DisplayName("step 52: a door with the finance pack reads its hold words exactly as before")
+    void financeHoldWords() {
+        Wording finance = FinanceWording.get();
+        HoldOutcome asked = new HoldOutcome(HoldOutcome.Result.BUDGET_ASKED, HOLD, true, "detail");
+        HoldOutcome waiting = new HoldOutcome(HoldOutcome.Result.BUDGET_WAITING, HOLD, true, "detail");
+        assertThat(StepWords.held(asked, CapabilityType.SKILL, finance).text())
+                .isEqualTo("this request needed your OK for more lookups");
+        assertThat(StepWords.held(waiting, CapabilityType.TOOL, finance).text())
+                .isEqualTo("more lookups needed your OK");
+        assertThat(StepWords.held(waiting, CapabilityType.TOOL, finance).code())
+                .isEqualTo(ReasonCode.MORE_CALLS_WAITING);
     }
 
     @Test
@@ -172,15 +234,15 @@ class StepWordsTest {
         List<String> all = new ArrayList<>();
         for (HoldOutcome.Result r : HoldOutcome.Result.values()) {
             for (CapabilityType t : CapabilityType.values()) {
-                all.add(String.valueOf(held(r, t).reason()));
+                all.add(String.valueOf(held(r, t).text()));
             }
         }
         for (String id : IntentRules.ids()) {
-            all.add(deny(id, valid("on task")).reason());
-            all.add(deny(id, invalid("NONE")).reason());
+            all.add(deny(id, valid("on task")).text());
+            all.add(deny(id, invalid("NONE")).text());
         }
-        all.add(deny("DEFAULT_DENY", valid("x")).reason());
-        all.add(deny("fin-x", valid("x")).reason());
+        all.add(deny("DEFAULT_DENY", valid("x")).text());
+        all.add(deny("fin-x", valid("x")).text());
         assertThat(all).allSatisfy(w -> assertThat(w)
                 .doesNotContain("intent-").doesNotContain("Denied by policy").doesNotContain("Approval required")
                 .doesNotContain("PDP").doesNotContain("intentReason").doesNotContain("DEFAULT_DENY"));
@@ -226,10 +288,17 @@ class StepWordsTest {
     void ranWithChecksOff() {
         Map<String, Object> f = invalid("NONE");
         f.put(IntentFacts.REASON, IntentFacts.Values.OFF_STEP_REASON);
-        assertThat(deny(IntentRules.NO_VALID_TASK, f).reason()).isEqualTo(StepWords.RAN_WITH_CHECKS_OFF);
+        f.put(IntentFacts.REASON_CODE, ReasonCode.RAN_WITH_CHECKS_OFF.name());
+        assertThat(deny(IntentRules.NO_VALID_TASK, f).reason())
+                .isEqualTo(new Reason(ReasonCode.REQUEST_RAN_UNCHECKED, StepWords.RAN_WITH_CHECKS_OFF));
         Map<String, Object> stopped = invalid("STOPPED");
         stopped.put(IntentFacts.REASON, IntentFacts.Values.OFF_STEP_REASON);
-        assertThat(deny(IntentRules.NO_VALID_TASK, stopped).reason()).isEqualTo(StepWords.RAN_WITH_CHECKS_OFF);
-        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("STOPPED")).reason()).isEqualTo(StepWords.STOPPED);
+        stopped.put(IntentFacts.REASON_CODE, ReasonCode.RAN_WITH_CHECKS_OFF.name());
+        assertThat(deny(IntentRules.NO_VALID_TASK, stopped).text()).isEqualTo(StepWords.RAN_WITH_CHECKS_OFF);
+        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("STOPPED")).text()).isEqualTo(StepWords.STOPPED);
+        Map<String, Object> wordsOnly = invalid("NONE");
+        wordsOnly.put(IntentFacts.REASON, IntentFacts.Values.OFF_STEP_REASON);
+        assertThat(deny(IntentRules.NO_VALID_TASK, wordsOnly).text()).as("the words alone don't decide")
+                .isEqualTo(StepWords.NO_REQUEST);
     }
 }

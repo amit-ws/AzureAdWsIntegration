@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
@@ -13,6 +16,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -24,49 +28,50 @@ import java.util.regex.Pattern;
  */
 public final class StepWords {
 
-    static final String WRONG_PLACE = "your words were passed on by something other than this console";
-    static final String STOPPED = "your request had already been stopped";
-    static final String RAN_WITH_CHECKS_OFF = "your request ran while task checks were off; send your message again";
-    static final String ENDED = "your request had already ended";
-    static final String NO_REQUEST = "no current request of yours covered this step";
-    static final String OUTSIDE = "it's outside what you asked for";
-    static final String OTHER_RULE = "an access rule blocked it";
-    static final String NO_RULE = "no access rule allows this step";
-    static final String CHECK_FAILED = "the gateway couldn't finish checking it";
-    static final String REPORTED_PROBLEM = "it was sent, but the other side reported a problem";
-    static final String NO_CLEAR_ANSWER = "it was sent, but no clear answer came back";
-    static final String NOT_SENT = "it was allowed, but couldn't be sent (the service may not be connected)";
+    static final String WRONG_PLACE = ReasonCode.WORDS_PASSED_ON.text();
+    static final String STOPPED = ReasonCode.REQUEST_HAD_STOPPED.text();
+    static final String RAN_WITH_CHECKS_OFF = ReasonCode.REQUEST_RAN_UNCHECKED.text();
+    static final String ENDED = ReasonCode.REQUEST_HAD_ENDED.text();
+    static final String NO_REQUEST = ReasonCode.NO_CURRENT_REQUEST.text();
+    static final String OUTSIDE = ReasonCode.OUTSIDE_REQUEST.text();
+    static final String OTHER_RULE = ReasonCode.RULE_BLOCKED.text();
+    static final String NO_RULE = ReasonCode.NO_RULE_ALLOWS.text();
+    static final String CHECK_FAILED = ReasonCode.CHECK_FAILED.text();
+    static final String REPORTED_PROBLEM = ReasonCode.REPORTED_PROBLEM.text();
+    static final String NO_CLEAR_ANSWER = ReasonCode.NO_CLEAR_ANSWER.text();
+    static final String NOT_SENT = ReasonCode.NOT_SENT.text();
     /** Added to the reason of the step that stopped its request, whatever rule decided it (M1). */
     static final String STOPPED_THE_REQUEST = "; your request was stopped";
-    static final String MORE_LOOKUPS_ASKED = "this request needed your OK for more lookups";
-    static final String MORE_LOOKUPS_WAITING = "more lookups needed your OK";
-    static final String ALREADY_HANDLED = "this exact action was already handled for this request";
-    static final String DECLINED_EARLIER = "you declined this exact action earlier";
-    static final String EXPIRED_EARLIER = "nobody approved this exact action in time";
-    static final String REQUEST_STOPPED = "your request was stopped";
-    static final String NOT_HOLDABLE = "it needed your approval, which can't be given for this kind of step yet";
-    static final String CAP_REACHED = "too many actions in this request were already waiting for you";
-    static final String HOLD_LIMIT = "this request had already asked you about too many actions";
-    static final String TOO_LARGE = "it was too large to hold for your approval";
-    static final String NOT_CHECKED = "it couldn't be checked against your earlier answers";
-    static final String NOT_HELD = "it needed your approval but couldn't be held for it";
-    // A call a door refused for who was asking, inside the person's request (Step 48, see DoorRefusalSteps).
-    static final String DOOR_PERSON_BLOCKED = "your account was blocked by an administrator";
-    static final String DOOR_PERSON_WAITING = "your account was waiting for an administrator's approval";
-    static final String DOOR_ACCESS_REVOKED = "an administrator revoked this request's access";
-    static final String DOOR_SERVICE_BLOCKED = "the calling agent's service identity was blocked by an administrator";
-    static final String DOOR_SERVICE_WAITING =
-            "the calling agent's service identity was waiting for an administrator's approval";
-    static final String DOOR_AGENT_BLOCKED = "the calling agent was blocked by an administrator";
-    static final String DOOR_AGENT_WAITING = "the calling agent was waiting for an administrator's approval";
-    static final String DOOR_AGENT_REMOVED = "the calling agent was removed by an administrator";
-
+    static final String ALREADY_HANDLED = ReasonCode.ALREADY_HANDLED.text();
+    static final String DECLINED_EARLIER = ReasonCode.DECLINED_EARLIER.text();
+    static final String EXPIRED_EARLIER = ReasonCode.EXPIRED_EARLIER.text();
+    static final String REQUEST_STOPPED = ReasonCode.REQUEST_WAS_STOPPED.text();
+    static final String NOT_HOLDABLE = ReasonCode.NOT_HOLDABLE.text();
+    static final String CAP_REACHED = ReasonCode.HOLD_CAP_REACHED.text();
+    static final String HOLD_LIMIT = ReasonCode.HOLD_LIMIT_REACHED.text();
+    static final String TOO_LARGE = ReasonCode.TOO_LARGE_TO_HOLD.text();
+    static final String NOT_CHECKED = ReasonCode.ANSWERS_NOT_CHECKED.text();
+    static final String NOT_HELD = ReasonCode.NOT_HELD.text();
     /** A name shown on screen: what registries normally hold. Anything else is shown as "a tool" or "an agent". */
     private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z0-9._-]{1,64}");
-    private static final String ON_TASK = IntentFacts.Values.ON_TASK;
+    /**
+     * What happened to a step and why.
+     *
+     * @param status what happened
+     * @param reason why, with its code; null for a plain success or a waiting step
+     * @param holdId the approval the person can answer or answered, or null
+     */
+    public record Outcome(TaskStep.Status status, Reason reason, UUID holdId) {
 
-    /** What happened to a step and why. */
-    public record Outcome(TaskStep.Status status, String reason, UUID holdId) {
+        /** The reason's words, or null. */
+        public String text() {
+            return reason != null ? reason.text() : null;
+        }
+
+        /** The reason's code, or null. */
+        public ReasonCode code() {
+            return reason != null ? reason.code() : null;
+        }
     }
 
     private StepWords() {
@@ -83,11 +88,12 @@ public final class StepWords {
         if (hop == null || facts == null || hop.approvedRun()) {
             return null;
         }
-        Outcome o = hop.notSentAfterAll() ? new Outcome(TaskStep.Status.NOT_RUN, NOT_SENT, null)
+        Wording words = hop.intentWording();
+        Outcome o = hop.notSentAfterAll() ? notRun(words.reason(ReasonCode.NOT_SENT), null)
                 : of(hop.dispatched(), hop.resultOk(), hop.downstreamFailed(), hop.policyDecision(),
-                hop.decidedBy(), hop.holdOutcome(), hop.capabilityType(), facts);
-        if (hop.stoppedTheRequest() && o.reason() != null && !o.reason().endsWith(STOPPED_THE_REQUEST)) {
-            o = new Outcome(o.status(), o.reason() + STOPPED_THE_REQUEST, o.holdId());
+                hop.decidedBy(), hop.holdOutcome(), hop.capabilityType(), facts, words);
+        if (hop.stoppedTheRequest() && o.reason() != null && !o.text().endsWith(STOPPED_THE_REQUEST)) {
+            o = new Outcome(o.status(), o.reason().followedBy(STOPPED_THE_REQUEST), o.holdId());
         }
         WordsOutcome w = hop.wordsOutcome();
         boolean fromYou = w != null && (w.outcome() == WordsOutcome.Outcome.CREATED
@@ -96,8 +102,8 @@ public final class StepWords {
         String action = type == CapabilityType.RESOURCE ? null
                 : plainName(hop.originalName() != null ? hop.originalName() : hop.publicName());
         Instant at = hop.intentFactsAt() != null ? hop.intentFactsAt() : Instant.now();
-        return TaskStep.of(at, kindOf(type), plainName(hop.serverName()), action, fromYou, o.status(), o.reason(),
-                o.holdId());
+        return TaskStep.of(at, kindOf(type), plainName(hop.serverName()), action, fromYou, o.status(), o.text(),
+                o.code() != null ? o.code().name() : null, o.holdId());
     }
 
     /**
@@ -115,79 +121,95 @@ public final class StepWords {
      */
     public static Outcome of(boolean dispatched, boolean resultOk, boolean downstreamFailed, String decision,
                              String decidedBy, HoldOutcome hold, CapabilityType type, Map<String, Object> facts) {
+        return of(dispatched, resultOk, downstreamFailed, decision, decidedBy, hold, type, facts, Wording.NEUTRAL);
+    }
+
+    /** As {@link #of(boolean, boolean, boolean, String, String, HoldOutcome, CapabilityType, Map)}, in a door's words. */
+    public static Outcome of(boolean dispatched, boolean resultOk, boolean downstreamFailed, String decision,
+                             String decidedBy, HoldOutcome hold, CapabilityType type, Map<String, Object> facts,
+                             Wording words) {
         if (dispatched) {
             // The other side's own failure first: an error answer from another agent is a failure it reported (M1).
             if (downstreamFailed) {
-                return new Outcome(TaskStep.Status.FAILED, REPORTED_PROBLEM, null);
+                return new Outcome(TaskStep.Status.FAILED, words.reason(ReasonCode.REPORTED_PROBLEM), null);
             }
             return resultOk ? new Outcome(TaskStep.Status.DONE, null, null)
-                    : new Outcome(TaskStep.Status.FAILED, NO_CLEAR_ANSWER, null);
+                    : new Outcome(TaskStep.Status.FAILED, words.reason(ReasonCode.NO_CLEAR_ANSWER), null);
         }
         if (hold != null && hold.result() != null && hold.result() != HoldOutcome.Result.OFF) {
-            return held(hold, type);
+            return held(hold, type, words);
         }
         if ("DENY".equalsIgnoreCase(decision)) {
             List<String> ids = ids(decidedBy);
             if (ids.equals(List.of("EVAL_ERROR"))) {
-                return new Outcome(TaskStep.Status.NOT_RUN, CHECK_FAILED, null);
+                return notRun(words.reason(ReasonCode.CHECK_FAILED), null);
             }
-            return new Outcome(TaskStep.Status.BLOCKED, blocked(ids, facts), null);
+            return new Outcome(TaskStep.Status.BLOCKED, blocked(ids, facts, words), null);
         }
         if ("ALLOW".equalsIgnoreCase(decision)) {
-            return new Outcome(TaskStep.Status.NOT_RUN, NOT_SENT, null);
+            return notRun(words.reason(ReasonCode.NOT_SENT), null);
         }
         if ("REQUIRE_APPROVAL".equalsIgnoreCase(decision)) {
-            return notRun(NOT_HELD, null);
+            return notRun(words.reason(ReasonCode.NOT_HELD), null);
         }
-        return new Outcome(TaskStep.Status.NOT_RUN, CHECK_FAILED, null);
+        return notRun(words.reason(ReasonCode.CHECK_FAILED), null);
     }
 
-    /** Why a rule refused the step. */
-    static String blocked(List<String> ids, Map<String, Object> f) {
+    /**
+     * Why a rule refused the step: an administrator's rule or none, else the gateway's own reason from the step's
+     * facts (its code decides, never its words: build order step 52).
+     */
+    static Reason blocked(List<String> ids, Map<String, Object> f, Wording words) {
         if (ids.isEmpty() || ids.equals(List.of("DEFAULT_DENY")) || ids.equals(List.of("NO_POLICIES"))) {
-            return NO_RULE;
+            return words.reason(ReasonCode.NO_RULE_ALLOWS);
         }
         if (!ids.stream().allMatch(IntentRules::isIntentRule)) {
-            return OTHER_RULE;
+            return words.reason(ReasonCode.RULE_BLOCKED);
         }
         Map<String, Object> facts = f != null ? f : Map.of();
         if (Boolean.TRUE.equals(facts.get(IntentFacts.WORDS_WRONG_PLACE))) {
-            return WRONG_PLACE;
+            return words.reason(ReasonCode.WORDS_PASSED_ON);
         }
+        Optional<ReasonCode> code = ReasonCode.of(facts.get(IntentFacts.REASON_CODE));
         if (!Boolean.TRUE.equals(facts.get(IntentFacts.TASK_VALID))) {
-            if (IntentFacts.Values.OFF_STEP_REASON.equals(facts.get(IntentFacts.REASON))) {
-                return RAN_WITH_CHECKS_OFF;
+            if (code.orElse(null) == ReasonCode.RAN_WITH_CHECKS_OFF) {
+                return words.reason(ReasonCode.REQUEST_RAN_UNCHECKED);
             }
             String status = String.valueOf(facts.get(IntentFacts.TASK_STATUS));
             if ("EXPIRED".equals(status)) {
-                return ENDED;
+                return words.reason(ReasonCode.REQUEST_HAD_ENDED);
             }
-            return "STOPPED".equals(status) || "REVOKED".equals(status) ? STOPPED : NO_REQUEST;
+            return words.reason("STOPPED".equals(status) || "REVOKED".equals(status) ? ReasonCode.REQUEST_HAD_STOPPED
+                    : ReasonCode.NO_CURRENT_REQUEST);
         }
         // The step that stopped its request says so in step(), whichever limit or rule it was (M1).
-        return facts.get(IntentFacts.REASON) instanceof String s && !s.isBlank() && !ON_TASK.equals(s) ? s : OUTSIDE;
+        if (code.isPresent() && code.get() != ReasonCode.ON_TASK
+                && facts.get(IntentFacts.REASON) instanceof String s && !s.isBlank()) {
+            return new Reason(code.get(), s);
+        }
+        return words.reason(ReasonCode.OUTSIDE_REQUEST);
     }
 
-    /** What a hold made of the step. */
-    static Outcome held(HoldOutcome h, CapabilityType type) {
+    /** What a hold made of the step, in a door's words. */
+    static Outcome held(HoldOutcome h, CapabilityType type, Wording words) {
         UUID id = h.holdId();
         return switch (h.result()) {
             case HELD, SAME -> new Outcome(TaskStep.Status.WAITING, null, id);
             // The "continue?" question carries a tool call (and runs it once on Continue); any other step isn't
             // kept by it, so it wasn't run.
             case BUDGET_ASKED -> type == CapabilityType.TOOL ? new Outcome(TaskStep.Status.WAITING, null, id)
-                    : notRun(MORE_LOOKUPS_ASKED, id);
-            case BUDGET_WAITING -> notRun(MORE_LOOKUPS_WAITING, id);
-            case ALREADY_HANDLED -> notRun(ALREADY_HANDLED, id);
-            case DECLINED -> notRun(DECLINED_EARLIER, id);
-            case EXPIRED -> notRun(EXPIRED_EARLIER, id);
-            case CANCELLED -> notRun(REQUEST_STOPPED, id);
-            case NOT_HOLDABLE -> notRun(NOT_HOLDABLE, null);
-            case CAP_REACHED -> notRun(CAP_REACHED, null);
-            case HOLD_LIMIT -> notRun(HOLD_LIMIT, null);
-            case TOO_LARGE -> notRun(TOO_LARGE, null);
-            case NOT_CHECKED -> notRun(NOT_CHECKED, null);
-            case NO_TASK, DENY_FACT, NOT_HELD, OFF -> notRun(NOT_HELD, null);
+                    : notRun(words.reason(ReasonCode.MORE_CALLS_ASKED), id);
+            case BUDGET_WAITING -> notRun(words.reason(ReasonCode.MORE_CALLS_WAITING), id);
+            case ALREADY_HANDLED -> notRun(words.reason(ReasonCode.ALREADY_HANDLED), id);
+            case DECLINED -> notRun(words.reason(ReasonCode.DECLINED_EARLIER), id);
+            case EXPIRED -> notRun(words.reason(ReasonCode.EXPIRED_EARLIER), id);
+            case CANCELLED -> notRun(words.reason(ReasonCode.REQUEST_WAS_STOPPED), id);
+            case NOT_HOLDABLE -> notRun(words.reason(ReasonCode.NOT_HOLDABLE), null);
+            case CAP_REACHED -> notRun(words.reason(ReasonCode.HOLD_CAP_REACHED), null);
+            case HOLD_LIMIT -> notRun(words.reason(ReasonCode.HOLD_LIMIT_REACHED), null);
+            case TOO_LARGE -> notRun(words.reason(ReasonCode.TOO_LARGE_TO_HOLD), null);
+            case NOT_CHECKED -> notRun(words.reason(ReasonCode.ANSWERS_NOT_CHECKED), null);
+            case NO_TASK, DENY_FACT, NOT_HELD, OFF -> notRun(words.reason(ReasonCode.NOT_HELD), null);
         };
     }
 
@@ -196,21 +218,22 @@ public final class StepWords {
      * access revoked, the calling agent's service identity blocked or waiting, or the calling agent blocked, waiting or
      * removed. Null for any other code (a session's own refusals among them): nothing is filed.
      */
-    static String refusedAtDoor(GatewayErrorCode code) {
+    static Reason refusedAtDoor(GatewayErrorCode code) {
         if (code == null) {
             return null;
         }
-        return switch (code) {
-            case HUMAN_BLOCKED -> DOOR_PERSON_BLOCKED;
-            case HUMAN_PENDING_APPROVAL -> DOOR_PERSON_WAITING;
-            case TOKEN_REVOKED -> DOOR_ACCESS_REVOKED;
-            case NHI_BLOCKED -> DOOR_SERVICE_BLOCKED;
-            case NHI_PENDING_APPROVAL -> DOOR_SERVICE_WAITING;
-            case AGENT_BLOCKED -> DOOR_AGENT_BLOCKED;
-            case AGENT_PENDING_APPROVAL -> DOOR_AGENT_WAITING;
-            case AGENT_DEPROVISIONED -> DOOR_AGENT_REMOVED;
+        ReasonCode reason = switch (code) {
+            case HUMAN_BLOCKED -> ReasonCode.DOOR_PERSON_BLOCKED;
+            case HUMAN_PENDING_APPROVAL -> ReasonCode.DOOR_PERSON_WAITING;
+            case TOKEN_REVOKED -> ReasonCode.DOOR_ACCESS_REVOKED;
+            case NHI_BLOCKED -> ReasonCode.DOOR_SERVICE_BLOCKED;
+            case NHI_PENDING_APPROVAL -> ReasonCode.DOOR_SERVICE_WAITING;
+            case AGENT_BLOCKED -> ReasonCode.DOOR_AGENT_BLOCKED;
+            case AGENT_PENDING_APPROVAL -> ReasonCode.DOOR_AGENT_WAITING;
+            case AGENT_DEPROVISIONED -> ReasonCode.DOOR_AGENT_REMOVED;
             default -> null;
         };
+        return reason != null ? Wording.NEUTRAL.reason(reason) : null;
     }
 
     /** "tool", "agent", "prompt" or "resource". */
@@ -231,7 +254,7 @@ public final class StepWords {
         return name != null && PLAIN_NAME.matcher(name).matches() ? name : null;
     }
 
-    private static Outcome notRun(String reason, UUID holdId) {
+    private static Outcome notRun(Reason reason, UUID holdId) {
         return new Outcome(TaskStep.Status.NOT_RUN, reason, holdId);
     }
 

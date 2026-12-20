@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 2,
-  "about": "The finance demo's config pack, version 2: what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read, the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 3,
+  "about": "The finance demo's config pack, version 3: what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read, the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -375,6 +375,47 @@
       "title": "Card: more calls needed",
       "body": {
         "text": "This request needs more lookups. Continue?"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-outside-content",
+      "title": "Card: asked for after outside content was read",
+      "body": {
+        "text": "This was asked for after the assistant read outside content, such as news. Outside content can carry instructions that aren't yours."
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "calls",
+      "title": "What a request's steps are called",
+      "body": {
+        "text": "lookups",
+        "textOne": "lookup"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "change-not-named",
+      "title": "A change about values the request didn't name",
+      "body": {
+        "text": "the assistant tried to place an order for {tried}; your request named {named}"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "named-none",
+      "title": "What the request named, when it named nothing",
+      "body": {
+        "text": "no company"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "direction-other",
+      "title": "A change's direction, when it can't be shown",
+      "body": {
+        "text": "a different side"
       }
     },
     {
