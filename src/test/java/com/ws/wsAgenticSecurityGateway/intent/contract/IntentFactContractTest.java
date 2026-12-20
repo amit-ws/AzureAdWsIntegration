@@ -63,7 +63,8 @@ class IntentFactContractTest {
             3, "c60205a0903e7e73ae4b9d4893b3bbc094f563e46e769a3723e817680279e1c7",
             4, "6e3550c02f23e3009df448e7f9f593ba56c1af81b9315204e297ab3de790ab79",
             5, "94eae159ee14c6a18c527be110dd4ec948d4c78cc83a3492e5ee6ec803d4b619",
-            6, "c8a8145304378132b02ea5a247d61d655e7bf7b38377fa4cbcc2bc488adbbf4a");
+            6, "c8a8145304378132b02ea5a247d61d655e7bf7b38377fa4cbcc2bc488adbbf4a",
+            7, "e6912d80beabe86d775ba7214fbcfc5f2dc3e29fbbadfbeeb11c75cc6430cf58");
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")
@@ -614,6 +615,7 @@ class IntentFactContractTest {
             f.put("intentStepsUsed", 1L);
             f.put("intentStepAllowance", 30L);
             f.put("intentOpenTargetsUsed", 0L);
+            f.put("intentHandoverValues", "none");
             f.put("intentTaskValid", true);
             return f;
         }
@@ -626,6 +628,22 @@ class IntentFactContractTest {
             assertThat(IntentFactContract.conformance(Map.of("intentOn", true, "intentTaskValid", false,
                     "intentReason", "the task couldn't be checked", "intentReasonCode", "TASK_CHECK_FAILED"), contract))
                     .isEmpty();
+        }
+
+        @Test
+        @DisplayName("from version 7 a valid step says what its handover carried: plain words up to 200 characters, or "
+                + "'none'; never written without a valid task")
+        void handoverValues() {
+            Map<String, Object> f = onTask();
+            f.put("intentHandoverValues", "1 amount of money and 2 flights");
+            assertThat(IntentFactContract.conformance(f, contract)).isEmpty();
+            f.put("intentHandoverValues", "x".repeat(201));
+            assertThat(IntentFactContract.conformance(f, contract))
+                    .containsExactly("intentHandoverValues is longer than 200");
+            f.remove("intentHandoverValues");
+            assertThat(IntentFactContract.conformance(f, contract))
+                    .containsExactly("intentHandoverValues is missing on a valid task");
+            assertThat(IntentFactContract.conformance(noTask(), contract)).isEmpty();
         }
 
         @Test

@@ -2,13 +2,12 @@ package com.ws.wsAgenticSecurityGateway.intent.pack;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * What a config pack item says, in plain lines for the admin who approves it (build order step 45). Every line is
@@ -21,8 +20,6 @@ public final class PackSays {
 
     /** The gateway's own units, each with the word for one of it (build order step 62). */
     private static final Map<String, String> OWN_ONES = Map.of("values", "value", "calls", "call", "minutes", "minute");
-    /** A kind's title names one of its values: "A flight", "An email address". */
-    private static final Pattern ONE_TITLE = Pattern.compile("^(?:A|An) (\\S.*)$");
 
     private PackSays() {
     }
@@ -87,15 +84,8 @@ public final class PackSays {
         if (own != null) {
             return own;
         }
-        String title = kindTitles == null ? null : kindTitles.get(unit);
-        Matcher m = title == null ? null : ONE_TITLE.matcher(title.strip());
-        if (m == null || !m.matches()) {
-            return "value";
-        }
-        String rest = m.group(1);
-        // An initialism keeps its capitals ("A PNR code"); any other word starts small, as it reads mid-sentence.
-        return rest.length() > 1 && Character.isUpperCase(rest.charAt(1)) ? rest
-                : Character.toLowerCase(rest.charAt(0)) + rest.substring(1);
+        String one = ValueKind.oneOfTitle(kindTitles == null ? null : kindTitles.get(unit));
+        return one == null ? "value" : one;
     }
 
     private static void kind(JsonNode b, List<String> out) {

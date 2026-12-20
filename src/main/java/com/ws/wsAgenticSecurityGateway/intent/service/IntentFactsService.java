@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
@@ -116,6 +117,7 @@ public class IntentFactsService {
     private final ToolLabelCatalog labels;
     /** The value scan for steps through a tool nobody has reviewed (M1). */
     private final ValueScan valueScan;
+    private final MessageScanner messageScanner;
     private final ObjectMapper json = new ObjectMapper();
     private final Set<String> warnedBrokenLabels = ConcurrentHashMap.newKeySet();
     private volatile HoldService holdService;
@@ -138,6 +140,7 @@ public class IntentFactsService {
         this.states = states;
         this.labels = labels;
         this.valueScan = new ValueScan(properties.getMaxHeldArgsBytes());
+        this.messageScanner = new MessageScanner(properties.getMaxHeldArgsBytes());
     }
 
     /** Piece 8: when a loop stops a task, its waiting holds are cancelled too. Optional, so tests can leave it out. */
@@ -707,7 +710,8 @@ public class IntentFactsService {
     private record Reading(boolean broken, boolean unlabelled, boolean toolChanged, ToolEffect effect,
                         boolean unknownTool, boolean unmarked, boolean handover, OffTask off, boolean sendNotAsked,
                         boolean changeInResearch, boolean changeNotConfirmed, boolean anySend,
-                        ValueScan.Result scan, boolean unlabelledValue, String loopKey, boolean marksOutsideContent) {
+                        ValueScan.Result scan, boolean unlabelledValue, String loopKey, boolean marksOutsideContent,
+                        MessageScanner.Result carried) {
     }
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
@@ -727,8 +731,16 @@ public class IntentFactsService {
         boolean unknownTool = unlabelled && type == CapabilityType.TOOL;
         boolean unmarked = type == CapabilityType.SKILL && !unlabelled && effect == ToolEffect.HANDOVER
                 && !marked.getAsBoolean();
+        // A handover that may run, to an agent marked as acting only through the gateway, is read for what its message
+        // carries (build order step 63): an address the request doesn't have, or a message too large or too deeply
+        // encoded to check, makes it a handover that can't run; values of the door's kinds and amounts of money the
+        // request doesn't have are recorded. Every such handover, the front door's first one too: an agent wrote it.
+        MessageScanner.Result carried = type == CapabilityType.SKILL && !unlabelled && effect == ToolEffect.HANDOVER
+                && !unmarked ? messageScanner.scan(hop.arguments(), kinds, requestValues(spec, envelope, kinds))
+                : MessageScanner.Result.NONE;
         boolean handover = type == CapabilityType.SKILL
-                && (unlabelled || effect == ToolEffect.WRITE || effect == ToolEffect.SEND || unmarked);
+                && (unlabelled || effect == ToolEffect.WRITE || effect == ToolEffect.SEND || unmarked
+                || carried.refused());
         boolean sends = effect == ToolEffect.SEND || unknownTool;
         boolean changes = effect == ToolEffect.WRITE || unknownTool;
 
@@ -743,7 +755,35 @@ public class IntentFactsService {
                 sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ,
                 changes && spec.mode() == TaskMode.WRITE, sends, scan, unknownTool && scan.flagged(),
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
-                readByKind || unlabelled || label.outsideContent());
+                readByKind || unlabelled || label.outsideContent(), carried);
+    }
+
+    /**
+     * What a request holds, for telling what a handover's message adds (build order step 63): what it names, its
+     * quantity, who it sends to (the person's own email for "me"), and the person's own email, which the request
+     * carries as its owner's.
+     */
+    static MessageScanner.RequestValues requestValues(TaskSpec spec, TaskEnvelope envelope, DoorKinds kinds) {
+        List<String> values = new ArrayList<>();
+        if (spec.targets() != null) {
+            for (TaskTarget t : spec.targets()) {
+                if (t != null && t.value() != null) {
+                    values.add(t.value());
+                }
+            }
+        }
+        for (TaskSlot slot : java.util.Arrays.asList(spec.quantity(), spec.recipient())) {
+            if (slot != null && slot.value() != null) {
+                values.add(slot.value());
+            }
+        }
+        // The recipient as written is above; "me" reads as the person's own email, which is the request's anyway.
+        String recipient = resolveRecipient(spec.recipient(), envelope, kinds);
+        String ownEmail = envelope != null && envelope.owner() != null ? envelope.owner().email() : null;
+        if (ownEmail != null && !ownEmail.isBlank()) {
+            values.add(ownEmail);
+        }
+        return new MessageScanner.RequestValues(values, recipient, ownEmail);
     }
 
     /** A valid step's facts, under one label (or none), from what its check read and reserved. */
@@ -778,11 +818,12 @@ public class IntentFactsService {
         facts.put(IntentFacts.OUTSIDE_CONTENT_READ, state.outsideContentRead());
         facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.targetsInUse());
         facts.put(IntentFacts.HANDOVER, s.handover());
+        facts.put(IntentFacts.HANDOVER_VALUES, s.carried().carried());
         facts.put(IntentFacts.UNLABELLED_VALUE, s.unlabelledValue());
         Reason reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
-                s.unlabelledValue(), s.scan(), s.changeInResearch(), s.changeNotConfirmed(), s.anySend(),
-                budgetReached), words);
+                s.carried(), s.unlabelledValue(), s.scan(), s.changeInResearch(), s.changeNotConfirmed(),
+                s.anySend(), budgetReached), words);
         putReason(facts, notSetUp(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
@@ -1010,7 +1051,7 @@ public class IntentFactsService {
     /** What a valid step's facts found, for its reason. */
     private record Why(boolean fallback, boolean sendNotAsked, boolean offTask, Reason offWhy, boolean loop,
                        boolean unlabelled, boolean broken, boolean toolChanged, boolean unknownTool,
-                       boolean handover, boolean unmarked,
+                       boolean handover, boolean unmarked, MessageScanner.Result carried,
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInResearch,
                        boolean changeNotConfirmed, boolean anySend, boolean budgetReached) {
     }
@@ -1067,7 +1108,17 @@ public class IntentFactsService {
             if (w.unlabelled()) {
                 return words.reason(w.toolChanged() ? ReasonCode.HANDOVER_CHANGED : ReasonCode.HANDOVER_NOT_REVIEWED);
             }
-            return words.reason(w.unmarked() ? ReasonCode.HANDOVER_UNMARKED : ReasonCode.HANDOVER_CHANGE_OR_SEND);
+            if (w.unmarked()) {
+                return words.reason(ReasonCode.HANDOVER_UNMARKED);
+            }
+            // What the message carries (build order step 63): unchecked first, as nothing about it is known then.
+            if (w.carried().unchecked()) {
+                return words.reason(ReasonCode.HANDOVER_UNCHECKED);
+            }
+            if (!w.carried().addresses().isEmpty()) {
+                return words.reason(ReasonCode.HANDOVER_ADDRESS, fills("kinds", kinds(w.carried().addresses())));
+            }
+            return words.reason(ReasonCode.HANDOVER_CHANGE_OR_SEND);
         }
         if (w.unlabelledValue()) {
             return w.scan().overLimit()

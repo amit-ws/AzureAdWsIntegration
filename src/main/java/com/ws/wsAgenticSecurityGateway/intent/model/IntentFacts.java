@@ -86,10 +86,17 @@ public final class IntentFacts {
     public static final String OPEN_TARGETS_USED = "intentOpenTargetsUsed";
     /**
      * A step for another agent that is unreviewed, or would change or send something (M1), or that hands work to an
-     * agent two admins haven't marked as acting only through the gateway (build order step 39): handing such a step
-     * over can't be approved yet.
+     * agent two admins haven't marked as acting only through the gateway (build order step 39), or whose message
+     * carries an address the request doesn't have or is too large or too deeply encoded to check (build order step
+     * 63): handing such a step over can't be approved yet.
      */
     public static final String HANDOVER = "intentHandover";
+    /**
+     * For a step that hands work to an agent marked as acting only through the gateway (build order step 63): the
+     * values its message carries that the request doesn't have and that don't stop it, in plain words and counts
+     * ("1 amount of money and 2 flights"), or {@value Values#NOTHING_CARRIED}. Never a value itself.
+     */
+    public static final String HANDOVER_VALUES = "intentHandoverValues";
     /**
      * A step through a tool nobody has reviewed whose inputs carry an email address, a phone number, a web link, an
      * account number, an amount of money or a recipient or destination, or couldn't be checked (M1).
@@ -124,6 +131,10 @@ public final class IntentFacts {
         public static final String ON_TASK = "on task";
         /** The longest {@link IntentFacts#REASON} the gateway writes, in characters. */
         public static final int MAX_REASON = 200;
+        /** {@link IntentFacts#HANDOVER_VALUES} when a step carries nothing its request doesn't have, or hands nothing over. */
+        public static final String NOTHING_CARRIED = "none";
+        /** The longest {@link IntentFacts#HANDOVER_VALUES} the gateway writes, in characters. */
+        public static final int MAX_CARRIED = 200;
         /**
          * {@link IntentFacts#REASON} for a step of a request that already ran a step while task checks were off (M0b):
          * nothing checked the steps it took meanwhile, so it can't go on once they are on.

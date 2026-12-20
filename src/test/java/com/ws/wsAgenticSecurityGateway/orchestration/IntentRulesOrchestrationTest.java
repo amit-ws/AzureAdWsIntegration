@@ -418,6 +418,48 @@ class IntentRulesOrchestrationTest {
         assertThat(HopOrchestrator.noticed(null, changed)).isNull();
     }
 
+    @Test
+    @DisplayName("Build order step 63: a handover refused by the handover rule alone for what its message carries "
+            + "gets a notice, and the agent is told to hand the work over without it; nothing else does")
+    void handoverNotice() {
+        PolicyEvaluationRequest address = PolicyEvaluationRequest.builder().customAttributes(Map.of(
+                IntentFacts.HANDOVER, true, IntentFacts.REASON_CODE, "HANDOVER_ADDRESS")).build();
+        PolicyEvaluationRequest unchecked = PolicyEvaluationRequest.builder().customAttributes(Map.of(
+                IntentFacts.HANDOVER, true, IntentFacts.REASON_CODE, "HANDOVER_UNCHECKED")).build();
+        PolicyEvaluationResult deny = PolicyEvaluationResult.deny(Set.of(IntentRules.HANDOVER), "r", 1);
+
+        PolicyEvaluationResult noticed = HopOrchestrator.noticed(deny, address);
+        assertThat(noticed.getNotice()).isEqualTo(PolicyEvaluationResult.NOTICE_HANDOVER_ADDRESS);
+        assertThat(noticed.getDecision()).isEqualTo(deny.getDecision());
+        assertThat(HopOrchestrator.agentDenyReason(noticed)).isEqualTo(HopOrchestrator.HANDOVER_ADDRESS_TEXT)
+                .doesNotContain("@", "intent-", "HANDOVER");
+        assertThat(HopOrchestrator.noticed(deny, unchecked).getNotice())
+                .isEqualTo(PolicyEvaluationResult.NOTICE_HANDOVER_UNCHECKED);
+        assertThat(HopOrchestrator.agentDenyReason(HopOrchestrator.noticed(deny, unchecked)))
+                .isEqualTo(HopOrchestrator.HANDOVER_UNCHECKED_TEXT);
+        assertThat(HopOrchestrator.agentDenyReason(deny)).as("without the notice, the rule's own words")
+                .isNotEqualTo(HopOrchestrator.HANDOVER_ADDRESS_TEXT);
+
+        // Another rule decided too, another reason, or not a handover: no notice.
+        assertThat(HopOrchestrator.noticed(PolicyEvaluationResult.deny(Set.of(IntentRules.HANDOVER, "admin-rule"),
+                "r", 1), address).getNotice()).isNull();
+        assertThat(HopOrchestrator.noticed(deny, PolicyEvaluationRequest.builder().customAttributes(Map.of(
+                IntentFacts.HANDOVER, true, IntentFacts.REASON_CODE, "HANDOVER_UNMARKED")).build()).getNotice())
+                .isNull();
+        assertThat(HopOrchestrator.noticed(deny, PolicyEvaluationRequest.builder().customAttributes(Map.of(
+                IntentFacts.HANDOVER, false, IntentFacts.REASON_CODE, "HANDOVER_ADDRESS")).build()).getNotice())
+                .isNull();
+        assertThat(HopOrchestrator.noticed(PolicyEvaluationResult.allow(Set.of("allow-all"), 1), address)
+                .getNotice()).isNull();
+        assertThat(HopOrchestrator.noticed(deny.toBuilder().hasErrors(true).build(), address).getNotice()).isNull();
+        // A changed tool keeps its own notice.
+        PolicyEvaluationRequest both = PolicyEvaluationRequest.builder().customAttributes(Map.of(
+                IntentFacts.TOOL_CHANGED, true, IntentFacts.HANDOVER, true, IntentFacts.REASON_CODE,
+                "HANDOVER_CHANGED")).build();
+        assertThat(HopOrchestrator.noticed(deny, both).getNotice())
+                .isEqualTo(PolicyEvaluationResult.NOTICE_TOOL_CHANGED);
+    }
+
     // ── A Stop between a step's decision and its sending (M1 D20) ───────────────────────────────────────
 
     /** The person's Stop lands while the step is being prepared: after its decision, before it is sent. */

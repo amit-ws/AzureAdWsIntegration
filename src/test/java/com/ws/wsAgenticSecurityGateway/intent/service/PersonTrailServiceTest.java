@@ -203,6 +203,28 @@ class PersonTrailServiceTest {
     // ── What a decision says ───────────────────────────────────────────────────────────────────────────────
 
     @Test
+    @DisplayName("a decision reads as A2A for work handed to another agent and MCP for a tool, as the gateway recorded the call")
+    void aDecisionSaysWhatKindOfStepItWas() {
+        GatewayAuditLog skill = GatewayAuditLog.builder().protocol("MCP").protocolMethod("skillInvocation").build();
+        GatewayAuditLog tool = GatewayAuditLog.builder().protocol("MCP").protocolMethod("toolCall").build();
+        GatewayAuditLog older = GatewayAuditLog.builder().protocol("A2A").build();
+        GatewayAuditLog other = GatewayAuditLog.builder().protocol("MCP").protocolMethod("tools/list").build();
+        assertThat(PersonTrailService.protocolOf(skill)).isEqualTo("A2A");
+        assertThat(PersonTrailService.protocolOf(tool)).isEqualTo("MCP");
+        assertThat(PersonTrailService.protocolOf(older)).as("no method recorded: as it was").isEqualTo("A2A");
+        assertThat(PersonTrailService.protocolOf(other)).isEqualTo("MCP");
+
+        check("c1", root("sub-amit", true, ISS));
+        rows.add(GatewayAuditLog.builder().eventType(AuditEventType.PDP_DECISION_RENDERED).correlationId("c1")
+                .agentName("advisor").capabilityName("market-data.quote").protocol("MCP")
+                .protocolMethod("skillInvocation").pdpDecision("DENY")
+                .responsePayload(json("{'decision':'DENY','matchedPolicies':['intent-handover']}"))
+                .timestamp(LocalDateTime.of(2026, 12, 10, 10, 0, 2)).build());
+        assertThat(rowsOf(read()).get(1)).as("the hand-over the person's screens list as another assistant's step")
+                .containsEntry("protocol", "A2A");
+    }
+
+    @Test
     @DisplayName("a decision keeps its outcome and the gateway's own rule ids; reasons, diagnostics and admin ids go")
     void aDecisionCarriesOnlyItsOutcome() {
         check("c1", root("sub-amit", true, ISS));
@@ -240,6 +262,26 @@ class PersonTrailServiceTest {
         assertThat(decisionOf(body, "c1")).containsEntry("notice", "TOOL_CHANGED");
         assertThat(decisionOf(body, "c2")).doesNotContainKey("notice");
         assertThat(rowsOf(body).toString()).doesNotContain("x.example");
+    }
+
+    @Test
+    @DisplayName("Build order step 63: a handover refused for what its message carries says so, in a fixed word")
+    void aHandoverNotice() {
+        check("c1", root("sub-amit", true, ISS));
+        decision("c1", "{'decision':'DENY','denied':true,'matchedPolicies':['intent-handover'],"
+                + "'notice':'HANDOVER_ADDRESS'}");
+        check("c2", root("sub-amit", true, ISS));
+        decision("c2", "{'decision':'DENY','denied':true,'matchedPolicies':['intent-handover'],"
+                + "'notice':'HANDOVER_UNCHECKED'}");
+        check("c3", root("sub-amit", true, ISS));
+        decision("c3", "{'decision':'DENY','denied':true,'matchedPolicies':['intent-handover'],"
+                + "'notice':'HANDOVER_ADDRESS attacker@evil.example'}");
+
+        Map<String, Object> body = read();
+        assertThat(decisionOf(body, "c1")).containsEntry("notice", "HANDOVER_ADDRESS");
+        assertThat(decisionOf(body, "c2")).containsEntry("notice", "HANDOVER_UNCHECKED");
+        assertThat(decisionOf(body, "c3")).doesNotContainKey("notice");
+        assertThat(rowsOf(body).toString()).doesNotContain("evil.example");
     }
 
     /** A check as the gateway writes it, with the facts it wrote on the step. */

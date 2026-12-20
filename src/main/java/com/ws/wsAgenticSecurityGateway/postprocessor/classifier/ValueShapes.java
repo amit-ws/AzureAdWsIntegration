@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.postprocessor.classifier;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
@@ -17,7 +18,8 @@ import java.util.regex.Pattern;
  * <p>Every pattern is bounded and anchored so that no input makes a search slow (each start position is tried only at
  * the beginning of a run of letters or digits, and every repeat has a limit). The searches expect text the caller has
  * already normalised: NFKC, format characters removed and escapes decoded, as the intent value scan does. Only kinds
- * are returned, never the values found.
+ * are returned, never the values found, except by {@link #addresses}, whose fixed forms are for comparing in memory
+ * (build order step 63): its callers never log or store them.
  *
  * <p>The post-processor keeps its own recognizers, with their example-domain skip, so its findings don't change; the
  * two share only the IBAN checksum, {@link #ibanValid}.
@@ -396,6 +398,264 @@ public final class ValueShapes {
             }
         }
         return false;
+    }
+
+    // ── Addresses, each in a form to compare by (build order step 63) ───────────────────────────────────
+
+    /**
+     * One address found in a text: its kind and a fixed form that two writings of the same address share: an email
+     * address in small letters, without the spaces around its "@"; a phone number as its digits, after a "+" when it
+     * had one; a web link in small letters, without trailing punctuation (a mail or call link as the address or the
+     * number it opens); an IBAN in capitals without spaces; a wallet in small letters. For comparing in memory only.
+     *
+     * @param kind where it sends to
+     * @param key  its fixed form
+     */
+    public record Address(Kind kind, String key) {
+    }
+
+    /** The most an email's local part may be: the 64 characters right before its "@" are taken. */
+    private static final int LOCAL_MOST = 64;
+    /** The longest domain read. */
+    private static final int DOMAIN_MOST = 253;
+    /** What ends a link: a space, quotes and angle brackets. */
+    private static final String LINK_END = "\"'<>`";
+    /** Punctuation that ends a sentence or a bracket, taken off the end of a link. */
+    private static final String LINK_TRAIL = ".,;:!?)]}*";
+
+    /**
+     * Every email address, phone number, web link and account number in one text (build order step 63), the same
+     * shapes {@link #inText} looks for, except that an email address needs a dotted domain ending in letters, the way
+     * the gateway's own email kind reads one, so a handle such as "@name" isn't one. A link inside a longer link of
+     * the same kind isn't listed again. Never null.
+     */
+    public static List<Address> addresses(String text) {
+        if (text == null || text.isEmpty()) {
+            return List.of();
+        }
+        List<int[]> spans = new ArrayList<>();
+        List<Address> out = new ArrayList<>();
+        emails(text, out);
+        phones(text, out);
+        links(text, out, spans);
+        accounts(text, out);
+        return out;
+    }
+
+    private static void emails(String t, List<Address> out) {
+        int n = t.length();
+        for (int at = t.indexOf('@'); at >= 0; at = t.indexOf('@', at + 1)) {
+            int e = at;
+            for (int sp = 0; e > 0 && sp < 2 && t.charAt(e - 1) == ' '; sp++) {
+                e--;
+            }
+            int b = e;
+            while (b > 0 && e - b < LOCAL_MOST && localChar(t.charAt(b - 1))) {
+                b--;
+            }
+            while (b < e && t.charAt(b) == '.') {
+                b++;
+            }
+            if (b == e) {
+                continue;
+            }
+            int d = at + 1;
+            for (int sp = 0; d < n && sp < 2 && t.charAt(d) == ' '; sp++) {
+                d++;
+            }
+            int f = d;
+            while (f < n && f - d < DOMAIN_MOST && domainChar(t.charAt(f))) {
+                f++;
+            }
+            while (f > d && (t.charAt(f - 1) == '.' || t.charAt(f - 1) == '-')) {
+                f--;
+            }
+            String domain = t.substring(d, f);
+            int dot = domain.lastIndexOf('.');
+            if (dot <= 0 || domain.startsWith(".") || domain.contains("..")) {
+                continue;
+            }
+            String top = domain.substring(dot + 1);
+            if (top.length() < 2 || top.length() > 63 || !top.codePoints().allMatch(Character::isLetter)) {
+                continue;
+            }
+            out.add(new Address(Kind.EMAIL, (t.substring(b, e) + "@" + domain).toLowerCase(Locale.ROOT)));
+        }
+    }
+
+    private static boolean localChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '.' || c == '_' || c == '%' || c == '+' || c == '-';
+    }
+
+    private static boolean domainChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '.' || c == '-' || Character.getType(c) == Character.NON_SPACING_MARK;
+    }
+
+    private static void phones(String t, List<Address> out) {
+        List<int[]> found = new ArrayList<>();
+        for (Pattern p : List.of(PLUS_PHONE, BRACKET_PHONE)) {
+            Matcher m = p.matcher(t);
+            while (m.find()) {
+                found.add(new int[]{m.start(), m.end()});
+            }
+        }
+        for (int[] f : outermost(found)) {
+            out.add(new Address(Kind.PHONE, phoneKey(t.substring(f[0], f[1]))));
+        }
+    }
+
+    /** The spans not inside another one (a bracketed area code inside a number with its country code is one number). */
+    private static List<int[]> outermost(List<int[]> found) {
+        List<int[]> out = new ArrayList<>();
+        for (int[] f : found) {
+            boolean inside = false;
+            for (int[] g : found) {
+                if (g != f && g[0] <= f[0] && f[1] <= g[1] && (g[0] < f[0] || f[1] < g[1])) {
+                    inside = true;
+                    break;
+                }
+            }
+            if (!inside && f[1] > f[0]) {
+                out.add(f);
+            }
+        }
+        return out;
+    }
+
+    /** A phone number's fixed form: "+" when it had one, then its digits. */
+    private static String phoneKey(String raw) {
+        StringBuilder sb = new StringBuilder(raw.length());
+        if (raw.strip().startsWith("+")) {
+            sb.append('+');
+        }
+        raw.chars().filter(Character::isDigit).forEach(c -> sb.append(Character.forDigit(Character.digit(c, 10), 10)));
+        return sb.toString();
+    }
+
+    private static void links(String t, List<Address> out, List<int[]> spans) {
+        List<int[]> found = new ArrayList<>();
+        for (Pattern p : List.of(SCHEME, NETWORK_PATH, CONTACT_LINK, WWW, HOST_WITH_PATH, IPV6)) {
+            Matcher m = p.matcher(t);
+            while (m.find()) {
+                found.add(new int[]{m.start(), linkEnd(t, m.start())});
+            }
+        }
+        Matcher m = IPV4.matcher(t);
+        while (m.find()) {
+            if (octet(m.group(1)) && octet(m.group(2)) && octet(m.group(3)) && octet(m.group(4))) {
+                found.add(new int[]{m.start(), linkEnd(t, m.start())});
+            }
+        }
+        for (int[] f : outermost(found)) {
+            spans.add(f);
+            out.add(new Address(Kind.WEB_LINK, linkKey(t.substring(f[0], f[1]))));
+        }
+    }
+
+    /** Where a link that starts here ends: before a space or a quote, without the punctuation that ends a sentence. */
+    private static int linkEnd(String t, int start) {
+        int e = start;
+        while (e < t.length() && !isSpace(t.charAt(e)) && LINK_END.indexOf(t.charAt(e)) < 0) {
+            e++;
+        }
+        while (e > start && LINK_TRAIL.indexOf(t.charAt(e - 1)) >= 0) {
+            e--;
+        }
+        return e;
+    }
+
+    /** A link's fixed form: a mail link as its address, a call or text link as its number, else in small letters. */
+    private static String linkKey(String link) {
+        String low = link.toLowerCase(Locale.ROOT);
+        if (low.startsWith("mailto:")) {
+            List<Address> inner = new ArrayList<>();
+            emails(link.substring("mailto:".length()), inner);
+            if (!inner.isEmpty()) {
+                return inner.get(0).key();
+            }
+        }
+        for (String scheme : List.of("tel:", "sms:", "callto:")) {
+            if (low.startsWith(scheme)) {
+                String key = phoneKey(link.substring(scheme.length()));
+                if (key.chars().filter(Character::isDigit).count() >= 3) {
+                    return key;
+                }
+            }
+        }
+        return low;
+    }
+
+    private static void accounts(String t, List<Address> out) {
+        for (Pattern p : List.of(HEX_WALLET, BECH32_WALLET)) {
+            Matcher m = p.matcher(t);
+            while (m.find()) {
+                out.add(new Address(Kind.ACCOUNT_NUMBER, m.group().toLowerCase(Locale.ROOT)));
+            }
+        }
+        Matcher m = IBAN_LIKE.matcher(t);
+        int from = 0;
+        while (from < t.length() && m.find(from)) {
+            String iban = ibanIn(m.group());
+            if (iban != null) {
+                out.add(new Address(Kind.ACCOUNT_NUMBER, iban));
+                from = m.end();
+            } else {
+                from = m.start() + 1;
+            }
+        }
+    }
+
+    /** The valid IBAN an IBAN-like run starts with, in capitals without spaces, or null (as {@link #ibanInside}). */
+    private static String ibanIn(String run) {
+        List<String> groups = new ArrayList<>(List.of(run.split("[ \\-]")));
+        while (!groups.isEmpty()) {
+            String compact = String.join("", groups);
+            if (compact.length() < 15) {
+                return null;
+            }
+            if (ibanValid(compact)) {
+                return compact.toUpperCase(Locale.ROOT);
+            }
+            groups.remove(groups.size() - 1);
+        }
+        return null;
+    }
+
+    /**
+     * How many amounts of money one text holds (build order step 63): the places {@link #inText} reads one, where
+     * places that touch count once; a number word beside a currency counts as one when nothing else does.
+     */
+    public static int amounts(String text) {
+        if (text == null || text.isEmpty()) {
+            return 0;
+        }
+        List<int[]> spans = new ArrayList<>();
+        for (Pattern p : List.of(SYMBOL_NUMBER, WORD_NUMBER)) {
+            Matcher m = p.matcher(text);
+            while (m.find()) {
+                spans.add(new int[]{m.start(), m.end()});
+            }
+        }
+        Matcher m = CODE_NUMBER.matcher(text);
+        while (m.find()) {
+            String code = m.group(1) != null ? m.group(1) : m.group(2);
+            if (code != null && CURRENCY_CODES.contains(code)) {
+                spans.add(new int[]{m.start(), m.end()});
+            }
+        }
+        if (spans.isEmpty()) {
+            return NUMBER_WORD.matcher(text).find() && currencyMention(text) ? 1 : 0;
+        }
+        spans.sort((a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1]));
+        int count = 0;
+        int end = -1;
+        for (int[] sp : spans) {
+            if (sp[0] > end) {
+                count++;
+            }
+            end = Math.max(end, sp[1]);
+        }
+        return count;
     }
 
     /** IBAN mod-97 checksum (ISO 7064): move the first four chars to the end, map letters A→10…Z→35, mod 97 == 1. */

@@ -94,7 +94,12 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.UNLABELLED_VALUE, "An unreviewed tool whose inputs carry an email address, a phone "
                 + "number, a web link, an account number, an amount of money, or a recipient or destination, or couldn't be checked."));
         e.add(yesNo(IntentFacts.HANDOVER, "A step handed to another assistant that nobody marked as acting only "
-                + "through the gateway, or that is unreviewed, or would change or send something."));
+                + "through the gateway, or that is unreviewed, or would change or send something, or whose message "
+                + "carries an address the request doesn't include or can't be checked."));
+        e.add(new Entry(IntentFacts.HANDOVER_VALUES, TEXT, List.of(IntentFacts.Values.NOTHING_CARRIED),
+                "For a step handed to a marked assistant: the other values its message carries that the request "
+                        + "doesn't include, in plain words and counts, such as \"1 amount of money\"; \""
+                        + IntentFacts.Values.NOTHING_CARRIED + "\" when there are none."));
         e.add(yesNo(IntentFacts.OUTSIDE_CONTENT_READ,
                 "Some step of this request already read content from outside, written by someone else."));
         e.add(yesNo(IntentFacts.LOOP, "The same assistant already tried this exact call the most times allowed."));

@@ -122,6 +122,10 @@ public enum ReasonCode {
     HANDOVER_UNMARKED(Group.HANDOVER, "another assistant can't be asked to do this for you yet"),
     /** A change or a send handed to another agent. */
     HANDOVER_CHANGE_OR_SEND(Group.HANDOVER, "another assistant can't be asked to change or send something for you yet"),
+    /** Work for another agent that carries an address the request doesn't have ({kinds}; build order step 63). */
+    HANDOVER_ADDRESS(Group.HANDOVER, "another assistant can't be handed {kinds} that your request doesn't include"),
+    /** Work for another agent whose message is too large or too deeply encoded to check (build order step 63). */
+    HANDOVER_UNCHECKED(Group.HANDOVER, "this step for another assistant is too large or too deeply encoded to check"),
 
     /** A change in a request that only asked to read. */
     READ_ONLY_REQUEST(Group.ASK, WordingKey.READ_ONLY_REQUEST),

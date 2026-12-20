@@ -35,15 +35,24 @@ public class PolicyEvaluationResult {
     private String decisionBasis;
 
     /**
-     * A plain notice beside the decision, for the person's trail and the agent, or null (never written then): today
-     * only {@link #NOTICE_TOOL_CHANGED}, when a step in On was blocked or asked only because its tool changed beyond
-     * wording since it was reviewed (build order step 41).
+     * A plain notice beside the decision, for the person's trail and the agent, or null (never written then):
+     * {@link #NOTICE_TOOL_CHANGED}, when a step in On was blocked or asked only because its tool changed beyond wording
+     * since it was reviewed (build order step 41); {@link #NOTICE_HANDOVER_ADDRESS} or {@link #NOTICE_HANDOVER_UNCHECKED},
+     * when a step in On that hands work to another agent was blocked only for what its message carries (build order
+     * step 63).
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String notice;
 
     /** {@link #notice}: the step's tool changed since it was reviewed and needs an admin's approval. */
     public static final String NOTICE_TOOL_CHANGED = "TOOL_CHANGED";
+    /** {@link #notice}: the message for another agent carries an address the person's request doesn't have. */
+    public static final String NOTICE_HANDOVER_ADDRESS = "HANDOVER_ADDRESS";
+    /** {@link #notice}: the message for another agent is too large or too deeply encoded to check. */
+    public static final String NOTICE_HANDOVER_UNCHECKED = "HANDOVER_UNCHECKED";
+    /** The notices a decision may carry, each a fixed word. */
+    public static final java.util.Set<String> NOTICES =
+            java.util.Set.of(NOTICE_TOOL_CHANGED, NOTICE_HANDOVER_ADDRESS, NOTICE_HANDOVER_UNCHECKED);
 
     public boolean isAllowed() {
         return "ALLOW".equalsIgnoreCase(decision);

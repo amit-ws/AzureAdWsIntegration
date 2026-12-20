@@ -374,18 +374,36 @@ public class PersonTrailService {
         }
         outcome.put("hasErrors", d != null && d.path("hasErrors").asBoolean(false));
         outcome.put("matchedPolicies", deciders(d));
-        // The step's tool changed since it was reviewed (build order step 41): only that fixed word is passed on.
-        if (d != null && PolicyEvaluationResult.NOTICE_TOOL_CHANGED.equals(text(d, "notice"))) {
-            outcome.put("notice", PolicyEvaluationResult.NOTICE_TOOL_CHANGED);
+        // The step's tool changed since it was reviewed (build order step 41), or a handover was refused for what its
+        // message carries (build order step 63): only those fixed words are passed on.
+        String notice = d != null ? text(d, "notice") : null;
+        if (notice != null && PolicyEvaluationResult.NOTICES.contains(notice)) {
+            outcome.put("notice", notice);
         }
 
         Map<String, Object> row = base(r);
         row.put("agentName", r.getAgentName());
         row.put("capabilityName", r.getCapabilityName());
-        row.put("protocol", r.getProtocol());
+        row.put("protocol", protocolOf(r));
         row.put("pdpDecision", decision);
         row.put("responsePayload", outcome);
         return row;
+    }
+
+    /**
+     * The step's kind as the person reads it: work handed to another agent is A2A, a tool call MCP. A decision is
+     * recorded on the gateway's own MCP spine whatever the step was, so its recorded method says which it was; a row
+     * without one keeps the protocol it was recorded with.
+     */
+    static String protocolOf(GatewayAuditLog r) {
+        String method = r.getProtocolMethod();
+        if ("skillInvocation".equals(method)) {
+            return "A2A";
+        }
+        if ("toolCall".equals(method)) {
+            return "MCP";
+        }
+        return r.getProtocol();
     }
 
     /**

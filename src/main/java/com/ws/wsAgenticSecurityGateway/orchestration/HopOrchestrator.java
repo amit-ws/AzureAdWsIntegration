@@ -342,21 +342,38 @@ public class HopOrchestrator {
             IntentRules.CHANGE_NOT_CONFIRMED, IntentRules.ANY_SEND);
 
     /**
-     * An On decision with the changed-tool notice (build order step 41) when the step was blocked or asked only by the
-     * rules its tool's change sets off: the person and the agent are then told the tool changed and needs an admin's
-     * approval, not that nobody reviewed it. Any other decision as it is. Never changes the decision itself.
+     * An On decision with a notice, when one rule-made reason explains it all: the changed-tool notice (build order
+     * step 41) when the step was blocked or asked only by the rules its tool's change sets off, so the person and the
+     * agent are told the tool changed and needs an admin's approval, not that nobody reviewed it; a handover notice
+     * (build order step 63) when a step for another agent was refused only by the handover rule for what its message
+     * carries, so the agent is told to hand the work over without it. Any other decision as it is. Never changes the
+     * decision itself.
      */
     static PolicyEvaluationResult noticed(PolicyEvaluationResult r, PolicyEvaluationRequest onRequest) {
         if (r == null || r.isAllowed() || r.isHasErrors() || onRequest == null
-                || onRequest.getCustomAttributes() == null
-                || !Boolean.TRUE.equals(onRequest.getCustomAttributes().get(IntentFacts.TOOL_CHANGED))) {
+                || onRequest.getCustomAttributes() == null) {
             return r;
         }
         Set<String> ids = r.getMatchedPolicies();
-        if (ids == null || ids.isEmpty() || !CHANGED_TOOL_RULES.containsAll(ids)) {
+        if (ids == null || ids.isEmpty()) {
             return r;
         }
-        return r.toBuilder().notice(PolicyEvaluationResult.NOTICE_TOOL_CHANGED).build();
+        Map<String, Object> facts = onRequest.getCustomAttributes();
+        if (Boolean.TRUE.equals(facts.get(IntentFacts.TOOL_CHANGED))) {
+            return CHANGED_TOOL_RULES.containsAll(ids)
+                    ? r.toBuilder().notice(PolicyEvaluationResult.NOTICE_TOOL_CHANGED).build() : r;
+        }
+        if (r.isDenied() && ids.size() == 1 && ids.contains(IntentRules.HANDOVER)
+                && Boolean.TRUE.equals(facts.get(IntentFacts.HANDOVER))) {
+            Object code = facts.get(IntentFacts.REASON_CODE);
+            if (ReasonCode.HANDOVER_ADDRESS.name().equals(code)) {
+                return r.toBuilder().notice(PolicyEvaluationResult.NOTICE_HANDOVER_ADDRESS).build();
+            }
+            if (ReasonCode.HANDOVER_UNCHECKED.name().equals(code)) {
+                return r.toBuilder().notice(PolicyEvaluationResult.NOTICE_HANDOVER_UNCHECKED).build();
+            }
+        }
+        return r;
     }
 
     /**
@@ -777,6 +794,14 @@ public class HopOrchestrator {
     static final String TOOL_CHANGED_TEXT = "This tool changed since it was reviewed and needs an admin's approval "
             + "before it can be used this way, so this step was not run.";
 
+    /** What an agent is told when its handover carried an address the request doesn't have (build order step 63). */
+    static final String HANDOVER_ADDRESS_TEXT = "This message for another agent carries an address the person's "
+            + "request doesn't include, so this step was not run. Hand the work over without it.";
+
+    /** What an agent is told when its handover's message couldn't be checked (build order step 63). */
+    static final String HANDOVER_UNCHECKED_TEXT = "This message for another agent is too large or too deeply encoded "
+            + "to check, so this step was not run. Hand the work over in plain, shorter words.";
+
     /** The agent's plain-words detail (for a step in Off, exactly as before). */
     static String approvalDetail(HoldOutcome held) {
         return held.detail() != null ? held.detail() : APPROVAL_REQUIRED_DETAIL;
@@ -822,6 +847,13 @@ public class HopOrchestrator {
         // reviewed it. After the repeat limit, which ends the request whatever else is true.
         if (result.isDenied() && PolicyEvaluationResult.NOTICE_TOOL_CHANGED.equals(result.getNotice())) {
             return TOOL_CHANGED_TEXT;
+        }
+        // Refused only for what its message to another agent carries (build order step 63): say what to leave out.
+        if (result.isDenied() && PolicyEvaluationResult.NOTICE_HANDOVER_ADDRESS.equals(result.getNotice())) {
+            return HANDOVER_ADDRESS_TEXT;
+        }
+        if (result.isDenied() && PolicyEvaluationResult.NOTICE_HANDOVER_UNCHECKED.equals(result.getNotice())) {
+            return HANDOVER_UNCHECKED_TEXT;
         }
         java.util.Set<String> ids = result.getMatchedPolicies() != null ? result.getMatchedPolicies() : Set.of();
         // The gateway's own rule that decided, the first in the rules' order when several did.

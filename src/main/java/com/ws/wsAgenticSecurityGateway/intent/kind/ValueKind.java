@@ -138,11 +138,12 @@ public final class ValueKind {
     private final Set<String> selfWords;
     private final Strength strength;
     private final String strengthWhy;
+    private final String plural;
 
     private ValueKind(String key, String title, Format format, String shapeText, boolean capitals, String separators,
                       boolean zeroPadding, boolean nameMayBeRead, int digitsBefore, String currency,
                       Map<String, List<String>> choices, Set<String> selfWords, Strength strength,
-                      String strengthWhy) {
+                      String strengthWhy, String plural) {
         this.key = key;
         this.title = title;
         this.format = format;
@@ -178,6 +179,7 @@ public final class ValueKind {
         this.selfWords = Collections.unmodifiableSet(self);
         this.strength = strength == null ? Strength.WEAK : strength;
         this.strengthWhy = strengthWhy;
+        this.plural = plural == null || plural.isBlank() ? null : plural.strip();
     }
 
     /**
@@ -235,7 +237,7 @@ public final class ValueKind {
         return new ValueKind(key, title, format, shape, body.path("capitals").asBoolean(false),
                 text(body, "separators"), body.path("zeroPadding").asBoolean(false),
                 body.path("nameMayBeRead").asBoolean(false), digits, format == Format.MONEY ? currency : null, choices,
-                self, strength, strengthWhy);
+                self, strength, strengthWhy, text(body, "plural"));
     }
 
     /** Whether the gateway knows this ISO 4217 code and its minor unit. */
@@ -619,8 +621,43 @@ public final class ValueKind {
         return title;
     }
 
+    /** The word for one of its values, from its title ("A flight": "flight"), or "value" (build order step 63). */
+    public String one() {
+        String w = oneOfTitle(title);
+        return w == null ? "value" : w;
+    }
+
+    /** The words for several of its values, as its pack writes them ("flights"), or "values" (build order step 63). */
+    public String plural() {
+        return plural != null ? plural : oneOfTitle(title) == null ? "values" : one() + "s";
+    }
+
+    /** A kind's title names one of its values: "A flight", "An email address". */
+    private static final Pattern ONE_TITLE = Pattern.compile("^(?:A|An) (\\S.*)$");
+
+    /**
+     * The word for one value of a kind with this title (build order step 62): "A flight" reads "flight", "An email
+     * address" reads "email address", and an initialism keeps its capitals ("A PNR code"); null for a title that
+     * doesn't name one value with "A" or "An".
+     */
+    public static String oneOfTitle(String title) {
+        Matcher m = title == null ? null : ONE_TITLE.matcher(title.strip());
+        if (m == null || !m.matches()) {
+            return null;
+        }
+        String rest = m.group(1);
+        // An initialism keeps its capitals; any other word starts small, as it reads mid-sentence.
+        return rest.length() > 1 && Character.isUpperCase(rest.charAt(1)) ? rest
+                : Character.toLowerCase(rest.charAt(0)) + rest.substring(1);
+    }
+
     public Format format() {
         return format;
+    }
+
+    /** The separators a code's values may be written with, as its pack gives them ("" for none). */
+    public String separators() {
+        return separators;
     }
 
     public Strength strength() {
