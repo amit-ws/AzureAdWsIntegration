@@ -184,6 +184,44 @@ class RequestStopServiceTest {
     }
 
     @Test
+    @DisplayName("doors (step 44): a person signed in through another app stops their turn at that app's door, and the "
+            + "reply follows that door's own setting")
+    void stopAtTheAppsDoor() {
+        ApprovalGuard.Person portal = new ApprovalGuard.Person(SUB, IDP, TENANT, "person", null, "support-portal");
+        when(tasks.findOwnTurn(TENANT, SUB, IDP, "support-portal", TURN)).thenReturn(Optional.of(stored(env)));
+        when(tasks.stop(any(), any(), any())).thenReturn(true);
+        stops.setIntentModeSource(new IntentModeSource() {
+            @Override
+            public StepMode modeFor(String tenant) {
+                return new StepMode(tenant, IntentMode.ON, 1L, StepMode.Source.STORED);
+            }
+
+            @Override
+            public StepMode modeFor(String tenant, String door) {
+                return "support-portal".equals(door)
+                        ? new StepMode(tenant, IntentMode.WATCH, 2L, StepMode.Source.DOOR, door) : modeFor(tenant);
+            }
+
+            @Override
+            public IntentMode strictest() {
+                return IntentMode.ON;
+            }
+
+            @Override
+            public IntentMode startingValue() {
+                return IntentMode.OFF;
+            }
+        });
+        ApprovalService.Reply r = stops.stopOwnTurn(portal, TURN, Instant.now());
+        assertThat(r.body()).containsEntry("outcome", "stopped")
+                .containsEntry("message", RequestStopService.STOPPED_NOT_ON);
+        verify(tasks).findOwnTurn(TENANT, SUB, IDP, "support-portal", TURN);
+        verify(tasks, never()).findOwnTurn(TENANT, SUB, IDP, FRONT_DOOR, TURN);
+        assertThat(stops.stopOwnTurn(PERSON, "turn-9", Instant.now()).body()).as("the console person: the console "
+                + "door, which follows the tenant's On").containsEntry("message", RequestStopService.STOPPED_ON);
+    }
+
+    @Test
     @DisplayName("D34: the reply follows the tenant's state at that moment; when it can't be read, the On reply")
     void replyByState() {
         found(stored(env));

@@ -143,6 +143,27 @@ class StsServiceTest {
     }
 
     @Test
+    void mint_withDoor_addsOnlyDoor() throws Exception {
+        // Build order step 44: the door the person's request came through, so the next agent's steps use its setting
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+        UUID runId = UUID.randomUUID();
+        MintRequest r = req();
+        MintRequest withDoor = new MintRequest(r.tenant(), r.actChain(), r.targetServer(), r.scope(), r.traceId(),
+                r.correlationId(), r.ttlSeconds(), null, null, runId, "agent-console");
+
+        JWTClaimsSet c = SignedJWT.parse(sts.mint(withDoor).token()).getJWTClaimsSet();
+
+        assertThat(c.getStringClaim("ws_door")).isEqualTo("agent-console");
+        assertThat(c.getClaims().keySet()).containsExactlyInAnyOrder("iss", "sub", "aud", "iat", "nbf", "exp", "jti",
+                "act_chain", "scope", "trace_id", "corr_id", "ws_tenant", "obo_invariants", "act", "run_id",
+                "ws_door");
+        // a blank door is never sealed
+        MintRequest blank = new MintRequest(r.tenant(), r.actChain(), r.targetServer(), r.scope(), r.traceId(),
+                r.correlationId(), r.ttlSeconds(), null, null, runId, " ");
+        assertThat(SignedJWT.parse(sts.mint(blank).token()).getJWTClaimsSet().getClaims()).doesNotContainKey("ws_door");
+    }
+
+    @Test
     void mint_withTaskAndRun_addsBoth() throws Exception {
         when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
         UUID taskId = UUID.randomUUID();

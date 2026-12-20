@@ -68,6 +68,7 @@ final class AuditColumns {
         row.setProtocolVersion(fit("protocol_version", row.getProtocolVersion(), 20, cut));
         row.setIntentMode(fit("intent_mode", row.getIntentMode(), 8, cut));
         row.setModeSource(fit("mode_source", row.getModeSource(), 16, cut));
+        row.setIntentDoor(fit("intent_door", row.getIntentDoor(), 128, cut));
         row.setWouldDecision(fit("would_decision", row.getWouldDecision(), 20, cut));
         row.setStepEffect(fit("step_effect", row.getStepEffect(), 8, cut));
         row.setSchemaVersion(fit("schema_version", row.getSchemaVersion(), 10, cut));
@@ -92,6 +93,7 @@ final class AuditColumns {
         row.setPdpReason(fit("pdp_reason", row.getPdpReason(), 1024, cut));
         row.setIntentMode(fit("intent_mode", row.getIntentMode(), 8, cut));
         row.setModeSource(fit("mode_source", row.getModeSource(), 16, cut));
+        row.setIntentDoor(fit("intent_door", row.getIntentDoor(), 128, cut));
         row.setWouldDecision(fit("would_decision", row.getWouldDecision(), 20, cut));
         row.setWouldPolicyId(fit("would_policy_id", row.getWouldPolicyId(), 512, cut));
         row.setWouldReason(fit("would_reason", row.getWouldReason(), 1024, cut));

@@ -1,11 +1,13 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeService;
 import com.ws.wsAgenticSecurityGateway.intent.service.LabelReviewView;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +17,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -47,6 +51,13 @@ public class IntentSetupController {
     private final IntentModeService modes;
     private final IntentProperties properties;
     private final LabelReviewView labels;
+    /** The doors (build order step 44); none in a bare test. */
+    private volatile DoorRegistry doors;
+
+    @Autowired(required = false)
+    public void setDoorRegistry(DoorRegistry doors) {
+        this.doors = doors;
+    }
 
     public IntentSetupController(IntentModeService modes, IntentProperties properties, LabelReviewView labels) {
         this.modes = modes;
@@ -98,7 +109,26 @@ public class IntentSetupController {
         }
         IntentMode state = modes.modeFor(admin.tenant()).mode();
         IntentMode strictest = modes.strictest();
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(limitsBody(properties, state, strictest));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(limitsBody(properties, state, strictest, frontDoors(admin.tenant())));
+    }
+
+    /** The doors that take people's words in a tenant, by name and app (build order step 44). */
+    private List<Map<String, Object>> frontDoors(String tenant) {
+        DoorRegistry d = doors;
+        if (d == null) {
+            return null;
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (DoorRegistry.Door door : d.doors(tenant)) {
+            if (door.takesWords()) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("name", door.name());
+                m.put("app", door.clientId());
+                out.add(m);
+            }
+        }
+        return out;
     }
 
     /**
@@ -107,6 +137,15 @@ public class IntentSetupController {
      * no sign-in), so they can be refused while this tenant is in Watch only or Off.
      */
     static Map<String, Object> limitsBody(IntentProperties p, IntentMode state, IntentMode strictest) {
+        return limitsBody(p, state, strictest, null);
+    }
+
+    /**
+     * As above, with the tenant's doors that take people's words (build order step 44); null gives the console alone,
+     * the default door.
+     */
+    static Map<String, Object> limitsBody(IntentProperties p, IntentMode state, IntentMode strictest,
+                                          List<Map<String, Object>> frontDoors) {
         Map<String, Object> limits = new LinkedHashMap<>();
         limits.put("sameCallTries", p.getLoopCap());
         limits.put("refusedSteps", p.getRefusalCap());
@@ -121,6 +160,13 @@ public class IntentSetupController {
         limits.put("readRequestSeconds", seconds(p.getReadTaskTtl()));
         limits.put("changeRequestSeconds", seconds(p.getWriteTaskTtl()));
         limits.put("frontDoorClient", p.getFrontDoorAzp());
+        if (frontDoors == null) {
+            Map<String, Object> console = new LinkedHashMap<>();
+            console.put("name", p.getFrontDoorName());
+            console.put("app", p.getFrontDoorAzp());
+            frontDoors = p.getFrontDoorAzp() == null ? List.of() : List.of(console);
+        }
+        limits.put("frontDoors", frontDoors);
         IntentProperties.Capture c = p.getCapture();
         limits.put("readerWaitMillis", c == null ? null : millis(c.getTimeout()));
         limits.put("newRequestsPerPersonPerMinute", c == null ? null : c.getMaxNewTasksPerPersonPerMinute());

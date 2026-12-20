@@ -39,6 +39,8 @@ public class StsService {
     private static final long DEFAULT_TTL_SECONDS = 120;
     /** The claim carrying the person's request (run) a token's hop belongs to (M0b). */
     public static final String RUN_ID_CLAIM = "run_id";
+    /** The door the person's request came through (build order step 44); read by the door registry. */
+    public static final String DOOR_CLAIM = "ws_door";
 
     private final StsKeyService keyService;
     private final String issuerBase;
@@ -121,6 +123,12 @@ public class StsService {
         // has one, so a hop without a run mints exactly the token it minted before.
         if (req.runId() != null) {
             claims.claim(RUN_ID_CLAIM, req.runId().toString());
+        }
+
+        // Doors (build order step 44): the door the person's request came through, so the next agent's steps are
+        // decided by that door's setting. Only when the hop came through one, so other hops mint the same token.
+        if (req.door() != null && !req.door().isBlank()) {
+            claims.claim(DOOR_CLAIM, req.door());
         }
 
         try {

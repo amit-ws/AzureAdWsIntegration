@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
@@ -167,6 +168,13 @@ public class ApprovalService {
     }
 
     private volatile IntentModeSource modes;
+    /** The doors (build order step 44): which app answers which door's approvals. */
+    private volatile DoorRegistry doors;
+
+    @Autowired(required = false)
+    public void setDoorRegistry(DoorRegistry doors) {
+        this.doors = doors;
+    }
     private volatile RunStore runs;
 
     @Autowired(required = false)
@@ -211,12 +219,17 @@ public class ApprovalService {
      * On when no state can be read: the safe reading, and the reply that was always given before states existed.
      */
     boolean checksOn(String tenant) {
+        return checksOn(tenant, null);
+    }
+
+    /** As above, for a door's steps (build order step 44): the door's own setting, else the tenant's. */
+    boolean checksOn(String tenant, String door) {
         IntentModeSource source = modes;
         if (source == null) {
             return true;
         }
         try {
-            IntentMode mode = source.modeFor(tenant).mode();
+            IntentMode mode = source.modeFor(tenant, door).mode();
             return mode == null || mode.enforces();
         } catch (RuntimeException e) {
             log.warn("Intent approval: the intent state couldn't be read ({})", e.getClass().getSimpleName());
@@ -235,7 +248,7 @@ public class ApprovalService {
                 break;
             }
             Owned o = owned(p, store.verify(row.id()));
-            if (o != null && o.hold().pendingAt(now)) {
+            if (o != null && o.hold().pendingAt(now) && answeredHere(p, o)) {
                 cards.add(card(o, now, agentNames));
             }
         }
@@ -246,7 +259,7 @@ public class ApprovalService {
         Map<String, Object> body = new LinkedHashMap<>();
         // Whether the person's tenant is On, read on every list, so the console follows a switch without a new
         // sign-in. Waiting cards are listed in every state: a card can outlive a switch to Off.
-        body.put("intent", checksOn(p.tenant()) ? "on" : "off");
+        body.put("intent", checksOn(p.tenant(), appOf(p)) ? "on" : "off");
         body.put("signIn", signIn);
         body.put("approvals", cards);
         body.put("recent", recent(p, now));
@@ -265,7 +278,7 @@ public class ApprovalService {
                     break;
                 }
                 Owned o = owned(p, store.verify(row.id()));
-                if (o == null || o.hold().pendingAt(now)) {
+                if (o == null || o.hold().pendingAt(now) || !answeredHere(p, o)) {
                     continue;
                 }
                 Map<String, Object> tool = new LinkedHashMap<>();
@@ -490,7 +503,7 @@ public class ApprovalService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", "stopped");
         // Only On checks the request's later steps; outside On, saying "nothing more will run" would be false.
-        body.put("message", checksOn(o.env().tenant()) ? STOPPED_NOW : STOPPED_CHECKS_OFF);
+        body.put("message", checksOn(o.env().tenant(), activeCardDoor(o)) ? STOPPED_NOW : STOPPED_CHECKS_OFF);
         body.put("ref", ref(o.hold().id()));
         return ok(body);
     }
@@ -592,7 +605,8 @@ public class ApprovalService {
         ApprovedCall call = new ApprovedCall(o.hold().id(), env.tenant(), new TaskRef(o.hold().taskId(),
                 env.task().s256()), env.capability().publicName(), env.capability().server(),
                 env.capability().original(), env.capability().protocol(), r.agentId(), env.actor().sessionId(),
-                r.chain(), r.request(), env.askedBy(), env.traceId(), env.correlationId(), runOf(o));
+                r.chain(), r.request(), env.askedBy(), env.traceId(), env.correlationId(), runOf(o),
+                activeCardDoor(o));
         AtomicReference<HoldService.Claim> claimed = new AtomicReference<>();
         BooleanSupplier claim = () -> {
             HoldService.Claim c = holds.claimForRun(o.check(), state, Instant.now());
@@ -756,7 +770,50 @@ public class ApprovalService {
     /** The hold, when it verifies and belongs to this person and tenant; otherwise null (one "not found" for all). */
     private Owned owned(ApprovalGuard.Person p, String id) {
         UUID holdId = parse(id);
-        return holdId != null ? owned(p, store.verify(holdId)) : null;
+        Owned o = holdId != null ? owned(p, store.verify(holdId)) : null;
+        return o != null && answeredHere(p, o) ? o : null; // another app's card is "not found" here (step 44)
+    }
+
+    /** The app the person answers in: the default door's when the sign-in didn't say (older callers). */
+    private String appOf(ApprovalGuard.Person p) {
+        return p.client() != null ? p.client() : properties.getFrontDoorAzp();
+    }
+
+    /**
+     * Whether the person's app answers this card (build order step 44): the approvals channel of the door its request
+     * came through. With no doors known, every card of the person's is answered in the default door's app, as before.
+     */
+    private boolean answeredHere(ApprovalGuard.Person p, Owned o) {
+        DoorRegistry d = doors;
+        String app = appOf(p);
+        if (d == null) {
+            return app != null && app.equals(properties.getFrontDoorAzp());
+        }
+        return d.answers(o.env().tenant(), app, cardDoor(o));
+    }
+
+    /** The app id of the door a card's request came through, from its verified task; null when it can't be read. */
+    String cardDoor(Owned o) {
+        UUID taskId = o.hold().taskId();
+        if (taskId == null) {
+            return null;
+        }
+        try {
+            return tasks.findInTenant(o.env().tenant(), taskId)
+                    .map(t -> t.envelope() != null && t.envelope().owner() != null ? t.envelope().owner().azp() : null)
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: couldn't read the door of hold {} ({})", o.hold().id(),
+                    e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** The card's door when it is an active door of the tenant (its steps follow that door's setting); else null. */
+    private String activeCardDoor(Owned o) {
+        DoorRegistry d = doors;
+        String door = cardDoor(o);
+        return d != null && door != null && d.door(o.env().tenant(), door).isPresent() ? door : null;
     }
 
     /** The verified hold when it belongs to this person (owner and tenant read from its sealed bytes); else null. */

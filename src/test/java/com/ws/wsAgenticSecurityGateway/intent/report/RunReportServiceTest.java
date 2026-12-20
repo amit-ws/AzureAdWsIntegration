@@ -12,6 +12,8 @@ import com.ws.wsAgenticSecurityGateway.audit.entity.PdpAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorSetting;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunRepository;
@@ -520,6 +522,46 @@ class RunReportServiceTest {
         RunCursor.Position next = RunCursor.decode((String) page.get("next")).orElseThrow();
         assertThat(next.id()).isEqualTo(b.getId());
         assertThat(next.startedAt()).isEqualTo(b.getStartedAt());
+    }
+
+    @Test
+    @DisplayName("build order step 44: each run shows its door's name, also for a door removed since; an app that was "
+            + "never a door shows none, and a registry that fails shows none")
+    @SuppressWarnings("unchecked")
+    void doorNames() {
+        IntentRunEntity a = run("ON");
+        IntentRunEntity b = run("ON");
+        b.setId(UUID.fromString("00000000-0000-4000-8000-000000000002"));
+        b.setFrontDoorAzp("mcp-client-stateful");
+        b.setStartedAt(LocalDateTime.parse("2026-12-12T23:40:00"));
+        IntentRunEntity c = run("ON");
+        c.setId(UUID.fromString("00000000-0000-4000-8000-000000000003"));
+        c.setFrontDoorAzp("never-a-door");
+        c.setStartedAt(LocalDateTime.parse("2026-12-12T23:30:00"));
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                eq(4))).thenReturn(List.of(a, b, c));
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.door(TENANT, "agent-console")).thenReturn(Optional.of(new DoorRegistry.Door(UUID.randomUUID(),
+                TENANT, "agent-console", "Agent console", true, "agent-console", DoorSetting.FOLLOW, true, 0L, null,
+                null, null, null, false)));
+        when(doors.door(TENANT, "mcp-client-stateful")).thenReturn(Optional.empty());
+        when(doors.removed(TENANT)).thenReturn(List.of(new DoorRegistry.Door(UUID.randomUUID(), TENANT,
+                "mcp-client-stateful", "Direct tool calls", false, "agent-console", DoorSetting.ON, false, 2L, null,
+                null, null, null, true)));
+        service.setDoorRegistry(doors);
+        Map<String, Object> page = service.page(TENANT, LocalDateTime.parse("2026-12-06T00:00:00"),
+                LocalDateTime.parse("2026-12-13T00:00:00"), null, 3, null);
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) page.get("runs");
+        assertThat(rows).extracting(r -> r.get("door")).containsExactly("agent-console", "mcp-client-stateful",
+                "never-a-door");
+        assertThat(rows).extracting(r -> r.get("doorName")).containsExactly("Agent console", "Direct tool calls",
+                null);
+
+        when(doors.door(any(), any())).thenThrow(new IllegalStateException("broken"));
+        List<Map<String, Object>> failing = (List<Map<String, Object>>) service.page(TENANT,
+                LocalDateTime.parse("2026-12-06T00:00:00"), LocalDateTime.parse("2026-12-13T00:00:00"), null, 3, null)
+                .get("runs");
+        assertThat(failing).extracting(r -> r.get("doorName")).containsOnlyNulls();
     }
 
     private static GatewayAuditLog taskStopped(UUID run, String json, String at) throws IOException {

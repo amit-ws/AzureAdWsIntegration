@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
@@ -10,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.intent.report.RunCursor;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -70,6 +72,13 @@ public class MyRequestsService {
     private final GatewayAuditLogRepository records;
     private final TaskViewService view;
     private final IntentProperties properties;
+    /** The doors (build order step 44): which doors' requests each app shows. */
+    private volatile DoorRegistry doors;
+
+    @Autowired(required = false)
+    public void setDoorRegistry(DoorRegistry doors) {
+        this.doors = doors;
+    }
 
     public MyRequestsService(IntentRunRepository runs, TaskStore tasks, HoldStore holds,
                              GatewayAuditLogRepository records, TaskViewService view, IntentProperties properties) {
@@ -96,18 +105,25 @@ public class MyRequestsService {
                 return new ApprovalService.Reply(400, body, null);
             }
         }
-        String door = properties.getFrontDoorAzp();
-        List<IntentRunEntity> found = door == null || door.isBlank() ? List.of()
-                : runs.findPersonPage(p.tenant(), p.sub(), door,
+        // The person's requests through the doors this app shows (build order step 44): its own door when people type
+        // there, and the doors whose approvals it answers. The console alone, before any other door is set up.
+        List<String> doorsHere = doorsShownAt(p);
+        List<IntentRunEntity> found = doorsHere.isEmpty() ? List.of()
+                : runs.findPersonPageAtDoors(p.tenant(), p.sub(), doorsHere,
                 LocalDateTime.ofInstant(now.minus(Duration.ofDays(WINDOW_DAYS)), ZoneOffset.UTC), END_OF_TIME,
                 cursor.map(RunCursor.Position::startedAt).orElse(END_OF_TIME),
                 cursor.map(RunCursor.Position::id).orElse(LAST_ID), PAGE_SIZE + 1);
         boolean more = found.size() > PAGE_SIZE;
         List<IntentRunEntity> shown = more ? found.subList(0, PAGE_SIZE) : found;
 
-        Map<String, StoredTask> own = shown.isEmpty() ? Map.of()
-                : tasks.findOwnTurns(p.tenant(), p.sub(), p.iss(), door,
-                shown.stream().map(IntentRunEntity::getTurnId).toList());
+        // Each request's task, verified as the person's own at the door it came through.
+        Map<String, List<String>> turnsByDoor = new LinkedHashMap<>();
+        for (IntentRunEntity run : shown) {
+            turnsByDoor.computeIfAbsent(run.getFrontDoorAzp(), d -> new ArrayList<>()).add(run.getTurnId());
+        }
+        Map<String, StoredTask> own = new HashMap<>();
+        turnsByDoor.forEach((door, turns) -> tasks.findOwnTurns(p.tenant(), p.sub(), p.iss(), door, turns)
+                .forEach((turn, task) -> own.put(turnKey(door, turn), task)));
         Map<UUID, long[]> counts = stepCounts(p.tenant(), shown);
         List<UUID> read = new ArrayList<>();
         for (StoredTask t : own.values()) {
@@ -120,7 +136,7 @@ public class MyRequestsService {
 
         List<Map<String, Object>> items = new ArrayList<>();
         for (IntentRunEntity run : shown) {
-            StoredTask t = own.get(run.getTurnId());
+            StoredTask t = own.get(turnKey(run.getFrontDoorAzp(), run.getTurnId()));
             if (run.getTaskId() != null && (t == null || !run.getTaskId().equals(t.id()))) {
                 continue; // its request can't be verified as this person's: left out, never guessed at
             }
@@ -133,6 +149,21 @@ public class MyRequestsService {
         body.put("next", more && last != null ? RunCursor.encode(last.getStartedAt(), last.getId()) : null);
         body.put("days", WINDOW_DAYS);
         return new ApprovalService.Reply(200, body, null);
+    }
+
+    /** A request's turn at its door, as the person's own tasks are found. */
+    private static String turnKey(String door, String turnId) {
+        return door + "\u0000" + turnId;
+    }
+
+    /** The doors whose requests this app shows; with no doors known, the console's alone. */
+    private List<String> doorsShownAt(ApprovalGuard.Person p) {
+        String app = p.client() != null ? p.client() : properties.getFrontDoorAzp();
+        DoorRegistry d = doors;
+        if (d == null) {
+            return app == null || app.isBlank() || !app.equals(properties.getFrontDoorAzp()) ? List.of() : List.of(app);
+        }
+        return d.shownAt(p.tenant(), app);
     }
 
     /** Per run: steps checked, refused, and asked about (an approved card's own run of its step isn't asked again). */

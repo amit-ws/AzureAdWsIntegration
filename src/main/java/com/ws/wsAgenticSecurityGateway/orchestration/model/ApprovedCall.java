@@ -26,11 +26,22 @@ import java.util.UUID;
  * @param traceId           the held step's trace id, or null
  * @param heldCorrelationId the held step's correlation id, or null
  * @param runId             the run (the person's request) the held step belongs to, or null when it isn't known
+ * @param door              the app id of the door the person's request came through (build order step 44), from the
+ *                          verified task, or null when it came through none
  */
 public record ApprovedCall(UUID holdId, String tenant, TaskRef taskRef, String publicName, String server,
                            String original, String protocol, UUID agentId, String agentSessionId, ActChain chain,
                            PolicyEvaluationRequest request, List<String> askedBy, String traceId,
-                           String heldCorrelationId, UUID runId) {
+                           String heldCorrelationId, UUID runId, String door) {
+
+    /** A call whose door isn't known. */
+    public ApprovedCall(UUID holdId, String tenant, TaskRef taskRef, String publicName, String server,
+                        String original, String protocol, UUID agentId, String agentSessionId, ActChain chain,
+                        PolicyEvaluationRequest request, List<String> askedBy, String traceId,
+                        String heldCorrelationId, UUID runId) {
+        this(holdId, tenant, taskRef, publicName, server, original, protocol, agentId, agentSessionId, chain, request,
+                askedBy, traceId, heldCorrelationId, runId, null);
+    }
 
     /** A call whose run isn't known. */
     public ApprovedCall(UUID holdId, String tenant, TaskRef taskRef, String publicName, String server,
@@ -38,6 +49,6 @@ public record ApprovedCall(UUID holdId, String tenant, TaskRef taskRef, String p
                         PolicyEvaluationRequest request, List<String> askedBy, String traceId,
                         String heldCorrelationId) {
         this(holdId, tenant, taskRef, publicName, server, original, protocol, agentId, agentSessionId, chain, request,
-                askedBy, traceId, heldCorrelationId, null);
+                askedBy, traceId, heldCorrelationId, null, null);
     }
 }

@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
@@ -48,6 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -97,7 +99,7 @@ class StepStampTest {
     private void remember() {
         for (String k : new String[]{"wsTenant", HopOrchestrator.MDC_INTENT_MODE, HopOrchestrator.MDC_MODE_VERSION,
                 HopOrchestrator.MDC_MODE_SOURCE, HopOrchestrator.MDC_RUN_ID, HopOrchestrator.MDC_STEP_EFFECT,
-                HopOrchestrator.MDC_LABEL_ID, HopOrchestrator.MDC_LABEL_VERSION}) {
+                HopOrchestrator.MDC_LABEL_ID, HopOrchestrator.MDC_LABEL_VERSION, HopOrchestrator.MDC_INTENT_DOOR}) {
             duringStep.put(k, MDC.get(k));
         }
     }
@@ -113,6 +115,7 @@ class StepStampTest {
         assertThat(MDC.get(HopOrchestrator.MDC_STEP_EFFECT)).isNull();
         assertThat(MDC.get(HopOrchestrator.MDC_LABEL_ID)).isNull();
         assertThat(MDC.get(HopOrchestrator.MDC_LABEL_VERSION)).isNull();
+        assertThat(MDC.get(HopOrchestrator.MDC_INTENT_DOOR)).isNull();
     }
 
     // ── The hop itself ───────────────────────────────────────────────────────────────────────────────
@@ -239,6 +242,57 @@ class StepStampTest {
         orchestrator.handle(h);
         assertThat(h.stepMode().tenant()).isEqualTo("door.tenant");
         assertThat(MDC.get("wsTenant")).as("the door's entry is the door's to remove").isEqualTo("door.tenant");
+        noModeKeysLeft();
+    }
+
+    @Test
+    @DisplayName("build order step 44: a step through a door is stamped with the door and its own setting; a door "
+            + "that follows the tenant keeps the tenant's; the door is in the log context while the step runs")
+    void doorStamp() {
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.stepDoor(any(), eq("signed.tenant"))).thenReturn("agent-console");
+        orchestrator.setDoorRegistry(doors);
+        orchestrator.setIntentModeSource(new IntentModeSource() {
+            @Override
+            public StepMode modeFor(String tenant) {
+                return new StepMode(tenant, IntentMode.ON, 7L, StepMode.Source.STORED);
+            }
+
+            @Override
+            public StepMode modeFor(String tenant, String door) {
+                return "agent-console".equals(door)
+                        ? new StepMode(tenant, IntentMode.WATCH, 3L, StepMode.Source.DOOR, door) : modeFor(tenant);
+            }
+
+            @Override
+            public IntentMode strictest() {
+                return IntentMode.ON;
+            }
+
+            @Override
+            public IntentMode startingValue() {
+                return IntentMode.ON;
+            }
+        });
+        Hop h = new Hop(CapabilityType.TOOL, TOOL, Map.of("symbol", "TSLA"), null, new RequestContext(null, null,
+                Map.<String, Object>of(RequestAttributeKeys.TENANT, "signed.tenant")::get));
+        orchestrator.handle(h);
+        assertThat(h.stepMode()).isEqualTo(new StepMode("signed.tenant", IntentMode.WATCH, 3L,
+                StepMode.Source.DOOR, "agent-console"));
+        assertThat(duringStep).containsEntry(HopOrchestrator.MDC_INTENT_DOOR, "agent-console")
+                .containsEntry(HopOrchestrator.MDC_MODE_SOURCE, "DOOR")
+                .containsEntry(HopOrchestrator.MDC_INTENT_MODE, "WATCH");
+        noModeKeysLeft();
+
+        // a door the registry can't work out: no door, the tenant's setting
+        when(doors.stepDoor(any(), eq("signed.tenant"))).thenThrow(new IllegalStateException("broken"));
+        Hop other = new Hop(CapabilityType.TOOL, TOOL, Map.of("symbol", "TSLA"), null, new RequestContext(null, null,
+                Map.<String, Object>of(RequestAttributeKeys.TENANT, "signed.tenant")::get));
+        duringStep.clear();
+        orchestrator.handle(other);
+        assertThat(other.stepMode()).isEqualTo(new StepMode("signed.tenant", IntentMode.ON, 7L,
+                StepMode.Source.STORED));
+        assertThat(duringStep.get(HopOrchestrator.MDC_INTENT_DOOR)).isNull();
         noModeKeysLeft();
     }
 

@@ -135,8 +135,9 @@ public class RequestStopService {
         if (!TurnWords.validTurnId(turnId)) {
             return ApprovalService.error(404, NOT_FOUND);
         }
-        PendingTurnStops.Key key = new PendingTurnStops.Key(p.tenant(), p.sub(), p.iss(),
-                properties.getFrontDoorAzp(), turnId);
+        // The turn is the person's at the door of the app they signed in to (build order step 44): the console by default.
+        String door = p.client() != null ? p.client() : properties.getFrontDoorAzp();
+        PendingTurnStops.Key key = new PendingTurnStops.Key(p.tenant(), p.sub(), p.iss(), door, turnId);
         // Kept before the look-up, so a request the front door makes meanwhile is stopped by it (it looks after making).
         boolean kept = pending.add(key, now);
         Optional<StoredTask> found = findOwn(key);
@@ -145,14 +146,14 @@ public class RequestStopService {
                 return ApprovalService.error(503, ApprovalService.BUSY, false, true);
             }
             log.info("Intent stop: turn {} has no request yet; the Stop is kept for it", turnId);
-            return stopped(p.tenant());
+            return stopped(p.tenant(), door);
         }
         pending.forget(key);
         Outcome o = stop(found.get(), now);
         if (!o.saved() && TaskStore.ACTIVE.equals(found.get().status())) {
             return ApprovalService.error(503, NOT_SAVED, false, true);
         }
-        return stopped(p.tenant());
+        return stopped(p.tenant(), door);
     }
 
     /**
@@ -201,7 +202,9 @@ public class RequestStopService {
         if (!o.saved()) {
             return ApprovalService.error(503, END_NOT_SAVED, false, true);
         }
-        return reply("ended", checksOn(tenant) ? ENDED_ON : ENDED_NOT_ON);
+        // Whether the request's steps were being checked: its door's setting, else the tenant's (build order step 44).
+        String door = t.envelope().owner() != null ? t.envelope().owner().azp() : null;
+        return reply("ended", checksOn(tenant, door) ? ENDED_ON : ENDED_NOT_ON);
     }
 
     private static ApprovalService.Reply reply(String outcome, String message) {
@@ -307,21 +310,24 @@ public class RequestStopService {
         return tasks.findOwnTurn(key.tenant(), key.sub(), key.idp(), key.azp(), key.turnId());
     }
 
-    private ApprovalService.Reply stopped(String tenant) {
+    private ApprovalService.Reply stopped(String tenant, String door) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", "stopped");
-        body.put("message", checksOn(tenant) ? STOPPED_ON : STOPPED_NOT_ON);
+        body.put("message", checksOn(tenant, door) ? STOPPED_ON : STOPPED_NOT_ON);
         return new ApprovalService.Reply(200, body, null);
     }
 
-    /** Whether the tenant's task checks are on right now; when the state can't be read, assume on (fail safe). */
-    private boolean checksOn(String tenant) {
+    /**
+     * Whether task checks are on right now for a door's requests: the door's own setting, else the tenant's (build
+     * order step 44); when the state can't be read, assume on (fail safe).
+     */
+    private boolean checksOn(String tenant, String door) {
         IntentModeSource source = modes;
         if (source == null) {
             return true;
         }
         try {
-            IntentMode mode = source.modeFor(tenant).mode();
+            IntentMode mode = source.modeFor(tenant, door).mode();
             return mode == null || mode.enforces();
         } catch (RuntimeException e) {
             log.warn("Intent stop: the intent state couldn't be read ({})", e.getClass().getSimpleName());

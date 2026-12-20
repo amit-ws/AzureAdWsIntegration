@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
@@ -32,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -91,6 +93,8 @@ public class RunService {
     private volatile AuditGapTracker gaps;
     private volatile HoldService holds;
     private volatile GatewayAuditService audit;
+    /** The doors (build order step 44): which apps' sign-ins may carry the person's words. */
+    private volatile DoorRegistry doors;
 
     private final Object lock = new Object();
     /** A keyed run's id, by its key (console turn or trace). */
@@ -126,6 +130,17 @@ public class RunService {
     @Autowired(required = false)
     public void setAuditService(GatewayAuditService audit) {
         this.audit = audit;
+    }
+
+    @Autowired(required = false)
+    public void setDoorRegistry(DoorRegistry doors) {
+        this.doors = doors;
+    }
+
+    /** Whether an app's sign-in may carry the person's words in this tenant: a door that takes them. */
+    private boolean wordsDoor(String tenant, String azp) {
+        DoorRegistry d = doors;
+        return d != null ? d.takesWords(tenant, azp) : azp != null && azp.equals(properties.getFrontDoorAzp());
     }
 
     // ── Finding a step's run ─────────────────────────────────────────────────────────────────────────────
@@ -168,8 +183,8 @@ public class RunService {
         String azp = raw != null ? str(raw.get("azp")) : null;
         String turnId = attrs != null ? str(attrs.get(RequestAttributeKeys.TURN_ID)) : null;
         boolean frontDoor = !gatewayToken && attrs != null
-                && FrontDoorTokens.whyNotToken(attrs, properties.getFrontDoorAzp(), sts != null ? sts::handles : null)
-                == null;
+                && FrontDoorTokens.whyNotToken(attrs, (Predicate<String>) a -> wordsDoor(tenant, a),
+                sts != null ? sts::handles : null) == null;
         RunOrigin origin;
         String key;
         if (frontDoor && TurnWords.validTurnId(turnId)) {

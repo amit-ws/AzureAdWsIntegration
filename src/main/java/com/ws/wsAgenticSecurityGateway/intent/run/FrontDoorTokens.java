@@ -9,8 +9,9 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 /**
- * Whether a call is the console's own call for a signed-in person (the front door), shared by the front door's task
- * binding and the run lookup (M0b). Only such a call may carry the person's words, and only its turn id names a run.
+ * Whether a call is a front door's own call for a signed-in person, shared by the front door's task binding and the run
+ * lookup (M0b). Only such a call may carry the person's words, and only its turn id names a run. Since build order step
+ * 44 a front door is any door of the call's tenant that takes the person's words (the console is the default one).
  */
 public final class FrontDoorTokens {
 
@@ -30,7 +31,17 @@ public final class FrontDoorTokens {
      */
     public static String whyNot(RequestAttributes attrs, ActChain actChain, String frontDoorAzp,
                                 Predicate<String> gatewayIssuer) {
-        String why = whyNotToken(attrs, frontDoorAzp, gatewayIssuer);
+        return whyNot(attrs, actChain, wordsDoor(frontDoorAzp), gatewayIssuer);
+    }
+
+    /**
+     * As above, for any door that takes the person's words (build order step 44).
+     *
+     * @param wordsDoor whether an app id is a door of the call's tenant whose sign-in may carry the person's words
+     */
+    public static String whyNot(RequestAttributes attrs, ActChain actChain, Predicate<String> wordsDoor,
+                                Predicate<String> gatewayIssuer) {
+        String why = whyNotToken(attrs, wordsDoor, gatewayIssuer);
         if (why != null) {
             return why;
         }
@@ -48,6 +59,12 @@ public final class FrontDoorTokens {
      * sign-in for a person.
      */
     public static String whyNotToken(RequestAttributes attrs, String frontDoorAzp, Predicate<String> gatewayIssuer) {
+        return whyNotToken(attrs, wordsDoor(frontDoorAzp), gatewayIssuer);
+    }
+
+    /** As above, for any door that takes the person's words (build order step 44). */
+    public static String whyNotToken(RequestAttributes attrs, Predicate<String> wordsDoor,
+                                     Predicate<String> gatewayIssuer) {
         if (attrs == null) {
             return "no request attributes";
         }
@@ -61,8 +78,9 @@ public final class FrontDoorTokens {
         if (!(attrs.get(RequestAttributeKeys.RAW_JWT_CLAIMS) instanceof Map<?, ?> raw)) {
             return "no token claims";
         }
-        if (frontDoorAzp == null || !frontDoorAzp.equals(raw.get("azp"))) {
-            return "not the front door's client";
+        String azp = str(raw.get("azp"));
+        if (azp == null || wordsDoor == null || !wordsDoor.test(azp)) {
+            return "not a door that takes the person's words";
         }
         if (!HUMAN_DELEGATED.equals(attrs.get(RequestAttributeKeys.TOKEN_TYPE))) {
             return "not a person's sign-in";
@@ -77,6 +95,11 @@ public final class FrontDoorTokens {
             }
         }
         return null;
+    }
+
+    /** The one app whose sign-in may carry the person's words, before doors (and in tests). */
+    private static Predicate<String> wordsDoor(String frontDoorAzp) {
+        return azp -> frontDoorAzp != null && frontDoorAzp.equals(azp);
     }
 
     private static String str(Object value) {

@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
@@ -204,6 +205,35 @@ class RunServiceTest {
             assertThat(ref.origin()).isEqualTo(RunOrigin.GATEWAY);
             verify(store).findOrCreate(eq(new RunKey(TENANT, SUB, "some-other-client", "trace trace-1")),
                     eq(RunOrigin.GATEWAY), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("doors (step 44): a turn id from another door that takes words names its turn; a door without "
+                + "words, or another tenant's door, doesn't")
+        void doorTurns() {
+            DoorRegistry doors = mock(DoorRegistry.class);
+            when(doors.takesWords(TENANT, "support-portal")).thenReturn(true);
+            when(doors.takesWords(TENANT, "agent-console")).thenReturn(true);
+            runs.setDoorRegistry(doors);
+            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
+            Map<String, Object> attrs = consoleAttrs();
+            @SuppressWarnings("unchecked")
+            Map<String, Object> raw = (Map<String, Object>) attrs.get(RequestAttributeKeys.RAW_JWT_CLAIMS);
+            raw.put("azp", "support-portal");
+
+            assertThat(runs.resolve(hop(attrs, IntentMode.ON), TENANT, NOW).origin()).isEqualTo(RunOrigin.CONSOLE);
+            verify(store).findOrCreate(eq(new RunKey(TENANT, SUB, "support-portal", TURN)), eq(RunOrigin.CONSOLE),
+                    any(), any(), any());
+
+            raw.put("azp", "mcp-client-stateful"); // a door without words, or no door at all
+            assertThat(runs.resolve(hop(attrs, IntentMode.ON), TENANT, NOW).origin()).isEqualTo(RunOrigin.GATEWAY);
+            raw.put("azp", "agent-console"); // the console stays a door that takes words
+            assertThat(runs.resolve(hop(attrs, IntentMode.ON), TENANT, NOW.plusSeconds(1)).origin())
+                    .isEqualTo(RunOrigin.CONSOLE);
+            when(doors.takesWords(TENANT, "agent-console")).thenReturn(false); // an admin set it up without words
+            attrs.put(RequestAttributeKeys.TURN_ID, "2b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed");
+            assertThat(runs.resolve(hop(attrs, IntentMode.ON), TENANT, NOW.plusSeconds(2)).origin())
+                    .isEqualTo(RunOrigin.GATEWAY);
         }
 
         @Test

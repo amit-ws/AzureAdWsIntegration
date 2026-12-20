@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
@@ -32,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * The front door for the person's words (intent-authZ MVP, piece 5). Called at every decision point, just before
@@ -77,6 +79,13 @@ public class FrontDoorTaskBinder {
     private volatile IntentFactsService facts;
     private volatile RunService runs;
     private volatile RequestStopService stops;
+    /** The doors (build order step 44): which apps' sign-ins may carry the person's words. */
+    private volatile DoorRegistry doors;
+
+    @Autowired(required = false)
+    public void setDoorRegistry(DoorRegistry doors) {
+        this.doors = doors;
+    }
 
     /** M0b: the step's run, for the Off mark and the task's link. Optional, so tests can leave it out. */
     @Autowired(required = false)
@@ -165,7 +174,7 @@ public class FrontDoorTaskBinder {
             return;
         }
 
-        String notFrontDoor = notFrontDoor(attrs, actChain);
+        String notFrontDoor = notFrontDoor(attrs, actChain, tenant);
         if (notFrontDoor != null) {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.WRONG_PLACE, notFrontDoor));
             log.warn("Front door: words from the wrong place on '{}' ({}); ignored", hop.publicName(), notFrontDoor);
@@ -390,9 +399,18 @@ public class FrontDoorTaskBinder {
         }
     }
 
-    /** Null when this call is the console's own sign-in; otherwise why it isn't (no words in the reason). */
-    private String notFrontDoor(RequestAttributes attrs, ActChain actChain) {
-        return FrontDoorTokens.whyNot(attrs, actChain, properties.getFrontDoorAzp(), stsJwtDecoder::handles);
+    /**
+     * Null when this call is a front door's own sign-in: an app that is a door of the call's tenant taking the person's
+     * words (build order step 44; the console is the default one). Otherwise why it isn't (no words in the reason).
+     * With no tenant yet, only the default door counts here, so such a call is then told it has no tenant.
+     */
+    private String notFrontDoor(RequestAttributes attrs, ActChain actChain, String tenant) {
+        DoorRegistry d = doors;
+        String console = properties.getFrontDoorAzp();
+        Predicate<String> words = d == null || tenant == null || tenant.isBlank()
+                ? azp -> azp != null && azp.equals(console)
+                : azp -> d.takesWords(tenant, azp);
+        return FrontDoorTokens.whyNot(attrs, actChain, words, stsJwtDecoder::handles);
     }
 
     private static String str(Object value) {

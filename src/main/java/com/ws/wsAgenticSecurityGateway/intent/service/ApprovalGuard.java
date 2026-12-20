@@ -5,11 +5,13 @@ import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.DelegatingJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Component;
@@ -87,9 +89,25 @@ public class ApprovalGuard {
     private final StsRevocationService revocation;
     private final IssuerTenants issuerTenants;
     private final AtomicBoolean warnedNoSignInTime = new AtomicBoolean();
+    /** The doors (build order step 44): which apps answer approvals. Without it, only the default door's app does. */
+    private volatile DoorRegistry doors;
 
-    /** The person who may answer: their id, sign-in provider (as the task sealed it), tenant, name and sign-in time. */
-    public record Person(String sub, String iss, String tenant, String username, Instant authTime) {
+    @Autowired(required = false)
+    public void setDoorRegistry(DoorRegistry doors) {
+        this.doors = doors;
+    }
+
+    /**
+     * The person who may answer: their id, sign-in provider (as the task sealed it), tenant, name and sign-in time, and
+     * the app they answer in (build order step 44: the approvals channel of one or more doors; null in older tests,
+     * meaning the default door's app).
+     */
+    public record Person(String sub, String iss, String tenant, String username, Instant authTime, String client) {
+
+        /** A person answering in the default door's app. */
+        public Person(String sub, String iss, String tenant, String username, Instant authTime) {
+            this(sub, iss, tenant, username, authTime, null);
+        }
     }
 
     /**
@@ -192,9 +210,11 @@ public class ApprovalGuard {
         if ((typ != null && !"Bearer".equalsIgnoreCase(String.valueOf(typ))) || jwt.getClaims().containsKey("at_hash")) {
             return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, seen, "not an access token");
         }
-        String console = properties.getFrontDoorAzp();
-        if (console == null || console.isBlank() || !console.equals(jwt.getClaims().get("azp"))) {
-            return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, seen, "not the console's client");
+        // The app must be one of the tenant's apps for people (build order step 44): a door where they type their
+        // requests or an app that answers a door's approvals. The console, the default door, is both.
+        String client = text(jwt.getClaims().get("azp"));
+        if (!personApp(tenant, client)) {
+            return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, seen, "not one of the tenant's apps for people");
         }
         if (!isPerson(jwt, username)) {
             return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, seen, "a machine's token");
@@ -212,7 +232,7 @@ public class ApprovalGuard {
         }
 
         Instant authTime = signInTime(jwt);
-        Person person = new Person(sub, iss, tenant, username, authTime);
+        Person person = new Person(sub, iss, tenant, username, authTime, client);
         if (recentSignIn) {
             if (authTime == null) {
                 if (warnedNoSignInTime.compareAndSet(false, true)) {
@@ -229,6 +249,19 @@ public class ApprovalGuard {
             }
         }
         return new Result(person, null);
+    }
+
+    /** Whether an app is one of the tenant's apps for people: a door that takes words, or an approvals channel. */
+    private boolean personApp(String tenant, String client) {
+        if (client == null || client.isBlank()) {
+            return false;
+        }
+        DoorRegistry d = doors;
+        if (d == null) {
+            String console = properties.getFrontDoorAzp();
+            return console != null && console.equals(client);
+        }
+        return d.personApp(tenant, client);
     }
 
     /** How old a sign-in may be for an answer. */

@@ -103,10 +103,14 @@ public class TaskViewService {
         return new ApprovalService.Reply(404, body, null);
     }
 
+    /** The door the person's turns are at: the app they signed in to (build order step 44), the console by default. */
+    private String doorOf(ApprovalGuard.Person p) {
+        return p.client() != null ? p.client() : properties.getFrontDoorAzp();
+    }
+
     /** The person's request for one console turn. 404 when it isn't theirs, doesn't exist or can't be verified. */
     public ApprovalService.Reply forTurn(ApprovalGuard.Person p, String turnId, Instant now) {
-        Optional<StoredTask> found = tasks.findOwnTurn(p.tenant(), p.sub(), p.iss(), properties.getFrontDoorAzp(),
-                turnId);
+        Optional<StoredTask> found = tasks.findOwnTurn(p.tenant(), p.sub(), p.iss(), doorOf(p), turnId);
         if (found.isEmpty()) {
             return notFound(noRequestCause(p, turnId));
         }
@@ -201,7 +205,7 @@ public class TaskViewService {
             return null;
         }
         try {
-            return r.noTaskCause(new RunKey(p.tenant(), p.sub(), properties.getFrontDoorAzp(), turnId)).orElse(null);
+            return r.noTaskCause(new RunKey(p.tenant(), p.sub(), doorOf(p), turnId)).orElse(null);
         } catch (RuntimeException e) {
             log.warn("Turn view: couldn't read why a message got no request ({})", e.getClass().getSimpleName());
             return null;

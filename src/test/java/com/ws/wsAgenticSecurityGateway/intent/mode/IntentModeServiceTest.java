@@ -2,6 +2,8 @@ package com.ws.wsAgenticSecurityGateway.intent.mode;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorSetting;
 import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -541,5 +543,66 @@ class IntentModeServiceTest {
         s.refresh();
         assertThat(s.modeFor("b")).isEqualTo(new StepMode("b", IntentMode.ON, 0L, StepMode.Source.STARTING_VALUE));
         assertThat(s.current("b").flags()).doesNotContain(ModeView.FLAG_STALE);
+    }
+    // ── Build order step 44: doors ──────────────────────────────────────────────────────────────────────────
+
+    private static DoorRegistry.Door door(String tenant, String app, DoorSetting setting, long version) {
+        return new DoorRegistry.Door(UUID.randomUUID(), tenant, app, app, true, app, setting, true, version, null,
+                null, null, null, true);
+    }
+
+    @Test
+    @DisplayName("Watch only on one door leaves another door on the tenant's On")
+    void doorOwnSetting() {
+        stored("acme", "ON", 3);
+        IntentModeService s = started("off");
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.door(anyString(), anyString())).thenReturn(Optional.empty());
+        when(doors.door("acme", "agent-console"))
+                .thenReturn(Optional.of(door("acme", "agent-console", DoorSetting.WATCH, 2)));
+        when(doors.door("acme", "support-portal"))
+                .thenReturn(Optional.of(door("acme", "support-portal", DoorSetting.FOLLOW, 1)));
+        s.setDoorRegistry(doors);
+        assertThat(s.modeFor("acme", "agent-console"))
+                .isEqualTo(new StepMode("acme", IntentMode.WATCH, 2L, StepMode.Source.DOOR, "agent-console"));
+        assertThat(s.modeFor("acme", "support-portal"))
+                .isEqualTo(new StepMode("acme", IntentMode.ON, 3L, StepMode.Source.STORED, "support-portal"));
+        // an app that is no door, and a step with no door, run in the tenant's own setting
+        assertThat(s.modeFor("acme", "mcp-client-stateful"))
+                .isEqualTo(new StepMode("acme", IntentMode.ON, 3L, StepMode.Source.STORED));
+        assertThat(s.modeFor("acme", null)).isEqualTo(new StepMode("acme", IntentMode.ON, 3L, StepMode.Source.STORED));
+        // a door's own setting never applies with no tenant
+        assertThat(s.modeFor(null, "agent-console").source()).isEqualTo(StepMode.Source.STRICTEST);
+        // back to following the tenant: On again
+        when(doors.door("acme", "agent-console"))
+                .thenReturn(Optional.of(door("acme", "agent-console", DoorSetting.FOLLOW, 3)));
+        assertThat(s.modeFor("acme", "agent-console"))
+                .isEqualTo(new StepMode("acme", IntentMode.ON, 3L, StepMode.Source.STORED, "agent-console"));
+    }
+
+    @Test
+    @DisplayName("a door that can't be read isn't taken as following the tenant: the caller's safe side applies")
+    void doorUnreadable() {
+        stored("acme", "WATCH", 1);
+        IntentModeService s = started("off");
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.door(anyString(), anyString())).thenThrow(new IllegalStateException("broken"));
+        s.setDoorRegistry(doors);
+        assertThatThrownBy(() -> s.modeFor("acme", "agent-console")).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("a step with no tenant counts a door's own stricter setting too")
+    void strictestCountsDoors() {
+        stored("a", "OFF", 1);
+        stored("b", "OFF", 1);
+        IntentModeService s = started("off");
+        when(issuers.linkedTenants()).thenReturn(Set.of("a", "b"));
+        assertThat(s.strictest()).isEqualTo(IntentMode.OFF);
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.strictestOwn(Set.of("a", "b"))).thenReturn(IntentMode.WATCH);
+        s.setDoorRegistry(doors);
+        assertThat(s.strictest()).isEqualTo(IntentMode.WATCH);
+        assertThat(s.modeFor(null).mode()).isEqualTo(IntentMode.WATCH);
     }
 }

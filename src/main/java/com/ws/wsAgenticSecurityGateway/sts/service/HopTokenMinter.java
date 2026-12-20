@@ -80,7 +80,7 @@ public class HopTokenMinter {
         TaskRef taskRef = hop.taskRef();
         MintRequest request = new MintRequest(tenant, chain, hop.serverName(), scope, hop.traceId(), correlationId,
                 DEFAULT_TTL_SECONDS, taskRef != null ? taskRef.id() : null, taskRef != null ? taskRef.s256() : null,
-                hop.runId());
+                hop.runId(), hop.stepMode() != null ? hop.stepMode().door() : null);
         MintedToken minted = stsService.mint(request);
 
         auditService.auditStsTokenMinted(correlationId, sessionId, tenant, hop.serverName(),

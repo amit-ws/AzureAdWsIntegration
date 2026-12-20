@@ -5,6 +5,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
@@ -46,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -656,6 +658,29 @@ class FrontDoorTaskBinderTest {
         Map<String, Object> b = consoleAttrs();
         raw(b).remove("azp");
         assertWrongPlace(b, humanRoot(SUB, true));
+    }
+
+    @Test
+    @DisplayName("doors (step 44): words from another door that takes them make that door's request; a door "
+            + "without words is the wrong place, the console too once it is one")
+    void otherDoorTakingWords() {
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.takesWords("amitdev.local", "support-portal")).thenReturn(true);
+        binder.setDoorRegistry(doors);
+        TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
+        when(store.findForTurn("amitdev.local", SUB, "support-portal", TURN, WORDS)).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, true));
+        Map<String, Object> a = consoleAttrs();
+        raw(a).put("azp", "support-portal");
+        Hop h = hop(a);
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+        ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
+        verify(store).createTask(task.capture(), any());
+        assertThat(task.getValue().frontDoorAzp()).isEqualTo("support-portal");
+        clearInvocations(store, capture);
+        // the registry says the console takes no words in this tenant now
+        assertWrongPlace(consoleAttrs(), humanRoot(SUB, true));
     }
 
     @Test

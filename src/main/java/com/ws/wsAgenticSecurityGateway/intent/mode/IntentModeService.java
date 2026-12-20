@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.mode;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
 import lombok.extern.slf4j.Slf4j;
@@ -126,6 +127,8 @@ public class IntentModeService implements IntentModeSource, SmartInitializingSin
     private final AtomicReference<Snapshot> snapshot = new AtomicReference<>(Snapshot.EMPTY);
     private volatile Instant lastWarn = Instant.EPOCH;
     private volatile Instant lastSeedWarn = Instant.EPOCH;
+    /** The doors and their own settings (build order step 44); none in a bare test. */
+    private volatile DoorRegistry doors;
 
     @Autowired
     public IntentModeService(IntentProperties properties, IntentModeRepository modes,
@@ -149,6 +152,11 @@ public class IntentModeService implements IntentModeSource, SmartInitializingSin
         this.startingValue = properties.startingModeValue();
         this.seedWrites = properties.isModeSeedWrites() && properties.isBackgroundJobs();
         log.info("Intent: starting state {} (from {})", startingValue.wire(), properties.startingModeKey());
+    }
+
+    @Autowired(required = false)
+    public void setDoorRegistry(DoorRegistry doors) {
+        this.doors = doors;
     }
 
     /** One transaction per change, given up after {@link #CHANGE_TIMEOUT_SECONDS}. */
@@ -226,6 +234,27 @@ public class IntentModeService implements IntentModeSource, SmartInitializingSin
         return new StepMode(tenant, startingValue, 0L, StepMode.Source.STARTING_VALUE);
     }
 
+    /**
+     * The step's state through a door (build order step 44): the door's own setting when it has one, with the door's
+     * version; else the tenant's setting, marked with the door. A door that can't be read isn't taken as following the
+     * tenant: the failure reaches the caller, whose safe side is On.
+     */
+    @Override
+    public StepMode modeFor(String tenant, String door) {
+        StepMode tenantMode = modeFor(tenant);
+        DoorRegistry registry = doors;
+        if (tenant == null || tenant.isBlank() || door == null || registry == null) {
+            return tenantMode;
+        }
+        Optional<DoorRegistry.Door> found = registry.door(tenant, door);
+        if (found.isEmpty()) {
+            return tenantMode;
+        }
+        IntentMode own = found.get().setting().mode();
+        return own != null ? new StepMode(tenant, own, found.get().version(), StepMode.Source.DOOR, door)
+                : tenantMode.atDoor(door);
+    }
+
     @Override
     public IntentMode strictest() {
         Set<String> linked = issuerTenants == null ? Set.of() : issuerTenants.linkedTenants();
@@ -236,6 +265,11 @@ public class IntentModeService implements IntentModeSource, SmartInitializingSin
         for (String tenant : linked) {
             IntentMode mode = modeFor(tenant).mode();
             strictest = strictest == null ? mode : IntentMode.stricter(strictest, mode);
+        }
+        // A door with its own setting counts too (build order step 44): the safe reading for a step with no tenant.
+        DoorRegistry registry = doors;
+        if (registry != null) {
+            strictest = IntentMode.stricter(strictest, registry.strictestOwn(linked));
         }
         return strictest;
     }

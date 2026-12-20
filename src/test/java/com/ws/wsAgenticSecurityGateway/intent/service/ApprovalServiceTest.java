@@ -20,6 +20,8 @@ import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorSetting;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
@@ -945,6 +947,91 @@ class ApprovalServiceTest {
 
         service.setIntentModeSource(fixed(com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON));
         assertThat(service.list(person, Instant.now()).body()).containsEntry("intent", "on");
+    }
+
+    @Test
+    @DisplayName("doors (step 44): an app answers only the cards of the doors that send their approvals to it; the "
+            + "list's state, the stop message and the approved run follow the card's door")
+    void doorsAnswerTheirOwnCards() {
+        UUID call = quoteHold();
+        UUID question = question();
+        when(tasks.findInTenant(TENANT, taskId)).thenReturn(Optional.of(new StoredTask(taskId, envelope, "ACTIVE",
+                "trace")));
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.answers(TENANT, "agent-console", "agent-console")).thenReturn(true);
+        when(doors.door(TENANT, "agent-console")).thenReturn(Optional.of(new DoorRegistry.Door(UUID.randomUUID(),
+                TENANT, "agent-console", "Agent console", true, "agent-console", DoorSetting.WATCH, true, 2L, null,
+                null, null, null, true)));
+        service.setDoorRegistry(doors);
+        // the tenant is On; the console door has its own Watch only
+        service.setIntentModeSource(new com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource() {
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.StepMode modeFor(String tenant) {
+                return new com.ws.wsAgenticSecurityGateway.intent.mode.StepMode(tenant,
+                        com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON, 4L,
+                        com.ws.wsAgenticSecurityGateway.intent.mode.StepMode.Source.STORED);
+            }
+
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.StepMode modeFor(String tenant, String door) {
+                return "agent-console".equals(door)
+                        ? new com.ws.wsAgenticSecurityGateway.intent.mode.StepMode(tenant,
+                        com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.WATCH, 2L,
+                        com.ws.wsAgenticSecurityGateway.intent.mode.StepMode.Source.DOOR, door)
+                        : modeFor(tenant);
+            }
+
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode strictest() {
+                return com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON;
+            }
+
+            @Override
+            public com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode startingValue() {
+                return com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON;
+            }
+        });
+        ApprovalGuard.Person console = new ApprovalGuard.Person(SUB, IDP, TENANT, "amit",
+                Instant.now().minusSeconds(30), "agent-console");
+        ApprovalGuard.Person portal = new ApprovalGuard.Person(SUB, IDP, TENANT, "amit",
+                Instant.now().minusSeconds(30), "support-portal");
+
+        ApprovalService.Reply here = service.list(console, Instant.now());
+        assertThat(here.body()).as("the console door's own Watch only").containsEntry("intent", "off");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> cards = (List<Map<String, Object>>) here.body().get("approvals");
+        assertThat(cards).extracting(c -> c.get("id")).contains(call.toString());
+
+        ApprovalService.Reply there = service.list(portal, Instant.now());
+        assertThat(there.body()).as("the other app's door follows the tenant's On").containsEntry("intent", "on");
+        assertThat((List<?>) there.body().get("approvals")).as("another door's cards").isEmpty();
+        assertThat(service.status(portal, call.toString(), Instant.now()).status()).isEqualTo(404);
+        assertThat(service.approve(portal, call.toString(), null, Instant.now()).status()).isEqualTo(404);
+        assertThat(status(call)).isEqualTo(HoldStatus.PENDING);
+
+        when(tasks.stop(eq(taskId), any(), any())).thenReturn(true);
+        assertThat(service.stop(console, question.toString(), Instant.now()).body())
+                .as("the card's door is in Watch only: Off's words").containsEntry("message",
+                        ApprovalService.STOPPED_CHECKS_OFF);
+    }
+
+    @Test
+    @DisplayName("doors (step 44): the approved run carries the card's door, from its verified task")
+    void approvedRunCarriesDoor() {
+        UUID id = quoteHold();
+        when(tasks.findInTenant(TENANT, taskId)).thenReturn(Optional.of(new StoredTask(taskId, envelope, "ACTIVE",
+                "trace")));
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.answers(TENANT, "agent-console", "agent-console")).thenReturn(true);
+        when(doors.door(TENANT, "agent-console")).thenReturn(Optional.of(new DoorRegistry.Door(UUID.randomUUID(),
+                TENANT, "agent-console", "Agent console", true, "agent-console", DoorSetting.FOLLOW, true, 0L, null,
+                null, null, null, false)));
+        service.setDoorRegistry(doors);
+        runs(ApprovedRun.Outcome.DONE, ok());
+        assertThat(approve(id).status()).isEqualTo(200);
+        ArgumentCaptor<ApprovedCall> call = ArgumentCaptor.forClass(ApprovedCall.class);
+        verify(orchestrator).runApproved(call.capture(), any(), any());
+        assertThat(call.getValue().door()).isEqualTo("agent-console");
     }
 
     // ── Reading ────────────────────────────────────────────────────────────────────────────────────────────

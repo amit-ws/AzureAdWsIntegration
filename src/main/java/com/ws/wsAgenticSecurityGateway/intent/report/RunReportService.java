@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.entity.PdpAuditLog;
@@ -125,6 +126,31 @@ public class RunReportService {
     @Autowired(required = false)
     void setProcessedData(GatewayResponseClassificationRepository processedData) {
         this.processedData = processedData;
+    }
+
+    /** The doors (build order step 44): each run's door shown by its name. */
+    private volatile DoorRegistry doors;
+
+    @Autowired(required = false)
+    void setDoorRegistry(DoorRegistry doors) {
+        this.doors = doors;
+    }
+
+    /** The name of a run's door: an active or removed door of the tenant; null for an app that was never a door. */
+    private String doorName(IntentRunEntity run) {
+        DoorRegistry d = doors;
+        if (d == null || run.getFrontDoorAzp() == null || run.getFrontDoorAzp().isBlank()) {
+            return null;
+        }
+        try {
+            String tenant = run.getWsTenantName();
+            return d.door(tenant, run.getFrontDoorAzp()).map(DoorRegistry.Door::name)
+                    .or(() -> d.removed(tenant).stream().filter(x -> x.clientId().equals(run.getFrontDoorAzp()))
+                            .map(DoorRegistry.Door::name).findFirst())
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** One of the tenant's runs, or empty: another tenant's run is not found. */
@@ -389,6 +415,7 @@ public class RunReportService {
         m.put("person", run.getOwnerUsername() != null && !run.getOwnerUsername().isBlank()
                 ? run.getOwnerUsername() : "Unknown person");
         m.put("door", run.getFrontDoorAzp());
+        m.put("doorName", doorName(run));
         m.put("origin", RunTexts.origin(run.getOrigin()));
         String state = RunTexts.stateOfRun(run.getModeAtStart());
         m.put("stateAtStart", state);
@@ -527,7 +554,7 @@ public class RunReportService {
                 .protocolMethod(r.getProtocolMethod()).agentName(r.getAgentName())
                 .capabilityName(r.getCapabilityName()).serverName(r.getServerName()).errorCode(r.getErrorCode())
                 .intentMode(r.getIntentMode()).modeVersion(r.getModeVersion()).modeSource(r.getModeSource())
-                .runId(r.getRunId()).pdpDecision(r.getPdpDecision()).pdpPolicyId(r.getPdpPolicyId())
+                .intentDoor(r.getIntentDoor()).runId(r.getRunId()).pdpDecision(r.getPdpDecision()).pdpPolicyId(r.getPdpPolicyId())
                 .pdpReason(r.getPdpReason()).requestPayload(r.getRequestPayload())
                 .responsePayload(r.getResponsePayload()).wouldDecision(r.getWouldDecision())
                 .wouldPolicyId(r.getWouldPolicyId()).wouldReason(r.getWouldReason())
@@ -545,7 +572,7 @@ public class RunReportService {
                 .pdpDecision(p.getPdpDecision()).pdpReason(p.getPdpReason()).pdpPolicyId(p.getPdpPolicyId())
                 .durationMs(p.getDurationMs()).requestPayload(p.getPdpContext()).timestamp(p.getTimestamp())
                 .intentMode(p.getIntentMode()).modeVersion(p.getModeVersion()).modeSource(p.getModeSource())
-                .runId(p.getRunId()).wouldDecision(p.getWouldDecision()).wouldPolicyId(p.getWouldPolicyId())
+                .intentDoor(p.getIntentDoor()).runId(p.getRunId()).wouldDecision(p.getWouldDecision()).wouldPolicyId(p.getWouldPolicyId())
                 .wouldReason(p.getWouldReason()).wouldDurationUs(p.getWouldDurationUs()).wouldHold(p.getWouldHold())
                 .wouldCard(p.getWouldCard())
                 .build();

@@ -200,6 +200,13 @@ public class GatewayAuditLog {
     @Column(name = "mode_source", length = 16)
     private String modeSource;
 
+    /**
+     * The app id of the door the step came through (build order step 44): its own setting decided the step when the
+     * source is DOOR; otherwise the door followed the tenant's setting. None when it came through no door.
+     */
+    @Column(name = "intent_door", length = 128)
+    private String intentDoor;
+
     /** The person's request (run) this row belongs to, when the gateway knows it. */
     @Column(name = "run_id")
     private UUID runId;

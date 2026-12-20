@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -125,4 +126,29 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
                                          @Param("azp") String azp, @Param("from") LocalDateTime from,
                                          @Param("to") LocalDateTime to, @Param("beforeAt") LocalDateTime beforeAt,
                                          @Param("beforeId") UUID beforeId, @Param("limit") int limit);
+
+    /**
+     * Build order step 44: as {@link #findPersonPage}, through any of these doors (the doors whose requests the
+     * person's app shows). The tenant, the person and the doors are always named.
+     */
+    @Query(value = "SELECT * FROM ws_agentic_security.intent_run WHERE ws_tenant_name = :tenant "
+            + "AND owner_sub = :sub AND front_door_azp IN (:azps) "
+            + "AND started_at >= :from AND started_at < :to "
+            + "AND (started_at, id) < (:beforeAt, :beforeId) "
+            + "ORDER BY started_at DESC, id DESC LIMIT :limit", nativeQuery = true)
+    List<IntentRunEntity> findPersonPageAtDoors(@Param("tenant") String tenant, @Param("sub") String sub,
+                                                @Param("azps") Collection<String> azps,
+                                                @Param("from") LocalDateTime from, @Param("to") LocalDateTime to,
+                                                @Param("beforeAt") LocalDateTime beforeAt,
+                                                @Param("beforeId") UUID beforeId, @Param("limit") int limit);
+
+    /**
+     * Build order step 44: the app ids (front doors) of the tenant's runs started since a time, with how many each, for
+     * the Doors list's "apps seen that aren't doors". At most {@code limit}, the busiest first.
+     */
+    @Query(value = "SELECT front_door_azp, count(*) FROM ws_agentic_security.intent_run WHERE ws_tenant_name = :tenant "
+            + "AND started_at >= :from GROUP BY front_door_azp ORDER BY count(*) DESC, front_door_azp LIMIT :limit",
+            nativeQuery = true)
+    List<Object[]> countDoorsSince(@Param("tenant") String tenant, @Param("from") LocalDateTime from,
+                                   @Param("limit") int limit);
 }

@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
@@ -48,6 +49,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -83,7 +85,7 @@ class MyRequestsServiceTest {
         IntentFactsService facts = new IntentFactsService(props, tasks, registry, mock(ToolLabelCatalog.class));
         service = new MyRequestsService(runs, tasks, holds, records,
                 new TaskViewService(tasks, registry, holds, facts, props), props);
-        when(runs.findPersonPage(any(), any(), any(), any(), any(), any(), any(), anyInt()))
+        when(runs.findPersonPageAtDoors(any(), any(), any(), any(), any(), any(), any(), anyInt()))
                 .thenAnswer(i -> List.copyOf(page));
         when(tasks.findOwnTurns(any(), any(), any(), any(), any())).thenAnswer(i -> Map.copyOf(own));
         when(records.countRunSteps(any(), any())).thenAnswer(i -> List.copyOf(counts));
@@ -155,6 +157,32 @@ class MyRequestsServiceTest {
     // ── The list ─────────────────────────────────────────────────────────────────────────────────────────
 
     @Test
+    @DisplayName("doors (step 44): an app shows the person's requests through the doors it serves, each checked as "
+            + "the person's own at the door it came through; an app that serves no door reads nothing")
+    void doorsShownHere() {
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.shownAt(TENANT, FRONT_DOOR)).thenReturn(List.of(FRONT_DOOR, "support-portal"));
+        service.setDoorRegistry(doors);
+        IntentRunEntity console = run("turn-a", 2, "ON", null);
+        IntentRunEntity portal = run("turn-b", 3, "WATCH", null);
+        portal.setFrontDoorAzp("support-portal");
+        openTask("turn-a");
+        openTask("turn-b");
+
+        assertThat(items(reply(null))).extracting(i -> i.get("turnId")).containsExactly("turn-a", "turn-b");
+        verify(runs).findPersonPageAtDoors(eq(TENANT), eq(SUB), eq(List.of(FRONT_DOOR, "support-portal")), any(),
+                any(), any(), any(), anyInt());
+        verify(tasks).findOwnTurns(TENANT, SUB, IDP, FRONT_DOOR, List.of("turn-a"));
+        verify(tasks).findOwnTurns(TENANT, SUB, IDP, "support-portal", List.of("turn-b"));
+
+        // an app that serves no door
+        ApprovalGuard.Person elsewhere = new ApprovalGuard.Person(SUB, IDP, TENANT, "person", null, "advisor");
+        when(doors.shownAt(TENANT, "advisor")).thenReturn(List.of());
+        assertThat((List<?>) service.page(elsewhere, null, NOW).body().get("requests")).isEmpty();
+        verify(runs, times(1)).findPersonPageAtDoors(any(), any(), any(), any(), any(), any(), any(), anyInt());
+    }
+
+    @Test
     @DisplayName("the person's own requests, newest first: the request as every screen words it, where it stands, its "
             + "step counts, its cards and the outcome; read for this person, through the console's door, for 7 days")
     void listsOwnRequests() {
@@ -192,8 +220,8 @@ class MyRequestsServiceTest {
         assertThat(second.get("outcome")).isEqualTo("refused");
 
         ArgumentCaptor<LocalDateTime> from = ArgumentCaptor.forClass(LocalDateTime.class);
-        verify(runs).findPersonPage(eq(TENANT), eq(SUB), eq(FRONT_DOOR), from.capture(), any(), any(), any(),
-                eq(MyRequestsService.PAGE_SIZE + 1));
+        verify(runs).findPersonPageAtDoors(eq(TENANT), eq(SUB), eq(List.of(FRONT_DOOR)), from.capture(), any(), any(),
+                any(), eq(MyRequestsService.PAGE_SIZE + 1));
         assertThat(from.getValue()).isEqualTo(LocalDateTime.ofInstant(NOW.minus(Duration.ofDays(7)), ZoneOffset.UTC));
         verify(tasks).findOwnTurns(TENANT, SUB, IDP, FRONT_DOOR, List.of("turn-new", "turn-old"));
     }
@@ -339,8 +367,8 @@ class MyRequestsServiceTest {
         ApprovalService.Reply second = reply(next);
         assertThat(items(second)).hasSize(1);
         assertThat(second.body().get("next")).isNull();
-        verify(runs).findPersonPage(eq(TENANT), eq(SUB), eq(FRONT_DOOR), any(), any(), eq(last.getStartedAt()),
-                eq(last.getId()), anyInt());
+        verify(runs).findPersonPageAtDoors(eq(TENANT), eq(SUB), eq(List.of(FRONT_DOOR)), any(), any(),
+                eq(last.getStartedAt()), eq(last.getId()), anyInt());
     }
 
     @Test

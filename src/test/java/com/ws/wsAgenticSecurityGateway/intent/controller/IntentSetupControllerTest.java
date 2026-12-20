@@ -1,6 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorSetting;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeService;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
@@ -130,8 +132,32 @@ class IntentSetupControllerTest {
                 .containsEntry("readRequestSeconds", 900L)
                 .containsEntry("changeRequestSeconds", 300L)
                 .containsEntry("frontDoorClient", "agent-console")
+                .containsEntry("frontDoors", List.of(Map.of("name", "Default door", "app", "agent-console")))
                 .containsEntry("readerWaitMillis", 4000L)
                 .containsEntry("newRequestsPerPersonPerMinute", 10);
+    }
+
+    @Test
+    @DisplayName("Build order step 44: the limits list the tenant's doors that take people's words")
+    void limitsListWordsDoors() {
+        when(modes.modeFor("acme.example")).thenReturn(new StepMode("acme.example", IntentMode.ON, 4,
+                StepMode.Source.STORED));
+        when(modes.strictest()).thenReturn(IntentMode.ON);
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.doors("acme.example")).thenReturn(List.of(
+                new DoorRegistry.Door(UUID.randomUUID(), "acme.example", "agent-console", "Agent console", true,
+                        "agent-console", DoorSetting.FOLLOW, true, 0L, null, null, null, null, false),
+                new DoorRegistry.Door(UUID.randomUUID(), "acme.example", "mcp-client-stateful", "Direct tool calls",
+                        false, "agent-console", DoorSetting.ON, true, 1L, null, null, null, null, true),
+                new DoorRegistry.Door(UUID.randomUUID(), "acme.example", "support-portal", "Support portal", true,
+                        "support-portal", DoorSetting.WATCH, true, 1L, null, null, null, null, true)));
+        controller.setDoorRegistry(doors);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> limits = (Map<String, Object>) body(controller.limits(signedIn("acme.example")))
+                .get("limits");
+        assertThat(limits.get("frontDoors")).isEqualTo(List.of(
+                Map.of("name", "Agent console", "app", "agent-console"),
+                Map.of("name", "Support portal", "app", "support-portal")));
     }
 
     @Test

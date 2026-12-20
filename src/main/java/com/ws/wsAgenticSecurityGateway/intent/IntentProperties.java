@@ -61,10 +61,18 @@ public class IntentProperties {
     private Duration approvalTtl = Duration.ofMinutes(10);
 
     /**
-     * The front door: the client id ({@code azp}) of the console whose sign-in may carry the person's words. Words
-     * on any other call are "from the wrong place".
+     * The default door (build order step 44): the client id ({@code azp}) of the console whose sign-in may carry the
+     * person's words in every tenant, before any admin sets up other doors. Words on a call from an app that isn't a
+     * door taking words are "from the wrong place".
      */
     private String frontDoorAzp = "agent-console";
+
+    /**
+     * The default door's name (build order step 44): every tenant's door for the app above is shown with this name
+     * until an admin renames it. 1 to 60 characters. The deployment settings name it (application.yml); this is the
+     * name when they don't.
+     */
+    private String frontDoorName = "Default door";
 
     /**
      * Loop: how many times the same agent may try the exact same call in one task. Tries that were refused count;

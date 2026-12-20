@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.audit.service;
 
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.constants.AuditSeverity;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.entity.PdpAuditLog;
@@ -166,6 +167,71 @@ class GatewayAuditServiceRunStampTest {
                 "The person approved this action", LocalDateTime.now(), RunStamp.NONE);
         assertThat(gatewayRow().getLabelId()).as("an answer outside the step").isNull();
         assertThat(gatewayRow().getLabelVersion()).as("an answer outside the step").isNull();
+    }
+
+    @Test
+    @DisplayName("build order step 44: the door a step came through reaches both the ledger and the gateway's record; "
+            + "a value that isn't an app id is stored as none")
+    void stepDoor() {
+        inStep("WATCH", "2", "DOOR", RUN.toString());
+        MDC.put(GatewayAuditService.MDC_INTENT_DOOR, "agent-console");
+        decide();
+        assertThat(ledgerRow().getIntentDoor()).isEqualTo("agent-console");
+        assertThat(gatewayRow().getIntentDoor()).isEqualTo("agent-console");
+        assertThat(ledgerRow().getModeSource()).isEqualTo("DOOR");
+        for (String bad : new String[]{"", " agent", "-x", "a b", "x".repeat(129), "door;drop"}) {
+            assertThat(GatewayAuditService.doorValue(bad)).as(bad).isNull();
+        }
+        assertThat(GatewayAuditService.doorValue("mcp-client-stateful")).isEqualTo("mcp-client-stateful");
+        assertThat(GatewayAuditService.doorValue(null)).isNull();
+    }
+
+    @Test
+    @DisplayName("build order step 44: a door's change and an outside change name the door's app in the door column, "
+            + "so the Audit Log's door filter finds them; the change is the admin's, the lowering a warning")
+    void doorChangeNamesTheDoor() {
+        MDC.clear();
+        audit.auditIntentDoorChanged("acme", "agent-console", "Agent console", "CHANGED", java.util.List.of("setting"),
+                "follow", "watch", 1L, "sub-admin", "gw-admin", "Trying the console in Watch only", "req-1");
+        GatewayAuditLog changed = gatewayRow();
+        assertThat(changed.getEventType()).isEqualTo(AuditEventType.INTENT_DOOR_CHANGED);
+        assertThat(changed.getIntentDoor()).isEqualTo("agent-console");
+        assertThat(changed.getUserIdentity()).isEqualTo("gw-admin");
+        assertThat(changed.getSeverity()).isEqualTo(AuditSeverity.WARN);
+        assertThat(changed.getComment()).isEqualTo("Door Agent console changed (version 1), intent Watch only: Trying "
+                + "the console in Watch only");
+        org.mockito.Mockito.clearInvocations(repository);
+        audit.auditIntentDoorOutsideChange("acme", "support-portal", 3L, 2L);
+        GatewayAuditLog outside = gatewayRow();
+        assertThat(outside.getEventType()).isEqualTo(AuditEventType.INTENT_DOOR_OUTSIDE_CHANGE);
+        assertThat(outside.getIntentDoor()).isEqualTo("support-portal");
+        org.mockito.Mockito.clearInvocations(repository);
+        audit.auditIntentDoorOutsideChange("acme", "not an app id", 3L, null);
+        assertThat(gatewayRow().getIntentDoor()).as("a value that isn't an app id").isNull();
+    }
+
+    @Test
+    @DisplayName("build order step 44: a door change that may turn its checks down is a warning")
+    void doorTurnedDown() {
+        assertThat(GatewayAuditService.doorTurnedDown("on", "watch")).isTrue();
+        assertThat(GatewayAuditService.doorTurnedDown("on", "off")).isTrue();
+        assertThat(GatewayAuditService.doorTurnedDown("watch", "off")).isTrue();
+        assertThat(GatewayAuditService.doorTurnedDown("follow", "watch")).isTrue();
+        assertThat(GatewayAuditService.doorTurnedDown("follow", "off")).isTrue();
+        assertThat(GatewayAuditService.doorTurnedDown(null, "off")).isTrue();
+        assertThat(GatewayAuditService.doorTurnedDown("on", "follow")).isTrue();
+        assertThat(GatewayAuditService.doorTurnedDown("on", null)).as("removed while On").isTrue();
+        assertThat(GatewayAuditService.doorTurnedDown("off", "watch")).isFalse();
+        assertThat(GatewayAuditService.doorTurnedDown("watch", "on")).isFalse();
+        assertThat(GatewayAuditService.doorTurnedDown("follow", "on")).isFalse();
+        assertThat(GatewayAuditService.doorTurnedDown(null, "on")).isFalse();
+        assertThat(GatewayAuditService.doorTurnedDown("on", "on")).isFalse();
+        assertThat(GatewayAuditService.doorTurnedDown("watch", null)).as("removed from Watch only: the tenant may be "
+                + "Off").isTrue();
+        assertThat(GatewayAuditService.doorTurnedDown("watch", "follow")).isTrue();
+        assertThat(GatewayAuditService.doorTurnedDown("off", "follow")).isFalse();
+        assertThat(GatewayAuditService.doorTurnedDown("off", null)).isFalse();
+        assertThat(GatewayAuditService.doorTurnedDown(null, "follow")).as("a new door that follows").isFalse();
     }
 
     @Test

@@ -148,6 +148,14 @@ public enum AuditEventType {
     // record that decides, this row mirrors it into the audit trail
     INTENT_MODE_CHANGED,
 
+    // Build order step 44: an admin added, changed, removed or brought back one of a tenant's doors (a sign-in app with
+    // its own intent setting); the door's history is the record that decides, this row mirrors it
+    INTENT_DOOR_CHANGED,
+
+    // Build order step 44: a tenant's stored door disagrees with its own history (changed outside the gateway); the
+    // history keeps deciding
+    INTENT_DOOR_OUTSIDE_CHANGE,
+
     // Intent engine M0b: an admin opened a run's report, or saved it as a file; written before the report is sent, so
     // every look at a person's request is on record
     INTENT_RUN_REPORT_VIEWED,

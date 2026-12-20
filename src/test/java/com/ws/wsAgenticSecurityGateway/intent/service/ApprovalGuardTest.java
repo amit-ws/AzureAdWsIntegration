@@ -14,6 +14,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.DelegatingJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.security.TokenClassificationProperties;
 import com.ws.wsAgenticSecurityGateway.security.TokenClassificationService;
@@ -169,6 +170,7 @@ class ApprovalGuardTest {
         assertThat(r.person().iss()).isEqualTo(ISS);
         assertThat(r.person().tenant()).isEqualTo(TENANT);
         assertThat(r.person().username()).isEqualTo("amit");
+        assertThat(r.person().client()).isEqualTo("agent-console");
         assertThat(r.person().authTime()).isEqualTo(Instant.ofEpochSecond(now.minusSeconds(60).getEpochSecond()));
         assertThat(ApprovalGuard.signedInSecondsAgo(r.person(), now)).isBetween(59L, 61L);
     }
@@ -278,6 +280,25 @@ class ApprovalGuardTest {
         refused(with(c -> c.put("at_hash", "abc"), false), 403, "NOT_A_PERSON");
         assertThat(with(c -> c.put("typ", "bearer"), false).ok()).isTrue();
         assertThat(with(c -> c.remove("typ"), false).ok()).isTrue();
+    }
+
+    @Test
+    @DisplayName("doors (step 44): any of the tenant's apps for people passes and is named on the person; others refuse")
+    void doorApps() throws Exception {
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.personApp(TENANT, "agent-console")).thenReturn(true);
+        when(doors.personApp(TENANT, "support-portal")).thenReturn(true);
+        guard.setDoorRegistry(doors);
+        ApprovalGuard.Result console = check(consoleClaims(), true);
+        assertThat(console.ok()).isTrue();
+        assertThat(console.person().client()).isEqualTo("agent-console");
+        ApprovalGuard.Result portal = with(c -> c.put("azp", "support-portal"), true);
+        assertThat(portal.ok()).isTrue();
+        assertThat(portal.person().client()).isEqualTo("support-portal");
+        // an app that is no door taking words and answers no door's approvals is refused, as before
+        refused(with(c -> c.put("azp", "mcp-client-stateful"), false), 403, "NOT_A_PERSON");
+        refused(with(c -> c.put("azp", "advisor"), false), 403, "NOT_A_PERSON");
+        refused(with(c -> c.remove("azp"), false), 403, "NOT_A_PERSON");
     }
 
     @Test

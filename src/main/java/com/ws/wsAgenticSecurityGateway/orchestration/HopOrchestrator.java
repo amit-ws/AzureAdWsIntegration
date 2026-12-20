@@ -57,6 +57,7 @@ import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.WouldHave;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
@@ -428,6 +429,15 @@ public class HopOrchestrator {
         this.intentModeSource = intentModeSource;
     }
 
+    /** The doors (build order step 44): which door each step came through. Without it, steps have no door. */
+    private volatile DoorRegistry doorRegistry;
+
+    /** Optional, so the characterization tests that construct this class directly still work without it. */
+    @Autowired(required = false)
+    public void setDoorRegistry(DoorRegistry doorRegistry) {
+        this.doorRegistry = doorRegistry;
+    }
+
     /** Runs (M0b): which person's request each step belongs to. Without it, steps have no run, as before runs. */
     private volatile RunService runService;
 
@@ -462,19 +472,40 @@ public class HopOrchestrator {
         }
     }
 
-    /** The state a step in this tenant starts in. Never throws: if it can't be read, the step runs in On. */
-    private StepMode modeFor(String tenant) {
+    /**
+     * The state a step in this tenant, through this door, starts in: the door's own setting, else the tenant's (build
+     * order step 44). Never throws: if it can't be read, the step runs in On.
+     */
+    private StepMode modeFor(String tenant, String door) {
         IntentModeSource modes = intentModeSource;
         if (modes == null) {
-            return StepMode.failSafe(tenant);
+            return StepMode.failSafe(tenant, door);
         }
         try {
-            StepMode m = modes.modeFor(tenant);
-            return m != null ? m : StepMode.failSafe(tenant);
+            StepMode m = modes.modeFor(tenant, door);
+            return m != null ? m : StepMode.failSafe(tenant, door);
         } catch (RuntimeException e) {
             log.warn("Intent: the state for tenant '{}' couldn't be read ({}); the step runs in on", tenant,
                     e.getClass().getSimpleName());
-            return StepMode.failSafe(tenant);
+            return StepMode.failSafe(tenant, door);
+        }
+    }
+
+    /**
+     * The door the step came through (build order step 44): the app of the person's own sign-in, or the door the
+     * gateway sealed into its own token for the request. Null when there is none, or it can't be worked out.
+     */
+    private String stepDoor(Hop hop, String tenant) {
+        DoorRegistry doors = doorRegistry;
+        if (doors == null || hop.requestContext() == null) {
+            return null;
+        }
+        try {
+            return doors.stepDoor(hop.requestContext().attributes(), tenant);
+        } catch (RuntimeException e) {
+            log.warn("Intent: the door of a step couldn't be worked out ({}); it follows the tenant's setting",
+                    e.getClass().getSimpleName());
+            return null;
         }
     }
 
@@ -486,12 +517,18 @@ public class HopOrchestrator {
         MDC.put(MDC_INTENT_MODE, m.mode().name());
         MDC.put(MDC_MODE_VERSION, Long.toString(m.version()));
         MDC.put(MDC_MODE_SOURCE, m.source().name());
+        if (m.door() != null) {
+            MDC.put(MDC_INTENT_DOOR, m.door());
+        } else {
+            MDC.remove(MDC_INTENT_DOOR);
+        }
     }
 
     private static void removeModeMdc() {
         MDC.remove(MDC_INTENT_MODE);
         MDC.remove(MDC_MODE_VERSION);
         MDC.remove(MDC_MODE_SOURCE);
+        MDC.remove(MDC_INTENT_DOOR);
         MDC.remove(MDC_STEP_EFFECT);
         MDC.remove(MDC_LABEL_ID);
         MDC.remove(MDC_LABEL_VERSION);
@@ -524,6 +561,8 @@ public class HopOrchestrator {
     static final String MDC_INTENT_MODE = "wsIntentMode";
     static final String MDC_MODE_VERSION = "wsModeVersion";
     static final String MDC_MODE_SOURCE = "wsModeSource";
+    /** The door the step came through in the log context (build order step 44), as the audit writer reads it. */
+    static final String MDC_INTENT_DOOR = "wsIntentDoor";
     /** What the step does in the log context (build order step 17), as the audit writer reads it. */
     static final String MDC_STEP_EFFECT = "wsStepEffect";
     /** The label that decides the step in the log context (build order step 35), as the audit writer reads it. */
@@ -884,8 +923,8 @@ public class HopOrchestrator {
         if (tenantPut) {
             MDC.put("wsTenant", stepTenant);
         }
-        // The step's tenant and intent state, worked out once: every decision about the step reads this stamp.
-        hop.stampMode(modeFor(stepTenant));
+        // The step's tenant, door and intent state, worked out once: every decision about the step reads this stamp.
+        hop.stampMode(modeFor(stepTenant, stepDoor(hop, stepTenant)));
         putModeMdc(hop.stepMode());
         putEffectMdc(hop);
         // The step's run (M0b): the person's request it belongs to, in every state. Every record the step writes says it.
@@ -1424,13 +1463,13 @@ public class HopOrchestrator {
         long version = 0L;
         if (modes != null) {
             try {
-                StepMode now = modes.modeFor(call.tenant());
+                StepMode now = modes.modeFor(call.tenant(), call.door());
                 version = now != null ? now.version() : 0L;
             } catch (RuntimeException e) {
                 version = 0L; // the run is in On either way; only the version it records is unknown
             }
         }
-        hop.stampMode(StepMode.approvedCard(call.tenant(), version));
+        hop.stampMode(StepMode.approvedCard(call.tenant(), version, call.door()));
         String correlationId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         String traceId = call.traceId() != null && !call.traceId().isBlank()
                 ? call.traceId() : UUID.randomUUID().toString().replace("-", "");

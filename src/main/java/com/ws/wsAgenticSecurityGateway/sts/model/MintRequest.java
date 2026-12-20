@@ -10,7 +10,8 @@ import java.util.UUID;
  * <p>{@link #taskId()} and {@link #taskS256()} are the person's task for this hop (intent-authZ MVP, piece 6), sealed
  * into the token as {@code task_ref}; both null when intent is off or the hop has no task. {@link #runId()} is the
  * person's request the hop belongs to (M0b), sealed as {@code run_id} so the next agent's steps join it; null when the
- * hop has no run.
+ * hop has no run. {@link #door()} is the app id of the door the request came through (build order step 44), sealed as
+ * {@code ws_door} so the next agent's steps are decided by that door's setting; null when it came through none.
  */
 public record MintRequest(
         String tenant,
@@ -22,19 +23,26 @@ public record MintRequest(
         long ttlSeconds,
         UUID taskId,
         String taskS256,
-        UUID runId
+        UUID runId,
+        String door
 ) {
+
+    /** A request with a task (or none) and a run (or none), through no door. */
+    public MintRequest(String tenant, ActChain actChain, String targetServer, String scope, String traceId,
+                       String correlationId, long ttlSeconds, UUID taskId, String taskS256, UUID runId) {
+        this(tenant, actChain, targetServer, scope, traceId, correlationId, ttlSeconds, taskId, taskS256, runId, null);
+    }
 
     /** A request with no task: intent is off, or the hop has none. */
     public MintRequest(String tenant, ActChain actChain, String targetServer, String scope, String traceId,
                        String correlationId, long ttlSeconds) {
-        this(tenant, actChain, targetServer, scope, traceId, correlationId, ttlSeconds, null, null, null);
+        this(tenant, actChain, targetServer, scope, traceId, correlationId, ttlSeconds, null, null, null, null);
     }
 
     /** A request with a task (or none) and no run. */
     public MintRequest(String tenant, ActChain actChain, String targetServer, String scope, String traceId,
                        String correlationId, long ttlSeconds, UUID taskId, String taskS256) {
-        this(tenant, actChain, targetServer, scope, traceId, correlationId, ttlSeconds, taskId, taskS256, null);
+        this(tenant, actChain, targetServer, scope, traceId, correlationId, ttlSeconds, taskId, taskS256, null, null);
     }
 
     /** The {@code task_ref} claim to seal, or null when there is no well-formed task reference. */

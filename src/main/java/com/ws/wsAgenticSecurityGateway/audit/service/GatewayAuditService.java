@@ -168,6 +168,8 @@ public class GatewayAuditService {
         static final String MDC_INTENT_MODE = "wsIntentMode";
         static final String MDC_MODE_VERSION = "wsModeVersion";
         static final String MDC_MODE_SOURCE = "wsModeSource";
+        /** The log-context key a step puts the door it came through under (build order step 44; HopOrchestrator). */
+        static final String MDC_INTENT_DOOR = "wsIntentDoor";
         static final String MDC_RUN_ID = "wsRunId";
         /** The log-context key a step puts what it does under (build order step 17; HopOrchestrator). */
         static final String MDC_STEP_EFFECT = "wsStepEffect";
@@ -178,6 +180,7 @@ public class GatewayAuditService {
         static final Set<String> STEP_EFFECTS = Set.of("READ", "WRITE", "SEND", "UNKNOWN");
 
         private static final Pattern SOURCE_VALUE = Pattern.compile("[A-Z_]{1,16}");
+        private static final Pattern DOOR_VALUE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
 
         @Async("auditExecutor")
         public void auditClientSessionInitialized(String sessionId,
@@ -2777,6 +2780,104 @@ public class GatewayAuditService {
         }
 
         /**
+         * Build order step 44: an admin added, changed, removed or brought back one of the tenant's doors. Mirrors the
+         * change into the audit trail; the door's history is the record that decides. A door turned down (On to Watch
+         * only or Off, Watch only to Off, or removed while it had its own setting) is written as a warning.
+         *
+         * @param fromSetting the door's own setting before ("follow", "off", "watch" or "on"), null for a new door
+         * @param toSetting   its setting now, null once removed
+         */
+        @Async("auditExecutor")
+        public void auditIntentDoorChanged(String tenant, String clientId, String name, String kind,
+                        java.util.List<String> changes, String fromSetting, String toSetting, long version,
+                        String adminSubject, String adminName, String reason, String requestId) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("door", clientId != null ? clientId : "");
+                payload.put("name", name != null ? cut(name, 60) : "");
+                payload.put("kind", kind != null ? kind : "");
+                payload.put("changes", changes != null ? changes : java.util.List.of());
+                payload.put("from", fromSetting != null ? fromSetting : "");
+                payload.put("to", toSetting != null ? toSetting : "");
+                payload.put("version", version);
+                payload.put("reason", reason != null ? cut(reason, 500) : "");
+                boolean weaker = doorTurnedDown(fromSetting, toSetting);
+                String what = switch (kind != null ? kind : "") {
+                        case "ADDED" -> "added";
+                        case "REMOVED" -> "removed";
+                        case "RESTORED" -> "brought back";
+                        default -> "changed";
+                };
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_DOOR_CHANGED)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(weaker ? AuditSeverity.WARN : AuditSeverity.INFO)
+                                .wsTenantName(cut(tenant, 255))
+                                .intentDoor(doorValue(clientId)) // so the Audit Log's door filter finds the change too
+                                .correlationId(generateCorrelationId())
+                                .requestId(cut(requestId, 64))
+                                .protocol("HTTP")
+                                .protocolMethod("admin")
+                                .userIdentity(cut(adminName != null && !adminName.isBlank() ? adminName : adminSubject,
+                                                255))
+                                .authIdentity(cut(adminSubject, 255))
+                                .requestPayload(toJson(payload))
+                                .comment(cut("Door " + (name != null ? name : clientId) + " " + what + " (version "
+                                                + version + ")" + (toSetting != null ? ", intent " + doorSettingName(toSetting)
+                                                : "") + ": " + (reason != null ? reason : ""), 1000))
+                                .build(), RunStamp.NONE);
+        }
+
+        /** Build order step 44: a tenant's stored door disagrees with its own history; the history keeps deciding. */
+        public void auditIntentDoorOutsideChange(String tenant, String clientId, long historyVersion,
+                        Long storedVersion) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("door", clientId != null ? clientId : "");
+                payload.put("historyVersion", historyVersion);
+                payload.put("storedVersion", storedVersion != null ? storedVersion : -1L);
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_DOOR_OUTSIDE_CHANGE)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.FAILURE)
+                                .severity(AuditSeverity.WARN)
+                                .wsTenantName(cut(tenant, 255))
+                                .intentDoor(doorValue(clientId))
+                                .correlationId(generateCorrelationId())
+                                .requestPayload(toJson(payload))
+                                .comment("A stored door was changed outside the gateway; the gateway keeps using what "
+                                                + "the door's history records")
+                                .build(), RunStamp.NONE);
+        }
+
+        /**
+         * Whether a door's change may turn its checks down: to Off; to Watch only from anything but Off; from its own On
+         * or Watch only to following the tenant, or removed. The tenant's setting may be weaker or not, so leaving a
+         * door's own On or Watch only counts, and so does a new door that starts below the tenant's possible On.
+         */
+        static boolean doorTurnedDown(String from, String to) {
+                String f = from == null ? null : from.trim().toLowerCase(java.util.Locale.ROOT);
+                String t = to == null ? null : to.trim().toLowerCase(java.util.Locale.ROOT);
+                if (java.util.Objects.equals(f, t)) {
+                        return false;
+                }
+                if ("off".equals(t)) {
+                        return true;
+                }
+                if ("watch".equals(t)) {
+                        return !"off".equals(f);
+                }
+                if (t == null || "follow".equals(t)) {
+                        return "on".equals(f) || "watch".equals(f);
+                }
+                return false; // to On: never weaker
+        }
+
+        /** A door's setting for people: "Follows the tenant", "Off", "Watch only" or "On". */
+        private static String doorSettingName(String setting) {
+                return "follow".equalsIgnoreCase(setting) ? "follows the tenant" : stateName(setting);
+        }
+
+        /**
          * Intent engine M0b step 10: an admin opened a run's report ({@code INTENT_RUN_REPORT_VIEWED}) or saved it as a
          * file ({@code INTENT_RUN_REPORT_SAVED}). Written now, on the caller's thread, and flushed, so the report is
          * sent only once its record is in the database; throws when it can't be written, and the caller then refuses.
@@ -3029,6 +3130,9 @@ public class GatewayAuditService {
                                 if (auditLog.getModeSource() == null) {
                                         auditLog.setModeSource(sourceValue(org.slf4j.MDC.get(MDC_MODE_SOURCE)));
                                 }
+                                if (auditLog.getIntentDoor() == null) {
+                                        auditLog.setIntentDoor(doorValue(org.slf4j.MDC.get(MDC_INTENT_DOOR)));
+                                }
                                 if (auditLog.getRunId() == null) {
                                         auditLog.setRunId(uuidOrNull(org.slf4j.MDC.get(MDC_RUN_ID)));
                                 }
@@ -3108,6 +3212,9 @@ public class GatewayAuditService {
                         if (pdpLog.getModeSource() == null) {
                                 pdpLog.setModeSource(sourceValue(org.slf4j.MDC.get(MDC_MODE_SOURCE)));
                         }
+                        if (pdpLog.getIntentDoor() == null) {
+                                pdpLog.setIntentDoor(doorValue(org.slf4j.MDC.get(MDC_INTENT_DOOR)));
+                        }
                         if (pdpLog.getRunId() == null) {
                                 pdpLog.setRunId(uuidOrNull(org.slf4j.MDC.get(MDC_RUN_ID)));
                         }
@@ -3181,6 +3288,11 @@ public class GatewayAuditService {
 
         private static String sourceValue(String value) {
                 return value != null && SOURCE_VALUE.matcher(value).matches() ? value : null;
+        }
+
+        /** A door's app id only when it is one: anything else is stored as no door, never as an error. */
+        static String doorValue(String value) {
+                return value != null && DOOR_VALUE.matcher(value).matches() ? value : null;
         }
 
         /** A run id only when it is a real id: anything else is stored as no run, never as an error. */

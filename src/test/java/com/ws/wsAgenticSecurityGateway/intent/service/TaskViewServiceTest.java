@@ -146,6 +146,18 @@ class TaskViewServiceTest {
         assertThat(reply(DURING).status()).isEqualTo(404);
     }
 
+    @Test
+    @DisplayName("doors (step 44): a person signed in through another app reads their turn at that app's door, never "
+            + "the console's")
+    void appsOwnDoor() {
+        given(research("TSLA").build());
+        ApprovalGuard.Person portal = new ApprovalGuard.Person(SUB, IDP, TENANT, "person", DURING, "support-portal");
+        assertThat(view.forTurn(portal, TURN, DURING).status()).as("the console's turn isn't the portal's")
+                .isEqualTo(404);
+        verify(tasks).findOwnTurn(TENANT, SUB, IDP, "support-portal", TURN);
+        assertThat(reply(DURING).status()).as("the console person still reads it").isEqualTo(200);
+    }
+
     // ── The request ──────────────────────────────────────────────────────────────────────────────────────
 
     @Test
