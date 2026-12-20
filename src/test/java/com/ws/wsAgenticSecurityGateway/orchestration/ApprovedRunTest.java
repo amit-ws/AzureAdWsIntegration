@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
+import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.intent.service.TestHoldKeys;
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
@@ -86,11 +88,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.calls;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -310,25 +314,73 @@ class ApprovedRunTest {
         ApprovedCall approved = call(List.of("admin-quotes"));
         assertThat(orchestrator.runApproved(approved, hop(), claim(true)).outcome())
                 .isEqualTo(ApprovedRun.Outcome.DONE);
-        verify(auditService).auditPdpDecisionAnsweredByApproval(any(), eq("session-1"), eq("advisor"), eq(TOOL),
-                eq("toolCall"), eq("REQUIRE_APPROVAL"), any(), any(), eq(SERVER), any(), anyLong(), any(), any(),
-                any(), any(), eq(approved.holdId().toString()));
+        // Build order step 56: written before the run goes ahead; a loss would refuse the run.
+        verify(auditService).recordPdpDecisionNow(eq(AuditGapTracker.Reason.STEP_REFUSED), any(), eq("session-1"),
+                eq("advisor"), eq(TOOL), eq("toolCall"), eq("REQUIRE_APPROVAL"), any(), any(), eq(SERVER), any(),
+                anyLong(), any(), any(), any(), any(), eq(approved.holdId().toString()));
         verify(auditService, never()).auditPdpDecisionRendered(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), anyLong(), any(), any(), any(), any());
+        verify(auditService, never()).auditPdpDecisionAnsweredByApproval(any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), anyLong(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("build order step 56: an approved run whose decision record can't be saved isn't run: nothing sent, "
+            + "never claimed (the card still waits), and the person may try again")
+    void recordNotSaved_notRun() {
+        doThrow(new RecordNotSavedException("lost", new IllegalStateException("db down"))).when(auditService)
+                .recordPdpDecisionNow(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                        anyLong(), any(), any(), any(), any(), any());
+        Hop hop = hop();
+        ApprovedRun r = orchestrator.runApproved(call(List.of("admin-quotes")), hop, claim(true));
+
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.NOT_RUN);
+        assertThat(r.code()).isEqualTo("RECORD_NOT_SAVED");
+        assertThat(r.tryAgain()).isTrue();
+        assertThat(r.reason()).contains("couldn't save its record").contains("still waiting")
+                .doesNotContain("db down").doesNotContain("\u2014");
+        assertThat(claims.get()).as("never claimed, so the card still waits").isZero();
+        assertThat(hop.recordNotSaved()).isTrue();
+        nothingSent();
+    }
+
+    @Test
+    @DisplayName("build order step 56: a re-check that refuses keeps its refusal when its record is lost (counted, "
+            + "not retried as a lost record)")
+    void recordNotSaved_refusalStands() {
+        when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.deny(Set.of("r"), 1L));
+        doThrow(new RecordNotSavedException("lost", null)).when(auditService).recordPdpDecisionNow(any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), anyLong(), any(), any(), any(), any(),
+                any());
+        Hop hop = hop();
+        ApprovedRun r = orchestrator.runApproved(call(List.of("admin-quotes")), hop, claim(true));
+
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.NOT_RUN);
+        assertThat(r.code()).isNotEqualTo("RECORD_NOT_SAVED");
+        assertThat(hop.recordNotSaved()).isFalse();
+        verify(auditService).recordPdpDecisionNow(eq(AuditGapTracker.Reason.SAVE_FAILED), any(), any(), any(),
+                any(), any(), eq("DENY"), any(), any(), any(), any(), anyLong(), any(), any(), any(), any(), any());
+        assertThat(claims.get()).isZero();
+        nothingSent();
     }
 
     @Test
     @DisplayName("an allowed re-check, and an ask the person didn't answer, are recorded exactly as before")
     void otherDecisions_recordedAsBefore() {
         assertThat(run().outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
-        verify(auditService).auditPdpDecisionRendered(any(), any(), any(), eq(TOOL), eq("toolCall"), eq("ALLOW"),
-                any(), any(), eq(SERVER), any(), anyLong(), any(), any(), any(), any());
+        verify(auditService).recordPdpDecisionNow(eq(AuditGapTracker.Reason.STEP_REFUSED), any(), any(), any(),
+                eq(TOOL), eq("toolCall"), eq("ALLOW"), any(), any(), eq(SERVER), any(), anyLong(), any(), any(), any(),
+                any(), isNull());
 
         when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.requireApproval(
                 Set.of("admin-new-rule"), 1L));
         assertThat(run().code()).isEqualTo("RULES_ASK");
-        verify(auditService).auditPdpDecisionRendered(any(), any(), any(), eq(TOOL), eq("toolCall"),
-                eq("REQUIRE_APPROVAL"), any(), any(), eq(SERVER), any(), anyLong(), any(), any(), any(), any());
+        // Not run either way, so a lost record of it is only counted.
+        verify(auditService).recordPdpDecisionNow(eq(AuditGapTracker.Reason.SAVE_FAILED), any(), any(), any(),
+                eq(TOOL), eq("toolCall"), eq("REQUIRE_APPROVAL"), any(), any(), eq(SERVER), any(), anyLong(), any(),
+                any(), any(), any(), isNull());
+        verify(auditService, never()).auditPdpDecisionRendered(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), anyLong(), any(), any(), any(), any());
         verify(auditService, never()).auditPdpDecisionAnsweredByApproval(any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), anyLong(), any(), any(), any(), any(), any());
     }

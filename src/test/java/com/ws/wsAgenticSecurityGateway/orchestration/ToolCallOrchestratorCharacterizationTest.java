@@ -1,4 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.ToolCallOrchestrator;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -138,6 +139,25 @@ class ToolCallOrchestratorCharacterizationTest {
         assertThat(result.isError()).isTrue();
         assertThat(result.content()).containsExactly(new McpSchema.TextContent("Rejected: market closed"));
         assertThat(result.meta()).isEqualTo(Map.of(ToolCallOrchestrator.TOOL_ERROR_KEY, true));
+    }
+
+    @Test
+    @DisplayName("build order step 56: a step refused because its record couldn't be saved is an error with the "
+            + "gateway's words and its not-run mark; other refusals carry no mark")
+    void toolCall_notRecordedIsMarked() {
+        HopOrchestrator pipeline = mock(HopOrchestrator.class);
+        ToolCallOrchestrator door = new ToolCallOrchestrator(pipeline);
+        when(pipeline.handle(any())).thenReturn(CapabilityResult.notRecorded("[-33025] not saved"));
+        McpSchema.CallToolResult result = door.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(result.isError()).isTrue();
+        assertThat(result.content()).containsExactly(new McpSchema.TextContent("[-33025] not saved"));
+        assertThat(result.meta()).isEqualTo(Map.of(ToolCallOrchestrator.NOT_RUN_KEY,
+                ToolCallOrchestrator.NOT_RECORDED));
+
+        when(pipeline.handle(any())).thenReturn(CapabilityResult.error("[-33001] blocked"));
+        McpSchema.CallToolResult blocked = door.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(blocked.isError()).isTrue();
+        assertThat(blocked.meta()).isNullOrEmpty();
     }
 
     @Test

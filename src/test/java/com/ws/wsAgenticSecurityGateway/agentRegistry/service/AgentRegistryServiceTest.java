@@ -222,7 +222,9 @@ class AgentRegistryServiceTest {
 
         assertThat(replaced).containsExactly("old");
         verify(sessionRepository).markDisconnected("old");
-        verify(auditService).auditServerSessionDisconnectedSync(eq("old"), any());
+        // Build order step 56: in the background, never in the opening's transaction.
+        verify(auditService).auditServerSessionDisconnected(eq("old"), any());
+        verify(auditService, never()).auditServerSessionDisconnectedSync(any(), any());
     }
 
     @Test
@@ -239,7 +241,7 @@ class AgentRegistryServiceTest {
 
         assertThat(replaced).isEmpty();
         verify(sessionRepository, never()).markDisconnected("second");
-        verify(auditService, never()).auditServerSessionDisconnectedSync(eq("second"), any());
+        verify(auditService, never()).auditServerSessionDisconnected(eq("second"), any());
     }
 
     @Test

@@ -134,4 +134,107 @@ class AuditGapTrackerTest {
         assertThat(gaps.gapsBetween("beta", before, after)).singleElement()
                 .satisfies(g -> assertThat(g.tenant()).as("the step's tenant, when no other is set").isEqualTo("beta"));
     }
+
+    // ── Build order step 56: the counts are kept in the database ───────────────────────────────────────────
+
+    /** The database's counts, in memory: added as they come, read back by tenant and minute. */
+    static final class MemoryStore implements AuditGapTracker.Store {
+        final java.util.List<AuditGapTracker.Count> rows = new java.util.ArrayList<>();
+        volatile RuntimeException failAdd;
+        volatile RuntimeException failRead;
+
+        @Override
+        public synchronized void add(AuditGapTracker.Count c) {
+            if (failAdd != null) {
+                throw failAdd;
+            }
+            rows.add(c);
+        }
+
+        @Override
+        public synchronized java.util.List<AuditGapTracker.Count> between(java.util.Collection<String> tenants,
+                                                                          Instant from, Instant to) {
+            if (failRead != null) {
+                throw failRead;
+            }
+            return rows.stream().filter(c -> tenants.contains(c.tenant()) && !c.minute().isBefore(from)
+                    && !c.minute().isAfter(to)).toList();
+        }
+    }
+
+    @Test
+    @DisplayName("a flush moves the waiting counts to the database, once: reads then come from there, never twice")
+    void flushStoresOnce() {
+        AuditGapTracker gaps = new AuditGapTracker();
+        MemoryStore store = new MemoryStore();
+        gaps.setStore(store);
+        gaps.noteDropped(AuditGapTracker.Reason.STEP_REFUSED, "acme", T);
+        gaps.noteDropped(AuditGapTracker.Reason.STEP_REFUSED, "acme", T.plusSeconds(5));
+        gaps.noteDropped(AuditGapTracker.Reason.ANSWER_REFUSED, null, T.plusSeconds(70));
+        assertThat(gaps.waitingCount()).isEqualTo(3);
+
+        assertThat(gaps.flush()).isEqualTo(2);
+        assertThat(gaps.waitingCount()).isZero();
+        assertThat(store.rows).extracting(AuditGapTracker.Count::reason, AuditGapTracker.Count::tenant,
+                AuditGapTracker.Count::count).containsExactly(
+                org.assertj.core.groups.Tuple.tuple(AuditGapTracker.Reason.STEP_REFUSED, "acme", 2L),
+                org.assertj.core.groups.Tuple.tuple(AuditGapTracker.Reason.ANSWER_REFUSED,
+                        AuditGapTracker.UNKNOWN_TENANT, 1L));
+        assertThat(store.rows.get(0).firstAt()).isEqualTo(T);
+        assertThat(store.rows.get(0).lastAt()).isEqualTo(T.plusSeconds(5));
+        assertThat(gaps.flush()).as("nothing left to store").isZero();
+        assertThat(store.rows).hasSize(2);
+
+        gaps.noteDropped(AuditGapTracker.Reason.STEP_REFUSED, "acme", T.plusSeconds(10)); // the same minute as T
+        assertThat(gaps.countsBetween("acme", T.minus(1, ChronoUnit.HOURS), T.plus(1, ChronoUnit.HOURS)))
+                .as("stored and waiting added, per minute").extracting(AuditGapTracker.Count::reason,
+                        AuditGapTracker.Count::count).containsExactly(
+                        org.assertj.core.groups.Tuple.tuple(AuditGapTracker.Reason.STEP_REFUSED, 3L),
+                        org.assertj.core.groups.Tuple.tuple(AuditGapTracker.Reason.ANSWER_REFUSED, 1L));
+        assertThat(gaps.countsBetween("other", T.minus(1, ChronoUnit.HOURS), T.plus(1, ChronoUnit.HOURS)))
+                .as("another tenant sees only the unknown one").extracting(AuditGapTracker.Count::tenant)
+                .containsExactly(AuditGapTracker.UNKNOWN_TENANT);
+    }
+
+    @Test
+    @DisplayName("a database that can't take the counts: they wait in memory, are still read, and go in later")
+    void flushWaitsWhenDown() {
+        AuditGapTracker gaps = new AuditGapTracker();
+        MemoryStore store = new MemoryStore();
+        gaps.setStore(store);
+        gaps.noteDropped(AuditGapTracker.Reason.STEP_REFUSED, "acme", T);
+        store.failAdd = new IllegalStateException("database down");
+        assertThatCode(gaps::flush).doesNotThrowAnyException();
+        assertThat(gaps.flush()).isZero();
+        assertThat(gaps.waitingCount()).isEqualTo(1);
+        store.failRead = new IllegalStateException("database down");
+        assertThat(gaps.countsBetween("acme", T.minusSeconds(60), T.plusSeconds(60)))
+                .extracting(AuditGapTracker.Count::count).containsExactly(1L);
+
+        store.failAdd = null;
+        store.failRead = null;
+        assertThat(gaps.flush()).isEqualTo(1);
+        assertThat(gaps.waitingCount()).isZero();
+        assertThat(gaps.countsBetween("acme", T.minusSeconds(60), T.plusSeconds(60)))
+                .extracting(AuditGapTracker.Count::count).containsExactly(1L);
+        assertThat(gaps.total()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("counts kept in the database outlive a restart; at shutdown the waiting ones are stored")
+    void outlivesARestart() {
+        MemoryStore store = new MemoryStore();
+        AuditGapTracker before = new AuditGapTracker();
+        before.setStore(store);
+        before.noteDropped(AuditGapTracker.Reason.ANSWER_REFUSED, "acme", T);
+        before.flushAtShutdown();
+        assertThat(before.waitingCount()).isZero();
+
+        AuditGapTracker after = new AuditGapTracker();
+        after.setStore(store);
+        assertThat(after.countsBetween("acme", T.minusSeconds(60), T.plusSeconds(60)))
+                .extracting(AuditGapTracker.Count::reason, AuditGapTracker.Count::count)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(AuditGapTracker.Reason.ANSWER_REFUSED, 1L));
+        assertThat(after.gapsBetween("acme", T.minusSeconds(60), T.plusSeconds(60))).hasSize(1);
+    }
 }

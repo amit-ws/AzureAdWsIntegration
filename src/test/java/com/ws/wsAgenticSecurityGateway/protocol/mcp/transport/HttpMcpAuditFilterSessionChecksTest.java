@@ -197,7 +197,7 @@ class HttpMcpAuditFilterSessionChecksTest {
         assertThat(served.get()).as("nothing reaches the library").isZero();
         assertThat(known(SESSION)).as("the session stays open").isTrue();
         verify(registry, never()).disconnectSession(anyString());
-        verify(audit, never()).auditServerSessionDisconnectedSync(any(), any());
+        verify(audit, never()).auditServerSessionDisconnected(any(), any());
         switch (state.code()) {
             // Each refusal is recorded with the code it was answered with, and the request's own address (Step 51).
             case HUMAN_BLOCKED -> verify(audit).auditHumanConnectionRejected(eq(SESSION), isNull(), any(), eq(OWNER),
@@ -294,7 +294,7 @@ class HttpMcpAuditFilterSessionChecksTest {
         MockHttpServletResponse end = new MockHttpServletResponse();
         filter.doFilter(fromOwner("DELETE", null), end, library(200));
         assertThat(served.get()).isEqualTo(2);
-        verify(audit).auditServerSessionDisconnectedSync(SESSION, AGENT);
+        verify(audit).auditServerSessionDisconnected(SESSION, AGENT);
         verify(registry).disconnectSession(SESSION);
         assertThat(known(SESSION)).isFalse();
     }

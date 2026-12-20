@@ -255,6 +255,9 @@ class WatchOnlyOrchestrationTest {
         assertThat(h.wouldHave()).isNotNull();
         verify(auditService, never()).auditPdpDecisionRendered(any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), anyLong(), any(), any(), any(), any());
+        // Build order step 56: Watch only acts as before, so its record stays in the background.
+        verify(auditService, never()).recordPdpDecisionNow(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), anyLong(), any(), any(), any(), any(), any());
     }
 
     /** The policy request each evaluation-requested row was written with, in order. */

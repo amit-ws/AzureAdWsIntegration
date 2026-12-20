@@ -5,12 +5,19 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentSessionEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayAgentRepository;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayAgentSessionRepository;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,6 +42,68 @@ class SessionReplacementDbTest {
     private GatewayAgentRepository agents;
     @Autowired
     private GatewayAgentSessionRepository sessions;
+    @Autowired
+    private JdbcTemplate jdbc;
+    @Autowired
+    private PlatformTransactionManager transactions;
+
+    @AfterEach
+    void recordsBack() {
+        jdbc.execute("drop trigger if exists test_session_records_paused on ws_agentic_security.gateway_audit_log");
+    }
+
+    @Test
+    @DisplayName("build order step 56: a reconnect replaces the earlier session even while records can't be saved; the "
+            + "record of the replaced session is written in the background, never in the opening")
+    void recordsThatCantBeSaved_neverStopAReconnect() {
+        jdbc.execute("""
+                create or replace function ws_agentic_security.test_session_records_paused() returns trigger as $$
+                begin raise exception 'records paused'; end $$ language plpgsql;
+                create trigger test_session_records_paused before insert on ws_agentic_security.gateway_audit_log
+                for each row execute function ws_agentic_security.test_session_records_paused()""");
+        UUID agentId = agent();
+        UUID person = UUID.randomUUID();
+        open(agentId, person, "old-" + person);
+        open(agentId, person, "new-" + person);
+
+        assertThat(replaceEarlier(agentId, person, "new-" + person)).containsExactly("old-" + person);
+        assertThat(status("old-" + person)).isEqualTo("DISCONNECTED");
+        assertThat(status("new-" + person)).isEqualTo("CONNECTED");
+    }
+
+    @Test
+    @DisplayName("build order step 56: a reconnect isn't held while the records table is locked by someone else")
+    void aSlowRecordsTable_neverHoldsAReconnect() throws Exception {
+        UUID agentId = agent();
+        UUID person = UUID.randomUUID();
+        open(agentId, person, "old-" + person);
+        open(agentId, person, "new-" + person);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Void> holder = CompletableFuture.runAsync(() -> new TransactionTemplate(transactions)
+                .executeWithoutResult(s -> {
+                    jdbc.execute("lock table ws_agentic_security.gateway_audit_log in share mode");
+                    locked.countDown();
+                    try {
+                        release.await(20, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }));
+        assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+        long start = System.nanoTime();
+        List<String> replaced;
+        try {
+            replaced = CompletableFuture.supplyAsync(() -> replaceEarlier(agentId, person, "new-" + person))
+                    .get(8, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            holder.get(20, TimeUnit.SECONDS);
+        }
+        assertThat(replaced).containsExactly("old-" + person);
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)).isLessThan(5_000);
+        assertThat(status("new-" + person)).isEqualTo("CONNECTED");
+    }
 
     @Test
     void twoSessionsOpenedTogether_theLaterOneStays_inTheOrderSeenLive() {

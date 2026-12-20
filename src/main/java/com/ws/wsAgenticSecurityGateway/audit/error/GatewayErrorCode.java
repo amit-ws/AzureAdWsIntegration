@@ -50,7 +50,13 @@ public enum GatewayErrorCode {
     AGENT_CARD_NOT_READ(-33023, "The gateway hasn't read this agent's card yet", "Agent not read yet"),
     /** A skill whose agent's card failed its signature check (Step 40). */
     AGENT_CARD_SIGNATURE_BAD(-33024, "This agent's card failed its signature check, so its skills are blocked",
-            "Card signature bad");
+            "Card signature bad"),
+    /**
+     * A step the gateway didn't run because its decision record couldn't be saved first (build order step 56): nothing
+     * was sent, and the same step can be sent again once records are being saved.
+     */
+    RECORD_NOT_SAVED(-33025, "The gateway couldn't save its record of this step, so it didn't run it",
+            "Record not saved");
 
     private final int code;
     private final String message;

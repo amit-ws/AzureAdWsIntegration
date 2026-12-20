@@ -224,6 +224,11 @@ ws:
       active-cache-ttl: ${WS_GATEWAY_ACTIVE_KEY_CACHE_TTL:30s}  # How long a gateway keeps a tenant's active key id before reading it again
       azure-algorithm: ${WS_GATEWAY_KEY_VAULT_ALGORITHM:RSA-OAEP-256}
       azure-timeout: ${WS_GATEWAY_KEY_VAULT_TIMEOUT:10s}
+    # Records that must be saved before the gateway acts (build order step 56): a step's decision in On and a
+    # person's approval answer. When they can't be saved in time, the step or the answer is refused.
+    audit:
+      must-write-timeout: ${WS_GATEWAY_AUDIT_MUST_WRITE_TIMEOUT:5s}  # How long such a record may take to save (whole seconds, 2s at least)
+      gap-flush-ms: ${WS_GATEWAY_AUDIT_GAP_FLUSH_MS:10000}  # How often lost-record counts move from memory to the database
     # Read-only: opens values sealed before keys had ids (ENCv1). Nothing new is sealed with it.
     server-config-encryption:
       key: ${WS_GATEWAY_SERVER_CONFIG_ENCRYPTION_KEY:}

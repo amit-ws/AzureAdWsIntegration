@@ -1568,7 +1568,9 @@ public class HttpMcpAuditFilter implements Filter {
             try {
                 String agentName = resolveAgentName(sessionId);
 
-                auditService.auditServerSessionDisconnectedSync(sessionId, agentName);
+                // In the background (build order step 56): a records table that doesn't answer mustn't hold the
+                // client's close.
+                auditService.auditServerSessionDisconnected(sessionId, agentName);
 
                 agentRegistryService.disconnectSession(sessionId);
 

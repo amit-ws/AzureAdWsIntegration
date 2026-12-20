@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
@@ -97,6 +98,23 @@ class IntentFactsStepFilingTest {
         assertThat(state.stepLog()).singleElement().satisfies(s -> {
             assertThat(s.status().name()).isEqualTo("NOT_RUN");
             assertThat(s.reason()).isEqualTo(StepWords.NOT_SENT);
+        });
+    }
+
+    @Test
+    @DisplayName("build order step 56: a step refused because its decision couldn't be recorded reads 'not run' with "
+            + "that reason and names no rule")
+    void recordNotSaved() {
+        Hop hop = deniedHop("VALID", taskId);
+        hop.notePolicyDecision("ALLOW", "fin-allow");
+        hop.markRecordNotSaved();
+        facts.finish(hop);
+        assertThat(state.stepLog()).singleElement().satisfies(s -> {
+            assertThat(s.status().name()).isEqualTo("NOT_RUN");
+            assertThat(s.reason()).isEqualTo(ReasonCode.RECORD_NOT_SAVED.text())
+                    .isEqualTo("the gateway couldn't save its record of this step, so it wasn't sent");
+            assertThat(s.reasonCode()).isEqualTo(ReasonCode.RECORD_NOT_SAVED.name());
+            assertThat(s.ruleKind()).isNull();
         });
     }
 }

@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
@@ -45,6 +46,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -234,14 +236,16 @@ class FailClosedRowsTest {
     @DisplayName("a failure after the check decided keeps that decision: nothing is added, and the caller is still "
             + "told plainly")
     void decidedThenFails() {
-        // The prompt path records its decision without a guard, so a failing write comes after the decision.
-        doThrow(new IllegalStateException(SECRET)).when(audit).auditPdpDecisionRendered(any(), any(), any(), any(),
-                eq("promptGet"), any(), any(), any(), any(), any(), anyLong(), any(), any(), any(), any());
+        // The prompt path's decision record (in line for a step in On, build order step 56) failing for a reason
+        // other than the record itself: the step fails closed after the decision.
+        doThrow(new IllegalStateException(SECRET)).when(audit).recordPdpDecisionNow(any(), any(), any(), any(),
+                any(), eq("promptGet"), any(), any(), any(), any(), any(), anyLong(), any(), any(), any(), any(),
+                any());
         Hop h = hop(CapabilityType.PROMPT);
         assertThatThrownBy(() -> orchestrator.handle(h)).isInstanceOf(StepRefusedException.class)
                 .hasMessage("[" + GatewayErrorCode.PDP_DENIED.getCode() + "] " + REASON);
-        verify(audit, times(1)).auditPdpDecisionRendered(any(), any(), any(), any(), eq("promptGet"), eq("ALLOW"),
-                any(), any(), any(), any(), anyLong(), any(), any(), any(), any());
+        verify(audit, times(1)).recordPdpDecisionNow(any(), any(), any(), any(), any(), eq("promptGet"), eq("ALLOW"),
+                any(), any(), any(), any(), anyLong(), any(), any(), any(), any(), any());
         verify(audit, never()).auditPdpDecisionRendered(any(), any(), any(), any(), any(), any(), eq("EVAL_ERROR"),
                 any(), any(), any(), anyLong(), any(), any(), any(), any());
         assertThat(h.policyDecision()).as("the decision stands").isEqualTo("ALLOW");
@@ -259,11 +263,13 @@ class FailClosedRowsTest {
             assertThatThrownBy(() -> orchestrator.handle(hop(t))).isInstanceOf(StepRefusedException.class)
                     .hasMessageStartingWith("[" + GatewayErrorCode.PDP_DENIED.getCode() + "] Policy violation: ")
                     .hasMessageNotContaining(REASON);
-            verify(audit, times(1)).auditPdpDecisionRendered(any(), any(), any(), eq(name(t)), eq(action(t)),
-                    eq("DENY"), any(), any(), any(), any(), anyLong(), any(), any(), any(), any());
+            // In line (build order step 56); a refusal stands even when its record is lost, so a loss is counted.
+            verify(audit, times(1)).recordPdpDecisionNow(eq(AuditGapTracker.Reason.SAVE_FAILED), any(), any(), any(),
+                    eq(name(t)), eq(action(t)), eq("DENY"), any(), any(), any(), any(), anyLong(), any(), any(), any(),
+                    any(), isNull());
         }
-        verify(audit, never()).auditPdpDecisionRendered(any(), any(), any(), any(), any(), any(), eq("EVAL_ERROR"),
-                any(), any(), any(), anyLong(), any(), any(), any(), any());
+        verify(audit, never()).auditPdpDecisionRendered(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), anyLong(), any(), any(), any(), any());
     }
 
     // ── The run of an approved call ───────────────────────────────────────────────────────────────────

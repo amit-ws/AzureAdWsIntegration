@@ -35,6 +35,16 @@ public class ToolCallOrchestrator {
 
     static final Map<String, Object> TOOL_ERROR_META = Map.of(TOOL_ERROR_KEY, true);
 
+    /**
+     * The gateway's key on its own refusal of a step it didn't run for a reason other than a block, so a client can say
+     * why (build order step 56: {@value #NOT_RECORDED}, its decision record couldn't be saved first, nothing was sent).
+     * Only the gateway sets it, on its own refusals.
+     */
+    public static final String NOT_RUN_KEY = "io.whiteswansec/notRun";
+    public static final String NOT_RECORDED = "record-not-saved";
+
+    static final Map<String, Object> NOT_RECORDED_META = Map.of(NOT_RUN_KEY, NOT_RECORDED);
+
     private final HopOrchestrator hopOrchestrator;
 
     public ToolCallOrchestrator(HopOrchestrator hopOrchestrator) {
@@ -48,6 +58,11 @@ public class ToolCallOrchestrator {
         Hop hop = new Hop(CapabilityType.TOOL, publicName, arguments, null,
                 McpRequestContextFactory.from(exchange));
         CapabilityResult result = hopOrchestrator.handle(hop);
+        if (result.recordNotSaved()) {
+            // The gateway's own refusal, marked so the client can say it wasn't a block (build order step 56).
+            return new McpSchema.CallToolResult(List.of(new McpSchema.TextContent(result.summary())), true, null,
+                    NOT_RECORDED_META);
+        }
         if (result.error()) {
             return new McpSchema.CallToolResult(result.summary(), true); // the gateway's own refusal
         }

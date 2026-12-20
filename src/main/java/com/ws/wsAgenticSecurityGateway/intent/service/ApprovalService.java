@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
@@ -441,7 +443,7 @@ public class ApprovalService {
         if (!closed) {
             return afterLost(p, o, answer, now);
         }
-        answered(p, o, answer, null, null, Map.of());
+        answeredAnyway(p, o, answer, Map.of());
         logAnswer(null, answer, "DECLINED", o);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", "declined");
@@ -545,7 +547,7 @@ public class ApprovalService {
             logAnswer(null, answer, "STOPPED_NOT_SAVED", o);
             return error(503, RequestStopService.NOT_SAVED, false, true);
         }
-        answered(p, o, answer, null, null, Map.of("requestStopped", stoppedNow));
+        answeredAnyway(p, o, answer, Map.of("requestStopped", stoppedNow));
         if (stoppedNow) {
             recordTaskStopped(o, taskId);
         }
@@ -598,11 +600,13 @@ public class ApprovalService {
             return requestEnded(p, o, answer, t, now);
         }
         TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(t.task().envelope().exp()));
-        HoldService.Claim claim = holds.continueQuestion(o.check(), state, now);
+        // The answer's record goes in with the change (build order step 56): no record, no more calls.
+        HoldService.Claim claim = holds.continueQuestion(o.check(), state, now,
+                () -> answered(p, o, answer, null, null, Map.of("ran", "NO_CALL"),
+                        AuditGapTracker.Reason.ANSWER_REFUSED));
         if (claim != HoldService.Claim.WON) {
             return claimLost(p, o, answer, claim, now);
         }
-        answered(p, o, answer, null, null, Map.of("ran", "NO_CALL"));
         logAnswer(null, answer, "CONTINUED", o);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", "continued");
@@ -620,13 +624,14 @@ public class ApprovalService {
     private Reply continueWithoutRun(ApprovalGuard.Person p, Owned o, TaskCheck t, String why, Instant now) {
         String answer = "CONTINUE";
         TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(t.task().envelope().exp()));
-        HoldService.Claim claim = holds.claimForRun(o.check(), state, now);
+        HoldService.Claim claim = holds.claimForRun(o.check(), state, now,
+                () -> answered(p, o, answer, null, null, Map.of("ran", "NOT_RUN"),
+                        AuditGapTracker.Reason.ANSWER_REFUSED));
         if (claim != HoldService.Claim.WON) {
             return claimLost(p, o, answer, claim, now);
         }
         Wording w = wordsOf(p, o);
         finishQuietly(o.hold().id(), HoldStatus.FAILED, "continued; the waiting " + w.call() + " was not run", now);
-        answered(p, o, answer, null, null, Map.of("ran", "NOT_RUN"));
         ranRecord(o, "NOT_RUN", null);
         logAnswer(null, answer, "CONTINUED_NOT_RUN", o);
         Map<String, Object> body = new LinkedHashMap<>();
@@ -660,13 +665,13 @@ public class ApprovalService {
                 activeCardDoor(o));
         AtomicReference<HoldService.Claim> claimed = new AtomicReference<>();
         BooleanSupplier claim = () -> {
-            HoldService.Claim c = holds.claimForRun(o.check(), state, Instant.now());
+            // Inside the run: the run's correlation id and trace are on the thread. The answer's record goes in with
+            // the claim, in one transaction (build order step 56): no record, no run.
+            HoldService.Claim c = holds.claimForRun(o.check(), state, Instant.now(),
+                    () -> answered(p, o, answer, MDC.get("correlationId"), MDC.get("traceId"),
+                            Map.of("retype", retypeChecked ? "MATCHED" : "NOT_NEEDED"),
+                            AuditGapTracker.Reason.ANSWER_REFUSED));
             claimed.set(c);
-            if (c == HoldService.Claim.WON) {
-                // Inside the run: the run's correlation id and trace are on the thread.
-                answered(p, o, answer, MDC.get("correlationId"), MDC.get("traceId"),
-                        Map.of("retype", retypeChecked ? "MATCHED" : "NOT_NEEDED"));
-            }
             return c == HoldService.Claim.WON;
         };
         ApprovedRun run = null;
@@ -779,6 +784,11 @@ public class ApprovalService {
     }
 
     private Reply claimLost(ApprovalGuard.Person p, Owned o, String answer, HoldService.Claim claim, Instant now) {
+        if (claim == HoldService.Claim.NOT_RECORDED) {
+            // Build order step 56: the answer's record couldn't be saved, so the answer wasn't used and nothing ran.
+            recordRefused(p, o, answer, "NOT_RECORDED", ANSWER_NOT_RECORDED);
+            return error(503, ANSWER_NOT_RECORDED, true, true);
+        }
         if (claim == HoldService.Claim.BUSY) {
             recordRefused(p, o, answer, "BUSY", BUSY);
             return error(503, BUSY, true, true);
@@ -1377,6 +1387,10 @@ public class ApprovalService {
         return h != null && h.withdrawnForIntentOff();
     }
 
+    /** Build order step 56: an answer whose record couldn't be saved wasn't used. */
+    static final String ANSWER_NOT_RECORDED = "Your answer couldn't be saved, so it wasn't used and nothing ran. It's "
+            + "still waiting for you; try again in a moment.";
+
     /** {@code withdrawnBy}'s value for a card an administrator withdrew, alone or by ending its request (step 13). */
     static final String WITHDRAWN_BY_ADMIN = "admin";
 
@@ -1391,8 +1405,14 @@ public class ApprovalService {
 
     // ── Records ──────────────────────────────────────────────────────────────────────────────────────────
 
+    /**
+     * The person's answer, written now (build order step 56). An answer that lets something run or grants more calls is
+     * written inside the transaction of its card's change ({@link HoldService#claimForRun}), so with no record the
+     * answer isn't used. Throws {@link RecordNotSavedException} when it can't be saved, the loss counted under
+     * {@code ifLost}.
+     */
     private void answered(ApprovalGuard.Person p, Owned o, String answer, String runCorrelationId, String traceId,
-                          Map<String, Object> extra) {
+                          Map<String, Object> extra, AuditGapTracker.Reason ifLost) {
         HoldEnvelope env = o.env();
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("holdId", o.hold().id().toString());
@@ -1407,9 +1427,24 @@ public class ApprovalService {
         payload.put("runCorrelationId", runCorrelationId);
         payload.put("heldCorrelationId", env.correlationId());
         payload.putAll(extra);
-        recordQuietly(AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, env.tenant(),
-                traceId != null ? traceId : env.traceId(), runCorrelationId, p, env.capability().publicName(),
-                env.capability().server(), payload, answerComment(answer), new RunStamp(runOf(o), null));
+        audit.recordIntentApprovalNow(ifLost, AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, env.tenant(),
+                traceId != null ? traceId : env.traceId(), runCorrelationId, p.username(), p.sub(),
+                env.capability().publicName(), env.capability().server(), payload, answerComment(answer),
+                LocalDateTime.now(), new RunStamp(runOf(o), null));
+    }
+
+    /**
+     * An answer that takes authority away (decline, stop) counts whatever happens to its record, as a stop needs no
+     * recent sign-in: the record is written now, and when it can't be saved it is only counted as missing (build order
+     * step 56).
+     */
+    private void answeredAnyway(ApprovalGuard.Person p, Owned o, String answer, Map<String, Object> extra) {
+        try {
+            answered(p, o, answer, null, null, extra, AuditGapTracker.Reason.SAVE_FAILED);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: {} counted, but its record couldn't be saved ({})", answer,
+                    e.getClass().getSimpleName());
+        }
     }
 
     private void ranRecord(Owned o, String outcome, ApprovedRun run) {

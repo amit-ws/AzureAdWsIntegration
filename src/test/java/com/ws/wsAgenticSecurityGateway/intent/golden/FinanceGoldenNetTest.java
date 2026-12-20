@@ -715,11 +715,15 @@ class FinanceGoldenNetTest {
                     if (m.equals("auditPdpEvaluationRequested") && a instanceof PolicyEvaluationRequest r) {
                         requested.put(at, r.getCustomAttributes() == null ? Map.of()
                                 : new LinkedHashMap<>(r.getCustomAttributes()));
-                    } else if (m.startsWith("auditPdpDecision") && a instanceof PolicyEvaluationResult r) {
+                    } else if ((m.startsWith("auditPdpDecision") || m.equals("recordPdpDecisionNow"))
+                            && a instanceof PolicyEvaluationResult r) {
+                        // Build order step 56: a decision in On is written in line; its last argument is the
+                        // approving hold when an approval answered it.
+                        boolean answered = m.equals("auditPdpDecisionAnsweredByApproval")
+                                || (m.equals("recordPdpDecisionNow") && args[args.length - 1] != null);
                         decided.computeIfAbsent(at, k -> new ArrayList<>()).add(new Decided(r.getDecision(),
                                 r.decidedBy(), r.getMatchedPolicies() == null ? List.of()
-                                : new ArrayList<>(r.getMatchedPolicies()),
-                                m.equals("auditPdpDecisionAnsweredByApproval")));
+                                : new ArrayList<>(r.getMatchedPolicies()), answered));
                     } else if (m.equals("auditPdpDecisionWatched") && a instanceof WouldHave wh) {
                         watched.computeIfAbsent(at, k -> new ArrayList<>()).add(wh);
                     }

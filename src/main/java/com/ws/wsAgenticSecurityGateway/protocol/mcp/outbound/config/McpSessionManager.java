@@ -868,8 +868,10 @@ public class McpSessionManager {
             }
 
             if (!shuttingDown) {
+                // In the background (build order step 56): never waiting on the records table while holding the
+                // server's lock.
                 try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
-                    auditService.auditClientSessionDisconnectedSync(session.getSessionId(), serverName);
+                    auditService.auditClientSessionDisconnected(session.getSessionId(), serverName);
                 } catch (Exception e) {
  log.error("⚠ Failed audit for '{}': {}", serverName, e.getMessage());
                 }
@@ -954,9 +956,11 @@ public class McpSessionManager {
         try {
             List<GatewayMcpServerSessionEntity> orphaned = serverSessionRepository.findByStatus("CONNECTED");
             if (!orphaned.isEmpty()) {
+                // Each record in the background (build order step 56), outside this transaction: a record that can't
+                // be saved rolled the clean-up back and stopped the gateway's start.
                 for (GatewayMcpServerSessionEntity session : orphaned) {
                     try (TenantScope ignored = TenantScope.of(session.getWsTenantName())) {
-                        auditService.auditClientSessionDisconnectedSync(session.getSessionId(), session.getServerName());
+                        auditService.auditClientSessionDisconnected(session.getSessionId(), session.getServerName());
                     }
                 }
                 serverSessionRepository.markAllDisconnected();

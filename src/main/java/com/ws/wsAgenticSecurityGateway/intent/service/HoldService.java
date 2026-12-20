@@ -29,6 +29,11 @@ import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
+import com.ws.wsAgenticSecurityGateway.audit.service.MustWriteRecords;
+import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionOperations;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -625,7 +630,29 @@ public class HoldService {
         /** The request was stopped: nothing changed. */
         STOPPED,
         /** Another answer, or the expiry, won: nothing changed by this answer. */
-        LOST
+        LOST,
+        /**
+         * The answer's record couldn't be saved, so its change was undone with it: the hold still waits, nothing ran
+         * (build order step 56).
+         */
+        NOT_RECORDED
+    }
+
+    /**
+     * The transaction an answer's change to its hold and the answer's record share (build order step 56), with the
+     * must-write time limit. Without Spring (tests), none.
+     */
+    private volatile TransactionOperations answerTransactions = TransactionOperations.withoutTransaction();
+
+    @Autowired(required = false)
+    public void setAnswerTransactions(PlatformTransactionManager transactionManager,
+                                      @Value("${ws.gateway.audit.must-write-timeout:5s}") Duration timeout) {
+        this.answerTransactions = MustWriteRecords.template(transactionManager, timeout);
+    }
+
+    /** For tests: the transaction an answer and its record share. */
+    void setAnswerTransactions(TransactionOperations transactions) {
+        this.answerTransactions = transactions != null ? transactions : TransactionOperations.withoutTransaction();
     }
 
     /**
@@ -636,9 +663,19 @@ public class HoldService {
      * Never throws.
      */
     public Claim claimForRun(HoldCheck check, TaskState state, Instant now) {
+        return claimForRun(check, state, now, null);
+    }
+
+    /**
+     * As {@link #claimForRun(HoldCheck, TaskState, Instant)}, with the answer's record written by {@code record} in the
+     * same transaction as the hold's change (build order step 56): both are kept or neither. When the record can't be
+     * saved, {@link Claim#NOT_RECORDED} and the hold still waits. Never throws.
+     */
+    public Claim claimForRun(HoldCheck check, TaskState state, Instant now, Runnable record) {
         StoredHold h = check != null ? check.hold() : null;
         boolean question = h != null && h.kind() == HoldKind.BUDGET;
-        return claim(state, h, () -> store.startExecuting(check, question ? CONTINUED : APPROVED, now), question);
+        return claim(state, h, () -> store.startExecuting(check, question ? CONTINUED : APPROVED, now), question,
+                record);
     }
 
     /**
@@ -646,11 +683,16 @@ public class HoldService {
      * question closed, under the task's lock. Never throws.
      */
     public Claim continueQuestion(HoldCheck check, TaskState state, Instant now) {
-        StoredHold h = check != null ? check.hold() : null;
-        return claim(state, h, () -> store.continueWithoutCall(check, CONTINUED, now), true);
+        return continueQuestion(check, state, now, null);
     }
 
-    private Claim claim(TaskState state, StoredHold h, BooleanSupplier change, boolean grant) {
+    /** As {@link #continueQuestion(HoldCheck, TaskState, Instant)}, with the answer's record in the same transaction. */
+    public Claim continueQuestion(HoldCheck check, TaskState state, Instant now, Runnable record) {
+        StoredHold h = check != null ? check.hold() : null;
+        return claim(state, h, () -> store.continueWithoutCall(check, CONTINUED, now), true, record);
+    }
+
+    private Claim claim(TaskState state, StoredHold h, BooleanSupplier change, boolean grant, Runnable record) {
         if (state == null || h == null) {
             return Claim.LOST;
         }
@@ -668,7 +710,7 @@ public class HoldService {
                 withdrawWatchSent(h);
                 return Claim.LOST;
             }
-            if (!change.getAsBoolean()) {
+            if (!changeAndRecord(change, record)) {
                 return Claim.LOST;
             }
             if (grant) {
@@ -676,6 +718,11 @@ public class HoldService {
                 state.questionClosed(h.id());
             }
             return Claim.WON;
+        } catch (RecordNotSavedException e) {
+            // The record and the change were in one transaction, so the change was undone: the hold still waits.
+            log.warn("Intent hold: the answer to hold {} couldn't be recorded, so it wasn't used; it still waits",
+                    h.id());
+            return Claim.NOT_RECORDED;
         } catch (RuntimeException e) {
             // Not run: a hold the update did change stays EXECUTING, which can't run again (the next start marks it).
             log.warn("Intent hold: couldn't claim hold {} ({}); it was not run", h.id(), e.getClass().getSimpleName());
@@ -683,6 +730,21 @@ public class HoldService {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** The hold's change, and the answer's record when there is one, in one transaction: true when the change won. */
+    private boolean changeAndRecord(BooleanSupplier change, Runnable record) {
+        if (record == null) {
+            return change.getAsBoolean();
+        }
+        Boolean won = answerTransactions.execute(status -> {
+            boolean changed = change.getAsBoolean();
+            if (changed) {
+                record.run();
+            }
+            return changed;
+        });
+        return Boolean.TRUE.equals(won);
     }
 
     /**

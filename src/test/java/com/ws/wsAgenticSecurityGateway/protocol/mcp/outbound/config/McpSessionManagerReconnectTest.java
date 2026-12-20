@@ -94,7 +94,7 @@ class McpSessionManagerReconnectTest {
         InOrder order = inOrder(records);
         order.verify(records).markDisconnected("broker"); // the lost session's record
         order.verify(records).save(any());
-        verify(audit, never()).auditClientSessionDisconnectedSync(any(), any());
+        verify(audit, never()).auditClientSessionDisconnected(any(), any());
         assertThat(published()).anyMatch(e -> e instanceof CapabilityRegistryChangedEvent c
                 && "SERVER_RECONNECTED".equals(c.getReason()));
         assertThat(published()).anyMatch(e -> e instanceof CapabilitySyncEvent s
@@ -129,7 +129,9 @@ class McpSessionManagerReconnectTest {
             manager.connect("broker", config(), "amitdev.local");
             manager.connect("broker", config(), "amitdev.local");
         }
-        verify(audit).auditClientSessionDisconnectedSync(any(), any());
+        // Build order step 56: written in the background, never while the server's lock waits on the records table.
+        verify(audit).auditClientSessionDisconnected(any(), any());
+        verify(audit, never()).auditClientSessionDisconnectedSync(any(), any());
         assertThat(linkEvents()).extracting(ToolServerLinkEvent::kind)
                 .containsExactly(ToolServerLinkEvent.Kind.UP, ToolServerLinkEvent.Kind.UP);
     }

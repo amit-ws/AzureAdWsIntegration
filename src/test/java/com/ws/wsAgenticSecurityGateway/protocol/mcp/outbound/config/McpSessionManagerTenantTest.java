@@ -99,7 +99,7 @@ class McpSessionManagerTenantTest {
             manager.connect("broker", config(), "amitdev.local");
         }
         doAnswer(inv -> tenantsSeen.add(TenantContext.get())).when(audit)
-                .auditClientSessionDisconnectedSync(any(), anyString());
+                .auditClientSessionDisconnected(any(), anyString());
         manager.disconnect("broker");
         assertThat(tenantsSeen).containsExactly("amitdev.local");
         assertThat(TenantContext.get()).isNull();

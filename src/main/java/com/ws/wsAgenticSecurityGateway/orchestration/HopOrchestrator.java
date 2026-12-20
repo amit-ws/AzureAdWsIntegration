@@ -4,6 +4,8 @@ import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
+import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
@@ -396,13 +398,21 @@ public class HopOrchestrator {
     }
 
     /**
-     * The decision row, as before; in Watch only, with what On would have done beside it (M0b). Throws as the audit
-     * service does, so each caller keeps its own handling of a failed write.
+     * The decision row, as before; in Watch only, with what On would have done beside it (M0b). A step the intent
+     * engine decides (its state is On) has it written now, before the gateway acts on the decision (build order step
+     * 56): {@link RecordNotSavedException} when it can't be saved, and the caller refuses a step that would have gone
+     * ahead or been held. Elsewhere it's written in the background, as before, and throws as the audit service does.
      */
-    private void auditDecision(WouldHave wouldHave, String correlationId, String sessionId, String subject,
+    private void auditDecision(Hop hop, WouldHave wouldHave, String correlationId, String sessionId, String subject,
                                String resource, String action, String decision, String decidedBy, String reason,
                                String serverName, Object context, long durationMs, String requestId,
                                String clientName, LocalDateTime firedAt, Integer eventSequence) {
+        if (wouldHave == null && hop != null && hop.stepMode().mode().enforces()) {
+            auditService.recordPdpDecisionNow(lostAs(decision), correlationId, sessionId, subject, resource, action,
+                    decision, decidedBy, reason, serverName, context, durationMs, requestId, clientName, firedAt,
+                    eventSequence, null);
+            return;
+        }
         if (wouldHave == null) {
             auditService.auditPdpDecisionRendered(correlationId, sessionId, subject, resource, action, decision,
                     decidedBy, reason, serverName, context, durationMs, requestId, clientName, firedAt, eventSequence);
@@ -411,6 +421,42 @@ public class HopOrchestrator {
                     decidedBy, reason, serverName, context, durationMs, requestId, clientName, firedAt, eventSequence,
                     wouldHave);
         }
+    }
+
+    /**
+     * How a decision record that couldn't be saved is counted (build order step 56): a step that would have gone ahead
+     * or been held is refused for it; a refusal stands anyway, and only its record is missing.
+     */
+    static AuditGapTracker.Reason lostAs(String decision) {
+        return "ALLOW".equalsIgnoreCase(decision) || "REQUIRE_APPROVAL".equalsIgnoreCase(decision)
+                ? AuditGapTracker.Reason.STEP_REFUSED : AuditGapTracker.Reason.SAVE_FAILED;
+    }
+
+    /** What the caller is told when a step is refused because its record couldn't be saved (build order step 56). */
+    static final String NOT_RECORDED_DETAIL = "Nothing was sent; send it again in a moment.";
+
+    /** What the person is told when an approved action's re-check couldn't be recorded (build order step 56). */
+    static final String APPROVED_NOT_RECORDED = "The gateway couldn't save its record of this action, so it didn't "
+            + "run it. Nothing was sent, and it's still waiting; try again in a moment.";
+
+    /** A tool call or a skill refused because its decision record couldn't be saved: nothing is sent. */
+    private CapabilityResult refusedNotRecorded(Hop hop, String correlationId, String kind, String publicName,
+                                                String serverName) {
+        hop.markRecordNotSaved();
+        log.warn("[{}] Step refused: its decision record couldn't be saved ({} '{}'); nothing was sent",
+                correlationId, kind, publicName);
+        return CapabilityResult.notRecorded(String.format("[%d] %s: %s '%s' on server '%s'. %s",
+                GatewayErrorCode.RECORD_NOT_SAVED.getCode(), GatewayErrorCode.RECORD_NOT_SAVED.getMessage(), kind,
+                publicName, serverName, NOT_RECORDED_DETAIL));
+    }
+
+    /** A prompt or a resource refused because its decision record couldn't be saved: nothing is sent. */
+    private StepRefusedException refusedNotRecorded(Hop hop, String correlationId, String publicName) {
+        hop.markRecordNotSaved();
+        log.warn("[{}] Step refused: its decision record couldn't be saved ('{}'); nothing was sent", correlationId,
+                publicName);
+        return new StepRefusedException(String.format("[%d] %s. %s", GatewayErrorCode.RECORD_NOT_SAVED.getCode(),
+                GatewayErrorCode.RECORD_NOT_SAVED.getMessage(), NOT_RECORDED_DETAIL));
     }
 
     /** Watch only: the tool call is about to go out; its task remembers it, so a card can't run it again (M0b). */
@@ -1225,13 +1271,19 @@ public class HopOrchestrator {
             // Audit the decision, but NEVER let an audit-write failure bypass enforcement — the deny check
             // below must run regardless of whether the audit row persisted.
             try {
-                auditDecision(checked.wouldHave(),
+                auditDecision(hop, checked.wouldHave(),
                         correlationId, sessionId, pdpRequest.getAgentName(),
                         publicName, "toolCall", pdpResult.getDecision(),
                         pdpResult.decidedBy(), pdpResult.getReason(),
                         serverName, pdpResult, pdpResult.getEvaluationDurationMs(),
                         requestId, clientName,
                         LocalDateTime.now(), ++seq);
+            } catch (RecordNotSavedException notSaved) {
+                // Build order step 56: a step that would go ahead or be held needs its decision on record first. A
+                // refusal stands anyway; only its record is missing (counted).
+                if (pdpResult.isAllowed() || pdpResult.isApprovalRequired()) {
+                    return refusedNotRecorded(hop, correlationId, "tool", publicName, serverName);
+                }
             } catch (Exception ae) {
                 log.error("[{}] PDP decision audit write failed — continuing to enforce the decision: {}",
                         correlationId, ae.getMessage());
@@ -1647,18 +1699,23 @@ public class HopOrchestrator {
             // is recorded as answered by that approval, not as a refusal.
             boolean answered = !pdpResult.isAllowed() && pdpResult.isApprovalRequired()
                     && HoldService.asksWithin(call.askedBy(), pdpResult.getMatchedPolicies());
+            // Build order step 56: an approved run is always the intent engine's (it runs in On), so its decision is
+            // written before it goes ahead; when it can't be, the run is refused and the card still waits.
+            boolean goesAhead = answered || pdpResult.isAllowed();
             try {
-                if (answered) {
-                    auditService.auditPdpDecisionAnsweredByApproval(correlationId, sessionId,
-                            pdpRequest.getAgentName(), publicName, "toolCall", pdpResult.getDecision(),
-                            pdpResult.decidedBy(), pdpResult.getReason(), serverName, pdpResult,
-                            pdpResult.getEvaluationDurationMs(), requestId, clientName, LocalDateTime.now(), ++seq,
-                            String.valueOf(call.holdId()));
-                } else {
-                    auditService.auditPdpDecisionRendered(correlationId, sessionId, pdpRequest.getAgentName(),
-                            publicName, "toolCall", pdpResult.getDecision(), pdpResult.decidedBy(),
-                            pdpResult.getReason(), serverName, pdpResult, pdpResult.getEvaluationDurationMs(),
-                            requestId, clientName, LocalDateTime.now(), ++seq);
+                auditService.recordPdpDecisionNow(goesAhead ? AuditGapTracker.Reason.STEP_REFUSED
+                                : AuditGapTracker.Reason.SAVE_FAILED, correlationId, sessionId,
+                        pdpRequest.getAgentName(), publicName, "toolCall", pdpResult.getDecision(),
+                        pdpResult.decidedBy(), pdpResult.getReason(), serverName, pdpResult,
+                        pdpResult.getEvaluationDurationMs(), requestId, clientName, LocalDateTime.now(), ++seq,
+                        answered ? String.valueOf(call.holdId()) : null);
+            } catch (RecordNotSavedException notSaved) {
+                if (goesAhead) {
+                    hop.markRecordNotSaved();
+                    log.warn("[{}] Approved run refused: its decision record couldn't be saved (tool '{}')",
+                            correlationId, publicName);
+                    return ApprovedRun.notRun("RECORD_NOT_SAVED", APPROVED_NOT_RECORDED, true, correlationId,
+                            traceId);
                 }
             } catch (Exception ae) {
                 log.error("[{}] PDP decision audit write failed — continuing to enforce the decision: {}",
@@ -1975,13 +2032,19 @@ public class HopOrchestrator {
             // Audit the decision, but NEVER let an audit-write failure bypass enforcement — the deny check
             // below must run regardless of whether the audit row persisted.
             try {
-                auditDecision(checked.wouldHave(),
+                auditDecision(hop, checked.wouldHave(),
                         correlationId, sessionId, pdpRequest.getAgentName(),
                         publicName, "skillInvocation", pdpResult.getDecision(),
                         pdpResult.decidedBy(), pdpResult.getReason(),
                         serverName, pdpResult, pdpResult.getEvaluationDurationMs(),
                         requestId, clientName,
                         LocalDateTime.now(), ++seq);
+            } catch (RecordNotSavedException notSaved) {
+                // Build order step 56: a step that would go ahead or be held needs its decision on record first. A
+                // refusal stands anyway; only its record is missing (counted).
+                if (pdpResult.isAllowed() || pdpResult.isApprovalRequired()) {
+                    return refusedNotRecorded(hop, correlationId, "skill", publicName, serverName);
+                }
             } catch (Exception ae) {
                 log.error("[{}] PDP decision audit write failed — continuing to enforce the decision: {}",
                         correlationId, ae.getMessage());
@@ -2298,13 +2361,20 @@ public class HopOrchestrator {
             PolicyEvaluationResult pdpResult = checked.enforced();
             hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
-            auditDecision(checked.wouldHave(),
-                    correlationId, sessionId, pdpRequest.getAgentName(),
-                    publicName, "promptGet", pdpResult.getDecision(),
-                    pdpResult.decidedBy(), pdpResult.getReason(),
-                    serverName, pdpResult, pdpResult.getEvaluationDurationMs(),
-                    requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+            try {
+                auditDecision(hop, checked.wouldHave(),
+                        correlationId, sessionId, pdpRequest.getAgentName(),
+                        publicName, "promptGet", pdpResult.getDecision(),
+                        pdpResult.decidedBy(), pdpResult.getReason(),
+                        serverName, pdpResult, pdpResult.getEvaluationDurationMs(),
+                        requestId, clientName,
+                        LocalDateTime.now(), ++seq);
+            } catch (RecordNotSavedException notSaved) {
+                // Build order step 56, as for a tool call.
+                if (pdpResult.isAllowed() || pdpResult.isApprovalRequired()) {
+                    throw refusedNotRecorded(hop, correlationId, publicName);
+                }
+            }
 
             // Fail closed: anything that is not a clear ALLOW stops here (DENY, REQUIRE_APPROVAL, or any
             // unexpected decision value).
@@ -2598,13 +2668,20 @@ public class HopOrchestrator {
             PolicyEvaluationResult pdpResult = checked.enforced();
             hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
-            auditDecision(checked.wouldHave(),
-                    correlationId, sessionId, pdpRequest.getAgentName(),
-                    publicName, "resourceRead", pdpResult.getDecision(),
-                    pdpResult.decidedBy(), pdpResult.getReason(),
-                    serverName, pdpResult, pdpResult.getEvaluationDurationMs(),
-                    requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+            try {
+                auditDecision(hop, checked.wouldHave(),
+                        correlationId, sessionId, pdpRequest.getAgentName(),
+                        publicName, "resourceRead", pdpResult.getDecision(),
+                        pdpResult.decidedBy(), pdpResult.getReason(),
+                        serverName, pdpResult, pdpResult.getEvaluationDurationMs(),
+                        requestId, clientName,
+                        LocalDateTime.now(), ++seq);
+            } catch (RecordNotSavedException notSaved) {
+                // Build order step 56, as for a tool call.
+                if (pdpResult.isAllowed() || pdpResult.isApprovalRequired()) {
+                    throw refusedNotRecorded(hop, correlationId, publicName);
+                }
+            }
 
             // Fail closed: anything that is not a clear ALLOW stops here (DENY, REQUIRE_APPROVAL, or any
             // unexpected decision value).

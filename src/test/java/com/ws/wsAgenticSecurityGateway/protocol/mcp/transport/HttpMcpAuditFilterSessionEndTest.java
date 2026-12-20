@@ -314,7 +314,7 @@ class HttpMcpAuditFilterSessionEndTest {
     void clientDisconnectForgetsTheSession() throws Exception {
         filter.doFilter(call("DELETE", "", SESSION), new MockHttpServletResponse(), answering(""));
 
-        verify(audit).auditServerSessionDisconnectedSync(eq(SESSION), any());
+        verify(audit).auditServerSessionDisconnected(eq(SESSION), any());
         verify(registry).disconnectSession(SESSION);
         verify(audit, never()).evictSessionIdentity(SESSION);
         verify(audit).evictSessionIdentityLater(SESSION);

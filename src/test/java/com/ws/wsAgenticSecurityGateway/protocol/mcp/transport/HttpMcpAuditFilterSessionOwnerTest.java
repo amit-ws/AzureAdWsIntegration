@@ -257,7 +257,7 @@ class HttpMcpAuditFilterSessionOwnerTest {
 
         assertRefusedAsAnotherSignIn(response, 403);
         verify(registry, never()).disconnectSession(anyString());
-        verify(audit, never()).auditServerSessionDisconnectedSync(any(), any());
+        verify(audit, never()).auditServerSessionDisconnected(any(), any());
         assertThat(known(SESSION)).isTrue();
     }
 
@@ -287,7 +287,7 @@ class HttpMcpAuditFilterSessionOwnerTest {
 
         assertThat(served.get()).isEqualTo(1);
         assertThat(response.getStatus()).isEqualTo(200);
-        verify(audit).auditServerSessionDisconnectedSync(SESSION, "market-data");
+        verify(audit).auditServerSessionDisconnected(SESSION, "market-data");
         verify(registry).disconnectSession(SESSION);
         assertThat(known(SESSION)).isFalse();
     }

@@ -164,6 +164,20 @@ public class GatewayAuditService {
                 this.gaps = gaps;
         }
 
+        /** Writes the records that must be saved before the gateway acts (build order step 56). */
+        private volatile MustWriteRecords mustWrite;
+
+        @Autowired(required = false)
+        public void setMustWriteRecords(MustWriteRecords mustWrite) {
+                this.mustWrite = mustWrite;
+        }
+
+        /** The must-write writer; without Spring, one that writes with no transaction of its own. */
+        private MustWriteRecords mustWrite() {
+                MustWriteRecords w = mustWrite;
+                return w != null ? w : MustWriteRecords.direct(gaps);
+        }
+
         /** The protocols a record can be under: the tool doors' and the agent-to-agent door's (Step 48). */
         public static final String PROTOCOL_MCP = "MCP";
         public static final String PROTOCOL_A2A = "A2A";
@@ -229,6 +243,17 @@ public class GatewayAuditService {
                                 .errorMessage(errorMessage)
                                 .durationMs(durationMs)
                                 .build());
+        }
+
+        /**
+         * The gateway ended its session with a tool server while it runs (an admin's disconnect or connect, a
+         * reconnect, or the start's clean-up of sessions a stopped gateway left open). Written in the background
+         * (build order step 56), so a records table that refuses writes or doesn't answer never holds the server's lock
+         * or stops the gateway's start; a loss is counted. The synchronous variant below is kept for the gateway's stop.
+         */
+        @Async("auditExecutor")
+        public void auditClientSessionDisconnected(String sessionId, String serverName) {
+                auditClientSessionDisconnectedSync(sessionId, serverName);
         }
 
         public void auditClientSessionDisconnectedSync(String sessionId,
@@ -761,6 +786,27 @@ public class GatewayAuditService {
         }
 
         public void auditServerSessionDisconnectedSync(String sessionId, String agentName) {
+                persist(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.SERVER_SESSION_DISCONNECTED)
+                                .module(AuditModule.MCP_INBOUND)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(AuditSeverity.INFO)
+                                .sessionId(sessionId)
+                                .agentName(agentName)
+                                .correlationId(generateCorrelationId())
+                                .build());
+        }
+
+        /**
+         * A session that ended while the gateway runs: replaced because the same person or service identity opened a
+         * new one with the agent, or ended by its client. Written in the background (build order step 56): only the
+         * records a step or an approval answer depends on are written before the gateway acts, so a record that can't
+         * be saved, or a database slow to answer, never stops or holds a session's opening or its client's close. A
+         * loss is counted, as for every background record. The synchronous variant is kept for the gateway's stop,
+         * where a background write would race the closing database pool.
+         */
+        @Async("auditExecutor")
+        public void auditServerSessionDisconnected(String sessionId, String agentName) {
                 persist(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.SERVER_SESSION_DISCONNECTED)
                                 .module(AuditModule.MCP_INBOUND)
@@ -1419,11 +1465,59 @@ public class GatewayAuditService {
                                 holdId != null ? holdId : "unknown", null);
         }
 
+        /** A step's decision as its two rows: the decision ledger's and the timeline's. */
+        private record DecisionRows(PdpAuditLog ledger, GatewayAuditLog timeline) {
+        }
+
         /**
-         * Both decision rows; {@code answeredBy} is the approving hold for an approved run's re-check, else null;
-         * {@code wouldHave} is Watch only's answer for On (M0b), else null.
+         * Both decision rows, written in the background; {@code answeredBy} is the approving hold for an approved run's
+         * re-check, else null; {@code wouldHave} is Watch only's answer for On (M0b), else null.
          */
         private void writePdpDecision(String correlationId, String sessionId, String subject, String resource,
+                        String action, String decision, String decidedBy, String reason, String serverName,
+                        Object context, long durationMs, String requestId, String agentName,
+                        LocalDateTime firedAt, Integer eventSequence, String answeredBy, WouldHave wouldHave) {
+                DecisionRows rows = decisionRows(correlationId, sessionId, subject, resource, action, decision,
+                                decidedBy, reason, serverName, context, durationMs, requestId, agentName, firedAt,
+                                eventSequence, answeredBy, wouldHave);
+                persistPdp(rows.ledger());
+                persist(rows.timeline());
+        }
+
+        /**
+         * Build order step 56: the decision rows of a step the intent engine decided (its state is On, or it is an
+         * approved run), written now on the caller's thread, both in one transaction or neither, before the gateway acts
+         * on the decision. When they can't be saved the loss is counted under {@code ifLost} and
+         * {@link RecordNotSavedException} is thrown, so the caller refuses what the record was for. {@code answeredBy}
+         * as for the background rows.
+         */
+        public void recordPdpDecisionNow(AuditGapTracker.Reason ifLost, String correlationId, String sessionId,
+                        String subject, String resource, String action, String decision, String decidedBy,
+                        String reason, String serverName, Object context, long durationMs, String requestId,
+                        String agentName, LocalDateTime firedAt, Integer eventSequence, String answeredBy) {
+                DecisionRows rows;
+                try {
+                        rows = decisionRows(correlationId, sessionId, subject, resource, action, decision, decidedBy,
+                                        reason, serverName, context, durationMs, requestId, agentName, firedAt,
+                                        eventSequence, answeredBy, null);
+                        preparePdp(rows.ledger());
+                        prepare(rows.timeline(), true, true);
+                } catch (RuntimeException e) {
+                        // A row that can't even be built is a record that can't be saved: refused the same way.
+                        String tenant = resolveTenantForAudit(sessionId);
+                        mustWrite().write(tenant, ifLost, () -> {
+                                throw e;
+                        });
+                        return;
+                }
+                mustWrite().write(rows.ledger().getWsTenantName(), ifLost, () -> {
+                        pdpRepository.saveAndFlush(rows.ledger());
+                        repository.saveAndFlush(rows.timeline());
+                });
+        }
+
+        /** The two decision rows, built as every decision is. */
+        private DecisionRows decisionRows(String correlationId, String sessionId, String subject, String resource,
                         String action, String decision, String decidedBy, String reason, String serverName,
                         Object context, long durationMs, String requestId, String agentName,
                         LocalDateTime firedAt, Integer eventSequence, String answeredBy, WouldHave wouldHave) {
@@ -1435,7 +1529,7 @@ public class GatewayAuditService {
                         reason = reason != null && !reason.isBlank() ? reason + " " + note : note;
                 }
 
-                persistPdp(PdpAuditLog.builder()
+                PdpAuditLog ledger = PdpAuditLog.builder()
                                 .eventType(AuditEventType.PDP_DECISION_RENDERED)
                                 .status(decisionStatus)
                                 .severity(decisionSeverity)
@@ -1457,9 +1551,9 @@ public class GatewayAuditService {
                                 .wouldDurationUs(wouldHave != null ? wouldHave.durationMicros() : null)
                                 .wouldHold(wouldHave != null ? wouldHave.hold() : null)
                                 .wouldCard(wouldHave != null ? wouldHave.card() : null)
-                                .build());
+                                .build();
 
-                persist(GatewayAuditLog.builder()
+                GatewayAuditLog timeline = GatewayAuditLog.builder()
                                 .eventType(AuditEventType.PDP_DECISION_RENDERED)
                                 .module(AuditModule.PDP)
                                 .status(decisionStatus)
@@ -1485,7 +1579,8 @@ public class GatewayAuditService {
                                                 : null)
                                 .timestamp(firedAt)
                                 .eventSequence(eventSequence)
-                                .build());
+                                .build();
+                return new DecisionRows(ledger, timeline);
         }
 
         /** The decision's JSON, marked with the approving hold when the person's approval answered it. */
@@ -2502,7 +2597,41 @@ public class GatewayAuditService {
                         String correlationId, String userIdentity, String authIdentity, String capabilityName,
                         String serverName, java.util.Map<String, Object> payload, String comment,
                         LocalDateTime firedAt, RunStamp run) {
-                persistStamped(GatewayAuditLog.builder()
+                persistStamped(approvalRow(type, status, tenant, traceId, correlationId, userIdentity, authIdentity,
+                                capabilityName, serverName, payload, comment, firedAt), run);
+        }
+
+        /**
+         * Build order step 56: a person's answer written now, on the caller's thread, inside the caller's transaction
+         * when it has one, so the answer and the change it makes to its card commit together or not at all. When it
+         * can't be saved the loss is counted under {@code ifLost} and {@link RecordNotSavedException} is thrown.
+         * Otherwise the same record as {@link #auditIntentApproval}.
+         */
+        public void recordIntentApprovalNow(AuditGapTracker.Reason ifLost, AuditEventType type, AuditStatus status,
+                        String tenant, String traceId, String correlationId, String userIdentity, String authIdentity,
+                        String capabilityName, String serverName, java.util.Map<String, Object> payload,
+                        String comment, LocalDateTime firedAt, RunStamp run) {
+                GatewayAuditLog row;
+                try {
+                        row = approvalRow(type, status, tenant, traceId, correlationId, userIdentity, authIdentity,
+                                        capabilityName, serverName, payload, comment, firedAt);
+                        stamp(row, run);
+                        prepare(row, false, true);
+                } catch (RuntimeException e) {
+                        mustWrite().write(tenant, ifLost, () -> {
+                                throw e;
+                        });
+                        return;
+                }
+                mustWrite().write(row.getWsTenantName(), ifLost, () -> repository.saveAndFlush(row));
+        }
+
+        /** The row of a person's answer, an answer that was refused, or the one run of an approved call. */
+        private GatewayAuditLog approvalRow(AuditEventType type, AuditStatus status, String tenant, String traceId,
+                        String correlationId, String userIdentity, String authIdentity, String capabilityName,
+                        String serverName, java.util.Map<String, Object> payload, String comment,
+                        LocalDateTime firedAt) {
+                return GatewayAuditLog.builder()
                                 .eventType(type)
                                 .module(AuditModule.INTENT)
                                 .status(status)
@@ -2521,7 +2650,7 @@ public class GatewayAuditService {
                                 .requestPayload(toJson(payload))
                                 .comment(comment)
                                 .timestamp(firedAt)
-                                .build(), run);
+                                .build();
         }
 
         /**
@@ -3272,96 +3401,20 @@ public class GatewayAuditService {
          * context, so it can't borrow another request's.
          */
         private void persistStamped(GatewayAuditLog auditLog, RunStamp run) {
+                stamp(auditLog, run);
+                persist(auditLog, false, true);
+        }
+
+        /** Sets a row's run and state from {@code run}, never from the log context. */
+        private static void stamp(GatewayAuditLog auditLog, RunStamp run) {
                 RunStamp r = run != null ? run : RunStamp.NONE;
                 auditLog.setRunId(r.runId());
                 auditLog.setIntentMode(modeValue(r.intentMode()));
-                persist(auditLog, false, true);
         }
 
         private void persist(GatewayAuditLog auditLog, boolean stampFromMdc, boolean fromSessionOwner) {
                 try {
-                        if (auditLog.getTimestamp() == null) {
-                                auditLog.setTimestamp(LocalDateTime.now());
-                        }
-
-                        // Stamp the request trace id from MDC (propagated into this async thread), so every
-                        // audit event of a request shares one trace_id — the whole-journey umbrella.
-                        if (auditLog.getTraceId() == null) {
-                                String traceId = org.slf4j.MDC.get("traceId");
-                                if (traceId != null) {
-                                        auditLog.setTraceId(traceId);
-                                }
-                        }
-
-                        // A row written inside a step says which run it belongs to and which intent state decided
-                        // it, from the step's log context (copied into this async thread like the trace id). A value
-                        // the writer set itself is kept.
-                        if (stampFromMdc) {
-                                if (auditLog.getIntentMode() == null) {
-                                        auditLog.setIntentMode(modeValue(org.slf4j.MDC.get(MDC_INTENT_MODE)));
-                                }
-                                if (auditLog.getModeVersion() == null) {
-                                        auditLog.setModeVersion(versionValue(org.slf4j.MDC.get(MDC_MODE_VERSION)));
-                                }
-                                if (auditLog.getModeSource() == null) {
-                                        auditLog.setModeSource(sourceValue(org.slf4j.MDC.get(MDC_MODE_SOURCE)));
-                                }
-                                if (auditLog.getIntentDoor() == null) {
-                                        auditLog.setIntentDoor(doorValue(org.slf4j.MDC.get(MDC_INTENT_DOOR)));
-                                }
-                                if (auditLog.getRunId() == null) {
-                                        auditLog.setRunId(uuidOrNull(org.slf4j.MDC.get(MDC_RUN_ID)));
-                                }
-                                if (auditLog.getStepEffect() == null) {
-                                        auditLog.setStepEffect(effectValue(org.slf4j.MDC.get(MDC_STEP_EFFECT)));
-                                }
-                                if (auditLog.getLabelId() == null && auditLog.getLabelVersion() == null) {
-                                        UUID labelId = uuidOrNull(org.slf4j.MDC.get(MDC_LABEL_ID));
-                                        Integer labelVersion = labelVersionValue(org.slf4j.MDC.get(MDC_LABEL_VERSION));
-                                        if (labelId != null && labelVersion != null) {
-                                                auditLog.setLabelId(labelId);
-                                                auditLog.setLabelVersion(labelVersion);
-                                        }
-                                }
-                        }
-
-                        if (fromSessionOwner && auditLog.getSessionId() != null) {
-                                AuditIdentityContext ctx = sessionIdentityCache.get(auditLog.getSessionId());
-                                if (ctx != null) {
-                                        if (auditLog.getTokenType() == null) auditLog.setTokenType(ctx.tokenType());
-                                        if (auditLog.getUserIdentity() == null) auditLog.setUserIdentity(ctx.userIdentity());
-                                        if (auditLog.getHumanUserId() == null) auditLog.setHumanUserId(ctx.humanUserId());
-                                        if (auditLog.getNhiId() == null) auditLog.setNhiId(ctx.nhiId());
-                                        if (auditLog.getAuthMethod() == null) auditLog.setAuthMethod(ctx.authMethod());
-                                        if (auditLog.getAuthIdentity() == null) auditLog.setAuthIdentity(ctx.authIdentity());
-                                        if (auditLog.getAgentClientId() == null) auditLog.setAgentClientId(ctx.agentClientId());
-                                        if (auditLog.getAgentRoles() == null) auditLog.setAgentRoles(ctx.agentRoles());
-                                        if (auditLog.getSourceIp() == null) auditLog.setSourceIp(ctx.sourceIp());
-                                        if (auditLog.getWsTenantName() == null && ctx.wsTenantName() != null) {
-                                                auditLog.setWsTenantName(ctx.wsTenantName());
-                                        }
-                                }
-                        }
-
-                        if (auditLog.getWsTenantName() == null) {
-                                String tenant = TenantContext.get();
-                                if (tenant == null) {
-                                        // Request-scoped tenant captured into MDC at submission time — survives the
-                                        // stateless per-request identity eviction the long-lived session cache doesn't.
-                                        tenant = org.slf4j.MDC.get("wsTenant");
-                                }
-                                auditLog.setWsTenantName(tenant != null ? tenant : "system");
-                        }
-
-                        // Stamp the leg's protocol (A2A vs MCP) from MDC so the dashboard can filter/badge by protocol.
-                        String legProtocol = org.slf4j.MDC.get("protocol");
-                        if (legProtocol != null && !legProtocol.isBlank()) {
-                        	auditLog.setProtocol(legProtocol);
-                        }
-                        // Every value fits its column, so a long or unstorable value the sender chose can't make the save
-                        // fail and lose the record (M1 review).
-                        AuditMasking.mask(auditLog);   // known tool-server credentials, before fit copies any full value
-                        AuditColumns.fit(auditLog);
+                        prepare(auditLog, stampFromMdc, fromSessionOwner);
                         repository.save(auditLog);
                         log.debug("Audit [{}] {} — {} | server={} capability={}",
                                         auditLog.getModule(),
@@ -3376,42 +3429,99 @@ public class GatewayAuditService {
                 }
         }
 
-        private void persistPdp(PdpAuditLog pdpLog) {
-                try {
-                        // The decision ledger's rows say which run and intent state they belong to, as above.
-                        if (pdpLog.getIntentMode() == null) {
-                                pdpLog.setIntentMode(modeValue(org.slf4j.MDC.get(MDC_INTENT_MODE)));
+        /**
+         * Everything a row gets before it's saved: its time, trace, run and intent state from the step, the sender
+         * from the session, its tenant, its door's protocol, known secrets masked and every value fitted to its
+         * column. The same for a row written in the background and one written in line (build order step 56).
+         */
+        private void prepare(GatewayAuditLog auditLog, boolean stampFromMdc, boolean fromSessionOwner) {
+                if (auditLog.getTimestamp() == null) {
+                        auditLog.setTimestamp(LocalDateTime.now());
+                }
+
+                // Stamp the request trace id from MDC (propagated into this async thread), so every
+                // audit event of a request shares one trace_id — the whole-journey umbrella.
+                if (auditLog.getTraceId() == null) {
+                        String traceId = org.slf4j.MDC.get("traceId");
+                        if (traceId != null) {
+                                auditLog.setTraceId(traceId);
                         }
-                        if (pdpLog.getModeVersion() == null) {
-                                pdpLog.setModeVersion(versionValue(org.slf4j.MDC.get(MDC_MODE_VERSION)));
+                }
+
+                // A row written inside a step says which run it belongs to and which intent state decided
+                // it, from the step's log context (copied into this async thread like the trace id). A value
+                // the writer set itself is kept.
+                if (stampFromMdc) {
+                        if (auditLog.getIntentMode() == null) {
+                                auditLog.setIntentMode(modeValue(org.slf4j.MDC.get(MDC_INTENT_MODE)));
                         }
-                        if (pdpLog.getModeSource() == null) {
-                                pdpLog.setModeSource(sourceValue(org.slf4j.MDC.get(MDC_MODE_SOURCE)));
+                        if (auditLog.getModeVersion() == null) {
+                                auditLog.setModeVersion(versionValue(org.slf4j.MDC.get(MDC_MODE_VERSION)));
                         }
-                        if (pdpLog.getIntentDoor() == null) {
-                                pdpLog.setIntentDoor(doorValue(org.slf4j.MDC.get(MDC_INTENT_DOOR)));
+                        if (auditLog.getModeSource() == null) {
+                                auditLog.setModeSource(sourceValue(org.slf4j.MDC.get(MDC_MODE_SOURCE)));
                         }
-                        if (pdpLog.getRunId() == null) {
-                                pdpLog.setRunId(uuidOrNull(org.slf4j.MDC.get(MDC_RUN_ID)));
+                        if (auditLog.getIntentDoor() == null) {
+                                auditLog.setIntentDoor(doorValue(org.slf4j.MDC.get(MDC_INTENT_DOOR)));
                         }
-                        if (pdpLog.getStepEffect() == null) {
-                                pdpLog.setStepEffect(effectValue(org.slf4j.MDC.get(MDC_STEP_EFFECT)));
+                        if (auditLog.getRunId() == null) {
+                                auditLog.setRunId(uuidOrNull(org.slf4j.MDC.get(MDC_RUN_ID)));
                         }
-                        if (pdpLog.getLabelId() == null && pdpLog.getLabelVersion() == null) {
+                        if (auditLog.getStepEffect() == null) {
+                                auditLog.setStepEffect(effectValue(org.slf4j.MDC.get(MDC_STEP_EFFECT)));
+                        }
+                        if (auditLog.getLabelId() == null && auditLog.getLabelVersion() == null) {
                                 UUID labelId = uuidOrNull(org.slf4j.MDC.get(MDC_LABEL_ID));
                                 Integer labelVersion = labelVersionValue(org.slf4j.MDC.get(MDC_LABEL_VERSION));
                                 if (labelId != null && labelVersion != null) {
-                                        pdpLog.setLabelId(labelId);
-                                        pdpLog.setLabelVersion(labelVersion);
+                                        auditLog.setLabelId(labelId);
+                                        auditLog.setLabelVersion(labelVersion);
                                 }
                         }
-                        if (pdpLog.getWsTenantName() == null) {
-                                // Last-resort guard: the @PrePersist tenant listener can't fire on the async audit
-                                // thread and pdp_audit_log.ws_tenant_name is NOT NULL — never let a null crash the row.
-                                pdpLog.setWsTenantName("system");
+                }
+
+                if (fromSessionOwner && auditLog.getSessionId() != null) {
+                        AuditIdentityContext ctx = sessionIdentityCache.get(auditLog.getSessionId());
+                        if (ctx != null) {
+                                if (auditLog.getTokenType() == null) auditLog.setTokenType(ctx.tokenType());
+                                if (auditLog.getUserIdentity() == null) auditLog.setUserIdentity(ctx.userIdentity());
+                                if (auditLog.getHumanUserId() == null) auditLog.setHumanUserId(ctx.humanUserId());
+                                if (auditLog.getNhiId() == null) auditLog.setNhiId(ctx.nhiId());
+                                if (auditLog.getAuthMethod() == null) auditLog.setAuthMethod(ctx.authMethod());
+                                if (auditLog.getAuthIdentity() == null) auditLog.setAuthIdentity(ctx.authIdentity());
+                                if (auditLog.getAgentClientId() == null) auditLog.setAgentClientId(ctx.agentClientId());
+                                if (auditLog.getAgentRoles() == null) auditLog.setAgentRoles(ctx.agentRoles());
+                                if (auditLog.getSourceIp() == null) auditLog.setSourceIp(ctx.sourceIp());
+                                if (auditLog.getWsTenantName() == null && ctx.wsTenantName() != null) {
+                                        auditLog.setWsTenantName(ctx.wsTenantName());
+                                }
                         }
-                        AuditMasking.mask(pdpLog);
-                        AuditColumns.fit(pdpLog);   // as for the gateway's records (M1 review)
+                }
+
+                if (auditLog.getWsTenantName() == null) {
+                        String tenant = TenantContext.get();
+                        if (tenant == null) {
+                                // Request-scoped tenant captured into MDC at submission time — survives the
+                                // stateless per-request identity eviction the long-lived session cache doesn't.
+                                tenant = org.slf4j.MDC.get("wsTenant");
+                        }
+                        auditLog.setWsTenantName(tenant != null ? tenant : "system");
+                }
+
+                // Stamp the leg's protocol (A2A vs MCP) from MDC so the dashboard can filter/badge by protocol.
+                String legProtocol = org.slf4j.MDC.get("protocol");
+                if (legProtocol != null && !legProtocol.isBlank()) {
+                	auditLog.setProtocol(legProtocol);
+                }
+                // Every value fits its column, so a long or unstorable value the sender chose can't make the save
+                // fail and lose the record (M1 review).
+                AuditMasking.mask(auditLog);   // known tool-server credentials, before fit copies any full value
+                AuditColumns.fit(auditLog);
+        }
+
+        private void persistPdp(PdpAuditLog pdpLog) {
+                try {
+                        preparePdp(pdpLog);
                         pdpRepository.save(pdpLog);
                         log.debug("PDP Audit [{}] {} — {} | subject={} resource={} decision={}",
                                         pdpLog.getEventType(),
@@ -3425,6 +3535,44 @@ public class GatewayAuditService {
                         log.error("Failed to persist PDP audit log [{}] {}: {}",
                                         pdpLog.getEventType(), pdpLog.getCorrelationId(), e.getMessage(), e);
                 }
+        }
+
+        /** Everything a decision-ledger row gets before it's saved, as for {@link #prepare}. */
+        private void preparePdp(PdpAuditLog pdpLog) {
+                // The decision ledger's rows say which run and intent state they belong to, as above.
+                if (pdpLog.getIntentMode() == null) {
+                        pdpLog.setIntentMode(modeValue(org.slf4j.MDC.get(MDC_INTENT_MODE)));
+                }
+                if (pdpLog.getModeVersion() == null) {
+                        pdpLog.setModeVersion(versionValue(org.slf4j.MDC.get(MDC_MODE_VERSION)));
+                }
+                if (pdpLog.getModeSource() == null) {
+                        pdpLog.setModeSource(sourceValue(org.slf4j.MDC.get(MDC_MODE_SOURCE)));
+                }
+                if (pdpLog.getIntentDoor() == null) {
+                        pdpLog.setIntentDoor(doorValue(org.slf4j.MDC.get(MDC_INTENT_DOOR)));
+                }
+                if (pdpLog.getRunId() == null) {
+                        pdpLog.setRunId(uuidOrNull(org.slf4j.MDC.get(MDC_RUN_ID)));
+                }
+                if (pdpLog.getStepEffect() == null) {
+                        pdpLog.setStepEffect(effectValue(org.slf4j.MDC.get(MDC_STEP_EFFECT)));
+                }
+                if (pdpLog.getLabelId() == null && pdpLog.getLabelVersion() == null) {
+                        UUID labelId = uuidOrNull(org.slf4j.MDC.get(MDC_LABEL_ID));
+                        Integer labelVersion = labelVersionValue(org.slf4j.MDC.get(MDC_LABEL_VERSION));
+                        if (labelId != null && labelVersion != null) {
+                                pdpLog.setLabelId(labelId);
+                                pdpLog.setLabelVersion(labelVersion);
+                        }
+                }
+                if (pdpLog.getWsTenantName() == null) {
+                        // Last-resort guard: the @PrePersist tenant listener can't fire on the async audit
+                        // thread and pdp_audit_log.ws_tenant_name is NOT NULL — never let a null crash the row.
+                        pdpLog.setWsTenantName("system");
+                }
+                AuditMasking.mask(pdpLog);
+                AuditColumns.fit(pdpLog);   // as for the gateway's records (M1 review)
         }
 
         private void noteDropped(String tenant) {

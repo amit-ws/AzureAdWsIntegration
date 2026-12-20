@@ -166,6 +166,8 @@ public enum ReasonCode {
     NO_CLEAR_ANSWER(Group.OUTCOME, "it was sent, but no clear answer came back"),
     /** Allowed, but not sent. */
     NOT_SENT(Group.OUTCOME, "it was allowed, but couldn't be sent (the service may not be connected)"),
+    /** Not run because the gateway couldn't save its record of the step first (build order step 56). */
+    RECORD_NOT_SAVED(Group.OUTCOME, "the gateway couldn't save its record of this step, so it wasn't sent"),
 
     /** The request asked the person whether it may use more calls. */
     MORE_CALLS_ASKED(Group.HOLD, "this request needed your OK for more {calls}"),

@@ -471,7 +471,9 @@ public class AgentRegistryService {
         for (GatewayAgentSessionEntity stale : staleSessions) {
             String staleSessionId = stale.getSessionId();
             disconnectSession(staleSessionId);
-            auditService.auditServerSessionDisconnectedSync(staleSessionId,
+            // In the background, not in this transaction (build order step 56): a record that can't be saved, or a
+            // database slow to answer, must not stop or hold the new session's opening.
+            auditService.auditServerSessionDisconnected(staleSessionId,
                     stale.getAgent() != null ? stale.getAgent().getAgentName() : "unknown");
         }
         if (!staleSessions.isEmpty()) {

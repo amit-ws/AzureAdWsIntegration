@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
@@ -49,6 +50,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionOperations;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -1186,6 +1190,75 @@ class HoldServiceTest {
         List<HoldService.Claim> claims = race(8, () -> service.claimForRun(verified(h), state, Instant.now()));
         assertThat(claims).filteredOn(c -> c == HoldService.Claim.WON).hasSize(1);
         assertThat(claims).filteredOn(c -> c != HoldService.Claim.WON).allMatch(c -> c == HoldService.Claim.LOST);
+    }
+
+    /** A transaction over the fake store: undone when its work throws, as the database undoes one. */
+    private TransactionOperations undoneOnFailure() {
+        return new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                Map<UUID, StoredHold> before = new HashMap<>(store.rows);
+                try {
+                    return action.doInTransaction(new SimpleTransactionStatus());
+                } catch (RuntimeException e) {
+                    store.rows.clear();
+                    store.rows.putAll(before);
+                    throw e;
+                }
+            }
+        };
+    }
+
+    @Test
+    @DisplayName("build order step 56: a claim and its answer's record are kept together; the record is written only "
+            + "when the claim won")
+    void claimWithRecord() {
+        service.setAnswerTransactions(undoneOnFailure());
+        StoredHold h = waiting(HoldKind.CALL, "mac");
+        AtomicInteger written = new AtomicInteger();
+        assertThat(service.claimForRun(verified(h), state, Instant.now(), written::incrementAndGet))
+                .isEqualTo(HoldService.Claim.WON);
+        assertThat(store.rows.get(h.id()).status()).isEqualTo(HoldStatus.EXECUTING);
+        assertThat(written.get()).isEqualTo(1);
+        assertThat(service.claimForRun(verified(h), state, Instant.now(), written::incrementAndGet))
+                .isEqualTo(HoldService.Claim.LOST);
+        assertThat(written.get()).as("a lost claim writes no answer").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("build order step 56: an answer whose record can't be saved isn't used: its claim is undone, the "
+            + "hold still waits, nothing is granted, and the next answer can claim it")
+    void claimNotRecorded() {
+        service.setAnswerTransactions(undoneOnFailure());
+        Runnable lost = () -> {
+            throw new RecordNotSavedException("lost", new IllegalStateException("database down"));
+        };
+        StoredHold h = waiting(HoldKind.CALL, "mac");
+        assertThat(service.claimForRun(verified(h), state, Instant.now(), lost))
+                .isEqualTo(HoldService.Claim.NOT_RECORDED);
+        assertThat(store.rows.get(h.id()).status()).isEqualTo(HoldStatus.PENDING);
+        assertThat(state.holdLock().isLocked()).as("the request's lock is let go").isFalse();
+        assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("database down"));
+        assertThat(service.claimForRun(verified(h), state, Instant.now(), () -> { }))
+                .isEqualTo(HoldService.Claim.WON);
+
+        StoredHold q = waiting(HoldKind.BUDGET, "mac2");
+        state.questionOpened(q.id());
+        assertThat(service.claimForRun(verified(q), state, Instant.now(), lost))
+                .isEqualTo(HoldService.Claim.NOT_RECORDED);
+        assertThat(store.rows.get(q.id()).status()).isEqualTo(HoldStatus.PENDING);
+        assertThat(state.allowanceGrants()).isZero();
+        assertThat(state.budgetQuestionPending()).isTrue();
+
+        StoredHold ask = waiting(HoldKind.BUDGET, null);
+        state.questionOpened(ask.id());
+        assertThat(service.continueQuestion(verified(ask), state, Instant.now(), lost))
+                .isEqualTo(HoldService.Claim.NOT_RECORDED);
+        assertThat(store.rows.get(ask.id()).status()).isEqualTo(HoldStatus.PENDING);
+        assertThat(state.allowanceGrants()).isZero();
+        assertThat(service.continueQuestion(verified(ask), state, Instant.now(), () -> { }))
+                .isEqualTo(HoldService.Claim.WON);
+        assertThat(state.allowanceGrants()).isEqualTo(1);
     }
 
     @Test

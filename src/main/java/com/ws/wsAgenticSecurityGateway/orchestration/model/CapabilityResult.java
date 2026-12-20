@@ -77,4 +77,20 @@ public record CapabilityResult(boolean error, String summary, int itemCount, Str
     public static CapabilityResult error(String message) {
         return new CapabilityResult(true, message != null ? message : "", 0, "", null, "");
     }
+
+    /** The gateway's own refusals a client is told apart from others (its payload says which; never on the wire). */
+    public enum Refusal {
+        /** The step's decision record couldn't be saved first, so nothing was sent (build order step 56). */
+        RECORD_NOT_SAVED
+    }
+
+    /** The gateway's refusal of a step whose decision record couldn't be saved first (build order step 56). */
+    public static CapabilityResult notRecorded(String message) {
+        return new CapabilityResult(true, message != null ? message : "", 0, "", Refusal.RECORD_NOT_SAVED, "");
+    }
+
+    /** Whether this is the gateway's refusal of a step whose decision record couldn't be saved (build order step 56). */
+    public boolean recordNotSaved() {
+        return error && payload == Refusal.RECORD_NOT_SAVED;
+    }
 }

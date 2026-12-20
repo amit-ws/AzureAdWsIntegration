@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
+import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
@@ -10,6 +12,9 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionOperations;
 import java.nio.charset.StandardCharsets;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
@@ -649,6 +654,113 @@ class ApprovalServiceTest {
         doThrow(new IllegalStateException("before the claim")).when(orchestrator).runApproved(any(), any(), any());
         assertThat(approve(id).body()).containsEntry("stillWaiting", true);
         assertThat(status(id)).isEqualTo(HoldStatus.PENDING);
+    }
+
+    // ── Build order step 56: an answer counts only once it's on record ─────────────────────────────────────
+
+    /** A transaction over the in-memory cards: a card's change is undone when its work throws, as the database does. */
+    private TransactionOperations undoneOnFailure() {
+        return new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                Map<UUID, Object[]> before = new HashMap<>();
+                rows.forEach((id, e) -> before.put(id, new Object[]{e.getStatus(), e.getStatusReason(),
+                        e.getStatusChangedAt()}));
+                try {
+                    return action.doInTransaction(new SimpleTransactionStatus());
+                } catch (RuntimeException ex) {
+                    before.forEach((id, v) -> {
+                        IntentHoldEntity e = rows.get(id);
+                        e.setStatus((String) v[0]);
+                        e.setStatusReason((String) v[1]);
+                        e.setStatusChangedAt((LocalDateTime) v[2]);
+                    });
+                    throw ex;
+                }
+            }
+        };
+    }
+
+    private void answersLost() {
+        holds.setAnswerTransactions(undoneOnFailure());
+        doThrow(new RecordNotSavedException("lost", new IllegalStateException("database down"))).when(audit)
+                .recordIntentApprovalNow(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                        any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("approve whose answer can't be recorded: not used, nothing runs, the action still waits, and the "
+            + "person is told to try again in a moment")
+    void approveNotRecorded() {
+        UUID id = quoteHold();
+        runs(ApprovedRun.Outcome.DONE, ok());
+        answersLost();
+
+        ApprovalService.Reply r = approve(id);
+        assertThat(r.status()).isEqualTo(503);
+        assertThat(r.retryAfter()).isEqualTo(5);
+        assertThat(r.body()).containsEntry("tryAgain", true).containsEntry("stillWaiting", true)
+                .containsEntry("error", ApprovalService.ANSWER_NOT_RECORDED);
+        assertThat(ApprovalService.ANSWER_NOT_RECORDED).doesNotContain("\u2014");
+        assertThat(status(id)).isEqualTo(HoldStatus.PENDING);
+        assertThat(r.body()).doesNotContainKey("result");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(audit).auditIntentApproval(eq(AuditEventType.INTENT_HOLD_ANSWER_REFUSED), eq(AuditStatus.DENIED),
+                eq(TENANT), any(), any(), eq("amit"), eq(SUB), any(), any(), payload.capture(), any(),
+                any(LocalDateTime.class), any());
+        assertThat(payload.getValue()).containsEntry("why", "NOT_RECORDED");
+        assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("database down"));
+
+        // Once records can be saved again, the same answer runs it, once.
+        org.mockito.Mockito.reset(audit);
+        assertThat(approve(id).status()).isEqualTo(200);
+        assertThat(status(id)).isEqualTo(HoldStatus.DONE);
+    }
+
+    @Test
+    @DisplayName("an approved action whose decision can't be recorded: not run, still waiting, try again (503)")
+    void approvedRunNotRecorded() {
+        UUID id = quoteHold();
+        doReturn(ApprovedRun.notRun("RECORD_NOT_SAVED", "The gateway couldn't save its record of this action.", true,
+                "c", "t")).when(orchestrator).runApproved(any(), any(), any());
+        ApprovalService.Reply r = approve(id);
+        assertThat(r.status()).isEqualTo(503);
+        assertThat(r.body()).containsEntry("tryAgain", true).containsEntry("stillWaiting", true);
+        assertThat(status(id)).isEqualTo(HoldStatus.PENDING);
+    }
+
+    @Test
+    @DisplayName("continue whose answer can't be recorded: not used, no more steps allowed, the question still waits")
+    void continueNotRecorded() {
+        UUID q = question();
+        answersLost();
+        ApprovalService.Reply r = service.continueRequest(person, q.toString(), null, Instant.now());
+        assertThat(r.status()).isEqualTo(503);
+        assertThat(r.body()).containsEntry("error", ApprovalService.ANSWER_NOT_RECORDED);
+        assertThat(status(q)).isEqualTo(HoldStatus.PENDING);
+        assertThat(state.allowanceGrants()).isZero();
+        assertThat(state.budgetQuestionPending()).isTrue();
+    }
+
+    @Test
+    @DisplayName("decline and stop count even when their record can't be saved: a stop never waits on a record")
+    void declineAndStopCountAnyway() {
+        UUID call = quoteHold();
+        answersLost();
+        ApprovalService.Reply declined = service.decline(person, call.toString(), Instant.now());
+        assertThat(declined.status()).isEqualTo(200);
+        assertThat(status(call)).isEqualTo(HoldStatus.REJECTED);
+        verify(audit).recordIntentApprovalNow(eq(AuditGapTracker.Reason.SAVE_FAILED),
+                eq(AuditEventType.INTENT_HOLD_ANSWERED), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any());
+
+        UUID q = question();
+        when(tasks.stop(eq(taskId), any(), any())).thenReturn(true);
+        ApprovalService.Reply stopped = service.stop(person, q.toString(), Instant.now());
+        assertThat(stopped.status()).isEqualTo(200);
+        assertThat(status(q)).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(state.isStopped()).isTrue();
     }
 
     @Test
@@ -1448,6 +1560,11 @@ class ApprovalServiceTest {
         ArgumentCaptor<AuditStatus> status = ArgumentCaptor.forClass(AuditStatus.class);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        // Build order step 56: the answer that lets the action run is written in line, inside its card's change;
+        // the refused answer stays a background record.
+        verify(audit, atLeastOnce()).recordIntentApprovalNow(eq(AuditGapTracker.Reason.ANSWER_REFUSED),
+                type.capture(), status.capture(), eq(TENANT), any(), any(), eq("amit"), eq(SUB), any(), any(),
+                payload.capture(), any(), any(LocalDateTime.class), eq(RunStamp.NONE));
         verify(audit, atLeastOnce()).auditIntentApproval(type.capture(), status.capture(), eq(TENANT), any(), any(),
                 eq("amit"), eq(SUB), any(), any(), payload.capture(), any(), any(LocalDateTime.class),
                 eq(RunStamp.NONE));
@@ -1476,9 +1593,9 @@ class ApprovalServiceTest {
         service.approve(person, flagged.toString(), "10", Instant.now());
 
         ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
-        verify(audit, org.mockito.Mockito.times(2)).auditIntentApproval(eq(AuditEventType.INTENT_HOLD_ANSWERED),
-                any(), any(), any(), any(), any(), any(), any(), any(), payload.capture(), any(), any(),
-                eq(RunStamp.NONE));
+        verify(audit, org.mockito.Mockito.times(2)).recordIntentApprovalNow(
+                eq(AuditGapTracker.Reason.ANSWER_REFUSED), eq(AuditEventType.INTENT_HOLD_ANSWERED), any(), any(),
+                any(), any(), any(), any(), any(), any(), payload.capture(), any(), any(), eq(RunStamp.NONE));
         assertThat(payload.getAllValues()).extracting(m -> m.get("holdId"), m -> m.get("retype")).containsExactly(
                 org.assertj.core.groups.Tuple.tuple(plain.toString(), "NOT_NEEDED"),
                 org.assertj.core.groups.Tuple.tuple(flagged.toString(), "MATCHED"));

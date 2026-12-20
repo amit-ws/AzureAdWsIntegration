@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.a2a.inbound;
 
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.ToolCallOrchestrator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
@@ -131,8 +132,13 @@ final class A2aMessageMapper {
         if (result.error() || (result.payload() != null && !(result.payload() instanceof JsonNode))) {
             TaskState state = result.error() ? TaskState.TASK_STATE_FAILED : TaskState.TASK_STATE_COMPLETED;
             Message reply = A2A.toAgentMessage(result.summary() != null ? result.summary() : "");
-            return Task.builder().id(taskId).contextId(contextId)
-                    .status(new TaskStatus(state, reply, OffsetDateTime.now())).build();
+            Task.Builder failed = Task.builder().id(taskId).contextId(contextId)
+                    .status(new TaskStatus(state, reply, OffsetDateTime.now()));
+            if (result.recordNotSaved()) {
+                // The gateway's own refusal, marked so the caller can say it wasn't a block (build order step 56).
+                failed.metadata(Map.of(ToolCallOrchestrator.NOT_RUN_KEY, ToolCallOrchestrator.NOT_RECORDED));
+            }
+            return failed.build();
         }
         A2aReply reply = A2aReply.parse((JsonNode) result.payload());
         Task.Builder task = Task.builder().id(taskId).contextId(contextId)

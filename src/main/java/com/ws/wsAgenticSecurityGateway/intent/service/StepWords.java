@@ -90,7 +90,8 @@ public final class StepWords {
             return null;
         }
         Wording words = hop.intentWording();
-        Outcome o = hop.notSentAfterAll() ? notRun(words.reason(ReasonCode.NOT_SENT), null)
+        Outcome o = hop.recordNotSaved() ? notRun(words.reason(ReasonCode.RECORD_NOT_SAVED), null)
+                : hop.notSentAfterAll() ? notRun(words.reason(ReasonCode.NOT_SENT), null)
                 : of(hop.dispatched(), hop.resultOk(), hop.downstreamFailed(), hop.policyDecision(),
                 hop.decidedBy(), hop.holdOutcome(), hop.capabilityType(), facts, words);
         if (hop.stoppedTheRequest() && o.reason() != null && !o.text().endsWith(STOPPED_THE_REQUEST)) {
@@ -105,7 +106,8 @@ public final class StepWords {
         Instant at = hop.intentFactsAt() != null ? hop.intentFactsAt() : Instant.now();
         return TaskStep.of(at, kindOf(type), plainName(hop.serverName()), action, fromYou, o.status(), o.text(),
                 o.code() != null ? o.code().name() : null,
-                hop.notSentAfterAll() ? null : ruleKind(o.status(), hop.policyDecision(), hop.decidedBy()),
+                hop.notSentAfterAll() || hop.recordNotSaved() ? null
+                        : ruleKind(o.status(), hop.policyDecision(), hop.decidedBy()),
                 o.holdId());
     }
 

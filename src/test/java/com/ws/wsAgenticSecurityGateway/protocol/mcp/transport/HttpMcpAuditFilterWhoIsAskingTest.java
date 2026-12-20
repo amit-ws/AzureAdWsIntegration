@@ -334,7 +334,7 @@ class HttpMcpAuditFilterWhoIsAskingTest {
         assertThat(blocked()).doesNotContain(SESSION);
         assertThat(DoorSessions.owners(filter)).doesNotContainKey(SESSION);
         assertThat(DoorSessions.governed(filter)).doesNotContain(SESSION);
-        verify(audit).auditServerSessionDisconnectedSync(SESSION, AGENT);
+        verify(audit).auditServerSessionDisconnected(SESSION, AGENT);
         verify(registry).disconnectSession(SESSION);
         verifyNoRefusalOfTheSessionsOwnRecorded();
 
