@@ -5,6 +5,8 @@ import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeEvents;
 import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot;
 import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot.PolicyInForce;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorSetting;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
@@ -194,6 +196,45 @@ class PointInTimeServiceTest {
                 .effectivePolicies().get(0);
         assertThat(on.state()).isEqualTo("Enforced");
         assertThat(on.stillEnabled()).isTrue();
+    }
+
+    /** A door of the tenant with this setting. */
+    private static DoorRegistry.Door door(String app, String name, DoorSetting setting) {
+        return new DoorRegistry.Door(java.util.UUID.nameUUIDFromBytes(app.getBytes()), "acme", app, name, false,
+                "agent-console", setting, true, 1L, java.time.Instant.parse("2026-12-20T04:00:00Z"), "sub-admin",
+                "gw-admin", "A reason long enough", true);
+    }
+
+    @Test
+    void doors_inTheirOwnState_areNamedFirst_soARuleShownEnforcedIsNotTakenForEveryDoor() {
+        IntentModeSource modes = mock(IntentModeSource.class);
+        service.setIntentModeSource(modes);
+        DoorRegistry doors = mock(DoorRegistry.class);
+        service.setDoorRegistry(doors);
+        when(modes.modeFor("acme")).thenReturn(new StepMode("acme", IntentMode.ON, 9L, StepMode.Source.STORED));
+        when(doors.doors("acme")).thenReturn(List.of(door("agent-console", "Agent console", DoorSetting.WATCH),
+                door("mcp-client-stateful", "Direct tool calls", DoorSetting.FOLLOW),
+                door("support-portal", "Support portal", DoorSetting.ON)));
+        LocalDate from = LocalDate.of(2026, 7, 24), to = LocalDate.of(2026, 8, 13);
+        assertThat(service.getSnapshot(from, to).notes().get(0)).isEqualTo("Intent rules show the tenant's intent "
+                + "state now (On). One door runs in its own state: Agent console in Watch only.");
+
+        when(modes.modeFor("acme")).thenReturn(new StepMode("acme", IntentMode.WATCH, 10L, StepMode.Source.STORED));
+        when(doors.doors("acme")).thenReturn(List.of(door("agent-console", "Agent console", DoorSetting.WATCH),
+                door("support-portal", "Support portal", DoorSetting.ON),
+                door("old-portal", "Old portal", DoorSetting.OFF)));
+        assertThat(service.getSnapshot(from, to).notes().get(0)).isEqualTo("Intent rules show the tenant's intent "
+                + "state now (Watch only). 2 doors run in their own state: Support portal in On; Old portal in Off.");
+
+        // every door follows the tenant or matches it: no door note
+        when(doors.doors("acme")).thenReturn(List.of(door("agent-console", "Agent console", DoorSetting.FOLLOW),
+                door("support-portal", "Support portal", DoorSetting.WATCH)));
+        assertThat(service.getSnapshot(from, to).notes()).noneMatch(n -> n.contains("own state"));
+
+        // doors that can't be read are said to be unread, and the snapshot still comes back
+        when(doors.doors("acme")).thenThrow(new IllegalStateException("database down"));
+        assertThat(service.getSnapshot(from, to).notes().get(0)).isEqualTo("The doors' own intent settings could not "
+                + "be read, so the intent rules here show the tenant's state only.");
     }
 
     @Test

@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot.AgentSnapsho
 import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot.PolicyInForce;
 import com.ws.wsAgenticSecurityGateway.ciso.dto.PointInTimeSnapshot.Summary;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
@@ -62,6 +63,14 @@ public class PointInTimeService {
     @Autowired(required = false)
     public void setIntentModeSource(IntentModeSource intentModes) {
         this.intentModes = intentModes;
+    }
+
+    /** Build order step 44: the tenant's doors, so the doors running in their own intent state are named. */
+    private DoorRegistry doorRegistry;
+
+    @Autowired(required = false)
+    public void setDoorRegistry(DoorRegistry doorRegistry) {
+        this.doorRegistry = doorRegistry;
     }
 
     // ── Overview ─────────────────────────────────────────────────────────────────
@@ -140,7 +149,8 @@ public class PointInTimeService {
                 agents.size(), govEvals, distinctHumans, accountable, unrooted, effectivePolicies.size());
 
         return new PointInTimeSnapshot(tenant, LocalDateTime.now(), w.from, w.to, w.ledgerStart, w.ledgerEnd,
-                summary, effectivePolicies, agents, recentEvents, snapshotNotes(w, decisions));
+                summary, effectivePolicies, agents, recentEvents,
+                snapshotNotes(w, decisions, intentModes == null ? null : doorNote(tenant, intentNow)));
     }
 
     static final String KIND_POLICY = "Policy";
@@ -219,8 +229,49 @@ public class PointInTimeService {
         return new Window(from, to, ledgerStart, ledgerEnd, from.atStartOfDay(), to.plusDays(1).atStartOfDay());
     }
 
-    private static List<String> snapshotNotes(Window w, long decisions) {
+    /**
+     * Build order step 44: intent rules show the tenant's state now, so the doors whose own setting differs from it are
+     * named with theirs; a reader must not take "Enforced" for a door that runs in Watch only, or "Watched, not
+     * enforced" for a door that enforces. Null when no door differs.
+     */
+    String doorNote(String tenant, IntentMode tenantNow) {
+        if (doorRegistry == null || tenantNow == null) {
+            return null;
+        }
+        List<String> differ = new ArrayList<>();
+        try {
+            for (DoorRegistry.Door d : doorRegistry.doors(tenant)) {
+                IntentMode own = d.setting() == null ? null : d.setting().mode();
+                if (own != null && own != tenantNow) {
+                    differ.add(d.name() + " in " + stateName(own));
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Point-in-time: the doors' own intent settings could not be read: {}", e.toString());
+            return "The doors' own intent settings could not be read, so the intent rules here show the tenant's "
+                    + "state only.";
+        }
+        if (differ.isEmpty()) {
+            return null;
+        }
+        return "Intent rules show the tenant's intent state now (" + stateName(tenantNow) + "). "
+                + (differ.size() == 1 ? "One door runs in its own state: " : differ.size()
+                + " doors run in their own state: ") + String.join("; ", differ) + ".";
+    }
+
+    private static String stateName(IntentMode mode) {
+        return switch (mode) {
+            case OFF -> "Off";
+            case WATCH -> "Watch only";
+            case ON -> "On";
+        };
+    }
+
+    private static List<String> snapshotNotes(Window w, long decisions, String doorNote) {
         List<String> notes = new ArrayList<>();
+        if (doorNote != null) {
+            notes.add(doorNote);
+        }
         notes.add("Reconstructed from recorded authorization decisions — this reflects what was actually enforced "
                 + "during the selected window, not policy configuration as it was written. Policy change history is "
                 + "not yet retained, so a policy that existed but was never exercised does not appear here.");
