@@ -67,11 +67,15 @@ public final class ReviewRules {
         }
     }
 
-    /** The draft's own label, as an admin would approve it unchanged (with no note). */
+    /**
+     * The draft's own label, as an admin would approve it unchanged, with the note it starts with (build order step
+     * 43: the note of its reference or of the label in force, so approving it as drafted never drops a note).
+     */
     public static Proposed asDrafted(IntentLabelDraftEntity d) {
         return new Proposed(d.getEffect() == null ? null : ToolEffect.valueOf(d.getEffect()), d.getTargetArg(),
                 d.isTargetIsList(), d.getActionArg(), d.getQuantityArg(), d.getRecipientArg(), d.isOutsideContent(),
-                d.getRiskTier() == null ? null : LabelRiskTier.valueOf(d.getRiskTier()), null);
+                d.getRiskTier() == null ? null : LabelRiskTier.valueOf(d.getRiskTier()),
+                d.getNote() == null || d.getNote().isBlank() ? null : d.getNote());
     }
 
     /**

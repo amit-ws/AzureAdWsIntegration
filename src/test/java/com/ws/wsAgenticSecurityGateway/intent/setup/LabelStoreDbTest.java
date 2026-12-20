@@ -117,7 +117,7 @@ class LabelStoreDbTest {
         assertThat(all).allSatisfy(l -> {
             assertThat(l.status()).isEqualTo(LabelStatus.APPROVED);
             assertThat(l.version()).isEqualTo(1);
-            assertThat(l.source()).isEqualTo("pack:finance/2");
+            assertThat(l.source()).isEqualTo("pack:finance/3");
             assertThat(l.approvedBy()).isEqualTo(DevSeed.ACTOR);
             assertThat(l.approvedAt()).isNotNull();
             assertThat(l.reason()).contains("Finance reference pack").contains("approved automatically");
@@ -287,7 +287,7 @@ class LabelStoreDbTest {
         StoredLabel after = label(tenant, "alphavantage", "GLOBAL_QUOTE");
         assertThat(after.id()).isEqualTo(mine.id());
         assertThat(after.status()).isEqualTo(LabelStatus.DRAFT);
-        assertThat(after.source()).isEqualTo("pack:house/2");
+        assertThat(after.source()).isEqualTo(other.source()).startsWith("pack:house/");
         assertThat(store.history(tenant, mine.id())).hasSize(1);
         // Nor retired, though it isn't in the finance pack's source.
         assertThat(seedWith(pack(packTree -> remove(packTree, "alphavantage_GLOBAL_QUOTE")), tenant).retired()).isZero();

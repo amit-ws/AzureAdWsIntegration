@@ -84,7 +84,10 @@ public class IntentLabelDraftEntity {
     @Column(name = "pin", nullable = false, length = 43)
     private String pin;
 
-    /** NEW (no label at this address), CHANGED (a label approved for another version) or NOT_REVIEWED. */
+    /**
+     * NEW (no label at this address), CHANGED (a label approved for another version), NOT_REVIEWED, or AGAIN (build
+     * order step 43: an admin asked for it to be drafted again while a label approved for this version decides).
+     */
     @Column(name = "why", nullable = false, length = 16)
     private String why;
 
@@ -169,6 +172,23 @@ public class IntentLabelDraftEntity {
 
     @Column(name = "closed_at")
     private LocalDateTime closedAt;
+
+    /**
+     * The note the draft starts with (build order step 43): its reference's (an imported label, a config pack's label
+     * or, drafted again, the label in force), otherwise the note of the label at this address, so a review never drops
+     * a note unseen. Approving it still holds the note to the review rules.
+     */
+    @Column(name = "note", columnDefinition = "text")
+    private String note;
+
+    /**
+     * The admin who asked for it with "Draft again" (build order step 43), as the records show them, and their account;
+     * null when the gateway drafted it on its own.
+     */
+    @Column(name = "asked_by")
+    private String askedBy;
+    @Column(name = "asked_by_sub")
+    private String askedBySub;
 
     /** The admin who approved or rejected it (build order step 37), as the records show them, and their account. */
     @Column(name = "reviewed_by")

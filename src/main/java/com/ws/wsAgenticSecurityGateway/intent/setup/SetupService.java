@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,7 +22,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -38,7 +42,11 @@ import java.util.stream.Collectors;
  *       or config pack, closes as drafted again.</li>
  * </ul>
  * An open draft for a tool no longer listed at its address closes as not listed. A version an admin rejected the draft
- * for gets no new draft until an admin puts it back for review or the tool changes (build order step 37). Nothing here
+ * for gets no new draft until an admin puts it back for review or the tool changes (build order step 37). An admin can
+ * also ask for a server's or agent's tools and skills to be drafted again, those reviewed for their version included
+ * ({@link #draftAgain}, build order step 43). The drafter reads no config pack shipped with the gateway: every setup,
+ * finance included, is drafted from what its tools declare and the gateway's own setup, and reviewed the same way
+ * (build order step 43; the finance reference pack is only shipped, for the development setup and for import). Nothing here
  * changes a label: a draft decides nothing until an admin approves it (build order step 37). Running it again changes
  * nothing. One small transaction per tool, so one failure stops nothing else; a draft another gateway copy wrote first
  * stands, and a draft an admin closed while this ran is left for the next run to look at again.
@@ -50,6 +58,8 @@ public class SetupService {
     static final String NEW = "NEW";
     static final String CHANGED = "CHANGED";
     static final String NOT_REVIEWED = "NOT_REVIEWED";
+    /** Drafted again on an admin's request while a label approved for this version decides (build order step 43). */
+    public static final String AGAIN = "AGAIN";
 
     static final String REVIEWED = "REVIEWED";
     static final String REDRAFTED = "REDRAFTED";
@@ -62,6 +72,9 @@ public class SetupService {
 
     /** A draft written from a label in an imported setup file (build order step 38): its reference source's start. */
     public static final String IMPORT_SOURCE = "import:";
+
+    /** A draft written again with the label in force as its reference (build order step 43): its reference source's start. */
+    public static final String IN_FORCE_SOURCE = "label:";
 
     /** What importing one label did (build order step 38). */
     public static final String DRAFTED = "drafted";
@@ -87,6 +100,8 @@ public class SetupService {
     private final TransactionTemplate tx;
     private volatile boolean keysChecked;
     private OwnerFacts owners;
+    /** One "Draft again" at a time per server or agent (build order step 43). */
+    private final Map<String, ReentrantLock> againLocks = new ConcurrentHashMap<>();
 
     /**
      * What the gateway's own setup says about a server or agent, for drafting (build order step 39): never what the
@@ -105,7 +120,7 @@ public class SetupService {
     public SetupService(IntentCapabilitySnapshotRepository snapshots, IntentCapabilityDefinitionRepository definitions,
                         IntentLabelDraftRepository drafts, LabelStore labels, PlatformTransactionManager transactions) {
         this(snapshots, definitions, drafts, labels,
-                new LabelDrafter(Lexicon.english(), List.of(LabelPack.load(LabelPack.FINANCE))), transactions);
+                new LabelDrafter(Lexicon.english(), List.of()), transactions);
     }
 
     SetupService(IntentCapabilitySnapshotRepository snapshots, IntentCapabilityDefinitionRepository definitions,
@@ -254,8 +269,8 @@ public class SetupService {
             IntentLabelEntity label = labelAt.get(k);
             IntentLabelDraftEntity current = openAt.get(k);
             if (reviewedFor(label, s.getPin())) {
-                if (current != null && !imported(current) && close(tenant, current, REVIEWED, now)) {
-                    closed++; // an imported label stays for review: it may say otherwise than the label in force
+                if (current != null && !keptForReview(current) && close(tenant, current, REVIEWED, now)) {
+                    closed++; // an imported label, or one drafted again, stays for review: it may say otherwise
                 }
                 continue;
             }
@@ -277,12 +292,12 @@ public class SetupService {
                         s.getKind().toLowerCase(), s.getOwnerName(), e.getClass().getSimpleName());
                 continue;
             }
-            if (current != null && same(current, s, draft)) {
+            if (current != null && same(current, s, draft, noteFor(draft, label))) {
                 kept++;
                 continue;
             }
             try {
-                if (write(tenant, current, s, label, draft, now)) {
+                if (write(tenant, current, s, label, draft, why(label), null, null, now)) {
                     drafted++;
                     if (current != null) {
                         closed++;
@@ -302,6 +317,177 @@ public class SetupService {
             p.forget(tenant); // a closed draft's label in preview stops applying at once, not at the next read
         }
         return new Result(drafted, kept, closed, addressUnknown, unreadable, rejected);
+    }
+
+    /**
+     * What drafting one server's or agent's tools and skills again did (build order step 43): whether another run for
+     * it was already on its way (then nothing ran), how many it lists now, drafts written, drafts kept as they were
+     * (already saying the same, from an imported setup file, or reviewed while this ran), versions held back because an
+     * admin rejected their draft, drafts with a change waiting for a second admin, and those not drafted because what
+     * they declare can't be read yet or their address isn't known.
+     */
+    public record Again(boolean busy, int listed, int drafted, int kept, int held, int waiting, int unreadable,
+                        int addressUnknown) {
+    }
+
+    /**
+     * Drafts every tool and skill one server or agent lists now again, on an admin's request (build order step 43), so
+     * its labels can be reviewed afresh on the Intent setup page. A tool or skill whose label in force was written for
+     * the version it declares now gets a draft (AGAIN) that reads that label like a config pack's label for this exact
+     * version: its own signals still count, the stricter wins and the draft asks where they disagree, so drafting again
+     * never loosens what an admin approved, and the draft starts with that label's note. Any other is drafted as the
+     * gateway drafts it on its own. An open draft that already says the same stays, as does one from an imported setup
+     * file; a draft with a change waiting for a second admin is left as it is; a version an admin rejected the draft for
+     * stays held back until it is put back for review. Nothing applies until an admin approves a draft. One small
+     * transaction per tool or skill; one run per server or agent at a time.
+     *
+     * @param waitingOn whether a change to this open draft waits for a second admin
+     */
+    public Again draftAgain(String tenant, String protocol, String owner, String askedBy, String askedBySub,
+                            Predicate<UUID> waitingOn, Instant now) {
+        ReentrantLock lock = againLocks.computeIfAbsent(tenant + '\u0000' + protocol + '\u0000' + owner,
+                k -> new ReentrantLock());
+        if (!lock.tryLock()) {
+            return new Again(true, 0, 0, 0, 0, 0, 0, 0);
+        }
+        try {
+            return draftAgainLocked(tenant, protocol, owner, askedBy, askedBySub, waitingOn, now);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private Again draftAgainLocked(String tenant, String protocol, String owner, String askedBy, String askedBySub,
+                                   Predicate<UUID> waitingOn, Instant now) {
+        if (!keysChecked) {
+            checkKeys();
+            keysChecked = true;
+        }
+        List<IntentCapabilitySnapshotEntity> active = snapshots.findByWsTenantNameAndKindInAndStatus(tenant, KINDS,
+                        "ACTIVE").stream()
+                .filter(s -> protocol.equals(s.getProtocol()) && owner.equals(s.getOwnerName())).toList();
+        if (active.isEmpty()) {
+            return new Again(false, 0, 0, 0, 0, 0, 0, 0);
+        }
+        Map<UUID, IntentCapabilityDefinitionEntity> defs = new HashMap<>();
+        for (IntentCapabilityDefinitionEntity d : definitions.findCurrentForOwner(tenant, protocol, owner)) {
+            defs.put(d.getSnapshotId(), d);
+        }
+        Map<String, IntentLabelEntity> labelAt = new HashMap<>();
+        for (IntentLabelEntity l : labels.rows(tenant)) {
+            if (protocol.equals(l.getProtocol()) && owner.equals(l.getOwnerName())) {
+                labelAt.put(at(l.getProtocol(), l.getOwnerName(), l.getKind(), l.getUpstreamKeyS256(),
+                        l.getEndpointS256()), l);
+            }
+        }
+        Map<String, IntentLabelDraftEntity> openAt = new HashMap<>();
+        for (IntentLabelDraftEntity d : drafts.findByWsTenantNameAndStatusAndProtocolAndOwnerName(tenant,
+                IntentLabelDraftEntity.OPEN, protocol, owner)) {
+            openAt.put(at(d.getProtocol(), d.getOwnerName(), d.getKind(), d.getUpstreamKeyS256(), d.getEndpointS256()),
+                    d);
+        }
+        Map<String, Set<String>> heldBack = rejectedPins(tenant, protocol, owner);
+        Map<String, Boolean> facts = new HashMap<>();
+        int drafted = 0;
+        int kept = 0;
+        int held = 0;
+        int waiting = 0;
+        int unreadable = 0;
+        int addressUnknown = 0;
+        int replaced = 0;
+        for (IntentCapabilitySnapshotEntity s : active) {
+            if (s.getEndpointS256() == null) {
+                addressUnknown++;
+                continue;
+            }
+            String k = at(s.getProtocol(), s.getOwnerName(), s.getKind(), s.getUpstreamKeyS256(), s.getEndpointS256());
+            IntentLabelEntity label = labelAt.get(k);
+            IntentLabelDraftEntity current = openAt.get(k);
+            if (current != null && waitingOn.test(current.getId())) {
+                waiting++; // the second admin decides that change first
+                continue;
+            }
+            if (current != null && imported(current) && current.getPin().equals(s.getPin())) {
+                kept++; // a label from an imported setup file stays until it's reviewed: drafting again would drop it
+                continue;
+            }
+            if (current == null && heldBack.getOrDefault(k, Set.of()).contains(s.getPin())) {
+                held++; // an admin rejected the draft for this version: it is put back for review first
+                continue;
+            }
+            IntentCapabilityDefinitionEntity def = defs.get(s.getId());
+            if (def == null || !s.getPin().equals(def.getPin())) {
+                unreadable++;
+                continue;
+            }
+            boolean again = reviewedFor(label, s.getPin());
+            LabelDraft draft;
+            try {
+                LabelDrafter.Declared declared = declared(tenant, s, def.getDefinitionText(), facts);
+                if (again) {
+                    StoredLabel inForce = LabelStore.stored(label);
+                    if (inForce == null) {
+                        unreadable++;
+                        continue;
+                    }
+                    draft = drafter.draftAgain(declared, new LabelPack.PackLabel(inForce.protocol(), inForce.owner(),
+                                    inForce.key(), inForce.pinFormat(), inForce.pin(), inForce.riskTier(),
+                                    inForce.label()),
+                            IN_FORCE_SOURCE + inForce.id() + "/" + inForce.version());
+                } else {
+                    draft = drafter.draft(declared);
+                }
+            } catch (RuntimeException e) {
+                unreadable++;
+                log.warn("The label drafter couldn't draft a {} of '{}' again ({})", s.getKind().toLowerCase(),
+                        s.getOwnerName(), e.getClass().getSimpleName());
+                continue;
+            }
+            String why = again ? AGAIN : why(label);
+            if (current != null && why.equals(current.getWhy()) && sameDraft(current, s, draft, noteFor(draft, label))) {
+                kept++;
+                continue;
+            }
+            try {
+                if (write(tenant, current, s, label, draft, why, askedBy, askedBySub, now)) {
+                    drafted++;
+                    if (current != null) {
+                        replaced++;
+                    }
+                } else {
+                    kept++; // an admin reviewed it while this ran: their review stands
+                }
+            } catch (DataIntegrityViolationException e) {
+                kept++; // another run drafted it first: theirs stands
+            }
+        }
+        LabelPreviews p = previews;
+        if (replaced > 0 && p != null) {
+            p.forget(tenant); // a replaced draft's label in preview stops applying at once
+        }
+        log.info("Tools and skills of '{}' drafted again at an admin's request: {} drafted, {} kept, {} held back, {} "
+                + "waiting for a second admin, {} unreadable", owner, drafted, kept, held, waiting, unreadable);
+        return new Again(false, active.size(), drafted, kept, held, waiting, unreadable, addressUnknown);
+    }
+
+    /**
+     * Whether an open draft says exactly what this draft says: the same version, drafter and reference, the same label
+     * (effect, each role's input, outside content, risk) and certainty, and the same note.
+     */
+    static boolean sameDraft(IntentLabelDraftEntity d, IntentCapabilitySnapshotEntity s, LabelDraft draft,
+                             String note) {
+        return d.getPin().equals(s.getPin()) && d.getDrafterVersion() == LabelDrafter.VERSION
+                && Objects.equals(d.getReferenceSource(), draft.referenceSource())
+                && Objects.equals(d.getEffect(), draft.effect() == null ? null : draft.effect().name())
+                && Objects.equals(d.getTargetArg(), draft.targetArg())
+                && d.isTargetIsList() == draft.targetIsList()
+                && Objects.equals(d.getActionArg(), draft.actionArg())
+                && Objects.equals(d.getQuantityArg(), draft.quantityArg())
+                && Objects.equals(d.getRecipientArg(), draft.recipientArg())
+                && d.isOutsideContent() == draft.outsideContent()
+                && Objects.equals(d.getRiskTier(), draft.riskTier() == null ? null : draft.riskTier().name())
+                && Objects.equals(d.getConfidence(), draft.confidence() == null ? null : draft.confidence().name())
+                && Objects.equals(d.getNote(), note);
     }
 
     /**
@@ -341,6 +527,26 @@ public class SetupService {
     /** Whether a draft was written from a label in an imported setup file (build order step 38). */
     public static boolean imported(IntentLabelDraftEntity d) {
         return d.getReferenceSource() != null && d.getReferenceSource().startsWith(IMPORT_SOURCE);
+    }
+
+    /**
+     * Whether an open draft stays for review even though a label approved for its version decides: one from an imported
+     * setup file, or one an admin asked to be drafted again (build order step 43).
+     */
+    public static boolean keptForReview(IntentLabelDraftEntity d) {
+        return imported(d) || AGAIN.equals(d.getWhy());
+    }
+
+    /**
+     * The note a draft starts with (build order step 43): its reference's (an imported label, a config pack's label or
+     * the label in force), otherwise the note of the label at this address, so approving a draft as it stands never
+     * drops a note an admin approved.
+     */
+    static String noteFor(LabelDraft draft, IntentLabelEntity label) {
+        if (draft.note() != null && !draft.note().isBlank()) {
+            return draft.note();
+        }
+        return label == null || label.getNote() == null || label.getNote().isBlank() ? null : label.getNote();
     }
 
     /** What importing one label did: its tool or skill, an outcome and the same in plain words, and its draft. */
@@ -445,7 +651,7 @@ public class SetupService {
                     + "Import again shortly.", null);
         }
         try {
-            if (!write(tenant, current, s, label, draft, now)) {
+            if (!write(tenant, current, s, label, draft, why(label), null, null, now)) {
                 return new ImportOutcome(kind, p.protocol(), p.owner(), name, UNREADABLE, "Its draft was reviewed while this ran. "
                         + "Import again to draft it from the file.", null);
             }
@@ -471,15 +677,17 @@ public class SetupService {
 
     /**
      * Whether an open draft already says what drafting this version again would say: the same version, drafter and
-     * config pack, and the same effect, risk and certainty (which also follow the gateway's own setup: an agent given a
-     * profile, a server marked trusted). A draft from an imported setup file stays as it is until it's reviewed or the
-     * tool changes: drafting again would drop the file's label.
+     * config pack, the same effect, risk and certainty (which also follow the gateway's own setup: an agent given a
+     * profile, a server marked trusted), and the same note to start from. A draft from an imported setup file, or one an
+     * admin asked to be drafted again, stays as it is until it's reviewed or the tool changes: drafting again would drop
+     * the label it was drafted from.
      */
-    static boolean same(IntentLabelDraftEntity d, IntentCapabilitySnapshotEntity s, LabelDraft draft) {
-        if (imported(d) && d.getPin().equals(s.getPin())) {
+    static boolean same(IntentLabelDraftEntity d, IntentCapabilitySnapshotEntity s, LabelDraft draft, String note) {
+        if (keptForReview(d) && d.getPin().equals(s.getPin())) {
             return true;
         }
         return d.getPin().equals(s.getPin()) && d.getDrafterVersion() == LabelDrafter.VERSION
+                && java.util.Objects.equals(d.getNote(), note)
                 && java.util.Objects.equals(d.getReferenceSource(), draft.referenceSource())
                 && java.util.Objects.equals(d.getEffect(), draft.effect() == null ? null : draft.effect().name())
                 && java.util.Objects.equals(d.getRiskTier(), draft.riskTier() == null ? null
@@ -489,7 +697,8 @@ public class SetupService {
     }
 
     private boolean write(String tenant, IntentLabelDraftEntity current, IntentCapabilitySnapshotEntity s,
-                          IntentLabelEntity label, LabelDraft draft, Instant now) {
+                          IntentLabelEntity label, LabelDraft draft, String why, String askedBy, String askedBySub,
+                          Instant now) {
         IntentLabelDraftEntity row = IntentLabelDraftEntity.builder()
                 .id(UUID.randomUUID())
                 .wsTenantName(tenant)
@@ -505,7 +714,7 @@ public class SetupService {
                 .snapshotId(s.getId())
                 .pinFormat(s.getPinFormat())
                 .pin(s.getPin())
-                .why(why(label))
+                .why(why)
                 .labelId(label == null ? null : label.getId())
                 .labelVersion(label == null ? null : label.getVersion())
                 .effect(draft.effect() == null ? null : draft.effect().name())
@@ -524,6 +733,9 @@ public class SetupService {
                 .questionsJson(json(draft.questions()))
                 .questionCount(draft.questions().size())
                 .referenceSource(draft.referenceSource())
+                .note(noteFor(draft, label))
+                .askedBy(askedBy)
+                .askedBySub(askedBySub)
                 .drafterVersion(LabelDrafter.VERSION)
                 .status(IntentLabelDraftEntity.OPEN)
                 .openSlot(1)

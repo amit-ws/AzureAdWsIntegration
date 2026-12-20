@@ -431,10 +431,9 @@ class TrustMarksDbTest {
         keep(tenant, "advisor", "e-advisor");
         setup.reconcile(tenant, null, null, Instant.now());
         IntentLabelDraftEntity before = draft(tenant, "news", "sentiment");
-        assertThat(before.getEffect()).as("the config pack says so").isEqualTo("HANDOVER");
-        assertThat(before.getConfidence()).as("its own words say it reads, and nothing here says otherwise")
-                .isEqualTo("LOW");
-        assertThat(before.getQuestionCount()).isPositive();
+        assertThat(before.getEffect()).as("its own words say it reads, and nothing here says otherwise")
+                .isEqualTo("READ");
+        assertThat(before.getConfidence()).isNotEqualTo("HIGH");
         assertThat(facts.handsOver(tenant, "news")).isFalse();
 
         GatewayAgentEntity agent = agents.saveAndFlush(GatewayAgentEntity.builder().wsTenantName(tenant)

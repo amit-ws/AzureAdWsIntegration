@@ -138,6 +138,9 @@ public final class LabelPack {
         if (source != null && source.startsWith(SetupService.IMPORT_SOURCE)) {
             return "Imported setup file";
         }
+        if (source != null && source.startsWith(SetupService.IN_FORCE_SOURCE)) {
+            return "Label in force"; // drafted again with the label in force as its reference (build order step 43)
+        }
         if (source == null || !source.startsWith("pack:")) {
             return source;
         }

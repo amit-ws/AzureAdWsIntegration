@@ -86,6 +86,13 @@ class LabelTransferTest {
                 + "a change or a handover low. 2 labels were left out: an older label of a tool also labelled at "
                 + "another address, "
                 + "or one this file can't carry.");
+        // Build order step 43: an export of chosen labels names its setup and version, and says a chosen label that no
+        // longer decides was left out.
+        assertThat(LabelTransfer.about("finance", 3, "2026-12-20", 16, 0, 1, true)).isEqualTo("The finance setup, "
+                + "version 3, reviewed on the Intent setup page. Tool and skill labels exported from the gateway on "
+                + "2026-12-20: 16 labels. Importing the file drafts each one for review; nothing changes until an "
+                + "admin approves it. 1 label was left out: an older label of a tool also labelled at another "
+                + "address, one this file can't carry, or one chosen that no longer decides.");
 
         when(labels.rows("empty")).thenReturn(List.of(rows.get(3)));
         assertThat(transfer.export("empty", NOW)).as("only drafts: nothing to export").isNull();

@@ -65,29 +65,47 @@ class SetupServiceTest {
         IntentLabelDraftEntity d = IntentLabelDraftEntity.builder().pin("pin-1").drafterVersion(LabelDrafter.VERSION)
                 .referenceSource("pack:finance/2").effect("READ").riskTier("NONE").confidence("MEDIUM").build();
         assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM,
-                "pack:finance/2"))).isTrue();
+                "pack:finance/2"), null)).isTrue();
         assertThat(SetupService.same(d, kept, draft(ToolEffect.HANDOVER, LabelRiskTier.MEDIUM, Confidence.HIGH,
-                "pack:finance/2"))).as("its agent got a gateway profile").isFalse();
+                "pack:finance/2"), null)).as("its agent got a gateway profile").isFalse();
         assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.HIGH,
-                "pack:finance/2"))).as("its server was marked trusted").isFalse();
+                "pack:finance/2"), null)).as("its server was marked trusted").isFalse();
         assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.MEDIUM, Confidence.MEDIUM,
-                "pack:finance/2"))).isFalse();
-        assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM, null)))
-                .isFalse();
+                "pack:finance/2"), null)).isFalse();
+        assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM, null),
+                null)).isFalse();
         assertThat(SetupService.same(d, IntentCapabilitySnapshotEntity.builder().pin("pin-2").build(),
-                draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM, "pack:finance/2"))).isFalse();
+                draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM, "pack:finance/2"), null)).isFalse();
         d.setDrafterVersion(LabelDrafter.VERSION - 1);
         assertThat(SetupService.same(d, kept, draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM,
-                "pack:finance/2"))).as("drafting changed since").isFalse();
+                "pack:finance/2"), null)).as("drafting changed since").isFalse();
         IntentLabelDraftEntity nothing = IntentLabelDraftEntity.builder().pin("pin-1")
                 .drafterVersion(LabelDrafter.VERSION).effect(null).riskTier("HIGH").confidence("LOW").build();
-        assertThat(SetupService.same(nothing, kept, draft(null, LabelRiskTier.HIGH, Confidence.LOW, null))).isTrue();
+        assertThat(SetupService.same(nothing, kept, draft(null, LabelRiskTier.HIGH, Confidence.LOW, null), null))
+                .isTrue();
 
         IntentLabelDraftEntity imported = IntentLabelDraftEntity.builder().pin("pin-1").drafterVersion(1)
                 .referenceSource(SetupService.IMPORT_SOURCE + "file").effect("WRITE").riskTier("LOW")
                 .confidence("LOW").build();
         assertThat(SetupService.same(imported, kept, draft(ToolEffect.HANDOVER, LabelRiskTier.MEDIUM, Confidence.HIGH,
-                null))).as("a file's label stays until it's reviewed").isTrue();
+                null), null)).as("a file's label stays until it's reviewed").isTrue();
+
+        // Build order step 43: a draft starts with a note; a different note to start from drafts it again, and a draft
+        // an admin asked for stays until it's reviewed, like a file's, until the tool changes.
+        IntentLabelDraftEntity noted = IntentLabelDraftEntity.builder().pin("pin-1")
+                .drafterVersion(LabelDrafter.VERSION).referenceSource("pack:finance/2").effect("READ")
+                .riskTier("NONE").confidence("MEDIUM").note("Latest price, by symbol.").build();
+        LabelDraft read = draft(ToolEffect.READ, LabelRiskTier.NONE, Confidence.MEDIUM, "pack:finance/2");
+        assertThat(SetupService.same(noted, kept, read, "Latest price, by symbol.")).isTrue();
+        assertThat(SetupService.same(noted, kept, read, "Another note.")).as("the note to start from changed")
+                .isFalse();
+        assertThat(SetupService.same(noted, kept, read, null)).isFalse();
+        IntentLabelDraftEntity again = IntentLabelDraftEntity.builder().pin("pin-1").drafterVersion(1)
+                .why(SetupService.AGAIN).effect("READ").riskTier("NONE").confidence("HIGH").build();
+        assertThat(SetupService.same(again, kept, draft(ToolEffect.WRITE, LabelRiskTier.HIGH, Confidence.LOW, null),
+                null)).as("drafted again at an admin's request: it stays until it's reviewed").isTrue();
+        assertThat(SetupService.same(again, IntentCapabilitySnapshotEntity.builder().pin("pin-2").build(),
+                read, null)).as("until the tool changes").isFalse();
     }
 
     private static LabelDraft draft(ToolEffect effect, LabelRiskTier tier, Confidence confidence, String reference) {

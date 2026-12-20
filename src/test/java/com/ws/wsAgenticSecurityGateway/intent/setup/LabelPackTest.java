@@ -72,15 +72,15 @@ class LabelPackTest {
         }
 
         @Test
-        @DisplayName("loads cleanly: the 8 Alpha Vantage tools, the 4 demo tools and the 4 demo skills, as pack "
-                + "'finance' version 1")
+        @DisplayName("loads cleanly: the 8 Alpha Vantage tools, the 4 demo tools and the 4 demo skills, as the "
+                + "finance setup's version 3, exported from the Intent setup page")
         void loadsCleanly() {
             assertThat(pack.labels()).hasSize(16);
             assertThat(pack.labels().stream().filter(p -> p.type() == CapabilityType.TOOL)).hasSize(12);
             assertThat(pack.labels().stream().filter(p -> p.type() == CapabilityType.SKILL)).hasSize(4);
             assertThat(pack.id()).isEqualTo("finance");
-            assertThat(pack.packVersion()).isEqualTo(2);
-            assertThat(pack.source()).isEqualTo("pack:finance/2");
+            assertThat(pack.packVersion()).isEqualTo(3);
+            assertThat(pack.source()).isEqualTo("pack:finance/3");
             assertThat(pack.displayName()).isEqualTo("Finance reference pack");
         }
 

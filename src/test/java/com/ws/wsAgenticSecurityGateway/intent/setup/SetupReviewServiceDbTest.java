@@ -70,6 +70,8 @@ class SetupReviewServiceDbTest {
     @Autowired
     private SetupReviewService reviews;
     @Autowired
+    private LabelTransfer transfer;
+    @Autowired
     private SetupDraftView view;
     @Autowired
     private IntentLabelDraftRepository drafts;
@@ -353,6 +355,11 @@ class SetupReviewServiceDbTest {
         String tenant = tenant();
         keepFinance(tenant);
         setup.reconcile(tenant, null, null, Instant.now());
+        assertThat(open(tenant)).as("what the servers write alone makes no draft sure").noneMatch(
+                SetupReviewService::bulkCandidate);
+        // The finance setup file, imported: written for these exact versions, it makes the drafts that agree sure.
+        assertThat(transfer.importFile(tenant, read("intent/packs/finance/labels.json")
+                .getBytes(StandardCharsets.UTF_8), Instant.now()).refusal()).isNull();
         List<IntentLabelDraftEntity> all = open(tenant);
         List<UUID> ids = all.stream().map(IntentLabelDraftEntity::getId).toList();
         long sure = all.stream().filter(SetupReviewService::bulkCandidate).count();
@@ -440,7 +447,7 @@ class SetupReviewServiceDbTest {
         String tenant = tenant();
         keep(tenant, "broker", declarations("broker"));
         setup.reconcile(tenant, null, null, Instant.now());
-        IntentLabelDraftEntity d = draft(tenant, "broker", "market_data");
+        IntentLabelDraftEntity d = draft(tenant, "broker", "send_report");
         ExecutorService pool = Executors.newFixedThreadPool(2);
         CountDownLatch go = new CountDownLatch(1);
         List<SetupReviewService.Review> outcomes = new ArrayList<>();
@@ -463,7 +470,7 @@ class SetupReviewServiceDbTest {
         }
         assertThat(outcomes).extracting(SetupReviewService.Review::status)
                 .containsExactlyInAnyOrder(SetupReviewService.Status.DONE, SetupReviewService.Status.CONFLICT);
-        StoredLabel label = label(tenant, "broker", "market_data");
+        StoredLabel label = label(tenant, "broker", "send_report");
         assertThat(label.version()).isEqualTo(1);
         assertThat(store.history(tenant, label.id())).hasSize(2);
     }

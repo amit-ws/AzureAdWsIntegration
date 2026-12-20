@@ -27,6 +27,7 @@ import java.util.Set;
  * @param evidence        every signal read, server text included (marked as written by the server: not verified)
  * @param questions       what a person has to answer before approving: signals that disagree, or a gap
  * @param referenceSource the config pack whose label for this exact version was read, or null
+ * @param note            the note of that label (build order step 43), which the draft starts with, or null
  */
 public record LabelDraft(
         ToolEffect effect,
@@ -42,13 +43,23 @@ public record LabelDraft(
         List<InputRole> roles,
         List<Evidence> evidence,
         List<String> questions,
-        String referenceSource) {
+        String referenceSource,
+        String note) {
 
     public LabelDraft {
         flags = flags == null ? Set.of() : Set.copyOf(flags);
         roles = roles == null ? List.of() : List.copyOf(roles);
         evidence = evidence == null ? List.of() : List.copyOf(evidence);
         questions = questions == null ? List.of() : List.copyOf(questions);
+    }
+
+    /** A draft with no note of its own. */
+    public LabelDraft(ToolEffect effect, String targetArg, boolean targetIsList, String actionArg, String quantityArg,
+                      String recipientArg, boolean outsideContent, LabelRiskTier riskTier, Set<Lexicon.Flag> flags,
+                      Confidence confidence, List<InputRole> roles, List<Evidence> evidence, List<String> questions,
+                      String referenceSource) {
+        this(effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg, outsideContent, riskTier, flags,
+                confidence, roles, evidence, questions, referenceSource, null);
     }
 
     /**

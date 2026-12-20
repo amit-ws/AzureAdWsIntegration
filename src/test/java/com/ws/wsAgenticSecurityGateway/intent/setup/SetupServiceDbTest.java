@@ -107,15 +107,16 @@ class SetupServiceDbTest {
             assertThat(d.getWhy()).isEqualTo("NEW");
             assertThat(d.getOpenSlot()).isEqualTo(1);
             assertThat(d.getEndpointS256()).isEqualTo("e-" + d.getOwnerName());
-            assertThat(d.getReferenceSource()).as("the pack was written for these exact versions")
-                    .isEqualTo("pack:finance/2");
+            // Build order step 43: drafting reads what the tools declare and the gateway's own setup, never a config
+            // pack shipped with the gateway; a setup file an admin imports is how a written reference comes in.
+            assertThat(d.getReferenceSource()).as("no config pack shipped with the gateway is read").isNull();
             assertThat(d.getDrafterVersion()).isEqualTo(LabelDrafter.VERSION);
         });
         IntentLabelDraftEntity order = draft(tenant, "broker", "place_order");
         assertThat(order.getEffect()).isEqualTo("WRITE");
-        assertThat(order.getRiskTier()).isEqualTo("HIGH");
-        assertThat(order.getConfidence()).isEqualTo("HIGH");
-        assertThat(order.getTargetArg()).isEqualTo("symbol");
+        assertThat(order.getRiskTier()).as("a trade's risk is a person's call").isEqualTo("MEDIUM");
+        assertThat(order.getConfidence()).isEqualTo("LOW");
+        assertThat(order.getQuestionCount()).isPositive();
         assertThat(order.getActionArg()).isEqualTo("side");
         assertThat(order.getQuantityArg()).isEqualTo("quantity");
         assertThat(draft(tenant, "broker", "send_report").getRecipientArg()).isEqualTo("to");

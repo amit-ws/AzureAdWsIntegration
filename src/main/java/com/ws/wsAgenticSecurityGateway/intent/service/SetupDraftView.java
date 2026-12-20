@@ -404,6 +404,8 @@ public class SetupDraftView {
         m.put("questions", read(d.getQuestionsJson(), STRINGS));
         m.put("referenceSource", d.getReferenceSource() == null ? null : LabelPack.displayName(d.getReferenceSource()));
         m.put("imported", SetupService.imported(d)); // drafted from a label in an imported setup file (step 38)
+        // The note the draft starts with (step 43): its reference's or the label in force's, kept when approved as is.
+        m.put("labelNote", d.getNote());
         m.put("drafterVersion", d.getDrafterVersion());
         m.put("item", d.getSnapshotId().toString());
         // The label at this address today, read now, as an approval reads it: an approved or stale one keeps deciding
@@ -622,6 +624,8 @@ public class SetupDraftView {
         m.put("name", d.getUpstreamKey());
         m.put("publicName", d.getPublishedName());
         m.put("why", why(d.getWhy()));
+        // Who asked for it to be drafted again (build order step 43); null when the gateway drafted it on its own.
+        m.put("askedBy", d.getAskedBy());
         m.put("effect", lower(d.getEffect()));
         m.put("targetArg", d.getTargetArg());
         m.put("targetIsList", d.isTargetIsList());
@@ -655,6 +659,7 @@ public class SetupDraftView {
         m.put("recipientArg", l.recipientArg());
         m.put("outsideContent", l.outsideContent());
         m.put("riskTier", s.riskTier() == null ? null : s.riskTier().name().toLowerCase(Locale.ROOT));
+        m.put("note", l.note()); // so the page shows the note in force next to the one the draft starts with (step 43)
         m.put("source", LabelPack.displayName(s.source()));
         m.put("approvedBy", s.approvedBy());
         m.put("approvedAt", s.approvedAt() == null ? null : s.approvedAt().toString());
@@ -685,6 +690,7 @@ public class SetupDraftView {
             why.put("new", 0);
             why.put("changed", 0);
             why.put("notReviewed", 0);
+            why.put("again", 0);
             q.put("byWhy", why);
             return q;
         });
@@ -708,6 +714,7 @@ public class SetupDraftView {
         return switch (code) {
             case "NEW" -> "new";
             case "CHANGED" -> "changed";
+            case "AGAIN" -> "again";
             default -> "notReviewed";
         };
     }

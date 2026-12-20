@@ -246,6 +246,23 @@ public class IntentDraftsController {
                 admin.recordedName(), admin.sub(), Instant.now()));
     }
 
+    /**
+     * Drafts one server's or agent's tools and skills again (build order step 43), those reviewed for their version
+     * included, so its labels can be reviewed afresh; nothing applies until an admin approves a draft.
+     */
+    @PostMapping("/queues/draft-again")
+    public ResponseEntity<?> draftAgain(HttpServletRequest request, @RequestBody(required = false) TargetRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        if (body == null || !queue(body.protocol(), body.server())) {
+            return error(HttpStatus.BAD_REQUEST, NAME_SERVER);
+        }
+        return answer(() -> reviews.draftAgain(admin.tenant(), body.protocol(), body.server(), admin.recordedName(),
+                admin.sub(), Instant.now()));
+    }
+
     private static boolean queue(String protocol, String server) {
         return ("MCP".equals(protocol) || "A2A".equals(protocol)) && server != null && !server.isBlank()
                 && server.length() <= 255;
@@ -332,6 +349,39 @@ public class IntentDraftsController {
         if (file == null) {
             return error(HttpStatus.NOT_FOUND, LabelTransfer.NOTHING_TO_EXPORT);
         }
+        return file(file);
+    }
+
+    /**
+     * The labels an admin chose, as the setup file of a named setup and version (build order step 43), so a setup made
+     * on the page ships as a file; 400 when the request can't be used, 404 when none of the chosen labels decides here.
+     */
+    @PostMapping("/labels/export")
+    public ResponseEntity<?> exportChosen(HttpServletRequest request,
+                                          @RequestBody(required = false) LabelTransfer.ExportRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        String refusal = LabelTransfer.refusal(body);
+        if (refusal != null) {
+            return error(HttpStatus.BAD_REQUEST, refusal);
+        }
+        LabelTransfer.Export file;
+        try {
+            file = transfer.export(admin.tenant(), body, Instant.now());
+        } catch (RuntimeException e) {
+            log.warn("The chosen labels couldn't be exported ({})", e.getClass().getSimpleName());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5")
+                    .cacheControl(CacheControl.noStore()).body(Map.of("error", NOT_EXPORTED));
+        }
+        if (file == null) {
+            return error(HttpStatus.NOT_FOUND, LabelTransfer.NONE_CHOSEN);
+        }
+        return file(file);
+    }
+
+    private static ResponseEntity<?> file(LabelTransfer.Export file) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .contentType(MediaType.APPLICATION_JSON)
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()

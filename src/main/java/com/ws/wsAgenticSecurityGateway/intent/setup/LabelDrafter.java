@@ -191,6 +191,22 @@ public final class LabelDrafter {
     /** How a draft names an imported setup file in its evidence and questions. */
     static final String IMPORTED_FILE = "imported setup file";
 
+    /**
+     * Drafts a tool or skill again with the label in force for this exact version as its reference (build order step
+     * 43), read like a config pack's label: the tool's own signals still count, the stricter wins, and where they
+     * disagree the draft asks, so drafting again never loosens what an admin approved. The draft starts with that
+     * label's note. Never throws for anything a server or agent declares.
+     *
+     * @param inForce the label in force, written for exactly this version
+     * @param source  where it came from, kept as the draft's reference source
+     */
+    public LabelDraft draftAgain(Declared d, LabelPack.PackLabel inForce, String source) {
+        return draft(d, new Reference(inForce, source, IN_FORCE));
+    }
+
+    /** How a draft names the label in force in its evidence and questions. */
+    static final String IN_FORCE = "label in force";
+
     private LabelDraft draft(Declared d, Reference reference) {
         JsonNode def;
         try {
@@ -900,7 +916,8 @@ public final class LabelDrafter {
             Confidence confidence = confidence(effect);
             return new LabelDraft(effect, targetArg, targetArg != null && targetIsList, actionArg, quantityArg,
                     recipientArg, outside, tier, flags, confidence, roles, evidence, List.copyOf(questions),
-                    reference == null ? null : reference.source());
+                    reference == null ? null : reference.source(),
+                    reference == null ? null : reference.label().label().note());
         }
 
         /** The config pack's label was written for this exact version: its inputs stand, a strong clash is asked. */

@@ -68,7 +68,87 @@ class IntentDraftsControllerTest {
         assertThat(controller.withdrawChange(id, none).getStatusCode().value()).isEqualTo(401);
         assertThat(controller.exportLabels(none).getStatusCode().value()).isEqualTo(401);
         assertThat(controller.importLabels(none).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.draftAgain(none, new IntentDraftsController.TargetRequest("MCP", "broker", null))
+                .getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.exportChosen(none, new LabelTransfer.ExportRequest("finance", 3, List.of(id)))
+                .getStatusCode().value()).isEqualTo(401);
         verifyNoInteractions(view, reviews, transfer);
+    }
+
+    @Test
+    @DisplayName("step 43: Draft again needs a known kind of queue, runs for the admin's tenant as the admin signed in, "
+            + "and a run already going is a 409")
+    void draftAgain() {
+        for (IntentDraftsController.TargetRequest bad : java.util.Arrays.asList(null,
+                new IntentDraftsController.TargetRequest("SMTP", "broker", null),
+                new IntentDraftsController.TargetRequest("MCP", " ", null),
+                new IntentDraftsController.TargetRequest("A2A", "x".repeat(256), null))) {
+            ResponseEntity<?> r = controller.draftAgain(signedIn("acme.example"), bad);
+            assertThat(r.getStatusCode().value()).isEqualTo(400);
+            assertThat(body(r)).containsKey("error");
+        }
+        verifyNoInteractions(reviews);
+
+        when(reviews.draftAgain(eq("acme.example"), eq("MCP"), eq("broker"), eq("gw-admin"), eq("sub-1"), any()))
+                .thenReturn(new SetupReviewService.Review(SetupReviewService.Status.DONE, null,
+                        Map.of("drafted", 4, "text", "4 drafts written.")));
+        ResponseEntity<?> r = controller.draftAgain(signedIn("acme.example"),
+                new IntentDraftsController.TargetRequest("MCP", "broker", null));
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(r.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(body(r)).containsEntry("drafted", 4);
+
+        when(reviews.draftAgain(eq("acme.example"), eq("A2A"), eq("news"), eq("gw-admin"), eq("sub-1"), any()))
+                .thenReturn(new SetupReviewService.Review(SetupReviewService.Status.CONFLICT,
+                        SetupReviewService.AGAIN_BUSY, Map.of()));
+        ResponseEntity<?> busy = controller.draftAgain(signedIn("acme.example"),
+                new IntentDraftsController.TargetRequest("A2A", "news", null));
+        assertThat(busy.getStatusCode().value()).isEqualTo(409);
+        assertThat(body(busy)).containsEntry("error", SetupReviewService.AGAIN_BUSY);
+
+        when(reviews.draftAgain(eq("acme.example"), eq("MCP"), eq("gone"), eq("gw-admin"), eq("sub-1"), any()))
+                .thenThrow(new IllegalStateException("db down"));
+        ResponseEntity<?> down = controller.draftAgain(signedIn("acme.example"),
+                new IntentDraftsController.TargetRequest("MCP", "gone", null));
+        assertThat(down.getStatusCode().value()).isEqualTo(503);
+        assertThat(String.valueOf(body(down))).doesNotContain("db down");
+    }
+
+    @Test
+    @DisplayName("step 43: an export of chosen labels is refused in plain words when it can't be used, is the named "
+            + "setup's file when it can, and a 404 when none of the chosen labels decides here")
+    void exportChosen() {
+        String one = "00000000-0000-0000-0000-0000000000a1";
+        ResponseEntity<?> nameless = controller.exportChosen(signedIn("acme.example"),
+                new LabelTransfer.ExportRequest("Finance setup", 3, List.of(one)));
+        assertThat(nameless.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(nameless)).containsEntry("error", LabelTransfer.BAD_NAME);
+        assertThat(controller.exportChosen(signedIn("acme.example"), null).getStatusCode().value()).isEqualTo(400);
+        assertThat(controller.exportChosen(signedIn("acme.example"), new LabelTransfer.ExportRequest("finance",
+                null, List.of(one))).getStatusCode().value()).isEqualTo(400);
+        verifyNoInteractions(transfer);
+
+        LabelTransfer.ExportRequest req = new LabelTransfer.ExportRequest("finance", 3, List.of(one));
+        byte[] file = "{\"pack\":\"finance\"}\n".getBytes(StandardCharsets.UTF_8);
+        when(transfer.export(eq("acme.example"), eq(req), any())).thenReturn(new LabelTransfer.Export(
+                "finance-setup-v3.json", file, 1, 0, 0));
+        ResponseEntity<?> r = controller.exportChosen(signedIn("acme.example"), req);
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(r.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(r.getHeaders().getFirst("Content-Disposition"))
+                .isEqualTo("attachment; filename=\"finance-setup-v3.json\"");
+        assertThat(r.getHeaders().getFirst("X-Labels-Written")).isEqualTo("1");
+        assertThat((byte[]) r.getBody()).isEqualTo(file);
+
+        when(transfer.export(eq("empty.example"), eq(req), any())).thenReturn(null);
+        ResponseEntity<?> none = controller.exportChosen(signedIn("empty.example"), req);
+        assertThat(none.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(none)).containsEntry("error", LabelTransfer.NONE_CHOSEN);
+
+        when(transfer.export(eq("down.example"), eq(req), any())).thenThrow(new IllegalStateException("db down"));
+        ResponseEntity<?> down = controller.exportChosen(signedIn("down.example"), req);
+        assertThat(down.getStatusCode().value()).isEqualTo(503);
+        assertThat(String.valueOf(body(down))).doesNotContain("db down");
     }
 
     @Test

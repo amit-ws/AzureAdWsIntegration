@@ -511,7 +511,8 @@ public class SetupReviewService {
         List<String> problems = new ArrayList<>();
         ReviewRules.Proposed proposed = request == null || request.label() == null ? drafted
                 : parse(request.label(), problems);
-        boolean edited = proposed != null && !sameChecks(proposed, drafted);
+        // A changed note is the admin's own writing too (build order step 43): the label records them as its writer.
+        boolean edited = proposed != null && (!sameChecks(proposed, drafted) || !sameNote(proposed, drafted));
         Set<String> inputs = ReviewRules.inputNames(declared(d));
         if (proposed != null) {
             problems.addAll(ReviewRules.problems(type, proposed, inputs));
@@ -633,6 +634,15 @@ public class SetupReviewService {
                 && java.util.Objects.equals(a.actionArg(), b.actionArg())
                 && java.util.Objects.equals(a.quantityArg(), b.quantityArg())
                 && java.util.Objects.equals(a.recipientArg(), b.recipientArg());
+    }
+
+    /** Whether two labels carry the same note, blank counting as none and surrounding spaces ignored. */
+    static boolean sameNote(ReviewRules.Proposed a, ReviewRules.Proposed b) {
+        return java.util.Objects.equals(noteOf(a), noteOf(b));
+    }
+
+    private static String noteOf(ReviewRules.Proposed p) {
+        return p.note() == null || p.note().isBlank() ? null : p.note().strip();
     }
 
     /** The page's words as a label; null, with the problem added, when what it does or its risk isn't one we know. */
@@ -1272,6 +1282,8 @@ public class SetupReviewService {
     static final String GROUP_REASON = "Give a reason of 10 to 500 characters for the group, in plain text.";
     static final String TARGET_DAYS = "Choose " + ReviewTargets.MIN_DAYS + " to " + ReviewTargets.MAX_DAYS + " days.";
     static final String NO_SUCH_QUEUE = "There is no such server or agent.";
+    public static final String AGAIN_BUSY = "Its tools and skills are being drafted again already. Try again in a moment.";
+    public static final String AGAIN_NONE = "This server or agent lists no tools or skills here, so there is nothing to draft.";
     static final String TARGET_RACE = "Another admin set it at the same time. Reload the page.";
     private static final java.util.regex.Pattern GROUP_ID = java.util.regex.Pattern.compile("[A-Za-z0-9_-]{16}");
 
@@ -1371,6 +1383,65 @@ public class SetupReviewService {
         body.put("setBy", saved.getSetBy());
         body.put("setAt", saved.getSetAt().toInstant(ZoneOffset.UTC).toString());
         return Review.done(body);
+    }
+
+    /**
+     * Drafts a server's or agent's tools and skills again at an admin's request (build order step 43), those reviewed
+     * for their version included, so its labels can be reviewed afresh; a draft with a change waiting for a second
+     * admin is left as it is. Nothing applies until an admin approves a draft. The answer counts what happened and
+     * says it in plain words.
+     */
+    public Review draftAgain(String tenant, String protocol, String owner, String actor, String actorSub, Instant now) {
+        if (snapshots.findByWsTenantNameAndProtocolAndOwnerName(tenant, protocol, owner).isEmpty()) {
+            return Review.refused(Status.NOT_FOUND, NO_SUCH_QUEUE);
+        }
+        SetupService.Again a = setup.draftAgain(tenant, protocol, owner, actor, actorSub,
+                draftId -> changes.findFirstByWsTenantNameAndKindAndSubjectIdAndStatus(tenant,
+                        IntentPendingChangeEntity.LABEL_LOOSEN, draftId, IntentPendingChangeEntity.WAITING)
+                        .isPresent(), now);
+        if (a.busy()) {
+            return Review.refused(Status.CONFLICT, AGAIN_BUSY);
+        }
+        if (a.listed() == 0) {
+            return Review.refused(Status.NOT_FOUND, AGAIN_NONE);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("protocol", protocol);
+        body.put("server", owner);
+        body.put("listed", a.listed());
+        body.put("drafted", a.drafted());
+        body.put("kept", a.kept());
+        body.put("held", a.held());
+        body.put("waiting", a.waiting());
+        body.put("unreadable", a.unreadable());
+        body.put("addressUnknown", a.addressUnknown());
+        body.put("text", againText(a));
+        return Review.done(body);
+    }
+
+    /** What drafting again did, in plain words. */
+    static String againText(SetupService.Again a) {
+        StringBuilder b = new StringBuilder();
+        b.append(a.drafted()).append(a.drafted() == 1 ? " draft" : " drafts").append(" written");
+        if (a.kept() > 0) {
+            b.append(", ").append(a.kept()).append(" already up to date");
+        }
+        b.append(". Nothing applies until an admin approves a draft.");
+        if (a.held() > 0) {
+            b.append(' ').append(a.held()).append(a.held() == 1 ? " was" : " were")
+                    .append(" held back because an admin rejected the draft for that version: put it back for review")
+                    .append(" to draft it again.");
+        }
+        if (a.waiting() > 0) {
+            b.append(' ').append(a.waiting()).append(a.waiting() == 1 ? " has" : " have")
+                    .append(" a change waiting for a second admin: decide that first.");
+        }
+        if (a.unreadable() + a.addressUnknown() > 0) {
+            int n = a.unreadable() + a.addressUnknown();
+            b.append(' ').append(n).append(" couldn't")
+                    .append(" be drafted yet: what it declares or where it is isn't known yet. Try again shortly.");
+        }
+        return b.toString();
     }
 
     /**
