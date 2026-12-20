@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
+import com.ws.wsAgenticSecurityGateway.intent.service.WordingSamples;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStore;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
@@ -109,6 +110,20 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     static final String WAITS_TEXT = "It decides only while \"%s\" is in force, so the person is asked every time; "
             + "that approval isn't in force now.";
     static final String FAILS_TEXT = "It fails the gateway's checks: %s";
+    // Editing a text's wording (build order step 54).
+    static final String NOT_WORDING = "Only a text's wording can be edited here; the rest of a config pack comes from "
+            + "its file.";
+    static final String NO_EDIT = "No edit of this text is waiting for approval.";
+    static final String EDIT_REFUSED = "This wording can't be saved yet.";
+    static final String WRITE_TEXT = "Write the text: 1 to %d characters on one line.";
+    static final String TEXT_TOO_LONG = "The text must be 1 to %d characters on one line.";
+    static final String ONE_TOO_LONG = "The wording for one must be 1 to %d characters on one line.";
+    static final String NO_ONE = "This text names no number, so it has no wording for one.";
+    static final String LEAVES_OUT = "It leaves out %s, so people won't see %s.";
+    static final String LEAVES_OUT_ONE = "Its wording for one leaves out %s, so people won't see %s.";
+    /** The longest a text may be, as in a pack file. */
+    static final int TEXT_MOST = 300;
+
     /** How many packs' checks of the pack alone are kept. */
     static final int KEPT_CHECKS = 64;
     /** The most doors whose words are kept worked out at once; past it they are worked out again. */
@@ -124,6 +139,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     }
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final java.util.regex.Pattern CONTROL = java.util.regex.Pattern.compile("[\\p{Cntrl}]");
     private static final TypeReference<List<PackFile.Need>> NEEDS = new TypeReference<>() {
     };
     private static final TypeReference<List<Bound>> BOUNDS = new TypeReference<>() {
@@ -876,6 +892,14 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                 return new Refused(RETIRED_ITEM);
             }
             LabelStore.TenantLabels deciding = labels.deciding(tenant);
+            if (r.hasProposal()) {
+                WordingCheck c = checkWaitingEdit(r);
+                if (!c.ok()) {
+                    return new Refused(EDIT_REFUSED, c.problems());
+                }
+                String refused = approveEdit(r, deciding, at, adminSub, adminName, why);
+                return refused != null ? new Refused(refused) : new Done(List.of(r), Map.of());
+            }
             ItemView v = viewOf(tenant, door, r, deciding);
             if (v.state() == State.IN_FORCE) {
                 return new Unchanged();
@@ -940,11 +964,22 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     continue;
                 }
                 ItemView v = viewOf.get(r.getId());
-                if (v.state() == State.IN_FORCE) {
+                if (v.state() == State.IN_FORCE && !r.hasProposal()) {
                     continue;
                 }
                 if (!Objects.equals(seen.get(r.getId()), r.getVersion())) {
                     skipped.put(r.getTitle(), "it changed since the page was read");
+                    continue;
+                }
+                if (r.hasProposal()) {
+                    WordingCheck c = checkWaitingEdit(r);
+                    String refused = c.ok() ? approveEdit(r, deciding, at, adminSub, adminName, why)
+                            : String.join(" ", c.problems());
+                    if (refused != null) {
+                        skipped.put(r.getTitle(), refused);
+                    } else {
+                        changed.add(r);
+                    }
                     continue;
                 }
                 PackValidator.Finding refusal = v.refusal();
@@ -1055,8 +1090,312 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         r.setApprovedByName(adminName);
         clearSuspension(r);
         items.save(r);
-        event(r, IntentPackEventEntity.APPROVED, at, adminSub, adminName, reason, r.getBound(), null);
+        event(r, IntentPackEventEntity.APPROVED, at, adminSub, adminName, reason, r.getBound(), null,
+                PackSection.WORDING.name().equals(r.getSection()) ? r.getBody() : null);
         return null;
+    }
+
+    // ── Editing a text's wording (build order step 54) ─────────────────────────────────────────────────────
+
+    /**
+     * An edited wording, checked as a pack file's would be: what keeps it from being saved, in plain words, and what an
+     * admin should know before approving it.
+     *
+     * @param key      the text it words
+     * @param text     the text, trimmed
+     * @param textOne  its wording for one, trimmed, or null
+     * @param problems what keeps it from being saved (none means it can be)
+     * @param warnings what it leaves out that people would otherwise see
+     */
+    public record WordingCheck(WordingKey key, String text, String textOne, List<String> problems,
+                               List<String> warnings) {
+
+        public WordingCheck {
+            problems = List.copyOf(problems);
+            warnings = List.copyOf(warnings);
+        }
+
+        public boolean ok() {
+            return problems.isEmpty();
+        }
+
+        /** The item's body for this wording, as a pack file would hold it. */
+        ObjectNode body() {
+            ObjectNode b = MAPPER.createObjectNode();
+            b.put("text", text);
+            if (textOne != null) {
+                b.put("textOne", textOne);
+            }
+            return b;
+        }
+    }
+
+    /**
+     * Checks an edited wording of a text (build order step 54) with the checks a pack file's texts get (build order
+     * steps 46 and 52): the text's length and lines, a wording for one only where the text counts, only the values the
+     * gateway fills in for it, and none of the gateway's own details. It warns where the text leaves out a value
+     * people would otherwise see.
+     */
+    public WordingCheck checkWording(WordingKey key, String title, String text, String textOne) {
+        String t = text == null ? "" : text.strip();
+        String one = textOne == null || textOne.isBlank() ? null : textOne.strip();
+        List<String> problems = new ArrayList<>();
+        if (t.isEmpty()) {
+            problems.add(String.format(WRITE_TEXT, TEXT_MOST));
+        } else if (t.length() > TEXT_MOST || CONTROL.matcher(t).find()) {
+            problems.add(String.format(TEXT_TOO_LONG, TEXT_MOST));
+        }
+        if (one != null && !key.one()) {
+            problems.add(NO_ONE);
+            one = null;
+        } else if (one != null && (one.length() > TEXT_MOST || CONTROL.matcher(one).find())) {
+            problems.add(String.format(ONE_TOO_LONG, TEXT_MOST));
+        }
+        WordingCheck draft = new WordingCheck(key, t, one, List.of(), List.of());
+        if (problems.isEmpty()) {
+            ObjectNode body = draft.body();
+            PackFile.Item item = new PackFile.Item(PackSection.WORDING, key.key(), title == null || title.isBlank()
+                    ? key.key() : title, body, CanonicalJson.s256(CanonicalJson.bytes(body)), List.of());
+            for (PackValidator.Finding f : PackValidator.alone(List.of(item), ceilings)) {
+                if (f.refuses()) {
+                    problems.add(f.text());
+                }
+            }
+        }
+        List<String> warnings = new ArrayList<>();
+        for (String fill : new TreeSet<>(key.fills())) {
+            String meaning = WordingKey.meaningOf(fill);
+            if (!t.isEmpty() && !t.contains("{" + fill + "}")) {
+                warnings.add(String.format(LEAVES_OUT, "{" + fill + "}", meaning));
+            }
+            if (one != null && !one.contains("{" + fill + "}") && !"limit".equals(fill) && !"count".equals(fill)) {
+                warnings.add(String.format(LEAVES_OUT_ONE, "{" + fill + "}", meaning));
+            }
+        }
+        return new WordingCheck(key, t, one, problems, warnings);
+    }
+
+    /** A waiting edit, checked again as it is approved: the gateway's checks may have changed since it was saved. */
+    private WordingCheck checkWaitingEdit(IntentPackItemEntity r) {
+        Optional<WordingKey> key = WordingKey.of(r.getItemKey());
+        if (key.isEmpty()) {
+            return new WordingCheck(null, "", null, List.of(NOT_WORDING), List.of());
+        }
+        try {
+            JsonNode b = MAPPER.readTree(r.getProposedBody());
+            return checkWording(key.get(), r.getTitle(), b.path("text").asText(null), b.path("textOne").asText(null));
+        } catch (Exception e) {
+            return new WordingCheck(key.get(), "", null, List.of(String.format(WRITE_TEXT, TEXT_MOST)), List.of());
+        }
+    }
+
+    /**
+     * An admin edits a text's wording on a door (build order step 54). A draft's text changes at once: it decides
+     * nothing until an admin approves it. A text that is approved keeps showing while the edit waits beside it for an
+     * admin's approval, so people never read words nobody approved. An edit that fails the checks is refused with what
+     * to fix; an edit back to the approved text drops the waiting edit.
+     */
+    public Result editWording(String tenant, String door, UUID id, long expectedVersion, String text, String textOne,
+                              String reason, String adminSub, String adminName, String requestId) {
+        if (!validReason(reason)) {
+            return new Invalid(BAD_REASON);
+        }
+        if (id == null) {
+            return new NotFound();
+        }
+        String why = reason.strip();
+        return write(tenant, (at) -> {
+            IntentPackItemEntity r = items.findById(id).orElse(null);
+            if (r == null || !tenant.equals(r.getWsTenantName()) || !door.equals(r.getDoorClientId())) {
+                return new NotFound();
+            }
+            if (r.getVersion() != expectedVersion) {
+                return new Conflict(r.getVersion());
+            }
+            if (IntentPackItemEntity.RETIRED.equals(r.getStatus())) {
+                return new Refused(RETIRED_ITEM);
+            }
+            Optional<WordingKey> key = WordingKey.of(r.getItemKey());
+            if (!PackSection.WORDING.name().equals(r.getSection()) || key.isEmpty()) {
+                return new Refused(NOT_WORDING);
+            }
+            WordingCheck c = checkWording(key.get(), r.getTitle(), text, textOne);
+            if (!c.ok()) {
+                return new Refused(EDIT_REFUSED, c.problems());
+            }
+            ObjectNode body = c.body();
+            byte[] canonical = CanonicalJson.bytes(body);
+            String json = new String(canonical, java.nio.charset.StandardCharsets.UTF_8);
+            String s256 = CanonicalJson.s256(canonical);
+            if (!IntentPackItemEntity.APPROVED.equals(r.getStatus())) {
+                if (s256.equals(r.getBodyS256())) {
+                    return new Unchanged();
+                }
+                r.setBody(json);
+                r.setBodyS256(s256);
+                r.setVersion(r.getVersion() + 1);
+                stamp(r, at, adminSub, adminName, why);
+                items.save(r);
+                event(r, IntentPackEventEntity.EDITED, at, adminSub, adminName, why, null, null, json);
+                return new Done(List.of(r), Map.of());
+            }
+            if (s256.equals(r.getBodyS256())) {
+                if (!r.hasProposal()) {
+                    return new Unchanged();
+                }
+                String dropped = r.getProposedBody();
+                clearProposal(r);
+                r.setVersion(r.getVersion() + 1);
+                stamp(r, at, adminSub, adminName, why);
+                items.save(r);
+                event(r, IntentPackEventEntity.EDIT_DROPPED, at, adminSub, adminName, why, null, null, dropped);
+                return new Done(List.of(r), Map.of());
+            }
+            if (s256.equals(r.getProposedBodyS256())) {
+                return new Unchanged();
+            }
+            r.setProposedBody(json);
+            r.setProposedBodyS256(s256);
+            r.setProposedAt(at);
+            r.setProposedBy(cut(adminSub, 255));
+            r.setProposedByName(cut(adminName, 255));
+            r.setProposedReason(cut(why, 500));
+            r.setVersion(r.getVersion() + 1);
+            stamp(r, at, adminSub, adminName, why);
+            items.save(r);
+            event(r, IntentPackEventEntity.EDITED, at, adminSub, adminName, why, null, null, json);
+            return new Done(List.of(r), Map.of());
+        }, done -> audit(tenant, door, "EDITED", done, null, null, adminSub, adminName, why, requestId));
+    }
+
+    /** An admin drops an edit of an approved text that waits for approval; the approved text stays as it is. */
+    public Result dropEdit(String tenant, String door, UUID id, long expectedVersion, String reason, String adminSub,
+                           String adminName, String requestId) {
+        if (!validReason(reason)) {
+            return new Invalid(BAD_REASON);
+        }
+        if (id == null) {
+            return new NotFound();
+        }
+        String why = reason.strip();
+        return write(tenant, (at) -> {
+            IntentPackItemEntity r = items.findById(id).orElse(null);
+            if (r == null || !tenant.equals(r.getWsTenantName()) || !door.equals(r.getDoorClientId())) {
+                return new NotFound();
+            }
+            if (r.getVersion() != expectedVersion) {
+                return new Conflict(r.getVersion());
+            }
+            if (!r.hasProposal()) {
+                return new Refused(NO_EDIT);
+            }
+            String dropped = r.getProposedBody();
+            clearProposal(r);
+            r.setVersion(r.getVersion() + 1);
+            stamp(r, at, adminSub, adminName, why);
+            items.save(r);
+            event(r, IntentPackEventEntity.EDIT_DROPPED, at, adminSub, adminName, why, null, null, dropped);
+            return new Done(List.of(r), Map.of());
+        }, done -> audit(tenant, door, "EDIT_DROPPED", done, null, null, adminSub, adminName, why, requestId));
+    }
+
+    /** An edited wording, checked, with samples of it as people would read it (none when it can't be saved). */
+    public record Preview(WordingCheck check, List<WordingSamples.Sample> samples) {
+    }
+
+    /**
+     * What an edit of a door's text would read like (build order step 54): the checks it gets when saved, and samples
+     * in the door's words with the edit in place. Empty when the door has no such text.
+     *
+     * @param doorName    the door's name, as {door} reads
+     * @param defaultRoom how many values an open request may look up where the door's pack sets no limit
+     */
+    public Optional<Preview> preview(String tenant, String door, String doorName, UUID id, String text,
+                                     String textOne, long defaultRoom) {
+        Optional<IntentPackItemEntity> found = item(tenant, id).filter(r -> door.equals(r.getDoorClientId())
+                && !IntentPackItemEntity.RETIRED.equals(r.getStatus())
+                && PackSection.WORDING.name().equals(r.getSection()));
+        if (found.isEmpty() || WordingKey.of(found.get().getItemKey()).isEmpty()) {
+            return Optional.empty();
+        }
+        IntentPackItemEntity r = found.get();
+        WordingKey key = WordingKey.of(r.getItemKey()).get();
+        WordingCheck c = checkWording(key, r.getTitle(), text, textOne);
+        if (!c.ok()) {
+            return Optional.of(new Preview(c, List.of()));
+        }
+        DoorPack p = door(tenant, door);
+        Wording w = wordingOf(p).named(doorName).with(key, new Wording.Text(c.text(), c.textOne()));
+        return Optional.of(new Preview(c, WordingSamples.of(key, w, directionsOf(p), roomOf(p, defaultRoom))));
+    }
+
+    /** The directions a door's pack names for its changes, as it names them, in the pack's order. */
+    static List<String> directionsOf(DoorPack p) {
+        Set<String> out = new LinkedHashSet<>();
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.ACTION) {
+                continue;
+            }
+            try {
+                JsonNode d = MAPPER.readTree(i.row().getBody()).get("directions");
+                if (d != null && d.isObject()) {
+                    d.fieldNames().forEachRemaining(out::add);
+                }
+            } catch (Exception e) {
+                // Left out: the samples use plain stand-ins.
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /** How many values an open request may look up at a door: its pack's limit, else the gateway's. */
+    static long roomOf(DoorPack p, long fallback) {
+        for (ItemView i : p.items()) {
+            if (i.section() == PackSection.LIMIT && "open-room".equals(i.row().getItemKey())) {
+                try {
+                    long v = MAPPER.readTree(i.row().getBody()).path("value").asLong(0);
+                    if (v > 0) {
+                        return v;
+                    }
+                } catch (Exception e) {
+                    // The gateway's own number.
+                }
+            }
+        }
+        return fallback;
+    }
+
+    /** The text a shipped pack gives an item, as stored, or null when the pack file has none (or isn't shipped). */
+    public String shippedBody(IntentPackItemEntity r) {
+        return files.find(r.getPackName()).filter(f -> f.packVersion() == r.getPackVersion())
+                .flatMap(f -> f.items().stream().filter(i -> i.section().name().equals(r.getSection())
+                        && i.key().equals(r.getItemKey())).findFirst())
+                .map(PackFile.Item::bodyJson).orElse(null);
+    }
+
+    /**
+     * Applies a waiting edit as an admin approves it: its wording becomes the text in force. Anything that would refuse
+     * the approval is checked before the item changes, so a refused edit leaves the item exactly as it was.
+     */
+    private String approveEdit(IntentPackItemEntity r, LabelStore.TenantLabels deciding, LocalDateTime at,
+                               String adminSub, String adminName, String reason) {
+        String labelsMissing = missingLabels(r, deciding);
+        if (labelsMissing != null) {
+            return labelsMissing;
+        }
+        r.setBody(r.getProposedBody());
+        r.setBodyS256(r.getProposedBodyS256());
+        clearProposal(r);
+        return approveOne(r, deciding, at, adminSub, adminName, reason);
+    }
+
+    private static void clearProposal(IntentPackItemEntity r) {
+        r.setProposedBody(null);
+        r.setProposedBodyS256(null);
+        r.setProposedAt(null);
+        r.setProposedBy(null);
+        r.setProposedByName(null);
+        r.setProposedReason(null);
     }
 
     // ── The development setup ───────────────────────────────────────────────────────────────────────────────
@@ -1269,6 +1608,11 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
 
     private void event(IntentPackItemEntity r, String kind, LocalDateTime at, String actor, String actorName,
                        String reason, String bound, String cause) {
+        event(r, kind, at, actor, actorName, reason, bound, cause, null);
+    }
+
+    private void event(IntentPackItemEntity r, String kind, LocalDateTime at, String actor, String actorName,
+                       String reason, String bound, String cause, String body) {
         events.save(IntentPackEventEntity.builder()
                 .id(UUID.randomUUID())
                 .itemId(r.getId())
@@ -1281,6 +1625,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                 .bodyS256(r.getBodyS256())
                 .bound(bound)
                 .cause(cause)
+                .body(body)
                 .actor(cut(actor, 255))
                 .actorName(cut(actorName, 255))
                 .actorKind(SYSTEM.equals(actor) ? IntentPackEventEntity.SYSTEM : IntentPackEventEntity.ADMIN)

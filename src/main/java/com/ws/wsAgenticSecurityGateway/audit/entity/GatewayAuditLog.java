@@ -270,6 +270,16 @@ public class GatewayAuditLog {
     @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
     private java.util.Map<String, Object> stepReason;
 
+    /**
+     * Worked out as a trace is read, never stored (build order step 54): on the row recording a person's request, the
+     * request in one line in the words of the door it came through, as every other screen shows it. Null on every
+     * other row, and left out of the answer then.
+     */
+    @Transient
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    private String requestLine;
+
     @Column(name = "timestamp", nullable = false, updatable = false)
     private LocalDateTime timestamp;
 

@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 3,
-  "about": "The finance demo's config pack, version 3: what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read, the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 4,
+  "about": "The finance demo's config pack, version 4: what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -242,18 +242,18 @@
     {
       "section": "WORDING",
       "key": "request-read",
-      "title": "A request that only reads",
+      "title": "Request line: research that names no company",
       "body": {
-        "text": "research"
+        "text": "Research"
       },
       "needs": []
     },
     {
       "section": "WORDING",
       "key": "request-change",
-      "title": "A request that changes something",
+      "title": "Request line: an order that names nothing",
       "body": {
-        "text": "order"
+        "text": "An order"
       },
       "needs": []
     },
@@ -416,6 +416,121 @@
       "title": "A change's direction, when it can't be shown",
       "body": {
         "text": "a different side"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-read",
+      "title": "Request line: research on companies",
+      "body": {
+        "text": "Research on {named}"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-open",
+      "title": "Request line: open research",
+      "body": {
+        "text": "Open research on {what}"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-unread",
+      "title": "Request line: a request that couldn't be read",
+      "body": {
+        "text": "Research on {what} (the request couldn't be read exactly)"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-change",
+      "title": "Request line: an order",
+      "body": {
+        "text": "An order: {action}"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-change-on",
+      "title": "Request line: an order with no side",
+      "body": {
+        "text": "An order on {named}"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-others",
+      "title": "Request line: companies named, plus others",
+      "body": {
+        "text": "{named}, plus up to {limit} other companies",
+        "textOne": "{named}, plus up to {limit} other company"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-others-few",
+      "title": "Request line: companies named, plus a few others",
+      "body": {
+        "text": "{named}, plus a few other companies"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-up-to",
+      "title": "Request line: up to a number of companies",
+      "body": {
+        "text": "up to {limit} companies",
+        "textOne": "up to {limit} company"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-few",
+      "title": "Request line: a few companies",
+      "body": {
+        "text": "a few companies"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-count",
+      "title": "Request line: companies that are counted",
+      "body": {
+        "text": "{count} companies",
+        "textOne": "{count} company"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-send-you",
+      "title": "Request line: a report sent to the person",
+      "body": {
+        "text": "then send the result to the person who asked"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-send-named",
+      "title": "Request line: a report sent to someone named",
+      "body": {
+        "text": "then send the result to a named recipient"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-send-unnamed",
+      "title": "Request line: a report sent to no one named",
+      "body": {
+        "text": "then send the result (no recipient named)"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "safe-defaults",
+      "title": "Request box: what a request that couldn't be read may do",
+      "body": {
+        "text": "safe defaults apply: reads only, {what}; no orders or sends."
       }
     },
     {

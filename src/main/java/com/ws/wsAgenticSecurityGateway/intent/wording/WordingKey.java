@@ -18,10 +18,10 @@ import java.util.Set;
  */
 public enum WordingKey {
 
-    /** The name of a request that only reads (the request summary; build order step 54). */
-    REQUEST_READ("request-read", Set.of(), false, "information"),
-    /** The name of a request that changes something (the request summary; build order step 54). */
-    REQUEST_CHANGE("request-change", Set.of(), false, "change"),
+    /** The request line of a request that only reads and names nothing (build order step 54). */
+    REQUEST_READ("request-read", Set.of(), false, "A request for information"),
+    /** The request line of a request that changes something and names nothing (build order step 54). */
+    REQUEST_CHANGE("request-change", Set.of(), false, "A change"),
     /** A value the person didn't name, when it can't be shown. */
     NOT_IN_REQUEST("not-in-request", Set.of(), false, "a value not in your request"),
     /** A change that names nothing from the request. */
@@ -67,13 +67,68 @@ public enum WordingKey {
             "This was asked for after the assistant read outside content. Outside content can carry instructions "
                     + "that aren't yours."),
     /** The door's word for a request's steps: plural, and for one. Fills the call nouns of every other text. */
-    CALLS("calls", Set.of(), true, "steps", "step");
+    CALLS("calls", Set.of(), true, "steps", "step"),
+
+    // ── The request line (build order step 54): the request in one line, as every screen shows it ──────────────
+
+    /** A request that only reads, naming values ({named}: "ABC and XYZ"). */
+    LINE_READ("line-read", Set.of("named"), false, "Information on {named}"),
+    /** An open request: the values it names, and room for some it doesn't ({what}). */
+    LINE_OPEN("line-open", Set.of("what"), false, "Open request for information on {what}"),
+    /** A request that couldn't be read exactly, so it only reads, within the room an open request has ({what}). */
+    LINE_UNREAD("line-unread", Set.of("what"), false,
+            "Information on {what} (the request couldn't be read exactly)"),
+    /** A change, with its direction, size and values as the request gave them ({action}: "add 10 ABC"). */
+    LINE_CHANGE("line-change", Set.of("action"), false, "A change: {action}"),
+    /** A change with no direction, naming values. */
+    LINE_CHANGE_ON("line-change-on", Set.of("named"), false, "A change about {named}"),
+    /** What an open request may read: the values it names, plus up to {limit} it doesn't. */
+    LINE_OTHERS("line-others", Set.of("named", "limit"), true, "{named}, plus up to {limit} other values",
+            "{named}, plus up to {limit} other value"),
+    /** What an open request may read, when its room isn't known: the values it names, plus a few more. */
+    LINE_OTHERS_FEW("line-others-few", Set.of("named"), false, "{named}, plus a few other values"),
+    /** What an open request naming nothing may read: up to {limit} values. */
+    LINE_UP_TO("line-up-to", Set.of("limit"), true, "up to {limit} values", "up to {limit} value"),
+    /** What an open request naming nothing may read, when its room isn't known. */
+    LINE_FEW("line-few", Set.of(), false, "a few values"),
+    /** Values the request named that can't be shown, counted. */
+    LINE_COUNT("line-count", Set.of("count"), true, "{count} values", "{count} value"),
+    /** The end of a request that sends its result to the person who asked. */
+    LINE_SEND_YOU("line-send-you", Set.of(), false, "then send the result to the person who asked"),
+    /** The end of a request that sends its result to someone it names. */
+    LINE_SEND_NAMED("line-send-named", Set.of(), false, "then send the result to a named recipient"),
+    /** The end of a request that sends its result without naming anyone. */
+    LINE_SEND_UNNAMED("line-send-unnamed", Set.of(), false, "then send the result (no recipient named)"),
+
+    // ── The request box's note (build order step 54) ──────────────────────────────────────────────────────────
+
+    /** What a request that couldn't be read may do, inside the box's note on why: read only, within {what}. */
+    SAFE_DEFAULTS("safe-defaults", Set.of("what"), false, "safe defaults apply: reads only, {what}; no changes or sends.");
 
     /** The call nouns every text may use, besides its own fills. */
     public static final Set<String> NOUNS = Set.of("calls", "call");
 
     /** The door's own name, which every text may use too (build order step 53): "the app" when it has none. */
     public static final String DOOR = "door";
+
+    /** What each value the gateway fills in is, for an admin editing a text (build order step 54). */
+    private static final Map<String, String> MEANINGS = Map.ofEntries(
+            Map.entry("named", "the values the request named"),
+            Map.entry("what", "what the request may look up"),
+            Map.entry("action", "the change the request asked for"),
+            Map.entry("limit", "the number the limit allows"),
+            Map.entry("count", "how many values there are"),
+            Map.entry("found", "what the step would have done"),
+            Map.entry("asked", "what the request asked for"),
+            Map.entry("tried", "the values the step was about"),
+            Map.entry("calls", "this app's word for a request's steps"),
+            Map.entry("call", "this app's word for one step"),
+            Map.entry(DOOR, "the app's name"));
+
+    /** What a value the gateway fills in is, in plain words. */
+    public static String meaningOf(String fill) {
+        return MEANINGS.getOrDefault(fill, "a value the gateway fills in");
+    }
 
     private static final Map<String, WordingKey> BY_KEY;
 
@@ -142,6 +197,22 @@ public enum WordingKey {
         all.addAll(NOUNS);
         all.add(DOOR);
         return Set.copyOf(all);
+    }
+
+    /** Where people read this text, in plain words, for an admin editing it (build order step 54). */
+    public String where() {
+        if (key.startsWith("line-") || this == REQUEST_READ || this == REQUEST_CHANGE) {
+            return "In the request line, on every screen that shows the request";
+        }
+        if (key.startsWith("card-")) {
+            return "On approval cards";
+        }
+        return switch (this) {
+            case CALLS -> "In every sentence that counts a request's steps";
+            case SAFE_DEFAULTS -> "In the request box, inside the note on a request that couldn't be read";
+            case NOT_IN_REQUEST, NAMED_NONE, DIRECTION_OTHER -> "Inside other sentences, for a value that can't be shown";
+            default -> "In why a step was refused or held, wherever the step is shown";
+        };
     }
 
     /** The key of this name ("open-room"), if the gateway has one. */

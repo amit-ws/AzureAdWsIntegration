@@ -1,5 +1,10 @@
 package com.ws.wsAgenticSecurityGateway.intent.pack;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.service.WordingSamples;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
+import org.springframework.web.bind.annotation.PutMapping;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import jakarta.servlet.http.HttpServletRequest;
@@ -54,6 +59,7 @@ public class IntentPackController {
     static final String NO_DOOR = "There's no such door in this tenant.";
     static final String NO_ITEM = "There's no such item in this door's config pack.";
     static final String RELOAD_FIRST = "Reload the config pack before approving an item.";
+    static final String RELOAD_BEFORE_EDIT = "Reload the config pack before changing a text's wording.";
     static final String CHANGED_ELSEWHERE = "Someone else changed this item. Reload the config pack and try again.";
     static final String BAD_BODY = "Give a reason of 10 to 500 characters.";
     static final String BAD_INSTALL = "Name a shipped config pack and give a reason of 10 to 500 characters.";
@@ -65,6 +71,7 @@ public class IntentPackController {
             + "does.";
     static final int MAX_LIST = 200;
 
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     private static final Pattern VERSION_TAG = Pattern.compile("\"v(\\d{1,18})\"");
     private static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
 
@@ -84,12 +91,30 @@ public class IntentPackController {
     public record ApproveRequest(String reason, List<Seen> items) {
     }
 
+    /** A text's wording as an admin edits it, and why (build order step 54). */
+    public record WordingRequest(String text, String textOne, String reason) {
+    }
+
+    /** A text's wording to preview. */
+    public record PreviewRequest(String text, String textOne) {
+    }
+
+    static final String BAD_WORDING = "Give the text and a reason of 10 to 500 characters.";
+    static final String NOT_A_TEXT = "That item isn't a text people read, so it has no preview.";
+
     private final DoorRegistry doors;
     private final PackStore packs;
+    private final long defaultRoom;
 
     public IntentPackController(DoorRegistry doors, PackStore packs) {
+        this(doors, packs, new IntentProperties());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public IntentPackController(DoorRegistry doors, PackStore packs, IntentProperties properties) {
         this.doors = doors;
         this.packs = packs;
+        this.defaultRoom = properties.getOpenTargetLimit();
     }
 
     @GetMapping
@@ -160,6 +185,100 @@ public class IntentPackController {
         PackStore.Result r = packs.approve(admin.tenant(), door.get().clientId(), itemId, read.get(),
                 body == null ? null : body.reason(), admin.sub(), admin.username(), requestId(requestId));
         return answer(admin.tenant(), door.get(), r, HttpStatus.OK);
+    }
+
+    /**
+     * An admin edits a text's wording (build order step 54): a draft's at once, an approved text's as an edit that
+     * waits for approval while the approved text keeps showing.
+     */
+    @PutMapping("/items/{itemId}/wording")
+    public ResponseEntity<?> editWording(HttpServletRequest request, @PathVariable("doorId") UUID doorId,
+                                         @PathVariable("itemId") UUID itemId,
+                                         @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
+                                         @RequestHeader(value = "X-Request-Id", required = false) String requestId,
+                                         @RequestBody(required = false) WordingRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, NOT_SIGNED_IN);
+        }
+        if (body == null || body.text() == null) {
+            return error(HttpStatus.BAD_REQUEST, BAD_WORDING);
+        }
+        Optional<DoorRegistry.Door> door = doors.byId(admin.tenant(), doorId);
+        if (door.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, NO_DOOR);
+        }
+        Optional<Long> read = versionRead(ifMatch);
+        if (read.isEmpty()) {
+            return error(HttpStatus.PRECONDITION_REQUIRED, RELOAD_BEFORE_EDIT);
+        }
+        if (!door.get().active()) {
+            return error(HttpStatus.CONFLICT, REMOVED_DOOR);
+        }
+        PackStore.Result r = packs.editWording(admin.tenant(), door.get().clientId(), itemId, read.get(), body.text(),
+                body.textOne(), body.reason(), admin.sub(), admin.username(), requestId(requestId));
+        return answer(admin.tenant(), door.get(), r, HttpStatus.OK);
+    }
+
+    /** An admin drops an edit that waits for approval; the approved text stays as it is. */
+    @PostMapping("/items/{itemId}/drop-edit")
+    public ResponseEntity<?> dropEdit(HttpServletRequest request, @PathVariable("doorId") UUID doorId,
+                                      @PathVariable("itemId") UUID itemId,
+                                      @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
+                                      @RequestHeader(value = "X-Request-Id", required = false) String requestId,
+                                      @RequestBody(required = false) ReasonRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, NOT_SIGNED_IN);
+        }
+        Optional<DoorRegistry.Door> door = doors.byId(admin.tenant(), doorId);
+        if (door.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, NO_DOOR);
+        }
+        Optional<Long> read = versionRead(ifMatch);
+        if (read.isEmpty()) {
+            return error(HttpStatus.PRECONDITION_REQUIRED, RELOAD_BEFORE_EDIT);
+        }
+        if (!door.get().active()) {
+            return error(HttpStatus.CONFLICT, REMOVED_DOOR);
+        }
+        PackStore.Result r = packs.dropEdit(admin.tenant(), door.get().clientId(), itemId, read.get(),
+                body == null ? null : body.reason(), admin.sub(), admin.username(), requestId(requestId));
+        return answer(admin.tenant(), door.get(), r, HttpStatus.OK);
+    }
+
+    /** What an edit of a text would read like: the checks it gets when saved, and samples as people would read it. */
+    @PostMapping("/items/{itemId}/preview")
+    public ResponseEntity<?> preview(HttpServletRequest request, @PathVariable("doorId") UUID doorId,
+                                     @PathVariable("itemId") UUID itemId,
+                                     @RequestBody(required = false) PreviewRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, NOT_SIGNED_IN);
+        }
+        Optional<DoorRegistry.Door> door = doors.byId(admin.tenant(), doorId);
+        if (door.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, NO_DOOR);
+        }
+        Optional<PackStore.Preview> p = packs.preview(admin.tenant(), door.get().clientId(), door.get().name(), itemId,
+                body == null ? null : body.text(), body == null ? null : body.textOne(), defaultRoom);
+        if (p.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, NOT_A_TEXT);
+        }
+        PackStore.WordingCheck c = p.get().check();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", c.ok());
+        out.put("problems", c.problems());
+        out.put("warnings", c.warnings());
+        List<Map<String, Object>> samples = new ArrayList<>();
+        for (WordingSamples.Sample x : p.get().samples()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("label", x.label());
+            m.put("text", x.text());
+            samples.add(m);
+        }
+        out.put("samples", samples);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(out);
     }
 
     @PostMapping("/approve")
@@ -238,6 +357,11 @@ public class IntentPackController {
             m.put("byGateway", IntentPackEventEntity.SYSTEM.equals(e.getActorKind()));
             m.put("reason", e.getReason());
             m.put("at", iso(e.getAt()));
+            if (e.getBody() != null) {
+                JsonNode b = readBody(e.getBody());
+                m.put("text", b.path("text").asText(null));
+                m.put("textOne", b.path("textOne").asText(null));
+            }
             entries.add(m);
         }
         Map<String, Object> body = new LinkedHashMap<>();
@@ -331,6 +455,7 @@ public class IntentPackController {
         counts.put("inForce", p.count(PackStore.State.IN_FORCE));
         counts.put("suspended", p.count(PackStore.State.SUSPENDED));
         out.put("counts", counts);
+        out.put("editsWaiting", p.items().stream().filter(i -> i.row().hasProposal()).count());
         out.put("reads", reads(p));
 
         List<Map<String, Object>> sections = new ArrayList<>();
@@ -380,8 +505,9 @@ public class IntentPackController {
         return List.copyOf(forms);
     }
 
-    private static Map<String, Object> item(PackStore.ItemView i, Map<String, String> titles) {
+    private Map<String, Object> item(PackStore.ItemView i, Map<String, String> titles) {
         IntentPackItemEntity r = i.row();
+        Map<String, Object> wording = wordingOf(i);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", r.getId());
         m.put("key", r.getItemKey());
@@ -403,7 +529,7 @@ public class IntentPackController {
             needs.add(nm);
         }
         m.put("needs", needs);
-        m.put("canApprove", i.canApprove());
+        m.put("canApprove", i.canApprove() || r.hasProposal());
         if (i.causeText() != null) {
             m.put("why", i.causeText());
         }
@@ -428,7 +554,69 @@ public class IntentPackController {
                 : r.getChangedBy());
         m.put("reason", r.getReason());
         m.put("source", "Version " + r.getPackVersion() + " of the " + r.getPackName() + " config pack");
+        if (wording != null) {
+            m.put("wording", wording);
+        }
         return m;
+    }
+
+    /**
+     * A text's wording for the page (build order step 54): the wording it has (in force, or the draft's), the pack's
+     * own, whether it was edited, an edit waiting for approval, the values the gateway fills in and where people read
+     * it. Null for an item that isn't a text people read.
+     */
+    Map<String, Object> wordingOf(PackStore.ItemView i) {
+        IntentPackItemEntity r = i.row();
+        if (i.section() != PackSection.WORDING) {
+            return null;
+        }
+        Optional<WordingKey> key = WordingKey.of(r.getItemKey());
+        if (key.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        JsonNode body = readBody(r.getBody());
+        m.put("text", body.path("text").asText(null));
+        m.put("textOne", body.path("textOne").asText(null));
+        String shipped = packs.shippedBody(r);
+        JsonNode pack = shipped != null ? readBody(shipped) : null;
+        m.put("packText", pack != null ? pack.path("text").asText(null) : null);
+        m.put("packTextOne", pack != null ? pack.path("textOne").asText(null) : null);
+        m.put("edited", shipped != null && !shipped.equals(r.getBody()));
+        m.put("forOne", key.get().one());
+        m.put("where", key.get().where());
+        List<Map<String, Object>> fills = new ArrayList<>();
+        for (String f : new java.util.TreeSet<>(key.get().allowedFills())) {
+            Map<String, Object> fm = new LinkedHashMap<>();
+            fm.put("name", "{" + f + "}");
+            fm.put("meaning", WordingKey.meaningOf(f));
+            fm.put("own", key.get().fills().contains(f));
+            fills.add(fm);
+        }
+        m.put("fills", fills);
+        if (r.hasProposal()) {
+            JsonNode edit = readBody(r.getProposedBody());
+            Map<String, Object> e = new LinkedHashMap<>();
+            e.put("text", edit.path("text").asText(null));
+            e.put("textOne", edit.path("textOne").asText(null));
+            e.put("by", r.getProposedByName() != null && !r.getProposedByName().isBlank() ? r.getProposedByName()
+                    : r.getProposedBy());
+            e.put("at", iso(r.getProposedAt()));
+            e.put("reason", r.getProposedReason());
+            m.put("edit", e);
+        } else {
+            m.put("edit", null);
+        }
+        return m;
+    }
+
+    private static JsonNode readBody(String json) {
+        try {
+            JsonNode n = JSON.readTree(json);
+            return n != null ? n : JSON.createObjectNode();
+        } catch (Exception e) {
+            return JSON.createObjectNode();
+        }
     }
 
     /** What the gateway's checks found, for people: refusals first, each with a few words and what to do. */
@@ -456,6 +644,8 @@ public class IntentPackController {
             case IntentPackEventEntity.SUSPENDED -> "Stopped deciding";
             case IntentPackEventEntity.RESUMED -> "Decides again";
             case IntentPackEventEntity.REMOVED -> "Removed with its pack";
+            case IntentPackEventEntity.EDITED -> "Wording edited";
+            case IntentPackEventEntity.EDIT_DROPPED -> "Waiting edit dropped";
             default -> "Changed";
         };
     }

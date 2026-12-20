@@ -178,4 +178,26 @@ class WordingTest {
             assertThat(ReasonCode.of(not)).as(String.valueOf(not)).isEmpty();
         }
     }
+
+    @Test
+    @DisplayName("build order step 54: a preview's words are the door's with one text worded otherwise; a counted text "
+            + "picks its wording for one by the number")
+    void withOneTextOtherwise() {
+        Wording finance = FinanceWording.get();
+        Wording edited = finance.with(WordingKey.LINE_READ, new Wording.Text("Company research on {named}", "ignored"));
+        assertThat(edited.text(WordingKey.LINE_READ, Map.of("named", "ABC"))).isEqualTo("Company research on ABC");
+        assertThat(edited.text(WordingKey.LINE_OPEN, Map.of("what", "ABC"))).as("the rest as before")
+                .isEqualTo(finance.text(WordingKey.LINE_OPEN, Map.of("what", "ABC")));
+        assertThat(finance.text(WordingKey.LINE_READ, Map.of("named", "ABC"))).as("the door's own words untouched")
+                .isEqualTo("Research on ABC");
+        assertThat(finance.with(WordingKey.LINE_READ, new Wording.Text("  ", null))).isSameAs(finance);
+        assertThat(finance.with(null, new Wording.Text("x", null))).isSameAs(finance);
+
+        Wording counted = Wording.NEUTRAL.with(WordingKey.LINE_COUNT, new Wording.Text("{count} items", "one item"));
+        assertThat(counted.text(WordingKey.LINE_COUNT, 2, Map.of("count", 2))).isEqualTo("2 items");
+        assertThat(counted.text(WordingKey.LINE_COUNT, 1, Map.of("count", 1))).isEqualTo("one item");
+        assertThat(Wording.NEUTRAL.text(WordingKey.LINE_COUNT, 1, Map.of("count", 1))).isEqualTo("1 value");
+        assertThat(Wording.NEUTRAL.text(WordingKey.LINE_COUNT, 1, Map.of())).as("a value nobody gives")
+                .isEqualTo("{count} value");
+    }
 }

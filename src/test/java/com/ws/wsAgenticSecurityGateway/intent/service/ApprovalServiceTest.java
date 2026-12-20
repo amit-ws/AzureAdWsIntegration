@@ -1264,8 +1264,9 @@ class ApprovalServiceTest {
                 .containsEntry("recipient", null).containsEntry("toYou", null);
         Map<String, Object> request = (Map<String, Object>) card.get("request");
         assertThat(request).as("the request, as the request box words it, to compare with")
-                .containsEntry("kind", "order").containsEntry("companies", List.of("MSFT"))
-                .containsEntry("side", "BUY").containsEntry("quantity", "10")
+                .containsEntry("kind", "change").containsEntry("named", List.of("MSFT"))
+                .containsEntry("direction", "BUY").containsEntry("quantity", "10")
+                .containsEntry("line", "An order: buy 10 MSFT")
                 .containsEntry("createdAt", Instant.ofEpochSecond(envelope.iat()).toString());
         assertThat(new ObjectMapper().writeValueAsString(card)).doesNotContain(AGENT_ID.toString())
                 .doesNotContain("id-advisor").doesNotContain(EMAIL).doesNotContain("intent-confirm-order")
@@ -1565,10 +1566,12 @@ class ApprovalServiceTest {
         ApprovalService.Reply r = view().forTurn(person, "turn-1", Instant.now());
         assertThat(r.status()).isEqualTo(200);
         Map<String, Object> task = (Map<String, Object>) r.body().get("task");
-        assertThat(task).containsEntry("kind", "research").containsEntry("status", "active")
-                .containsEntry("companies", List.of("TSLA", "F", "GM", "NVDA")).containsEntry("moreCompanies", 1)
-                .containsEntry("open", false).containsEntry("fallback", false).containsEntry("side", null)
-                .containsEntry("send", Map.of("to", "you"));
+        assertThat(task).containsEntry("kind", "read").containsEntry("status", "active")
+                .containsEntry("named", List.of("TSLA", "F", "GM", "NVDA")).containsEntry("moreNamed", 1)
+                .containsEntry("open", false).containsEntry("fallback", false).containsEntry("direction", null)
+                .containsEntry("send", Map.of("to", "you"))
+                .containsEntry("line", "Research on TSLA, F, GM, NVDA and 1 more, then send the result to the person "
+                        + "who asked");
         assertThat(task.get("steps")).isEqualTo(Map.of("used", 2, "allowance", 100L, "detail", "full",
                 "text", "2 of 100 lookups used"));
         List<Map<String, Object>> steps = (List<Map<String, Object>>) r.body().get("steps");
@@ -1600,8 +1603,9 @@ class ApprovalServiceTest {
         ownTurn(order, "ACTIVE", now - 60, now + 240);
         Map<String, Object> task = (Map<String, Object>) view().forTurn(person, "turn-1", Instant.now()).body()
                 .get("task");
-        assertThat(task).containsEntry("kind", "order").containsEntry("side", "BUY").containsEntry("quantity", "10")
-                .containsEntry("send", Map.of("to", "named"));
+        assertThat(task).containsEntry("kind", "change").containsEntry("direction", "BUY")
+                .containsEntry("quantity", "10").containsEntry("send", Map.of("to", "named"))
+                .containsEntry("line", "An order: buy 10 MSFT, then send the result to a named recipient");
         assertThat(new ObjectMapper().writeValueAsString(task)).doesNotContain("boss@corp.example");
 
         TaskSpec odd = new TaskSpec(TaskMode.WRITE, false, List.of(), null,

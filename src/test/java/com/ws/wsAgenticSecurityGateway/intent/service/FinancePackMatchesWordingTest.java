@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
@@ -10,9 +11,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -150,12 +148,13 @@ class FinancePackMatchesWordingTest {
     }
 
     @Test
-    @DisplayName("The names of the two kinds of request, as the request summary gives them to the console")
+    @DisplayName("A request that names nothing reads as the finance pack's own request lines")
     void requestNames() throws IOException {
         Map<String, JsonNode> w = FinanceWording.items();
-        String summary = Files.readString(Path.of(
-                "src/main/java/com/ws/wsAgenticSecurityGateway/intent/service/TaskSummary.java"), StandardCharsets.UTF_8);
-        assertThat(summary).contains("spec.mode() == TaskMode.WRITE ? \"" + w.get("request-change").path("text").asText()
-                + "\" : \"" + w.get("request-read").path("text").asText() + "\"");
+        ObjectMapper json = new ObjectMapper();
+        assertThat(RequestLines.of(json.readTree("{\"kind\":\"read\",\"named\":[]}"), FinanceWording.get()))
+                .isEqualTo(w.get("request-read").path("text").asText());
+        assertThat(RequestLines.of(json.readTree("{\"kind\":\"change\",\"named\":[]}"), FinanceWording.get()))
+                .isEqualTo(w.get("request-change").path("text").asText());
     }
 }

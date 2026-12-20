@@ -20,16 +20,39 @@ import java.util.regex.Pattern;
 /**
  * The captured task in safe, plain pieces for screens (intent-authZ MVP, piece 13): the person's own chat and the
  * dashboard's task card. Never the person's words, offsets into them, capture internals (model, fallback cause), the
- * owner's email or a recipient's address. Company codes are shown only when they have a code's shape; others are only
- * counted. A side is shown only when it is BUY or SELL, a quantity only when it is a plain whole number.
+ * owner's email or a recipient's address. Values are listed only when they have a code's shape; others are only
+ * counted. A change's direction is shown only as a code (as a config pack names its directions), a quantity only when
+ * it is a plain whole number.
+ *
+ * <p>Format 2 (build order step 54) names its pieces in the engine's own words: the request's kind ("read" or
+ * "change"), the values it names and a change's direction. People read a request as one line the gateway words from
+ * the door's wording ({@link RequestLines}); a summary kept before step 54 (format 1) has no line from the gateway, and
+ * the screens word it as they did before.
  */
 final class TaskSummary {
 
     /**
-     * At most this many targets are listed by name in a summary, the rest only counted. One number for every
-     * summary (the person's own view and the recorded one), so each screen words the same request the same way.
+     * At most this many values are listed by name in a summary, the rest only counted. One number for every summary
+     * (the person's own view and the recorded one), so each screen words the same request the same way.
      */
     static final int LISTED_MOST = 10;
+
+    // The summary's pieces (format 2), as every reader of a summary reads them.
+    static final String KIND = "kind";
+    static final String READ = "read";
+    static final String CHANGE = "change";
+    static final String NAMED = "named";
+    static final String MORE_NAMED = "moreNamed";
+    static final String OPEN = "open";
+    static final String OPEN_LIMIT = "openLimit";
+    static final String FALLBACK = "fallback";
+    static final String DIRECTION = "direction";
+    static final String QUANTITY = "quantity";
+    static final String SEND = "send";
+    static final String TO = "to";
+
+    /** A direction as a config pack names one: a code. */
+    static final Pattern DIRECTION_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,19}");
 
     private static final Pattern WHOLE_NUMBER = Pattern.compile("[1-9][0-9]{0,8}");
     private static final Set<String> SELF = Set.of("me", "myself");
@@ -38,16 +61,16 @@ final class TaskSummary {
     }
 
     /**
-     * @param spec          the verified typed task
-     * @param ownerEmail    the task owner's email from the verified task, to recognise "send it to me"; may be null
-     * @param iat           when the task was created (epoch seconds)
-     * @param exp           when it ends (epoch seconds)
-     * @param tickerShaped  whether a value may be shown as a company code
-     * @param maxCompanies  at most this many codes are listed; the rest are counted
-     * @param openLimit     how many companies an open or fallback task may look up
+     * @param spec        the verified typed task
+     * @param ownerEmail  the task owner's email from the verified task, to recognise "send it to me"; may be null
+     * @param iat         when the task was created (epoch seconds)
+     * @param exp         when it ends (epoch seconds)
+     * @param codeShaped  whether a value may be listed by name
+     * @param listedMost  at most this many values are listed; the rest are counted
+     * @param openLimit   how many values an open or fallback task may look up
      */
     static Map<String, Object> of(TaskSpec spec, String ownerEmail, long iat, long exp,
-                                  Predicate<String> tickerShaped, int maxCompanies, int openLimit) {
+                                  Predicate<String> codeShaped, int listedMost, int openLimit) {
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
         boolean open = spec.open() || fallback;
 
@@ -62,34 +85,33 @@ final class TaskSummary {
         List<String> shown = new ArrayList<>();
         int more = 0;
         for (String v : all) {
-            if (shown.size() < maxCompanies && tickerShaped.test(v)) {
+            if (shown.size() < listedMost && codeShaped.test(v)) {
                 shown.add(v);
             } else {
                 more++;
             }
         }
 
+        boolean change = spec.mode() == TaskMode.WRITE;
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("kind", spec.mode() == TaskMode.WRITE ? "order" : "research");
-        out.put("companies", shown);
-        out.put("moreCompanies", more);
-        out.put("open", open);
-        out.put("openLimit", open ? openLimit : null);
-        out.put("fallback", fallback);
-        boolean order = spec.mode() == TaskMode.WRITE;
-        out.put("side", order ? side(spec.side()) : null);
-        out.put("quantity", order ? quantity(spec.quantity()) : null);
-        out.put("send", spec.sendAsked() ? Map.of("to", recipient(spec.recipient(), ownerEmail)) : null);
+        out.put(KIND, change ? CHANGE : READ);
+        out.put(NAMED, shown);
+        out.put(MORE_NAMED, more);
+        out.put(OPEN, open);
+        out.put(OPEN_LIMIT, open ? openLimit : null);
+        out.put(FALLBACK, fallback);
+        out.put(DIRECTION, change ? direction(spec.side()) : null);
+        out.put(QUANTITY, change ? quantity(spec.quantity()) : null);
+        out.put(SEND, spec.sendAsked() ? Map.of(TO, recipient(spec.recipient(), ownerEmail)) : null);
         out.put("createdAt", Instant.ofEpochSecond(iat).toString());
         out.put("expiresAt", Instant.ofEpochSecond(exp).toString());
         return out;
     }
 
-    private static String side(TaskSlot slot) {
+    private static String direction(TaskSlot slot) {
         String v = slot != null && slot.value() != null ? slot.value().trim().toUpperCase(Locale.ROOT) : null;
-        return "BUY".equals(v) || "SELL".equals(v) ? v : null;
+        return v != null && DIRECTION_CODE.matcher(v).matches() ? v : null;
     }
-
     private static String quantity(TaskSlot slot) {
         String v = slot != null && slot.value() != null ? slot.value().trim() : null;
         return v != null && WHOLE_NUMBER.matcher(v).matches() ? v : null;

@@ -497,6 +497,27 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("the request in one line, in the words of the door it came through (build order step 54); a summary "
+            + "kept before then has none, and the Runs page words it as before")
+    void requestLine() throws IOException {
+        given(run("ON"), stored("on-order-held"), taskCreated("{\"taskId\":\"" + TASK + "\",\"kind\":\"change\","
+                + "\"named\":[\"TSLA\"],\"moreNamed\":0,\"direction\":\"BUY\",\"quantity\":\"10\","
+                + "\"allowance\":30}"));
+        assertThat(((Map<?, ?>) service.report(run("ON")).get("request")).get("line"))
+                .isEqualTo("A change: buy 10 TSLA");
+        service.setWording(com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer.always(
+                com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording.get()));
+        assertThat(((Map<?, ?>) service.report(run("ON")).get("request")).get("line"))
+                .isEqualTo("An order: buy 10 TSLA");
+
+        given(run("ON"), stored("on-order-held"), taskCreated("{\"taskId\":\"" + TASK + "\",\"kind\":\"order\","
+                + "\"companies\":[\"TSLA\"],\"moreCompanies\":0,\"side\":\"BUY\",\"allowance\":30}"));
+        Map<?, ?> old = (Map<?, ?>) service.report(run("ON")).get("request");
+        assertThat(old.get("read")).isEqualTo(true);
+        assertThat(old.get("line")).isNull();
+    }
+
+    @Test
     @DisplayName("the request is the summary the gateway recorded when it read it, with short single-token values only: "
             + "words, the task's id, nested lists and long values stay out")
     void requestAsRead() throws IOException {

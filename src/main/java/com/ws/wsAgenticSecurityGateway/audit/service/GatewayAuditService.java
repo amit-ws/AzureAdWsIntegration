@@ -2889,6 +2889,8 @@ public class GatewayAuditService {
                 String what = switch (kind != null ? kind : "") {
                         case "INSTALLED" -> "C" + named.substring(1) + " installed (" + items + " to review)";
                         case "REMOVED" -> "C" + named.substring(1) + " removed (" + items + ")";
+                        case "EDITED" -> "Wording edited in " + named + " (" + items + ")";
+                        case "EDIT_DROPPED" -> "A waiting wording edit dropped in " + named + " (" + items + ")";
                         default -> items + " of " + named + " approved";
                 };
                 persistStamped(GatewayAuditLog.builder()

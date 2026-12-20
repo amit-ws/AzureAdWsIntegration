@@ -144,6 +144,36 @@ public final class Wording {
         return said != null ? said : key.neutral();
     }
 
+    /** A keyed text that counts something: its wording for one when {@code count} is one (build order step 54). */
+    public String text(WordingKey key, long count, Map<String, ?> fills) {
+        boolean one = count == 1 && key.one();
+        Text own = texts.get(key);
+        if (own != null) {
+            String worded = fill(one && own.textOne() != null ? own.textOne() : own.text(), fills);
+            if (worded != null) {
+                return worded;
+            }
+        }
+        String neutral = one && key.neutralOne() != null ? key.neutralOne() : key.neutral();
+        String said = fill(neutral, fills);
+        return said != null ? said : neutral;
+    }
+
+    /**
+     * These words with one text worded otherwise (build order step 54): what a door would read if an edit were
+     * approved, for its preview. A blank text leaves the words as they are.
+     */
+    public Wording with(WordingKey key, Text text) {
+        if (key == null || text == null || text.text() == null || text.text().isBlank()) {
+            return this;
+        }
+        Map<WordingKey, Text> copy = new EnumMap<>(WordingKey.class);
+        copy.putAll(texts);
+        copy.put(key, new Text(text.text(), key.one() && text.textOne() != null && !text.textOne().isBlank()
+                ? text.textOne() : null));
+        return new Wording(Collections.unmodifiableMap(copy), pack, door);
+    }
+
     /** The door's word for a request's steps ("steps" unless its pack says otherwise). */
     public String calls() {
         Text own = texts.get(WordingKey.CALLS);

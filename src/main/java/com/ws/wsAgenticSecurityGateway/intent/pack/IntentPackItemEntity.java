@@ -119,4 +119,31 @@ public class IntentPackItemEntity {
     /** Which labels made it stop, for people (no ids). */
     @Column(name = "suspended_detail", length = 300)
     private String suspendedDetail;
+
+    // ── An edit of a text in force, waiting for an admin to approve it (build order step 54). The text in force keeps
+    //    showing until then. Null when no edit waits. ──────────────────────────────────────────────────────────────
+
+    /** The edited body, as the item's body would read once the edit is approved. */
+    @Column(name = "proposed_body", columnDefinition = "text")
+    private String proposedBody;
+
+    @Column(name = "proposed_body_s256", length = 43)
+    private String proposedBodyS256;
+
+    @Column(name = "proposed_at")
+    private LocalDateTime proposedAt;
+
+    @Column(name = "proposed_by", length = 255)
+    private String proposedBy;
+
+    @Column(name = "proposed_by_name", length = 255)
+    private String proposedByName;
+
+    @Column(name = "proposed_reason", length = 500)
+    private String proposedReason;
+
+    /** Whether an edit of the text in force waits for approval. */
+    public boolean hasProposal() {
+        return proposedBody != null;
+    }
 }

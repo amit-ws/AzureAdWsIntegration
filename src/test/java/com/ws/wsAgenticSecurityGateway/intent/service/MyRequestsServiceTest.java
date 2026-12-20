@@ -205,7 +205,8 @@ class MyRequestsServiceTest {
                 "outcome");
         assertThat(first.get("at")).isEqualTo(NOW.minus(Duration.ofMinutes(2)).toString());
         Map<String, Object> request = map(first.get("request"));
-        assertThat(request).containsEntry("kind", "research").containsEntry("companies", List.of("TSLA"))
+        assertThat(request).containsEntry("kind", "read").containsEntry("named", List.of("TSLA"))
+                .containsEntry("line", "Information on TSLA")
                 .containsEntry("status", "active").containsEntry("stopCause", null)
                 .containsEntry("nextStep", null);
         assertThat(first.get("checks")).isEqualTo("on");

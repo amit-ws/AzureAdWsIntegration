@@ -25,9 +25,9 @@ import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.resear
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The plain summary of a request the person sees on their chip and in the request record. It must say what was asked
- * (research or an order, which companies, which side and how many, whether to send) in the person's own terms, and
- * never leak an address, a span or how the request was captured.
+ * The plain summary of a request the person sees on their chip and in the request record (format 2 since build order
+ * step 54). It must say what was asked (a read or a change, which values, which direction and how many, whether to
+ * send) in the engine's own terms, and never leak an address, a span or how the request was captured.
  */
 class TaskSummaryTest {
 
@@ -47,8 +47,8 @@ class TaskSummaryTest {
     @Test
     @DisplayName("always the same 11 keys, in the same order, and nothing else")
     void keys() {
-        assertThat(summary(research("TSLA").build()).keySet()).containsExactly("kind", "companies", "moreCompanies",
-                "open", "openLimit", "fallback", "side", "quantity", "send", "createdAt", "expiresAt");
+        assertThat(summary(research("TSLA").build()).keySet()).containsExactly("kind", "named", "moreNamed",
+                "open", "openLimit", "fallback", "direction", "quantity", "send", "createdAt", "expiresAt");
         assertThat(summary(order("TSLA", "BUY", "10").send("me").build()).keySet()).hasSize(11);
     }
 
@@ -56,13 +56,13 @@ class TaskSummaryTest {
     @DisplayName("research names its companies, isn't open, and has no side, quantity or send")
     void research_() {
         Map<String, Object> s = summary(research("TSLA", "F").build());
-        assertThat(s.get("kind")).isEqualTo("research");
-        assertThat(s.get("companies")).isEqualTo(List.of("TSLA", "F"));
-        assertThat(s.get("moreCompanies")).isEqualTo(0);
+        assertThat(s.get("kind")).isEqualTo("read");
+        assertThat(s.get("named")).isEqualTo(List.of("TSLA", "F"));
+        assertThat(s.get("moreNamed")).isEqualTo(0);
         assertThat(s.get("open")).isEqualTo(false);
         assertThat(s.get("openLimit")).isNull();
         assertThat(s.get("fallback")).isEqualTo(false);
-        assertThat(s.get("side")).isNull();
+        assertThat(s.get("direction")).isNull();
         assertThat(s.get("quantity")).isNull();
         assertThat(s.get("send")).isNull();
         assertThat(s.get("createdAt")).isEqualTo("2026-11-28T10:00:00Z");
@@ -73,7 +73,7 @@ class TaskSummaryTest {
     @DisplayName("a missing mode reads as research")
     void nullMode() {
         TaskSpec spec = new TaskSpec(null, false, List.of(), null, null, false, null, TaskFixtures.modelCapture());
-        assertThat(summary(spec).get("kind")).isEqualTo("research");
+        assertThat(summary(spec).get("kind")).isEqualTo("read");
     }
 
     @Test
@@ -81,11 +81,11 @@ class TaskSummaryTest {
     void sideAndQuantityOnlyForOrders() {
         TaskSpec spec = new TaskSpec(TaskMode.READ, false, List.of(TaskFixtures.target("TSLA")),
                 TaskFixtures.slot("BUY"), TaskFixtures.slot("10"), false, null, TaskFixtures.modelCapture());
-        assertThat(summary(spec).get("side")).isNull();
+        assertThat(summary(spec).get("direction")).isNull();
         assertThat(summary(spec).get("quantity")).isNull();
         Map<String, Object> o = summary(order("TSLA", "BUY", "10").build());
-        assertThat(o.get("kind")).isEqualTo("order");
-        assertThat(o.get("side")).isEqualTo("BUY");
+        assertThat(o.get("kind")).isEqualTo("change");
+        assertThat(o.get("direction")).isEqualTo("BUY");
         assertThat(o.get("quantity")).isEqualTo("10");
     }
 
@@ -130,8 +130,8 @@ class TaskSummaryTest {
         @DisplayName("cleaned (trimmed, upper case), de-duplicated after cleaning, first-seen order kept")
         void cleaned() {
             Map<String, Object> s = summary(research(" tsla ", "TSLA", "f", "Tsla").build());
-            assertThat(s.get("companies")).isEqualTo(List.of("TSLA", "F"));
-            assertThat(s.get("moreCompanies")).isEqualTo(0);
+            assertThat(s.get("named")).isEqualTo(List.of("TSLA", "F"));
+            assertThat(s.get("moreNamed")).isEqualTo(0);
         }
 
         @Test
@@ -141,27 +141,27 @@ class TaskSummaryTest {
                     new TaskTarget("  ", 0, 1, TaskTarget.Provenance.LITERAL), TaskFixtures.target("GM"));
             TaskSpec spec = new TaskSpec(TaskMode.READ, false, withGaps, null, null, false, null,
                     TaskFixtures.modelCapture());
-            assertThat(summary(spec).get("companies")).isEqualTo(List.of("GM"));
+            assertThat(summary(spec).get("named")).isEqualTo(List.of("GM"));
             TaskSpec none = new TaskSpec(TaskMode.READ, false, null, null, null, false, null,
                     TaskFixtures.modelCapture());
-            assertThat(summary(none).get("companies")).isEqualTo(List.of());
-            assertThat(summary(none).get("moreCompanies")).isEqualTo(0);
+            assertThat(summary(none).get("named")).isEqualTo(List.of());
+            assertThat(summary(none).get("moreNamed")).isEqualTo(0);
         }
 
         @Test
         @DisplayName("at most 3 shown; the rest, and anything that isn't a company code, are counted")
         void shownAndCounted() {
             Map<String, Object> s = summary(research("TSLA", "F", "GM", "NVDA", "tesla motors inc").build());
-            assertThat(s.get("companies")).isEqualTo(List.of("TSLA", "F", "GM"));
-            assertThat(s.get("moreCompanies")).isEqualTo(2);
+            assertThat(s.get("named")).isEqualTo(List.of("TSLA", "F", "GM"));
+            assertThat(s.get("moreNamed")).isEqualTo(2);
         }
 
         @Test
         @DisplayName("a value that isn't a company code is counted even when there is room")
         void notShapedCounted() {
             Map<String, Object> s = summary(research("tesla motors inc", "TSLA").build());
-            assertThat(s.get("companies")).isEqualTo(List.of("TSLA"));
-            assertThat(s.get("moreCompanies")).isEqualTo(1);
+            assertThat(s.get("named")).isEqualTo(List.of("TSLA"));
+            assertThat(s.get("moreNamed")).isEqualTo(1);
         }
 
         @Test
@@ -170,8 +170,8 @@ class TaskSummaryTest {
             AtomicInteger asked = new AtomicInteger();
             Map<String, Object> s = TaskSummary.of(research("TSLA", "F").build(), null, IAT, EXP,
                     v -> asked.incrementAndGet() > 0, 0, 10);
-            assertThat(s.get("companies")).isEqualTo(List.of());
-            assertThat(s.get("moreCompanies")).isEqualTo(2);
+            assertThat(s.get("named")).isEqualTo(List.of());
+            assertThat(s.get("moreNamed")).isEqualTo(2);
             assertThat(asked.get()).isZero();
         }
     }
@@ -181,18 +181,18 @@ class TaskSummaryTest {
     class SideAndQuantity {
 
         @ParameterizedTest
-        @ValueSource(strings = {"BUY", "buy", " sell ", "Sell"})
-        @DisplayName("buy or sell, any case or spacing")
+        @ValueSource(strings = {"BUY", "buy", " sell ", "Sell", "pay_out"})
+        @DisplayName("a direction as the pack names it, any case or spacing, shown as its code")
         void sides(String side) {
-            Object shown = summary(order("TSLA", side, "10").build()).get("side");
+            Object shown = summary(order("TSLA", side, "10").build()).get("direction");
             assertThat(shown).isEqualTo(side.trim().toUpperCase());
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"hold", "short", "", "BUY 10"})
-        @DisplayName("anything else isn't shown")
+        @ValueSource(strings = {"", "BUY 10", "buy!", "<b>BUY</b>", "1BUY", "ABCDEFGHIJKLMNOPQRSTU"})
+        @DisplayName("anything that isn't one code isn't shown")
         void otherSides(String side) {
-            assertThat(summary(order("TSLA", side, "10").build()).get("side")).isNull();
+            assertThat(summary(order("TSLA", side, "10").build()).get("direction")).isNull();
         }
 
         @Test
@@ -200,7 +200,7 @@ class TaskSummaryTest {
         void noSide() {
             TaskSpec spec = new TaskSpec(TaskMode.WRITE, false, List.of(TaskFixtures.target("TSLA")), null,
                     new TaskSlot(null, 0, 1), false, null, TaskFixtures.modelCapture());
-            assertThat(summary(spec).get("side")).isNull();
+            assertThat(summary(spec).get("direction")).isNull();
             assertThat(summary(spec).get("quantity")).isNull();
         }
 

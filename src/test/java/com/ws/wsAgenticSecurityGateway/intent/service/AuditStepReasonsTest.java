@@ -159,4 +159,34 @@ class AuditStepReasonsTest {
         assertThatCode(() -> failing.fill(new ArrayList<>(List.of(e)))).doesNotThrowAnyException();
         assertThat(e.getStepReason()).as("the neutral words").containsEntry("code", "NO_RULE_ALLOWS");
     }
+
+    private GatewayAuditLog taskCreated(String corr, String door, String payload) {
+        GatewayAuditLog r = GatewayAuditLog.builder().eventType(AuditEventType.INTENT_TASK_CREATED)
+                .correlationId(corr).wsTenantName(TENANT).intentDoor(door).requestPayload(json(payload))
+                .timestamp(LocalDateTime.of(2026, 12, 20, 10, 0, 0)).build();
+        rows.add(r);
+        return r;
+    }
+
+    @Test
+    @DisplayName("a request's record carries its line, in the words of the door it came through (build order step 54); "
+            + "a summary kept before then gets none, and the screens word it as before")
+    void requestLines() {
+        GatewayAuditLog own = taskCreated("t1", CONSOLE, "{'taskId':'x','kind':'change','named':['MSFT'],"
+                + "'direction':'BUY','quantity':'10','allowance':30}");
+        GatewayAuditLog viaDecision = taskCreated("t2", null, "{'kind':'read','named':['AAPL'],'open':true,"
+                + "'openLimit':3}");
+        decision("t2", CONSOLE, "{'decision':'ALLOW','matchedPolicies':['p-allow']}");
+        GatewayAuditLog elsewhere = taskCreated("t3", "helpdesk-app", "{'kind':'read','named':['AAPL']}");
+        GatewayAuditLog old = taskCreated("t4", CONSOLE, "{'kind':'order','companies':['MSFT'],'side':'BUY'}");
+        GatewayAuditLog odd = taskCreated("t5", CONSOLE, "[1,2]");
+
+        reasons.fill(rows);
+
+        assertThat(own.getRequestLine()).isEqualTo("An order: buy 10 MSFT");
+        assertThat(viaDecision.getRequestLine()).isEqualTo("Open research on AAPL, plus up to 3 other companies");
+        assertThat(elsewhere.getRequestLine()).isEqualTo("Information on AAPL");
+        assertThat(old.getRequestLine()).isNull();
+        assertThat(odd.getRequestLine()).isNull();
+    }
 }

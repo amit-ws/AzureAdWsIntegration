@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureDefaults;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
+import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Tag;
@@ -31,11 +32,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * The request line's shared examples (engine plan, build order step 8). The dashboard's Runs page and Audit Log card
- * and the console's request box word a request from the summary the gateway keeps of it, each checked against the
- * fixture {@code intent/report/request-lines-v1.json}. Here: every example marked {@code built} is exactly the summary
- * the gateway makes for its request, so the screens are checked against real summaries, and the screens' copies of
- * the file are the same file.
+ * The request line's shared examples (engine plan, build order step 8). Up to step 53 the dashboard's Runs page and
+ * Audit Log card and the console's request box worded a request from the summary the gateway kept of it, each checked
+ * against the fixture {@code intent/report/request-lines-v1.json}; the screens still word a summary kept then that
+ * way. Since step 54 the gateway words every request itself, in the words of the door it came through. Here: every
+ * example marked {@code built} is exactly what the gateway's summary of its request was up to step 53, and the same
+ * request, summarized today and worded with the finance config pack, reads exactly the example's line, so the finance
+ * demo reads as before; the screens' copies of the file are the same file.
  */
 class RequestLinesFixtureTest {
 
@@ -84,8 +87,8 @@ class RequestLinesFixtureTest {
     }
 
     @Test
-    @DisplayName("every built example is exactly the summary the gateway keeps for its request (times aside)")
-    void builtAreReal() throws IOException {
+    @DisplayName("every built example's request, summarized today and worded with the finance pack, reads as before")
+    void builtReadAsBefore() throws IOException {
         Map<String, TaskSpec> requests = requests();
         Set<String> built = new HashSet<>();
         for (JsonNode c : cases()) {
@@ -96,15 +99,31 @@ class RequestLinesFixtureTest {
             built.add(name);
             TaskSpec spec = requests.get(name);
             assertThat(spec).as("a request for the built example '%s'", name).isNotNull();
-            Map<String, Object> made = new LinkedHashMap<>(TaskSummary.of(spec, TaskFixtures.EMAIL, IAT, EXP, CODE,
-                    TaskSummary.LISTED_MOST, OPEN_LIMIT));
-            made.remove("createdAt");
-            made.remove("expiresAt");
-            JsonNode madeTree = JSON.valueToTree(made);
-            assertThat(madeTree).as("the summary for '%s'", name).isEqualTo(c.get("summary"));
+            Map<String, Object> made = TaskSummary.of(spec, TaskFixtures.EMAIL, IAT, EXP, CODE,
+                    TaskSummary.LISTED_MOST, OPEN_LIMIT);
+            assertThat(RequestLines.of(made, FinanceWording.get())).as("the line for '%s'", name)
+                    .isEqualTo(c.get("line").asText());
+            assertThat(formatOne(made)).as("the summary for '%s', as kept up to step 53", name)
+                    .isEqualTo(c.get("summary"));
         }
         assertThat(built).as("every request here has its example").containsExactlyInAnyOrderElementsOf(
                 requests.keySet());
+    }
+
+    /** A format 2 summary in the names a summary had up to build order step 53, to compare with the examples. */
+    private static JsonNode formatOne(Map<String, Object> made) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        boolean change = TaskSummary.CHANGE.equals(made.get(TaskSummary.KIND));
+        m.put("kind", change ? "order" : "research");
+        m.put("companies", made.get(TaskSummary.NAMED));
+        m.put("moreCompanies", made.get(TaskSummary.MORE_NAMED));
+        m.put("open", made.get(TaskSummary.OPEN));
+        m.put("openLimit", made.get(TaskSummary.OPEN_LIMIT));
+        m.put("fallback", made.get(TaskSummary.FALLBACK));
+        m.put("side", made.get(TaskSummary.DIRECTION));
+        m.put("quantity", made.get(TaskSummary.QUANTITY));
+        m.put("send", made.get(TaskSummary.SEND));
+        return JSON.valueToTree(m);
     }
 
     @Test

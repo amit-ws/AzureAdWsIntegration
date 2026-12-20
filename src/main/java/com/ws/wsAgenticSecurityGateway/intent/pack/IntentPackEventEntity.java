@@ -32,6 +32,10 @@ public class IntentPackEventEntity {
     public static final String SUSPENDED = "SUSPENDED";
     public static final String RESUMED = "RESUMED";
     public static final String REMOVED = "REMOVED";
+    /** A text's wording was edited (build order step 54): a draft's at once, a text in force's waiting for approval. */
+    public static final String EDITED = "EDITED";
+    /** A waiting edit of a text in force was dropped; the text in force is unchanged. */
+    public static final String EDIT_DROPPED = "EDIT_DROPPED";
 
     public static final String ADMIN = "ADMIN";
     public static final String SYSTEM = "SYSTEM";
@@ -71,6 +75,10 @@ public class IntentPackEventEntity {
     /** Why it stopped deciding (suspensions only). */
     @Column(name = "cause", length = 32)
     private String cause;
+
+    /** For a text's wording (build order step 54): the body this entry edited it to, or approved it with. */
+    @Column(name = "body", columnDefinition = "text")
+    private String body;
 
     /** The admin's subject, or "system". */
     @Column(name = "actor", nullable = false, length = 255)

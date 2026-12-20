@@ -263,8 +263,8 @@ class FrontDoorTaskBinderTest {
         verify(audit).auditIntentTaskCreated(eq("amitdev.local"), eq("trace-1"), any(), any(), eq("A2A"),
                 payload.capture(), any());
         Map<String, Object> p = payload.getValue();
-        assertThat(p).containsEntry("taskId", id.toString()).containsEntry("kind", "order")
-                .containsEntry("companies", List.of("TSLA")).containsEntry("side", "BUY")
+        assertThat(p).containsEntry("taskId", id.toString()).containsEntry("kind", "change")
+                .containsEntry("named", List.of("TSLA")).containsEntry("direction", "BUY")
                 .containsEntry("quantity", "10").containsEntry("send", Map.of("to", "named"))
                 .containsEntry("allowance", 30L);
         assertThat(p.toString()).doesNotContain("someone@corp.example").doesNotContain("person@example.com")

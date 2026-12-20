@@ -127,8 +127,9 @@ class MyRequestsDbTest {
         List<Map<String, Object>> list = items(r);
         assertThat(list).extracting(m -> m.get("turnId")).containsExactly("turn-read", "turn-off", "turn-busy");
         Map<String, Object> read = list.get(0);
-        assertThat((Map<String, Object>) read.get("request")).containsEntry("kind", "research")
-                .containsEntry("companies", List.of("TSLA")).containsEntry("status", "active")
+        assertThat((Map<String, Object>) read.get("request")).containsEntry("kind", "read")
+                .containsEntry("named", List.of("TSLA")).containsEntry("line", "Information on TSLA")
+                .containsEntry("status", "active")
                 .containsEntry("nextStep", "answer-waiting");
         assertThat(read.get("cards")).isEqualTo(Map.of("total", 1, "waiting", 1, "status", Map.of("waiting", 1)));
         assertThat(read.get("steps")).isEqualTo(Map.of("checked", 2L, "refused", 0L, "asked", 1L));

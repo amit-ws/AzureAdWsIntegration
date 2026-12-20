@@ -175,9 +175,9 @@ class TaskViewServiceTest {
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.retryAfter()).isNull();
         assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals");
-        assertThat(map(r.body().get("task")).keySet()).containsExactly("kind", "companies", "moreCompanies", "open",
-                "openLimit", "fallback", "side", "quantity", "send", "createdAt", "expiresAt", "status", "readCause",
-                "stopCause", "stopLimit", "steps", "nextStep");
+        assertThat(map(r.body().get("task")).keySet()).containsExactly("kind", "named", "moreNamed", "open",
+                "openLimit", "fallback", "direction", "quantity", "send", "createdAt", "expiresAt", "line", "safeDefaults",
+                "status", "readCause", "stopCause", "stopLimit", "steps", "nextStep");
     }
 
     @Test
@@ -186,11 +186,12 @@ class TaskViewServiceTest {
         given(order("TSLA", "BUY", "10").send("someone@example.com").build());
         known();
         Map<String, Object> t = task(DURING);
-        assertThat(t.get("kind")).isEqualTo("order");
-        assertThat(t.get("companies")).isEqualTo(List.of("TSLA"));
-        assertThat(t.get("side")).isEqualTo("BUY");
+        assertThat(t.get("kind")).isEqualTo("change");
+        assertThat(t.get("named")).isEqualTo(List.of("TSLA"));
+        assertThat(t.get("direction")).isEqualTo("BUY");
         assertThat(t.get("quantity")).isEqualTo("10");
         assertThat(t.get("send")).isEqualTo(Map.of("to", "named"));
+        assertThat(t.get("line")).isEqualTo("An order: buy 10 TSLA, then send the result to a named recipient");
         String json = new ObjectMapper().writeValueAsString(reply(DURING).body());
         assertThat(json).doesNotContain("someone").doesNotContain(taskId.toString()).doesNotContain(EMAIL)
                 .doesNotContain("trace-1").doesNotContain("intent-");
@@ -202,9 +203,11 @@ class TaskViewServiceTest {
         given(research("TSLA", "F", "GM", "NVDA", "AAPL", "MSFT", "AMZN", "META", "NFLX", "INTC", "AMD", "IBM")
                 .build());
         Map<String, Object> t = task(DURING);
-        assertThat(t.get("companies")).isEqualTo(List.of("TSLA", "F", "GM", "NVDA", "AAPL", "MSFT", "AMZN", "META",
+        assertThat(t.get("named")).isEqualTo(List.of("TSLA", "F", "GM", "NVDA", "AAPL", "MSFT", "AMZN", "META",
                 "NFLX", "INTC"));
-        assertThat(t.get("moreCompanies")).isEqualTo(2);
+        assertThat(t.get("moreNamed")).isEqualTo(2);
+        assertThat(t.get("line")).isEqualTo("Research on TSLA, F, GM, NVDA, AAPL, MSFT, AMZN, META, NFLX, INTC "
+                + "and 2 more");
     }
 
     @Nested
@@ -583,7 +586,7 @@ class TaskViewServiceTest {
             ApprovalService.Reply r = reply(DURING);
             assertThat(r.status()).isEqualTo(200);
             assertThat(r.body().get("approvals")).isEqualTo(List.of());
-            assertThat(map(r.body().get("task")).get("kind")).isEqualTo("order");
+            assertThat(map(r.body().get("task")).get("kind")).isEqualTo("change");
         }
 
         @Test
@@ -620,13 +623,21 @@ class TaskViewServiceTest {
             Map<String, Object> task = map(r.body().get("task"));
             assertThat(task.get("fallback")).as(e.getKey()).isEqualTo(true);
             assertThat(task.get("readCause")).as(e.getKey()).isEqualTo(e.getValue());
+            // build order step 54: what the safe defaults let it do, in the door's words, for the box's note
+            assertThat(task.get("safeDefaults")).as(e.getKey())
+                    .isEqualTo("safe defaults apply: reads only, up to 3 companies; no orders or sends.");
             if (!e.getKey().equals(e.getValue())) {
                 String json = new ObjectMapper().writeValueAsString(r.body());
                 assertThat(json).as(e.getKey()).doesNotContain("\"" + e.getKey() + "\"");
             }
         }
         given(research("TSLA").build());
-        assertThat(task(DURING)).containsEntry("readCause", null).containsEntry("fallback", false);
+        assertThat(task(DURING)).containsEntry("readCause", null).containsEntry("fallback", false)
+                .containsEntry("safeDefaults", null);
+        view.setWording(WordingRenderer.NEUTRAL);
+        given(fallback("timeout"));
+        assertThat(task(DURING)).as("a door with no words of its own reads the neutral ones")
+                .containsEntry("safeDefaults", "safe defaults apply: reads only, up to 3 values; no changes or sends.");
     }
 
     @Test

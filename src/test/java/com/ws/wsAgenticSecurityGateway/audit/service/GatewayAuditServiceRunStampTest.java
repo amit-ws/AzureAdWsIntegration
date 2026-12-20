@@ -247,6 +247,21 @@ class GatewayAuditServiceRunStampTest {
                 + "pack");
 
         org.mockito.Mockito.clearInvocations(repository);
+        audit.auditIntentPackChanged("acme", "agent-console", "finance", 4, "EDITED",
+                java.util.List.of("Request line: research naming companies"), java.util.Map.of(), "sub-1", "gw-admin",
+                "Our analysts call it company research", null);
+        assertThat(gatewayRow().getComment()).as("build order step 54").isEqualTo("Wording edited in config pack "
+                + "finance version 4 (1 item): Our analysts call it company research");
+        org.mockito.Mockito.clearInvocations(repository);
+        audit.auditIntentPackChanged("acme", "agent-console", "finance", 4, "EDIT_DROPPED",
+                java.util.List.of("Request line: research naming companies"), java.util.Map.of(), "sub-1", "gw-admin",
+                "Keeping the approved words", null);
+        GatewayAuditLog dropped = gatewayRow();
+        assertThat(dropped.getComment()).isEqualTo("A waiting wording edit dropped in config pack finance version 4 "
+                + "(1 item): Keeping the approved words");
+        assertThat(dropped.getSeverity()).isEqualTo(AuditSeverity.INFO);
+
+        org.mockito.Mockito.clearInvocations(repository);
         String changed = "The tool broker_place_order changed since its label was approved; its label waits for review.";
         audit.auditIntentPackItemsState("acme", "agent-console", true, java.util.List.of(
                 new GatewayAuditService.PackItemNote("An order", changed)));

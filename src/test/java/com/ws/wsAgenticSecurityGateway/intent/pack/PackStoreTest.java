@@ -127,23 +127,23 @@ class PackStoreTest {
     void installDraftsEverything() {
         PackStore.Result r = install(CONSOLE, "finance");
         assertThat(r).isInstanceOf(PackStore.Done.class);
-        assertThat(((PackStore.Done) r).changed()).hasSize(38);
+        assertThat(((PackStore.Done) r).changed()).hasSize(52);
         assertThat(rows.values()).allSatisfy(row -> {
             assertThat(row.getStatus()).isEqualTo(IntentPackItemEntity.DRAFT);
             assertThat(row.getVersion()).isEqualTo(1L);
-            assertThat(row.getSource()).isEqualTo("pack:finance/3");
+            assertThat(row.getSource()).isEqualTo("pack:finance/4");
             assertThat(row.getBound()).isNull();
             assertThat(row.getReason()).isEqualTo(REASON);
             assertThat(row.getChangedBy()).isEqualTo("sub-admin");
         });
-        assertThat(events).hasSize(38).allSatisfy(e -> assertThat(e.getKind()).isEqualTo("INSTALLED"));
-        verify(audit, times(1)).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(3), eq("INSTALLED"),
-                argThat(l -> l.size() == 38), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-1"));
+        assertThat(events).hasSize(52).allSatisfy(e -> assertThat(e.getKind()).isEqualTo("INSTALLED"));
+        verify(audit, times(1)).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(4), eq("INSTALLED"),
+                argThat(l -> l.size() == 52), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-1"));
 
         PackStore.DoorForms forms = store.forms(TENANT, CONSOLE);
         assertThat(forms.any()).isFalse();
         assertThat(forms.pack()).isEqualTo("finance");
-        assertThat(store.door(TENANT, CONSOLE).count(PackStore.State.DRAFT)).isEqualTo(38);
+        assertThat(store.door(TENANT, CONSOLE).count(PackStore.State.DRAFT)).isEqualTo(52);
     }
 
     @Test
@@ -151,18 +151,18 @@ class PackStoreTest {
     void installRefusals() {
         install(CONSOLE, "finance");
         assertThat(install(CONSOLE, "finance")).isInstanceOf(PackStore.Unchanged.class);
-        assertThat(events).hasSize(38);
+        assertThat(events).hasSize(52);
         verify(audit, times(1)).auditIntentPackChanged(any(), any(), any(), anyInt(), any(), any(), any(), any(),
                 any(), any(), any());
 
         assertThat(install(CONSOLE, "support-desk")).isEqualTo(new PackStore.Refused(
                 "This door has the finance config pack. Remove it before installing another one."));
-        PackFiles v4 = new PackFiles(List.of(PackFile.read(PackFileTest.edit(PackFileTest.finance(),
-                root -> root.put("packVersion", 4)))));
-        PackStore newer = new PackStore(items, history, v4, labels, audit, direct(), clock, true);
+        PackFiles v5 = new PackFiles(List.of(PackFile.read(PackFileTest.edit(PackFileTest.finance(),
+                root -> root.put("packVersion", 5)))));
+        PackStore newer = new PackStore(items, history, v5, labels, audit, direct(), clock, true);
         assertThat(newer.install(TENANT, CONSOLE, "finance", REASON, "sub-admin", "Admin A", "req-2"))
-                .isEqualTo(new PackStore.Refused("This door has version 3 of the finance config pack. A pack can't be "
-                        + "updated in place yet: remove it, then install version 4."));
+                .isEqualTo(new PackStore.Refused("This door has version 4 of the finance config pack. A pack can't be "
+                        + "updated in place yet: remove it, then install version 5."));
         assertThat(install(CONSOLE, "playbook")).isEqualTo(new PackStore.Invalid(PackStore.NO_PACK));
         assertThat(store.install(TENANT, CONSOLE, "finance", "short", "sub-admin", "Admin A", "r"))
                 .isEqualTo(new PackStore.Invalid(PackStore.BAD_REASON));
@@ -366,10 +366,10 @@ class PackStoreTest {
                 .containsEntry("An order", "Approve the label of broker_place_order on the Intent setup page first: "
                         + "its label isn't approved.")
                 .hasSize(4);
-        assertThat(done.changed()).hasSize(34);
+        assertThat(done.changed()).hasSize(48);
         assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactly("send");
-        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(3), eq("APPROVED"),
-                argThat(l -> l.size() == 34), eq(done.skipped()), eq("sub-admin"), eq("Admin A"), eq(REASON),
+        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(4), eq("APPROVED"),
+                argThat(l -> l.size() == 48), eq(done.skipped()), eq("sub-admin"), eq("Admin A"), eq(REASON),
                 eq("req-3"));
         assertThat(store.approveAll(TENANT, CONSOLE, Map.of(), REASON, "s", "n", "r"))
                 .isEqualTo(new PackStore.Refused(PackStore.NOTHING_TO_APPROVE));
@@ -387,8 +387,8 @@ class PackStoreTest {
         assertThat(store.forms(TENANT, CONSOLE).pack()).isNull();
         assertThat(store.door(TENANT, CONSOLE).pack()).isNull();
         assertThat(store.door(TENANT, CONSOLE).items()).isEmpty();
-        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(3), eq("REMOVED"),
-                argThat(l -> l.size() == 38), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-4"));
+        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(4), eq("REMOVED"),
+                argThat(l -> l.size() == 52), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-4"));
         assertThat(store.remove(TENANT, CONSOLE, REASON, "sub-admin", "Admin A", "r"))
                 .isEqualTo(new PackStore.Refused(PackStore.NOTHING_TO_REMOVE));
         assertThat(approve(order)).isEqualTo(new PackStore.Refused(PackStore.RETIRED_ITEM));
@@ -451,7 +451,7 @@ class PackStoreTest {
     @DisplayName("The development setup installs once and approves what its labels allow; a removed pack stays removed")
     void developmentSetup() {
         labelsNow.set(TenantLabelsFixture.of(List.of(sendReport(LabelStatus.APPROVED)), List.of()));
-        assertThat(store.devSeed(TENANT, CONSOLE, "finance")).containsExactly(38, 35);
+        assertThat(store.devSeed(TENANT, CONSOLE, "finance")).containsExactly(52, 49);
         assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactlyInAnyOrder("read", "send");
         assertThat(row(CONSOLE, "FORM", "send").getApprovedByName()).isEqualTo("Automatic development setup");
         assertThat(store.devSeed(TENANT, CONSOLE, "finance")).as("nothing more to do").containsExactly(0, 0);
@@ -626,7 +626,7 @@ class PackStoreTest {
         PackStore.Done done = (PackStore.Done) store.approveAll(TENANT, CONSOLE, seen(CONSOLE), REASON, "sub-admin",
                 "Admin A", "r");
         assertThat(done.skipped()).isEmpty();
-        assertThat(done.changed()).hasSize(38);
+        assertThat(done.changed()).hasSize(52);
         assertThat(view(CONSOLE, "FORM", "order").state()).isEqualTo(PackStore.State.IN_FORCE);
         assertThat(view(CONSOLE, "FORM", "order").waitsFor()).isNull();
         assertThat(view(CONSOLE, "FORM", "order").checks()).as("still flagged: it always asks").hasSize(1);
@@ -687,7 +687,7 @@ class PackStoreTest {
         install(CONSOLE, "finance");
         labelsNow.set(TenantLabelsFixture.of(List.of(placeOrder(LabelStatus.APPROVED, null, "symbol"),
                 sendReport(LabelStatus.APPROVED)), List.of()));
-        assertThat(store.door(TENANT, CONSOLE).items()).hasSize(38).allSatisfy(i -> {
+        assertThat(store.door(TENANT, CONSOLE).items()).hasSize(52).allSatisfy(i -> {
             assertThat(i.canApprove()).isFalse();
             assertThat(i.refusal()).isNotNull().satisfies(f -> assertThat(f.headline()).isEqualTo("Couldn't be checked"));
         });
@@ -696,6 +696,272 @@ class PackStoreTest {
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────────────────────────────────
+
+    // ── Editing a text's wording (build order step 54) ───────────────────────────────────────────────────────
+
+    @org.junit.jupiter.api.Nested
+    @DisplayName("Editing a text's wording")
+    class WordingEdits {
+
+        static final String WHY = "Our analysts call it company research.";
+
+        PackStore.Result edit(IntentPackItemEntity r, String text, String textOne) {
+            return store.editWording(TENANT, CONSOLE, r.getId(), r.getVersion(), text, textOne, WHY, "sub-admin",
+                    "Admin A", "req-e");
+        }
+
+        String inForce(WordingKey key, Map<String, ?> fills) {
+            return store.wording(TENANT, CONSOLE).text(key, fills);
+        }
+
+        @Test
+        @DisplayName("A draft's text changes at once and decides nothing until approved; the history keeps the text")
+        void draftEditedInPlace() {
+            install(CONSOLE, "finance");
+            IntentPackItemEntity r = row(CONSOLE, "WORDING", "line-read");
+            long before = r.getVersion();
+            PackStore.Result done = edit(r, "  Company research on {named} ", null);
+            assertThat(done).isInstanceOf(PackStore.Done.class);
+            assertThat(r.getBody()).isEqualTo("{\"text\":\"Company research on {named}\"}");
+            assertThat(r.getVersion()).isEqualTo(before + 1);
+            assertThat(r.hasProposal()).isFalse();
+            assertThat(r.getStatus()).isEqualTo(IntentPackItemEntity.DRAFT);
+            assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).as("a draft decides nothing")
+                    .isEqualTo("Information on ABC");
+            assertThat(events).last().satisfies(e -> {
+                assertThat(e.getKind()).isEqualTo(IntentPackEventEntity.EDITED);
+                assertThat(e.getBody()).isEqualTo("{\"text\":\"Company research on {named}\"}");
+                assertThat(e.getReason()).isEqualTo(WHY);
+            });
+            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(4), eq("EDITED"),
+                    eq(List.of(r.getTitle())), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(WHY), eq("req-e"));
+            assertThat(approve(r)).isInstanceOf(PackStore.Done.class);
+            assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).isEqualTo("Company research on ABC");
+        }
+
+        @Test
+        @DisplayName("An approved text keeps showing while its edit waits; approving the edit puts it in force")
+        void approvedTextWaitsForApproval() {
+            approveFinance();
+            IntentPackItemEntity r = row(CONSOLE, "WORDING", "line-read");
+            String approved = r.getBody();
+            assertThat(edit(r, "Company research on {named}", null)).isInstanceOf(PackStore.Done.class);
+            assertThat(r.getBody()).as("the text in force is untouched").isEqualTo(approved);
+            assertThat(r.getStatus()).isEqualTo(IntentPackItemEntity.APPROVED);
+            assertThat(r.hasProposal()).isTrue();
+            assertThat(r.getProposedBody()).isEqualTo("{\"text\":\"Company research on {named}\"}");
+            assertThat(r.getProposedBy()).isEqualTo("sub-admin");
+            assertThat(r.getProposedByName()).isEqualTo("Admin A");
+            assertThat(r.getProposedReason()).isEqualTo(WHY);
+            assertThat(events).last().as("the history keeps the edit's words").satisfies(e -> {
+                assertThat(e.getKind()).isEqualTo(IntentPackEventEntity.EDITED);
+                assertThat(e.getBody()).isEqualTo("{\"text\":\"Company research on {named}\"}");
+                assertThat(e.getReason()).isEqualTo(WHY);
+            });
+            assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).as("people still read the approved text")
+                    .isEqualTo("Research on ABC");
+
+            assertThat(edit(r, "Company research on {named}", null)).as("the same edit again")
+                    .isEqualTo(new PackStore.Unchanged());
+            PackStore.Result ok = store.approve(TENANT, CONSOLE, r.getId(), r.getVersion(), REASON, "sub-admin",
+                    "Admin A", "req-a");
+            assertThat(ok).as("the admin who edited it may approve it, with a reason").isInstanceOf(PackStore.Done.class);
+            assertThat(r.hasProposal()).isFalse();
+            assertThat(r.getBody()).isEqualTo("{\"text\":\"Company research on {named}\"}");
+            assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).isEqualTo("Company research on ABC");
+            assertThat(events).last().satisfies(e -> {
+                assertThat(e.getKind()).isEqualTo(IntentPackEventEntity.APPROVED);
+                assertThat(e.getBody()).isEqualTo("{\"text\":\"Company research on {named}\"}");
+            });
+            assertThat(store.approve(TENANT, CONSOLE, r.getId(), r.getVersion(), REASON, "sub-admin", "Admin A", "r"))
+                    .as("nothing waits now").isEqualTo(new PackStore.Unchanged());
+        }
+
+        @Test
+        @DisplayName("An edit back to the approved text drops the waiting edit; dropping one keeps the approved text")
+        void dropping() {
+            approveFinance();
+            IntentPackItemEntity r = row(CONSOLE, "WORDING", "line-read");
+            assertThat(edit(r, "Research on {named}", null)).as("the approved text, unedited")
+                    .isEqualTo(new PackStore.Unchanged());
+            edit(r, "Company research on {named}", null);
+            assertThat(edit(r, "Research on {named}", null)).isInstanceOf(PackStore.Done.class);
+            assertThat(r.hasProposal()).isFalse();
+            assertThat(events).last().satisfies(e -> {
+                assertThat(e.getKind()).isEqualTo(IntentPackEventEntity.EDIT_DROPPED);
+                assertThat(e.getBody()).isEqualTo("{\"text\":\"Company research on {named}\"}");
+            });
+
+            edit(r, "Company research on {named}", null);
+            assertThat(store.dropEdit(TENANT, CONSOLE, r.getId(), r.getVersion() - 1, WHY, "sub-admin", "Admin A",
+                    "r")).isEqualTo(new PackStore.Conflict(r.getVersion()));
+            assertThat(store.dropEdit(TENANT, CONSOLE, r.getId(), r.getVersion(), WHY, "sub-admin", "Admin A",
+                    "req-d")).isInstanceOf(PackStore.Done.class);
+            assertThat(r.hasProposal()).isFalse();
+            assertThat(r.getProposedBy()).isNull();
+            assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).isEqualTo("Research on ABC");
+            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(4), eq("EDIT_DROPPED"),
+                    eq(List.of(r.getTitle())), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(WHY), eq("req-d"));
+            assertThat(store.dropEdit(TENANT, CONSOLE, r.getId(), r.getVersion(), WHY, "sub-admin", "Admin A", "r"))
+                    .isEqualTo(new PackStore.Refused(PackStore.NO_EDIT));
+            assertThat(store.dropEdit(TENANT, CONSOLE, r.getId(), r.getVersion(), "short", "sub-admin", "Admin A",
+                    "r")).isEqualTo(new PackStore.Invalid(PackStore.BAD_REASON));
+        }
+
+        @Test
+        @DisplayName("Approving every item takes the waiting edits the page showed, and skips one changed since")
+        void approveAllTakesWaitingEdits() {
+            approveFinance();
+            IntentPackItemEntity read = row(CONSOLE, "WORDING", "line-read");
+            IntentPackItemEntity calls = row(CONSOLE, "WORDING", "calls");
+            edit(read, "Company research on {named}", null);
+            edit(calls, "checks", "check");
+            Map<UUID, Long> seen = seen(CONSOLE);
+            edit(calls, "lookups done", "lookup done");
+            PackStore.Result r = store.approveAll(TENANT, CONSOLE, seen, REASON, "sub-admin", "Admin A", "req-all");
+            assertThat(r).isInstanceOf(PackStore.Done.class);
+            assertThat(((PackStore.Done) r).changed()).containsExactly(read);
+            assertThat(((PackStore.Done) r).skipped()).containsEntry(calls.getTitle(),
+                    "it changed since the page was read");
+            assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).isEqualTo("Company research on ABC");
+            assertThat(store.wording(TENANT, CONSOLE).calls()).as("still the approved words").isEqualTo("lookups");
+            assertThat(calls.hasProposal()).isTrue();
+        }
+
+        @Test
+        @DisplayName("An edit that fails the checks is refused with what to fix; a value left out is only a warning")
+        void checks() {
+            install(CONSOLE, "finance");
+            IntentPackItemEntity r = row(CONSOLE, "WORDING", "line-read");
+            assertThat(edit(r, "Research on {ticker}", null)).isInstanceOfSatisfying(PackStore.Refused.class, f -> {
+                assertThat(f.message()).isEqualTo(PackStore.EDIT_REFUSED);
+                assertThat(f.details()).singleElement().asString().contains("{ticker}");
+            });
+            assertThat(edit(r, "", null)).isEqualTo(new PackStore.Refused(PackStore.EDIT_REFUSED,
+                    List.of("Write the text: 1 to 300 characters on one line.")));
+            assertThat(edit(r, "x".repeat(301), null)).isEqualTo(new PackStore.Refused(PackStore.EDIT_REFUSED,
+                    List.of("The text must be 1 to 300 characters on one line.")));
+            assertThat(edit(r, "Research\non {named}", null)).isEqualTo(new PackStore.Refused(
+                    PackStore.EDIT_REFUSED, List.of("The text must be 1 to 300 characters on one line.")));
+            assertThat(edit(r, "Research on {named}", "one")).isEqualTo(new PackStore.Refused(
+                    PackStore.EDIT_REFUSED, List.of(PackStore.NO_ONE)));
+            assertThat(edit(r, "Research for rule intent-confirm-order on {named}", null))
+                    .isInstanceOf(PackStore.Refused.class);
+            assertThat(edit(r, "Research on {named}", null)).as("nothing changed: the draft's own text")
+                    .isEqualTo(new PackStore.Unchanged());
+            assertThat(r.getVersion()).as("nothing was saved").isEqualTo(1);
+
+            PackStore.WordingCheck c = store.checkWording(WordingKey.LINE_READ, r.getTitle(), "Our research", null);
+            assertThat(c.ok()).isTrue();
+            assertThat(c.warnings()).containsExactly("It leaves out {named}, so people won't see the values the "
+                    + "request named.");
+            PackStore.WordingCheck counts = store.checkWording(WordingKey.LINE_OTHERS, "t", "{named} and {limit} more",
+                    "{named} and one more");
+            assertThat(counts.ok()).isTrue();
+            assertThat(counts.warnings()).as("a wording for one may leave out the number").isEmpty();
+        }
+
+        @Test
+        @DisplayName("A waiting edit is checked again when approved: one the checks refuse now stays waiting, unapplied")
+        void waitingEditCheckedAgain() {
+            approveFinance();
+            IntentPackItemEntity r = row(CONSOLE, "WORDING", "line-read");
+            String approved = r.getBody();
+            assertThat(edit(r, "Company research on {named}", null)).isInstanceOf(PackStore.Done.class);
+            // The gateway's checks changed after the edit was saved: it now names a value the gateway doesn't fill.
+            r.setProposedBody("{\"text\":\"Research on {ticker}\"}");
+            PackStore.Result one = store.approve(TENANT, CONSOLE, r.getId(), r.getVersion(), REASON, "sub-admin",
+                    "Admin A", "req-a");
+            assertThat(one).isInstanceOfSatisfying(PackStore.Refused.class, f -> {
+                assertThat(f.message()).isEqualTo(PackStore.EDIT_REFUSED);
+                assertThat(f.details()).singleElement().asString().contains("{ticker}");
+            });
+            assertThat(r.getBody()).as("the approved text stays in force").isEqualTo(approved);
+            assertThat(r.hasProposal()).as("the edit still waits, to be dropped or changed").isTrue();
+
+            PackStore.Result all = store.approveAll(TENANT, CONSOLE, Map.of(r.getId(), r.getVersion()), REASON,
+                    "sub-admin", "Admin A", "req-all");
+            assertThat(all).isInstanceOfSatisfying(PackStore.Done.class, d -> {
+                assertThat(d.changed()).doesNotContain(r);
+                assertThat(d.skipped()).containsKey(r.getTitle());
+                assertThat(d.skipped().get(r.getTitle())).contains("{ticker}");
+            });
+            assertThat(r.getBody()).isEqualTo(approved);
+            assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).isEqualTo("Research on ABC");
+        }
+
+        @Test
+        @DisplayName("Only a text's wording can be edited, and only on its own door and tenant")
+        void onlyWording() {
+            install(CONSOLE, "finance");
+            IntentPackItemEntity kind = row(CONSOLE, "KIND", "company");
+            assertThat(edit(kind, "A firm", null)).isEqualTo(new PackStore.Refused(PackStore.NOT_WORDING));
+            IntentPackItemEntity room = row(CONSOLE, "LIMIT", "open-room");
+            String limit = room.getBody();
+            assertThat(edit(room, "up to {limit} more", null)).as("a limit whose key a text also has stays a limit")
+                    .isEqualTo(new PackStore.Refused(PackStore.NOT_WORDING));
+            assertThat(room.getBody()).isEqualTo(limit);
+            IntentPackItemEntity r = row(CONSOLE, "WORDING", "line-read");
+            assertThat(store.editWording(TENANT, "other-door", r.getId(), r.getVersion(), "x {named}", null, WHY, "s",
+                    "A", "r")).isEqualTo(new PackStore.NotFound());
+            assertThat(store.editWording("other-tenant", CONSOLE, r.getId(), r.getVersion(), "x {named}", null, WHY,
+                    "s", "A", "r")).isEqualTo(new PackStore.NotFound());
+            assertThat(store.editWording(TENANT, CONSOLE, r.getId(), r.getVersion() + 3, "x {named}", null, WHY, "s",
+                    "A", "r")).isEqualTo(new PackStore.Conflict(r.getVersion()));
+            assertThat(store.editWording(TENANT, CONSOLE, r.getId(), r.getVersion(), "x {named}", null, "short", "s",
+                    "A", "r")).isEqualTo(new PackStore.Invalid(PackStore.BAD_REASON));
+            store.remove(TENANT, CONSOLE, REASON, "sub-admin", "Admin A", "r");
+            assertThat(store.editWording(TENANT, CONSOLE, r.getId(), r.getVersion(), "x {named}", null, WHY, "s",
+                    "A", "r")).isEqualTo(new PackStore.Refused(PackStore.RETIRED_ITEM));
+        }
+
+        @Test
+        @DisplayName("A preview shows the edit as people would read it, in the door's words, and checks it")
+        void preview() {
+            approveFinance();
+            IntentPackItemEntity r = row(CONSOLE, "WORDING", "line-read");
+            PackStore.Preview p = store.preview(TENANT, CONSOLE, "Agent console", r.getId(),
+                    "Company research on {named}", null, 3).orElseThrow();
+            assertThat(p.check().ok()).isTrue();
+            assertThat(p.samples()).extracting(com.ws.wsAgenticSecurityGateway.intent.service.WordingSamples.Sample::text)
+                    .containsExactly("Company research on ABC and XYZ");
+            assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).as("a preview saves nothing")
+                    .isEqualTo("Research on ABC");
+
+            IntentPackItemEntity others = row(CONSOLE, "WORDING", "line-others");
+            assertThat(store.preview(TENANT, CONSOLE, "Agent console", others.getId(),
+                    "{named}, plus up to {limit} more firms", "{named}, plus one more firm", 3).orElseThrow()
+                    .samples()).extracting(com.ws.wsAgenticSecurityGateway.intent.service.WordingSamples.Sample::text)
+                    .containsExactly("Open research on ABC, plus up to 3 more firms",
+                            "Open research on ABC, plus one more firm");
+
+            IntentPackItemEntity change = row(CONSOLE, "WORDING", "line-change");
+            assertThat(store.preview(TENANT, CONSOLE, "Agent console", change.getId(), "Trade: {action}", null, 3)
+                    .orElseThrow().samples()).extracting(
+                            com.ws.wsAgenticSecurityGateway.intent.service.WordingSamples.Sample::text)
+                    .containsExactly("Trade: buy 10 ABC");
+
+            PackStore.Preview bad = store.preview(TENANT, CONSOLE, "Agent console", r.getId(), "On {tickers}", null,
+                    3).orElseThrow();
+            assertThat(bad.check().ok()).isFalse();
+            assertThat(bad.samples()).isEmpty();
+            assertThat(store.preview(TENANT, CONSOLE, "Agent console", row(CONSOLE, "KIND", "company").getId(),
+                    "x", null, 3)).isEmpty();
+            assertThat(store.preview(TENANT, "other-door", "x", r.getId(), "x", null, 3)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("The page can show the pack's own text beside an edited one")
+        void shippedText() {
+            approveFinance();
+            IntentPackItemEntity r = row(CONSOLE, "WORDING", "line-read");
+            assertThat(store.shippedBody(r)).isEqualTo("{\"text\":\"Research on {named}\"}");
+            edit(r, "Company research on {named}", null);
+            store.approve(TENANT, CONSOLE, r.getId(), r.getVersion(), REASON, "sub-admin", "Admin A", "r");
+            assertThat(store.shippedBody(r)).as("still the pack's own").isEqualTo("{\"text\":\"Research on {named}\"}");
+            assertThat(r.getBody()).isNotEqualTo(store.shippedBody(r));
+        }
+    }
 
     PackStore withFacts(java.util.function.BiFunction<String, PackFile.Need, PackToolFacts.Declared> declared) {
         return new PackStore(items, history, files, labels, audit, direct(), clock, true,
@@ -774,7 +1040,7 @@ class PackStoreTest {
         rows.values().stream().filter(r -> r.getDoorClientId().equals(CONSOLE))
                 .forEach(r -> seen.put(r.getId(), r.getVersion()));
         PackStore.Result r = store.approveAll(TENANT, CONSOLE, seen, REASON, "sub-admin", "Admin A", "req-9");
-        assertThat(((PackStore.Done) r).changed()).hasSize(38);
+        assertThat(((PackStore.Done) r).changed()).hasSize(52);
     }
 
     IntentPackItemEntity row(String door, String section, String key) {

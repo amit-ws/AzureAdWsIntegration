@@ -229,11 +229,29 @@ public class TaskViewService {
 
     /**
      * A verified request in the safe, plain pieces every screen words the same way (build order step 8): this view's
-     * box, and the approval cards of its waiting actions (engine plan step 16). A new map each time.
+     * box, the approval cards of its waiting actions (engine plan step 16), My requests and a policy test. With them,
+     * the request in one line as the gateway words it in the words of the door it came through (build order step 54),
+     * so no screen words a request itself, and, for a request that couldn't be read, what the safe defaults let it do
+     * in the same words. A new map each time.
      */
     Map<String, Object> summary(TaskEnvelope env) {
-        return TaskSummary.of(env.task(), env.owner().email(), env.iat(), env.exp(),
+        Map<String, Object> m = TaskSummary.of(env.task(), env.owner().email(), env.iat(), env.exp(),
                 facts::isTickerShaped, TaskSummary.LISTED_MOST, properties.getOpenTargetLimit());
+        Wording words = lineWords(env);
+        m.put("line", RequestLines.of(m, words));
+        m.put("safeDefaults", RequestLines.safeDefaults(m, words));
+        return m;
+    }
+
+    /** The words of the door a request came through, for its line; the neutral words if they can't be read. */
+    private Wording lineWords(TaskEnvelope env) {
+        try {
+            String door = env.owner() != null ? env.owner().azp() : null;
+            return env.tenant() != null && door != null && !door.isBlank() ? wording.forDoor(env.tenant(), door)
+                    : Wording.NEUTRAL;
+        } catch (RuntimeException e) {
+            return Wording.NEUTRAL;
+        }
     }
 
     private static Map<String, Object> stepRow(TaskStep s) {

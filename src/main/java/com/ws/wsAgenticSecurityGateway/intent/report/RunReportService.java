@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.report;
 
+import com.ws.wsAgenticSecurityGateway.intent.service.RequestLines;
+import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
+import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -100,6 +103,14 @@ public class RunReportService {
         this.tasks = tasks;
         this.gaps = gaps;
         this.auditZone = auditZone;
+    }
+
+    /** The words of each door, for a request's line (build order step 54): neutral until it is set. */
+    private volatile WordingRenderer wording = WordingRenderer.NEUTRAL;
+
+    @Autowired(required = false)
+    void setWording(WordingRenderer wording) {
+        this.wording = wording != null ? wording : WordingRenderer.NEUTRAL;
     }
 
     /** Labels tried in preview (build order step 42); absent in tests that don't need them. */
@@ -449,17 +460,27 @@ public class RunReportService {
         }
     }
 
-    /** The request as the gateway read it: the safe summary recorded when it was read (the dashboard words it), its
-     *  step allowance, or, when it wasn't read, why. */
-    private static Map<String, Object> requestView(IntentRunEntity run, JsonNode recorded) {
+    /** The request as the gateway read it: the safe summary recorded when it was read, the request in one line in the
+     *  words of the door it came through (build order step 54), its step allowance, or, when it wasn't read, why. */
+    private Map<String, Object> requestView(IntentRunEntity run, JsonNode recorded) {
         ObjectNode summary = safeSummary(recorded);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("read", summary != null);
         m.put("summary", summary);
+        m.put("line", summary != null ? RequestLines.of(summary, lineWords(run)) : null);
         m.put("allowance", RunTexts.allowance(recorded));
         m.put("text", summary != null ? null
                 : "off".equals(RunTexts.stateOfRun(run.getModeAtStart())) ? RunTexts.NOT_READ_OFF : RunTexts.NOT_READ);
         return m;
+    }
+
+    /** The words of the door a run's request came through; the neutral words if they can't be read. */
+    private Wording lineWords(IntentRunEntity run) {
+        try {
+            return wording.forDoor(run.getWsTenantName(), run.getFrontDoorAzp());
+        } catch (RuntimeException e) {
+            return Wording.NEUTRAL;
+        }
     }
 
     /** A copy of the recorded summary holding only short single-token values (numbers, true or false, codes, times),
