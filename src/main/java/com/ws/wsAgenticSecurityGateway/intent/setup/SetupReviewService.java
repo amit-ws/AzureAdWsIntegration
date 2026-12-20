@@ -160,6 +160,9 @@ public class SetupReviewService {
     private final IntentPendingChangeRepository changes;
     private final TransactionTemplate tx;
     private TrustMarks marks;
+    private IntentLabelPreviewRepository previewRows;
+    private LabelPreviews previews;
+    private ReviewTargets targets;
 
     public SetupReviewService(IntentLabelDraftRepository drafts, IntentCapabilitySnapshotRepository snapshots,
                               IntentCapabilityDefinitionRepository definitions, IntentLabelRepository labelRows,
@@ -179,6 +182,199 @@ public class SetupReviewService {
     @Autowired(required = false)
     void setMarks(TrustMarks marks) {
         this.marks = marks;
+    }
+
+    /** Labels tried in preview (build order step 42): started and stopped here, ended when their draft is reviewed. */
+    @Autowired(required = false)
+    void setPreviews(IntentLabelPreviewRepository previewRows, LabelPreviews previews) {
+        this.previewRows = previewRows;
+        this.previews = previews;
+    }
+
+    /** The review queues' time targets (build order step 42). */
+    @Autowired(required = false)
+    void setTargets(ReviewTargets targets) {
+        this.targets = targets;
+    }
+
+    private void forgetPreviews(String tenant) {
+        LabelPreviews p = previews;
+        if (p != null) {
+            p.forget(tenant);
+        }
+    }
+
+    // ── Preview (build order step 42) ────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * A label to try in preview.
+     *
+     * @param label the label to try; null tries the draft as drafted
+     * @param days  how long it runs, 1 to 30; null for 7
+     */
+    public record PreviewRequest(LabelInput label, Integer days) {
+    }
+
+    static final String PREVIEW_DAYS = "Choose " + LabelPreviews.MIN_DAYS + " to " + LabelPreviews.MAX_DAYS
+            + " days.";
+    static final String TOO_MANY_PREVIEWS = "At most " + LabelPreviews.MAX_RUNNING + " labels can be in preview at "
+            + "once. Stop one first.";
+    static final String NO_SUCH_PREVIEW = "There is no such preview.";
+    static final String PREVIEW_ENDED = "This preview already ended.";
+    static final String PREVIEW_RACE = "Another preview of this tool started at the same time. Reload the page.";
+
+    /**
+     * Starts trying a draft's label in preview, as drafted or with the admin's changes: it decides nothing, and what
+     * it would have done is recorded for every step through its tool until it ends. A running preview of the same tool
+     * at the same address is replaced. Needs no reason: nothing changes for anyone.
+     */
+    public Review preview(String tenant, UUID draftId, PreviewRequest request, String actor, String actorSub,
+                          Instant now) {
+        if (previewRows == null) {
+            return Review.refused(Status.NOT_FOUND, NO_SUCH_DRAFT);
+        }
+        Integer asked = request == null ? null : request.days();
+        int days = asked == null ? LabelPreviews.DEFAULT_DAYS : asked;
+        if (days < LabelPreviews.MIN_DAYS || days > LabelPreviews.MAX_DAYS) {
+            return Review.refused(Status.BAD_REQUEST, PREVIEW_DAYS);
+        }
+        Review out;
+        try {
+            out = inTx(() -> previewLocked(tenant, draftId, request, days, actor, actorSub, now));
+        } catch (DataIntegrityViolationException e) {
+            out = Review.refused(Status.CONFLICT, PREVIEW_RACE);
+        }
+        forgetPreviews(tenant);
+        return out;
+    }
+
+    private Review previewLocked(String tenant, UUID draftId, PreviewRequest request, int days, String actor,
+                                 String actorSub, Instant now) {
+        IntentLabelDraftEntity d = drafts.lockForReview(draftId, tenant).orElse(null);
+        if (d == null) {
+            return Review.refused(Status.NOT_FOUND, NO_SUCH_DRAFT);
+        }
+        if (!IntentLabelDraftEntity.OPEN.equals(d.getStatus())) {
+            return Review.refused(Status.CONFLICT, ALREADY_CLOSED);
+        }
+        IntentCapabilitySnapshotEntity seen = snapshots.findByIdAndWsTenantName(d.getSnapshotId(), tenant)
+                .orElse(null);
+        if (seen == null || !"ACTIVE".equals(seen.getStatus()) || !d.getPin().equals(seen.getPin())
+                || !d.getEndpointS256().equals(seen.getEndpointS256())) {
+            return Review.refused(Status.CONFLICT, OUT_OF_DATE);
+        }
+        if (seen.getPublishedName() == null) {
+            return Review.refused(Status.CONFLICT, NOT_PUBLISHED);
+        }
+        CapabilityType type = CapabilityType.valueOf(d.getKind());
+        ReviewRules.Proposed drafted = ReviewRules.asDrafted(d);
+        List<String> problems = new ArrayList<>();
+        ReviewRules.Proposed proposed = request == null || request.label() == null ? drafted
+                : parse(request.label(), problems);
+        if (proposed != null) {
+            problems.addAll(ReviewRules.problems(type, proposed, ReviewRules.inputNames(declared(d))));
+        }
+        if (!problems.isEmpty() || proposed == null) {
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("draft", d.getId().toString());
+            details.put("problems", problems);
+            return Review.refused(Status.NEEDS_INPUT, PROBLEMS, details);
+        }
+        IntentLabelPreviewRepository rows = previewRows;
+        Optional<IntentLabelPreviewEntity> running = rows
+                .findFirstByWsTenantNameAndProtocolAndOwnerNameAndKindAndUpstreamKeyS256AndEndpointS256AndStatus(
+                        tenant, d.getProtocol(), d.getOwnerName(), d.getKind(), d.getUpstreamKeyS256(),
+                        d.getEndpointS256(), IntentLabelPreviewEntity.RUNNING);
+        if (running.isEmpty()
+                && rows.countByWsTenantNameAndStatus(tenant, IntentLabelPreviewEntity.RUNNING)
+                >= LabelPreviews.MAX_RUNNING) {
+            return Review.refused(Status.CONFLICT, TOO_MANY_PREVIEWS);
+        }
+        LocalDateTime at = utc(now);
+        running.ifPresent(r -> {
+            LabelPreviews.endRow(r, IntentLabelPreviewEntity.REPLACED, actor, at);
+            rows.saveAndFlush(r);
+        });
+        boolean edited = !sameChecks(proposed, drafted);
+        IntentLabelPreviewEntity p = IntentLabelPreviewEntity.builder()
+                .id(UUID.randomUUID())
+                .wsTenantName(tenant)
+                .draftId(d.getId())
+                .protocol(d.getProtocol())
+                .ownerName(d.getOwnerName())
+                .kind(d.getKind())
+                .upstreamKey(d.getUpstreamKey())
+                .upstreamKeyS256(d.getUpstreamKeyS256())
+                .publishedName(seen.getPublishedName())
+                .endpointS256(d.getEndpointS256())
+                .pin(d.getPin())
+                .effect(proposed.effect().name())
+                .targetArg(proposed.targetArg())
+                .targetIsList(proposed.targetIsList())
+                .actionArg(proposed.actionArg())
+                .quantityArg(proposed.quantityArg())
+                .recipientArg(proposed.recipientArg())
+                .outsideContent(proposed.outsideContent())
+                .riskTier(proposed.riskTier().name())
+                .edited(edited)
+                .status(IntentLabelPreviewEntity.RUNNING)
+                .openSlot(1)
+                .startedAt(at)
+                .startedBy(actor)
+                .startedBySub(actorSub)
+                .endsAt(at.plusDays(days))
+                .build();
+        rows.saveAndFlush(p);
+        log.info("An admin started a preview of the label for {} '{}' of '{}' ({}, {} days{})",
+                d.getKind().toLowerCase(Locale.ROOT), d.getUpstreamKey(), d.getOwnerName(),
+                edited ? "with changes" : "as drafted", days, running.isPresent() ? ", replacing the one running" : "");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("draft", d.getId().toString());
+        body.put("preview", p.getId().toString());
+        body.put("edited", edited);
+        body.put("endsAt", p.getEndsAt().toInstant(ZoneOffset.UTC).toString());
+        body.put("replaced", running.map(r -> r.getId().toString()).orElse(null));
+        return Review.done(body);
+    }
+
+    /** Stops a running preview: nothing changes for anyone, and its records stay. */
+    public Review stopPreview(String tenant, UUID previewId, String actor, Instant now) {
+        IntentLabelPreviewRepository rows = previewRows;
+        if (rows == null) {
+            return Review.refused(Status.NOT_FOUND, NO_SUCH_PREVIEW);
+        }
+        Review out = inTx(() -> {
+            IntentLabelPreviewEntity p = rows.lockById(previewId, tenant).orElse(null);
+            if (p == null) {
+                return Review.refused(Status.NOT_FOUND, NO_SUCH_PREVIEW);
+            }
+            if (!IntentLabelPreviewEntity.RUNNING.equals(p.getStatus())) {
+                return Review.refused(Status.CONFLICT, PREVIEW_ENDED);
+            }
+            LabelPreviews.endRow(p, IntentLabelPreviewEntity.STOPPED, actor, utc(now));
+            rows.saveAndFlush(p);
+            log.info("An admin stopped the preview of the label for {} '{}' of '{}'",
+                    p.getKind().toLowerCase(Locale.ROOT), p.getUpstreamKey(), p.getOwnerName());
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("preview", p.getId().toString());
+            body.put("endedWhy", IntentLabelPreviewEntity.STOPPED);
+            return Review.done(body);
+        });
+        forgetPreviews(tenant);
+        return out;
+    }
+
+    /** Ends the draft's running preview, if any, in the caller's transaction: its draft was just reviewed. */
+    private void endPreviewOf(String tenant, UUID draftId, String why, String actor, Instant now) {
+        IntentLabelPreviewRepository rows = previewRows;
+        if (rows == null) {
+            return;
+        }
+        rows.findFirstByWsTenantNameAndDraftIdAndStatus(tenant, draftId, IntentLabelPreviewEntity.RUNNING)
+                .ifPresent(p -> {
+                    LabelPreviews.endRow(p, why, actor, utc(now));
+                    rows.saveAndFlush(p);
+                });
     }
 
     // ── Approve, and its check ───────────────────────────────────────────────────────────────────────────────────
@@ -211,29 +407,50 @@ public class SetupReviewService {
         } catch (DataIntegrityViolationException e) {
             out = Review.refused(Status.CONFLICT, LABEL_CHANGED); // another approval wrote a label there first
         }
-        labels.forget(tenant); // after the commit, so no reader keeps the label as it was
+        labels.forget(tenant);
+        forgetPreviews(tenant); // after the commit, so no reader keeps the label as it was
         return out;
     }
 
     private Review approveLocked(String tenant, UUID draftId, ApproveRequest request, String actor, String actorSub,
                                  Instant now, boolean bulk) {
+        return approveLocked(tenant, draftId, request, actor, actorSub, now, bulk, null);
+    }
+
+    /**
+     * An approval under the draft's lock: one on its own, one of a bulk approval of drafts the gateway is sure of, or
+     * one of a group (build order step 42), which must still be in that group. A draft approved with others never
+     * loosens the label in force and never waits for a second admin: it is skipped, to be reviewed on its own.
+     */
+    private Review approveLocked(String tenant, UUID draftId, ApproveRequest request, String actor, String actorSub,
+                                 Instant now, boolean bulk, String group) {
         IntentLabelDraftEntity d = drafts.lockForReview(draftId, tenant).orElse(null);
         if (d == null) {
             return Review.refused(Status.NOT_FOUND, NO_SUCH_DRAFT);
         }
-        String skip = bulk && IntentLabelDraftEntity.OPEN.equals(d.getStatus()) ? bulkSkip(d) : null;
+        boolean batch = bulk || group != null;
+        String skip = null;
+        if (IntentLabelDraftEntity.OPEN.equals(d.getStatus())) {
+            if (group != null) {
+                ReviewGroups.Group g = ReviewGroups.of(d);
+                String alone = ReviewGroups.skip(d);
+                skip = g != null && group.equals(g.id()) ? null : alone != null ? alone : NOT_IN_GROUP;
+            } else if (bulk) {
+                skip = bulkSkip(d);
+            }
+        }
         if (skip != null) {
             return Review.refused(Status.CONFLICT, skip);
         }
         Assessment a = assess(tenant, d, request);
-        if (bulk && Boolean.TRUE.equals(a.summary().get("reasonNeeded"))) {
+        if (batch && Boolean.TRUE.equals(a.summary().get("reasonNeeded"))) {
             return Review.refused(Status.CONFLICT, BULK_LOOSENS); // a reason given for the batch doesn't cover it
         }
         if (a.refusal() != null) {
             return a.refusal();
         }
         if (Boolean.TRUE.equals(a.summary().get("secondAdminNeeded"))) {
-            return bulk ? Review.refused(Status.CONFLICT, BULK_LOOSENS) : ask(tenant, d, a, request, actor, actorSub, now);
+            return batch ? Review.refused(Status.CONFLICT, BULK_LOOSENS) : ask(tenant, d, a, request, actor, actorSub, now);
         }
         return apply(tenant, d, a, actor, actorSub, null, now);
     }
@@ -253,6 +470,7 @@ public class SetupReviewService {
         }
         String why = a.edited() ? SetupService.EDITED : SetupService.APPROVED;
         close(d, why, actor, actorSub, a.reason(), now);
+        endPreviewOf(tenant, d.getId(), why, actor, now);
         d.setReviewedLabelId(stored.get().id());
         d.setReviewedLabelVersion(stored.get().version());
         drafts.saveAndFlush(d);
@@ -672,6 +890,7 @@ public class SetupReviewService {
             out = Review.refused(Status.CONFLICT, LABEL_CHANGED); // another approval wrote a label there first
         }
         labels.forget(tenant);
+        forgetPreviews(tenant);
         return out;
     }
 
@@ -917,7 +1136,7 @@ public class SetupReviewService {
             return Review.refused(Status.BAD_REQUEST, BAD_REASON);
         }
         String given = why;
-        return inTx(() -> {
+        Review out = inTx(() -> {
             IntentLabelDraftEntity d = drafts.lockForReview(draftId, tenant).orElse(null);
             if (d == null) {
                 return Review.refused(Status.NOT_FOUND, NO_SUCH_DRAFT);
@@ -927,6 +1146,7 @@ public class SetupReviewService {
             }
             close(d, SetupService.REJECTED, actor, actorSub, given, now);
             drafts.saveAndFlush(d);
+            endPreviewOf(tenant, d.getId(), SetupService.REJECTED, actor, now);
             staleWaiting(tenant, d.getId(), DRAFT_MOVED, now);
             log.info("An admin rejected the drafted label for {} '{}' of '{}'", d.getKind().toLowerCase(Locale.ROOT),
                     d.getUpstreamKey(), d.getOwnerName());
@@ -935,6 +1155,8 @@ public class SetupReviewService {
             body.put("closedWhy", SetupService.REJECTED);
             return Review.done(body);
         });
+        forgetPreviews(tenant);
+        return out;
     }
 
     /**
@@ -1032,6 +1254,7 @@ public class SetupReviewService {
             results.add(row);
         }
         labels.forget(tenant);
+        forgetPreviews(tenant);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("approved", approved);
         body.put("skipped", unique.size() - approved);
@@ -1040,6 +1263,115 @@ public class SetupReviewService {
     }
 
     static final String BULK_LOOSENS = "Approving it loosens the label in force. Review it on its own.";
+
+    // ── Groups and time targets (build order step 42) ────────────────────────────────────────────────────────────
+
+    static final String NOT_IN_GROUP = "It isn't in this group any more. Reload the page.";
+    static final String NO_SUCH_GROUP = "There is no such group. Reload the page.";
+    static final String GROUP_SIZE = "Choose 1 to " + MAX_BULK + " drafts of the group.";
+    static final String GROUP_REASON = "Give a reason of 10 to 500 characters for the group, in plain text.";
+    static final String TARGET_DAYS = "Choose " + ReviewTargets.MIN_DAYS + " to " + ReviewTargets.MAX_DAYS + " days.";
+    static final String NO_SUCH_QUEUE = "There is no such server or agent.";
+    static final String TARGET_RACE = "Another admin set it at the same time. Reload the page.";
+    private static final java.util.regex.Pattern GROUP_ID = java.util.regex.Pattern.compile("[A-Za-z0-9_-]{16}");
+
+    /**
+     * Approves drafts of one group together, as drafted, with one reason for all of them (build order step 42). Each
+     * is approved on its own, with every check of a single approval, and only while it is still in that group of that
+     * server or agent; one that would loosen the label in force, or wait for a second admin, is skipped.
+     */
+    public Review approveGroup(String tenant, String protocol, String owner, String group, List<UUID> ids,
+                               String reason, String actor, String actorSub, Instant now) {
+        Set<UUID> unique = ids == null ? Set.of() : new LinkedHashSet<>(ids);
+        if (unique.isEmpty() || unique.size() > MAX_BULK || unique.contains(null)) {
+            return Review.refused(Status.BAD_REQUEST, GROUP_SIZE);
+        }
+        if (group == null || !GROUP_ID.matcher(group).matches()) {
+            return Review.refused(Status.BAD_REQUEST, NO_SUCH_GROUP);
+        }
+        String why = reason == null ? null : reason.strip();
+        if (why == null || !validReason(why)) {
+            return Review.refused(Status.BAD_REQUEST, GROUP_REASON);
+        }
+        List<Map<String, Object>> results = new ArrayList<>();
+        int approved = 0;
+        for (UUID id : unique) {
+            IntentLabelDraftEntity seen = drafts.findByIdAndWsTenantName(id, tenant).orElse(null);
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("draft", id.toString());
+            if (seen == null || !seen.getProtocol().equals(protocol) || !seen.getOwnerName().equals(owner)) {
+                row.put("approved", false);
+                row.put("why", seen == null ? NO_SUCH_DRAFT : NOT_IN_GROUP);
+                results.add(row);
+                continue;
+            }
+            Integer inForce = labelRows
+                    .findFirstByWsTenantNameAndProtocolAndOwnerNameAndKindAndUpstreamKeyS256AndEndpointS256(tenant,
+                            seen.getProtocol(), seen.getOwnerName(), seen.getKind(), seen.getUpstreamKeyS256(),
+                            seen.getEndpointS256())
+                    .map(IntentLabelEntity::getVersion).orElse(null);
+            ApproveRequest request = new ApproveRequest(null, inForce, why);
+            Review r;
+            try {
+                r = inTx(() -> approveLocked(tenant, id, request, actor, actorSub, now, false, group));
+            } catch (DataIntegrityViolationException e) {
+                r = Review.refused(Status.CONFLICT, LABEL_CHANGED);
+            } catch (RuntimeException e) {
+                log.warn("A group approval couldn't approve one draft ({}); the rest go on",
+                        e.getClass().getSimpleName());
+                r = Review.refused(Status.CONFLICT, "It couldn't be approved right now. Try it on its own.");
+            }
+            boolean ok = r.status() == Status.DONE;
+            row.put("approved", ok);
+            row.put("why", ok ? null : r.message());
+            if (ok) {
+                approved++;
+            }
+            results.add(row);
+        }
+        labels.forget(tenant);
+        forgetPreviews(tenant);
+        log.info("An admin approved {} of {} drafts of a group for '{}' together, with a reason", approved,
+                unique.size(), owner);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("group", group);
+        body.put("approved", approved);
+        body.put("skipped", unique.size() - approved);
+        body.put("results", results);
+        return Review.done(body);
+    }
+
+    /**
+     * Sets how many days an admin has to review a draft of this server or agent after the gateway writes it (build
+     * order step 42). Nothing changes for anyone: it only dates the queue.
+     */
+    public Review setTarget(String tenant, String protocol, String owner, Integer days, String actor,
+                            String actorSub, Instant now) {
+        ReviewTargets t = targets;
+        if (t == null) {
+            return Review.refused(Status.NOT_FOUND, NO_SUCH_QUEUE);
+        }
+        if (days == null || days < ReviewTargets.MIN_DAYS || days > ReviewTargets.MAX_DAYS) {
+            return Review.refused(Status.BAD_REQUEST, TARGET_DAYS);
+        }
+        if (snapshots.findByWsTenantNameAndProtocolAndOwnerName(tenant, protocol, owner).isEmpty()) {
+            return Review.refused(Status.NOT_FOUND, NO_SUCH_QUEUE);
+        }
+        IntentReviewTargetEntity saved;
+        try {
+            saved = t.set(tenant, protocol, owner, days, actor, actorSub, utc(now));
+        } catch (DataIntegrityViolationException e) {
+            return Review.refused(Status.CONFLICT, TARGET_RACE);
+        }
+        log.info("An admin set the review target for '{}' to {} days", owner, days);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("protocol", protocol);
+        body.put("server", owner);
+        body.put("days", saved.getDays());
+        body.put("setBy", saved.getSetBy());
+        body.put("setAt", saved.getSetAt().toInstant(ZoneOffset.UTC).toString());
+        return Review.done(body);
+    }
 
     /**
      * Why a draft can't be approved with others, as far as the draft alone says, in plain words; null when it can (the

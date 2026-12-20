@@ -81,7 +81,7 @@ public final class CaptureModelClient {
         }
         String body;
         try {
-            body = JSON.writeValueAsString(requestBody(systemPrompt, words, schemaJson));
+            body = JSON.writeValueAsString(requestBody(systemPrompt, words, schemaJson, "capture_v1"));
         } catch (IOException e) {
             return Answer.failed("model-error");
         }
@@ -105,6 +105,37 @@ public final class CaptureModelClient {
             return Answer.failed("model-down");
         }
 
+        return answer(response);
+    }
+
+    /**
+     * Asks without waiting (build order step 42): the raw call, which the caller may cancel to free the model at once
+     * (cancel this future itself, not one derived from it), and reads with {@link #answer}. Null when the client
+     * isn't configured or the request can't be written.
+     *
+     * @param schemaName the output form's name, as the model server records it
+     */
+    public java.util.concurrent.CompletableFuture<HttpResponse<String>> askLater(String systemPrompt, String words,
+                                                                                 String schemaJson,
+                                                                                 String schemaName) {
+        if (http == null) {
+            return null;
+        }
+        try {
+            String body = JSON.writeValueAsString(requestBody(systemPrompt, words, schemaJson, schemaName));
+            HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/chat/completions"))
+                    .timeout(timeout)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                    .build();
+            return http.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (IOException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** The answer in a response from the model server, or why there isn't one. */
+    public static Answer answer(HttpResponse<String> response) {
         if (response.statusCode() == 503) {
             return Answer.failed("model-down");
         }
@@ -133,7 +164,8 @@ public final class CaptureModelClient {
         }
     }
 
-    private ObjectNode requestBody(String systemPrompt, String words, String schemaJson) throws IOException {
+    private ObjectNode requestBody(String systemPrompt, String words, String schemaJson, String schemaName)
+            throws IOException {
         ObjectNode body = JSON.createObjectNode();
         body.put("model", modelId);
         ArrayNode messages = body.putArray("messages");
@@ -143,7 +175,7 @@ public final class CaptureModelClient {
         ObjectNode format = body.putObject("response_format");
         format.put("type", "json_schema");
         ObjectNode jsonSchema = format.putObject("json_schema");
-        jsonSchema.put("name", "capture_v1");
+        jsonSchema.put("name", schemaName);
         jsonSchema.put("strict", true);
         jsonSchema.set("schema", JSON.readTree(schemaJson));
 

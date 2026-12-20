@@ -61,6 +61,9 @@ public final class Hop {
     private volatile boolean runOffSeen;              // the run already took a step while task checks were off
     private volatile com.ws.wsAgenticSecurityGateway.intent.model.WouldHave wouldHave; // Watch only: On's answer
     private com.ws.wsAgenticSecurityGateway.intent.model.LabelRead labelRead; // the label read once for this step (M3)
+    // a label in preview for this step's tool: the facts it would have had with that label (build order step 42)
+    private final java.util.concurrent.atomic.AtomicReference<com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts> previewFacts =
+            new java.util.concurrent.atomic.AtomicReference<>();
     private final java.util.concurrent.atomic.AtomicLong watchNanos = new java.util.concurrent.atomic.AtomicLong();
     private volatile com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope lapsedTask; // the step's task, if lapsed
 
@@ -278,6 +281,19 @@ public final class Hop {
             labelRead = read;
         }
         return labelRead;
+    }
+
+    /**
+     * A label in preview for this step's tool (build order step 42): the facts the step would have had with it, kept
+     * until the step's decision is made, then taken once to work out and record what it would have done.
+     */
+    public void setPreviewFacts(com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts facts) {
+        previewFacts.set(facts);
+    }
+
+    /** The facts a label in preview would have given this step, taken once; null when none applies. */
+    public com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts takePreviewFacts() {
+        return previewFacts.getAndSet(null);
     }
 
     /** Watch only: the time this step spent on work only Watch does (the request's facts and the second check). */

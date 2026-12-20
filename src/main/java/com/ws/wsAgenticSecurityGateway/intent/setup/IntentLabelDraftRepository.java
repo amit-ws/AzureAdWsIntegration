@@ -47,4 +47,37 @@ public interface IntentLabelDraftRepository extends JpaRepository<IntentLabelDra
             + "and conrelid = to_regclass('ws_agentic_security.intent_label_draft') "
             + "and pg_get_constraintdef(oid) like '%open_slot%'", nativeQuery = true)
     long countDraftKeys();
+
+    // ── Build order step 42: the local model's suggestions for drafts' blanks ────────────────────────────────────
+
+    /**
+     * Open tool drafts that leave something blank (no effect, or an input with no role) and the local model may be
+     * asked about: never asked, or a failed answer old enough to try again, under the most tries; oldest first.
+     *
+     * @param blankRole the pattern of an input with no role in the kept roles ({@code %"role":null%})
+     */
+    @Query(value = """
+            SELECT d.* FROM ws_agentic_security.intent_label_draft d
+            WHERE d.status = 'OPEN' AND d.kind = 'TOOL'
+              AND (d.effect IS NULL OR d.roles_json LIKE :blankRole)
+              AND COALESCE(d.model_tries, 0) < :maxTries
+              AND (d.model_state IS NULL OR (d.model_state = 'FAILED' AND d.model_asked_at < :retryBefore))
+            ORDER BY d.created_at ASC
+            LIMIT :max
+            """, nativeQuery = true)
+    List<IntentLabelDraftEntity> modelCandidates(@Param("blankRole") String blankRole,
+                                                 @Param("maxTries") int maxTries,
+                                                 @Param("retryBefore") java.time.LocalDateTime retryBefore,
+                                                 @Param("max") int max);
+
+    /**
+     * Keeps what the local model suggested for an open draft of this version, changing nothing else about it (a draft
+     * reviewed or replaced meanwhile is left alone). Returns how many drafts were updated.
+     */
+    @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true)
+    @org.springframework.transaction.annotation.Transactional
+    @Query("update IntentLabelDraftEntity d set d.modelState = :state, d.modelTries = :tries, d.modelAskedAt = :at, "
+            + "d.modelJson = :json where d.id = :id and d.status = 'OPEN' and d.pin = :pin")
+    int saveModel(@Param("id") UUID id, @Param("pin") String pin, @Param("state") String state,
+                  @Param("tries") Integer tries, @Param("at") java.time.LocalDateTime at, @Param("json") String json);
 }

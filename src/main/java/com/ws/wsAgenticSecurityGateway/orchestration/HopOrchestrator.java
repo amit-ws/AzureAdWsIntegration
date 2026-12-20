@@ -52,6 +52,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldRequest;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.WouldHave;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
@@ -204,8 +206,12 @@ public class HopOrchestrator {
         }
     }
 
-    /** A step's policy answers: the decision that counts, and in Watch only what On would have done (else null). */
-    private record Checked(PolicyEvaluationResult enforced, WouldHave wouldHave) {
+    /**
+     * A step's policy answers: the decision that counts, and in Watch only what On would have done (else null). For
+     * a label in preview, also On's plain rule answer before anything a person answered earlier is applied: the
+     * decision itself in On, the second check's in Watch only (null when that failed), none in Off.
+     */
+    private record Checked(PolicyEvaluationResult enforced, WouldHave wouldHave, PolicyEvaluationResult onRules) {
     }
 
     /**
@@ -242,13 +248,75 @@ public class HopOrchestrator {
     private Checked checkPolicy(Hop hop, PolicyEvaluationRequest offRequest, PolicyEvaluationRequest onRequest,
                                 Instant at, String inputSchema) {
         StepMode step = hop.stepMode();
-        return switch (step.mode()) {
-            case ON -> new Checked(noticed(cedarPolicyEngine.evaluate(step.tenant(), onRequest,
-                    CedarPolicyEngine.RuleView.FULL, at), onRequest), null);
+        Checked checked = switch (step.mode()) {
+            case ON -> {
+                PolicyEvaluationResult r = noticed(cedarPolicyEngine.evaluate(step.tenant(), onRequest,
+                        CedarPolicyEngine.RuleView.FULL, at), onRequest);
+                yield new Checked(r, null, r);
+            }
             case OFF -> new Checked(cedarPolicyEngine.evaluate(step.tenant(), offRequest,
-                    CedarPolicyEngine.RuleView.WITHOUT_INTENT, at), null);
+                    CedarPolicyEngine.RuleView.WITHOUT_INTENT, at), null, null);
             case WATCH -> watchCheck(hop, offRequest, onRequest, at, inputSchema);
         };
+        previewCheck(hop, onRequest, at, checked);
+        return checked;
+    }
+
+    /** Labels tried in preview (build order step 42); optional, so tests that build this class directly still work. */
+    private volatile LabelPreviews labelPreviews;
+
+    @Autowired(required = false)
+    public void setLabelPreviews(LabelPreviews labelPreviews) {
+        this.labelPreviews = labelPreviews;
+    }
+
+    /**
+     * A label in preview for this step's tool (build order step 42): what it would have done, worked out after the
+     * step's decision with the facts that label gives the step, and only recorded. Compared with the rules' answer
+     * that counted in On, and with the rules' answer On would have given in Watch only: both sides are plain rule
+     * answers, before anything a person answered earlier, so they compare like with like. Never changes the step's
+     * decision; a failure on either side is recorded as a failed preview check.
+     */
+    private void previewCheck(Hop hop, PolicyEvaluationRequest onRequest, Instant at, Checked checked) {
+        PreviewFacts pf = hop.takePreviewFacts();
+        LabelPreviews previews = labelPreviews;
+        if (pf == null || previews == null || checked == null) {
+            return;
+        }
+        StepMode step = hop.stepMode();
+        if (step.mode() != IntentMode.ON && step.mode() != IntentMode.WATCH) {
+            return;
+        }
+        PolicyEvaluationResult rules = checked.onRules();
+        String decided = rules == null ? null : rules.getDecision();
+        String decidedBy = rules == null ? null : rules.decidedBy();
+        long start = System.nanoTime();
+        PolicyEvaluationResult would = null;
+        boolean failed = pf.failed() || decided == null;
+        if (!failed) {
+            try {
+                if (pf.facts() == null) {
+                    // No valid request: whatever the label, the step goes the way it went.
+                    would = PolicyEvaluationResult.builder().decision(decided).decisionBasis(decidedBy)
+                            .reason(LabelPreviews.NO_VALID_REQUEST).build();
+                } else {
+                    PolicyEvaluationRequest previewRequest = onRequest.copy();
+                    Map<String, Object> attributes = previewRequest.getCustomAttributes() == null
+                            ? new HashMap<>() : previewRequest.getCustomAttributes();
+                    attributes.putAll(pf.facts());
+                    previewRequest.setCustomAttributes(attributes);
+                    would = cedarPolicyEngine.evaluate(step.tenant(), previewRequest,
+                            CedarPolicyEngine.RuleView.FULL, at);
+                    failed = would == null;
+                }
+            } catch (RuntimeException e) {
+                log.warn("Intent: the label in preview for '{}' couldn't be checked ({}); recorded as a failed "
+                        + "preview check", hop.publicName(), e.getClass().getSimpleName());
+                failed = true;
+            }
+        }
+        previews.record(step.tenant(), pf.previewId(), hop, step.mode(), MDC.get("correlationId"), decided,
+                decidedBy, would, failed, System.nanoTime() - start);
     }
 
     /**
@@ -298,7 +366,7 @@ public class HopOrchestrator {
         hop.addWatchNanos(w.wouldNanos() + (System.nanoTime() - start));
         WouldHave stamped = would.withNanos(hop.watchNanos());
         hop.setWouldHave(stamped);
-        return new Checked(w.enforced(), stamped);
+        return new Checked(w.enforced(), stamped, w.wouldHave());
     }
 
     /** On's answer as On's hold would have finished it. Read-only; may throw (the caller records a failed check). */

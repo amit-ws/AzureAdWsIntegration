@@ -147,6 +147,51 @@ public class IntentProperties {
          * {@link IntentProperties#backgroundJobs} is on too, so test boots never write these records.
          */
         private boolean enabled = true;
+
+        /**
+         * Days an admin has to review a draft after the gateway writes it, for a server or agent whose queue has no
+         * target of its own (build order step 42). Between 1 and 90.
+         */
+        private int reviewDays = 7;
+
+        /** How often, in milliseconds, labels in preview are checked for their end (build order step 42). */
+        private long previewSweepMs = 60_000L;
+
+        /** The local model's suggestions for what drafts leave blank (build order step 42). */
+        private Model model = new Model();
+    }
+
+    /**
+     * Settings for the local model's suggestions ({@code ws.gateway.intent.setup.model.*}): it is asked only about what
+     * a draft leaves blank, in the background, with its own budget, and gives way to reading people's requests. What it
+     * says is shown as evidence only; it never changes a draft.
+     */
+    @Data
+    public static class Model {
+
+        /** Ask the local model about drafts' blanks. Writes only where setup writes are on. */
+        private boolean enabled = true;
+
+        /** How often, in milliseconds, a pass looks for drafts to ask about. */
+        private long passMs = 60_000L;
+
+        /** At most this many drafts asked about in one pass. */
+        private int perPass = 10;
+
+        /** At most this many questions to the model in any rolling hour. */
+        private int perHour = 60;
+
+        /** One question may take at most this long. */
+        private Duration timeout = Duration.ofSeconds(30);
+
+        /** Cap on the model's answer length. */
+        private int maxOutputTokens = 300;
+
+        /** A draft is asked at most this many times; after that it stays without a suggestion. */
+        private int maxTries = 3;
+
+        /** A question waits until no request has been read for this long, in milliseconds. */
+        private long quietMs = 1_500L;
     }
 
     /** Settings for capture ({@code ws.gateway.intent.capture.*}). */

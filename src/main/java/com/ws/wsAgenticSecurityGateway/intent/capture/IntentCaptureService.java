@@ -123,6 +123,14 @@ public class IntentCaptureService {
         }
     }
 
+    /** The one local model, shared with the background questions about drafts (build order step 42). */
+    private volatile LocalModelSlot slot;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setModelSlot(LocalModelSlot slot) {
+        this.slot = slot;
+    }
+
     /**
      * Writes the task for these words. Never throws, and always returns a task the task store accepts.
      */
@@ -141,7 +149,12 @@ public class IntentCaptureService {
             return fallback("no-words", t0, List.of(), Map.of());
         }
         try {
-            CaptureModelClient.Answer answer = client.ask(systemPrompt, words, schemaJson);
+            CaptureModelClient.Answer answer;
+            // The model reads this request first: a background question about drafts gives way (build order step 42).
+            LocalModelSlot s = slot;
+            try (LocalModelSlot.Lease lease = s == null ? LocalModelSlot.Lease.NONE : s.reading()) {
+                answer = client.ask(systemPrompt, words, schemaJson);
+            }
             ReaderHealth h = health;
             if (h != null) {
                 if (answer.ok()) {

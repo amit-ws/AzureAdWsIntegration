@@ -1952,4 +1952,118 @@ class IntentFactsServiceTest {
                     .doesNotContain("labels unreadable");
         });
     }
+
+    // ── Build order step 42: a label in preview ──────────────────────────────────────────────────────────────
+
+    private static final UUID PREVIEW = UUID.randomUUID();
+    private static final String NEW_TOOL = "alphavantage_NEW_TOOL";
+
+    private void inPreview(ToolLabel label, String protocol, String owner) {
+        com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews p =
+                mock(com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews.class);
+        when(p.forHop(any(), eq(TENANT))).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews.Applied(PREVIEW, label,
+                        com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier.NONE, protocol, owner, "k")));
+        service.setLabelPreviews(p);
+    }
+
+    @Test
+    void aLabelInPreviewIsWorkedOutBesideTheStepWithTheSameRequestAndReservesNothing() {
+        givenTask(research()); // an open request: a named company would hold room
+        inPreview(new ToolLabel(CapabilityType.TOOL, NEW_TOOL, ToolEffect.READ, "symbol", false, null, null, null,
+                false, null), "MCP", "alphavantage");
+        Hop h = tool(NEW_TOOL, args("symbol", "IBM"));
+
+        Map<String, Object> real = facts(h, "advisor", QUOTE_SCHEMA);
+
+        assertThat(real).containsEntry(IntentFacts.UNLABELLED, true).containsEntry(IntentFacts.TASK_VALID, true);
+        com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts p = h.takePreviewFacts();
+        assertThat(p).isNotNull();
+        assertThat(p.previewId()).isEqualTo(PREVIEW);
+        assertThat(p.failed()).isFalse();
+        assertThat(p.facts()).containsEntry(IntentFacts.UNLABELLED, false).containsEntry(IntentFacts.EFFECT, "READ")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.TASK_VALID, true)
+                .containsEntry(IntentFacts.STEPS_USED, real.get(IntentFacts.STEPS_USED))
+                .containsEntry(IntentFacts.STEP_ALLOWANCE, real.get(IntentFacts.STEP_ALLOWANCE))
+                .containsEntry(IntentFacts.LOOP_COUNT, 1L);
+        assertThat(IntentFactContract.conformance(p.facts(), IntentFactContract.newest()))
+                .as("the preview's facts follow the contract too").isEmpty();
+        assertThat(state().targetsInUse()).as("the preview held no room for IBM").isZero();
+        assertThat(h.intentFacts()).as("the step's own facts are untouched").containsEntry(IntentFacts.UNLABELLED,
+                true);
+        assertThat(h.takePreviewFacts()).as("taken once").isNull();
+    }
+
+    @Test
+    void aLabelInPreviewSeesTheRoomTheRequestHasLeftWithoutTakingAny() {
+        props.setOpenTargetLimit(1);
+        givenTask(research());
+        sent(tool(QUOTE, args("symbol", "IBM")), "advisor"); // the request's one room is used
+        inPreview(new ToolLabel(CapabilityType.TOOL, NEW_TOOL, ToolEffect.READ, "symbol", false, null, null, null,
+                false, null), "MCP", "alphavantage");
+        Hop h = tool(NEW_TOOL, args("symbol", "MSFT"));
+
+        facts(h, "advisor", QUOTE_SCHEMA);
+
+        assertThat(h.takePreviewFacts().facts()).as("MSFT wouldn't fit: off the request")
+                .containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(state().targetsInUse()).isEqualTo(1);
+    }
+
+    @Test
+    void aLabelInPreviewIsNeverWorkedOutForARunThePersonApproved() {
+        givenTask(research("IBM"));
+        inPreview(labels.get(QUOTE), "MCP", "alphavantage");
+        Hop h = tool(QUOTE, args("symbol", "IBM"));
+
+        service.applyForApprovedRun(h, chain("advisor"), TENANT, PolicyEvaluationRequest.builder().build(),
+                QUOTE_SCHEMA);
+
+        assertThat(h.takePreviewFacts()).isNull();
+    }
+
+    @Test
+    void withNoValidRequestNoLabelChangesHowTheStepGoes() {
+        inPreview(labels.get(QUOTE), "MCP", "alphavantage");
+        Hop h = new Hop(CapabilityType.TOOL, QUOTE, args("symbol", "IBM"), null, RequestContext.empty());
+
+        Map<String, Object> real = facts(h);
+
+        assertThat(real).containsEntry(IntentFacts.TASK_VALID, false);
+        com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts p = h.takePreviewFacts();
+        assertThat(p.facts()).as("the same as the step").isNull();
+        assertThat(p.failed()).isFalse();
+    }
+
+    @Test
+    void aPreviewThatCantBeWorkedOutIsAFailedPreviewCheckAndTheStepGoesOn() {
+        givenTask(research("IBM"));
+        TrustMarks marks = mock(TrustMarks.class);
+        when(marks.gatewayOnly(any(), any(), any())).thenThrow(new IllegalStateException("marks unreadable"));
+        service.setTrustMarks(marks);
+        inPreview(new ToolLabel(CapabilityType.SKILL, HAND_SKILL, ToolEffect.HANDOVER, null, false, null, null, null,
+                false, null), "A2A", "market-data");
+        Hop h = hop(CapabilityType.SKILL, HAND_SKILL, args());
+
+        Map<String, Object> real = facts(h, "advisor", null);
+
+        assertThat(real).containsEntry(IntentFacts.TASK_VALID, true);
+        com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts p = h.takePreviewFacts();
+        assertThat(p.failed()).isTrue();
+        assertThat(p.facts()).isNull();
+    }
+
+    @Test
+    void whetherAPreviewAppliesCantBeReadSoNothingIsPreviewed() {
+        givenTask(research("IBM"));
+        com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews p =
+                mock(com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews.class);
+        when(p.forHop(any(), any())).thenThrow(new IllegalStateException("previews unreadable"));
+        service.setLabelPreviews(p);
+        Hop h = tool(QUOTE, args("symbol", "IBM"));
+
+        assertThat(facts(h)).containsEntry(IntentFacts.TASK_VALID, true);
+        assertThat(h.takePreviewFacts()).isNull();
+    }
 }
+

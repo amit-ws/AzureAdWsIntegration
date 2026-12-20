@@ -159,6 +159,21 @@ public final class TaskState {
         }
     }
 
+    /**
+     * Whether {@link #reserveTargets} would admit these targets now, without holding anything: for a label in preview
+     * (build order step 42), which is only worked out, never reserved.
+     */
+    public boolean wouldFitTargets(Collection<String> targets, int limit) {
+        Set<String> wanted = normalise(targets);
+        synchronized (distinctTargets) {
+            Set<String> taken = new HashSet<>(distinctTargets);
+            taken.addAll(heldTargets.keySet());
+            Set<String> added = new HashSet<>(wanted);
+            added.removeAll(taken);
+            return taken.size() + added.size() <= limit;
+        }
+    }
+
     /** The step that held these targets was sent: they now count for good. */
     public void commitTargets(Collection<String> held) {
         synchronized (distinctTargets) {

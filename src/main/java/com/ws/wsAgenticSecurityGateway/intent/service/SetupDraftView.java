@@ -20,13 +20,19 @@ import com.ws.wsAgenticSecurityGateway.intent.setup.IntentLabelRepository;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentPendingChangeRepository;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentPendingChangeEntity;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelDraft;
+import com.ws.wsAgenticSecurityGateway.intent.setup.IntentReviewTargetEntity;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPack;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStore;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelStrictness;
+import com.ws.wsAgenticSecurityGateway.intent.setup.ReviewGroups;
 import com.ws.wsAgenticSecurityGateway.intent.setup.ReviewRules;
+import com.ws.wsAgenticSecurityGateway.intent.setup.ReviewTargets;
 import com.ws.wsAgenticSecurityGateway.intent.setup.SetupReviewService;
 import com.ws.wsAgenticSecurityGateway.intent.setup.SetupService;
+import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -91,6 +97,62 @@ public class SetupDraftView {
         this.changes = changes;
     }
 
+    // ── Build order step 42: due dates, groups, labels in preview, what people get now, the model's suggestions ──
+
+    /** How many days back "what people get now" counts. */
+    static final int NOW_DAYS = 7;
+
+    static final String MODEL_NOTE = "Suggestions from the gateway's local model, kept as evidence only. They change "
+            + "nothing: the draft stays as written. Using one is your own change to the draft, and a change that "
+            + "loosens it needs a reason.";
+    static final String NOW_NOT_REVIEWED = "No label decides for this tool. In On, the gateway treats it as a tool "
+            + "that may change or send anything, so steps through it are blocked or asked about unless the request "
+            + "allows that.";
+    static final String NOW_CHANGED = "It changed beyond wording since its label was approved. Until an admin "
+            + "approves it again it is treated as a tool nobody reviewed: in On, steps through it are blocked or asked "
+            + "about, and people are told it changed.";
+    static final String NOW_WORDING = "Only its wording changed since its label was approved. Its label still decides, "
+            + "and agents get the approved wording.";
+    static final String NOW_REVIEWED = "Its approved label decides every step through it.";
+
+    private ReviewTargets targets;
+    private LabelPreviews previews;
+    private PdpAuditLogRepository decisions;
+    private java.time.ZoneId auditZone = java.time.ZoneId.systemDefault();
+
+    @Autowired(required = false)
+    void setTargets(ReviewTargets targets) {
+        this.targets = targets;
+    }
+
+    @Autowired(required = false)
+    void setPreviews(LabelPreviews previews) {
+        this.previews = previews;
+    }
+
+    @Autowired(required = false)
+    void setDecisions(PdpAuditLogRepository decisions) {
+        this.decisions = decisions;
+    }
+
+    /** For tests: the zone the decision records' times are written in. */
+    void setAuditZone(java.time.ZoneId auditZone) {
+        this.auditZone = auditZone;
+    }
+
+    private int defaultDays() {
+        return targets == null ? 7 : targets.defaultDays();
+    }
+
+    private Map<String, IntentReviewTargetEntity> ownTargets(String tenant) {
+        return targets == null ? Map.of() : targets.byQueue(tenant);
+    }
+
+    private static int days(Map<String, IntentReviewTargetEntity> own, int fallback, String protocol, String owner) {
+        IntentReviewTargetEntity t = own.get(ReviewTargets.key(protocol, owner));
+        return t == null ? fallback : t.getDays();
+    }
+
     /**
      * The tenant's queues, one per server or agent: the ones with tools that changed since they were reviewed and are
      * blocked or ask until approved again first (build order step 41), then in name order.
@@ -135,10 +197,44 @@ public class SetupDraftView {
             }
         }
         int open = 0;
+        int overdue = 0;
+        Map<String, IntentReviewTargetEntity> own = ownTargets(tenant);
+        int fallback = defaultDays();
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        // By the queue's own map (its contents change as it is counted, so never by its value).
+        Map<Map<String, Object>, Map<String, Map<String, Object>>> groupsOf = new java.util.IdentityHashMap<>();
         for (IntentLabelDraftEntity d : drafts.findByWsTenantNameAndStatus(tenant, IntentLabelDraftEntity.OPEN)) {
             Map<String, Object> q = owner(byOwner, d.getProtocol(), d.getOwnerName());
             open++;
             bump(q, "open");
+            LocalDateTime due = ReviewTargets.due(d.getCreatedAt(), days(own, fallback, d.getProtocol(),
+                    d.getOwnerName()));
+            if (due != null) {
+                if (due.isBefore(now)) {
+                    overdue++;
+                    bump(q, "overdue");
+                }
+                LocalDateTime first = (LocalDateTime) q.get("firstDue");
+                if (first == null || due.isBefore(first)) {
+                    q.put("firstDue", due);
+                }
+            }
+            ReviewGroups.Group g = ReviewGroups.of(d);
+            if (g != null) {
+                Map<String, Object> group = groupsOf.computeIfAbsent(q, k -> new LinkedHashMap<>())
+                        .computeIfAbsent(g.id(), k -> {
+                            Map<String, Object> m = new LinkedHashMap<>();
+                            m.put("id", g.id());
+                            m.put("title", g.title());
+                            m.put("count", 0);
+                            return m;
+                        });
+                bump(group, "count");
+                LocalDateTime first = (LocalDateTime) group.get("firstDue");
+                if (due != null && (first == null || due.isBefore(first))) {
+                    group.put("firstDue", due);
+                }
+            }
             bumpIn(q, "byConfidence", lower(d.getConfidence()));
             bumpIn(q, "byWhy", why(d.getWhy()));
             if ("HIGH".equals(d.getRiskTier())) {
@@ -148,12 +244,36 @@ public class SetupDraftView {
                 bump(q, "withQuestions");
             }
         }
+        for (Map<String, Object> q : byOwner.values()) {
+            String protocol = (String) q.get("protocol");
+            String server = (String) q.get("server");
+            IntentReviewTargetEntity t = own.get(ReviewTargets.key(protocol, server));
+            q.put("targetDays", t == null ? fallback : t.getDays());
+            q.put("targetSet", t != null);
+            q.put("targetSetBy", t == null ? null : t.getSetBy());
+            LocalDateTime first = (LocalDateTime) q.remove("firstDue");
+            q.put("dueAt", instant(first));
+            List<Map<String, Object>> groups = new ArrayList<>();
+            for (Map<String, Object> g : groupsOf.getOrDefault(q, Map.of()).values()) {
+                if ((Integer) g.get("count") >= ReviewGroups.MIN_MEMBERS) {
+                    LocalDateTime gDue = (LocalDateTime) g.remove("firstDue");
+                    g.put("dueAt", instant(gDue));
+                    g.put("overdue", gDue != null && gDue.isBefore(now));
+                    groups.add(g);
+                }
+            }
+            groups.sort(Comparator.comparing((Map<String, Object> g) -> -((Integer) g.get("count")))
+                    .thenComparing(g -> (String) g.get("title")));
+            q.put("groups", groups);
+        }
         Map<String, Object> totals = new LinkedHashMap<>();
         totals.put("listed", listed);
         totals.put("reviewed", reviewed);
         totals.put("open", open);
         totals.put("rejected", rejected);
         totals.put("addressUnknown", unknownAddress);
+        totals.put("overdue", overdue);
+        totals.put("defaultDays", fallback);
         List<Map<String, Object>> owners = new ArrayList<>(byOwner.values());
         owners.sort(Comparator.comparing((Map<String, Object> q) -> (Integer) q.get("changedBlocked") == 0));
         Map<String, Object> out = new LinkedHashMap<>();
@@ -172,11 +292,23 @@ public class SetupDraftView {
         List<IntentLabelDraftEntity> rows = new ArrayList<>(drafts.findByWsTenantNameAndStatusAndProtocolAndOwnerName(
                 tenant, IntentLabelDraftEntity.OPEN, protocol, owner));
         Map<String, StoredLabel> inForceAt = inForceAt(tenant);
+        int days = days(ownTargets(tenant), defaultDays(), protocol, owner);
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         rows.sort(Comparator.comparing((IntentLabelDraftEntity d) -> changeRank(inForceAt.get(at(d.getProtocol(),
                         d.getOwnerName(), d.getKind(), d.getUpstreamKey(), d.getEndpointS256()))))
                 .thenComparing(d -> d.getQuestionCount() == 0)
                 .thenComparing(d -> confidenceRank(d.getConfidence()))
                 .thenComparing(IntentLabelDraftEntity::getUpstreamKey));
+        // Build order step 42: each draft's group, shown only where the group has enough members, as in the queue.
+        Map<UUID, ReviewGroups.Group> groupOf = new HashMap<>();
+        Map<String, Integer> members = new HashMap<>();
+        for (IntentLabelDraftEntity d : rows) {
+            ReviewGroups.Group g = ReviewGroups.of(d);
+            if (g != null) {
+                groupOf.put(d.getId(), g);
+                members.merge(g.id(), 1, Integer::sum);
+            }
+        }
         List<Map<String, Object>> out = new ArrayList<>();
         for (IntentLabelDraftEntity d : rows) {
             Map<String, Object> m = row(d);
@@ -186,6 +318,14 @@ public class SetupDraftView {
             // As far as the page can tell: the approval checks again, against the label in force then.
             m.put("bulkReady", SetupReviewService.bulkCandidate(d) && (inForce == null || inForce.label() == null
                     || LabelStrictness.looser(inForce.label(), inForce.riskTier(), asDraft(d)).isEmpty()));
+            // Build order step 42: when it is due, and the group it can be approved with, if any.
+            LocalDateTime due = ReviewTargets.due(d.getCreatedAt(), days);
+            m.put("dueAt", instant(due));
+            m.put("overdue", due != null && due.isBefore(now));
+            ReviewGroups.Group g = groupOf.get(d.getId());
+            m.put("group", g == null || members.get(g.id()) < ReviewGroups.MIN_MEMBERS ? null
+                    : Map.of("id", g.id(), "title", g.title()));
+            m.put("modelState", d.getModelState() == null ? null : d.getModelState().toLowerCase(Locale.ROOT));
             out.add(m);
         }
         return out;
@@ -306,6 +446,15 @@ public class SetupDraftView {
         m.put("review", review(d));
         m.put("canReopen", SetupService.REJECTED.equals(d.getClosedWhy()) && d.getReopenedAt() == null);
         m.put("waiting", open ? waiting(tenant, d) : null);
+        // Build order step 42: when it is due, what people get from the tool now, what the local model suggested for
+        // its blanks (evidence only), and its label in preview, if one runs.
+        LocalDateTime due = open ? ReviewTargets.due(d.getCreatedAt(), days(ownTargets(tenant), defaultDays(),
+                d.getProtocol(), d.getOwnerName())) : null;
+        m.put("dueAt", instant(due));
+        m.put("overdue", due != null && due.isBefore(LocalDateTime.now(ZoneOffset.UTC)));
+        m.put("now", now(tenant, d, inForce));
+        m.put("model", model(d));
+        m.put("preview", open && previews != null ? previews.forDraft(tenant, d.getId()) : null);
         Map<String, Object> declared = new LinkedHashMap<>();
         declared.put("text", pretty(definition));
         declared.put("verified", false);
@@ -313,6 +462,85 @@ public class SetupDraftView {
         m.put("declared", declared);
         m.put("note", open ? DRAFTS_DECIDE_NOTHING : CLOSED_DECIDES_NOTHING);
         return Optional.of(m);
+    }
+
+    /**
+     * What people get from the draft's tool now (build order step 42): whether a label decides for it, in plain words,
+     * and how its steps went in the last {@value #NOW_DAYS} days.
+     */
+    private Map<String, Object> now(String tenant, IntentLabelDraftEntity d, StoredLabel inForce) {
+        String state;
+        String text;
+        if (inForce == null || inForce.label() == null
+                || (inForce.status() != LabelStatus.APPROVED && inForce.status() != LabelStatus.STALE)) {
+            state = "notReviewed";
+            text = NOW_NOT_REVIEWED;
+        } else if (inForce.status() == LabelStatus.STALE && inForce.changedSinceApproval()) {
+            state = "changed";
+            text = NOW_CHANGED;
+        } else if (inForce.status() == LabelStatus.STALE) {
+            state = "wording";
+            text = NOW_WORDING;
+        } else {
+            state = "reviewed";
+            text = NOW_REVIEWED;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("state", state);
+        out.put("text", text);
+        out.put("lastDays", NOW_DAYS);
+        out.put("counts", counts(tenant, d.getPublishedName()));
+        return out;
+    }
+
+    /** Allowed, asked and blocked steps through a published tool in the last days; null when they can't be read. */
+    private Map<String, Object> counts(String tenant, String publishedName) {
+        PdpAuditLogRepository r = decisions;
+        if (r == null || publishedName == null) {
+            return null;
+        }
+        try {
+            LocalDateTime since = LocalDateTime.now(auditZone).minusDays(NOW_DAYS);
+            List<Object[]> rows = r.toolOutcomes(tenant, publishedName, since);
+            Object[] row = rows.isEmpty() ? new Object[]{0L, 0L, 0L} : rows.get(0);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("allowed", number(row[0]));
+            out.put("asked", number(row[1]));
+            out.put("blocked", number(row[2]));
+            return out;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static long number(Object o) {
+        return o instanceof Number n ? n.longValue() : 0L;
+    }
+
+    /**
+     * The local model's suggestions for the draft's blanks, as evidence (build order step 42); null when the draft
+     * leaves nothing blank and the model was never asked.
+     */
+    private static Map<String, Object> model(IntentLabelDraftEntity d) {
+        boolean blanks = d.getEffect() == null || (d.getRolesJson() != null
+                && d.getRolesJson().contains("\"role\":null"));
+        if (d.getModelState() == null && !blanks) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("state", d.getModelState() == null ? "notAsked" : d.getModelState().toLowerCase(Locale.ROOT));
+        out.put("askedAt", instant(d.getModelAskedAt()));
+        out.put("tries", d.getModelTries() == null ? 0 : d.getModelTries());
+        Map<String, Object> said = read(d.getModelJson(), new TypeReference<Map<String, Object>>() {
+        });
+        out.put("effect", said == null ? null : said.get("effect"));
+        out.put("roles", said == null || said.get("roles") == null ? List.of() : said.get("roles"));
+        out.put("dropped", said == null || said.get("dropped") == null ? List.of() : said.get("dropped"));
+        out.put("modelId", said == null ? null : said.get("model"));
+        out.put("promptVersion", said == null ? null : said.get("promptVersion"));
+        out.put("verified", false);
+        out.put("note", MODEL_NOTE);
+        return out;
     }
 
     /** What the tool declared at the version the draft was written for, as kept. */
@@ -447,6 +675,7 @@ public class SetupDraftView {
             q.put("withQuestions", 0);
             q.put("changedBlocked", 0);
             q.put("changedWording", 0);
+            q.put("overdue", 0);
             Map<String, Object> conf = new LinkedHashMap<>();
             conf.put("high", 0);
             conf.put("medium", 0);

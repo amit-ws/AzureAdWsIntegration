@@ -14,6 +14,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunRepository;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews;
 import com.ws.wsAgenticSecurityGateway.postprocessor.repository.GatewayResponseClassificationRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
@@ -96,6 +97,28 @@ public class RunReportService {
         this.tasks = tasks;
         this.gaps = gaps;
         this.auditZone = auditZone;
+    }
+
+    /** Labels tried in preview (build order step 42); absent in tests that don't need them. */
+    private LabelPreviews previews;
+
+    @Autowired(required = false)
+    void setPreviews(LabelPreviews previews) {
+        this.previews = previews;
+    }
+
+    /** What labels in preview would have done with the run's steps, by correlation id; empty when it can't be read. */
+    private Map<String, List<Map<String, Object>>> previewed(String tenant, List<RunSteps.Step> steps) {
+        LabelPreviews p = previews;
+        if (p == null || steps.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return p.byCorrelation(tenant, steps.stream().map(RunSteps.Step::correlation)
+                    .filter(java.util.Objects::nonNull).toList());
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
     }
 
     /** Build order step 22: lets a report link a step to its processed data only when there is some. */
@@ -335,9 +358,15 @@ public class RunReportService {
         out.put("counts", counts(steps));
 
         Set<String> processed = processed(tenant, steps);
+        Map<String, List<Map<String, Object>>> previewed = previewed(tenant, steps);
         List<Map<String, Object>> shownSteps = new ArrayList<>();
         for (RunSteps.Step s : steps) {
-            shownSteps.add(stepView(s, processed));
+            Map<String, Object> view = stepView(s, processed);
+            // What a label in preview would have done with the step (build order step 42); only recorded, never
+            // enforced. Empty when no label in preview applied to it.
+            view.put("previews", s.correlation() == null ? List.of()
+                    : previewed.getOrDefault(s.correlation(), List.of()));
+            shownSteps.add(view);
         }
         out.put("steps", shownSteps);
         out.put("events", events(gateway.values()));

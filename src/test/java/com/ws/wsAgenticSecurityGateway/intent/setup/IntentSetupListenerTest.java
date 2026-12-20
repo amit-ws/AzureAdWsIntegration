@@ -176,4 +176,25 @@ class IntentSetupListenerTest {
         assertThat(exec.tasks).isEmpty();
         verifyNoInteractions(s);
     }
+
+    @Test
+    @DisplayName("build order step 42: a run that drafted something asks the local model about blanks right after; "
+            + "a run that drafted nothing doesn't")
+    void asksTheModelAfterDrafting() {
+        SetupService s = mock(SetupService.class);
+        when(s.reconcile(eq("t1"), any(), any(), any())).thenReturn(new SetupService.Result(2, 0, 0, 0, 0, 0));
+        when(s.reconcile(eq("t2"), any(), any(), any())).thenReturn(new SetupService.Result(0, 3, 0, 0, 0, 0));
+        Held exec = new Held();
+        IntentSetupListener l = new IntentSetupListener(s, exec, true);
+        ModelGapFiller filler = mock(ModelGapFiller.class);
+        l.setGapFiller(filler);
+
+        l.onChanged(changed("t2", "a"));
+        exec.runAll();
+        verify(filler, times(0)).kick();
+        l.onChanged(changed("t1", "a"));
+        exec.runAll();
+        verify(filler, times(1)).kick();
+    }
 }
+

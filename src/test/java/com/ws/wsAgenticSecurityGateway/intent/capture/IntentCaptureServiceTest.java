@@ -277,4 +277,26 @@ class IntentCaptureServiceTest {
         assertThat(downHealth.snapshot().state()).isEqualTo(ReaderHealth.State.DOWN);
         assertThat(downHealth.snapshot().lastFallbackAt()).isNull();
     }
+
+    @Test
+    @DisplayName("build order step 42: reading a request takes the local model at once: a background question about "
+            + "drafts' blanks is cancelled, and none starts while the request is read")
+    void readingARequestComesFirst() throws IOException {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
+        com.ws.wsAgenticSecurityGateway.intent.capture.LocalModelSlot slot =
+                new com.ws.wsAgenticSecurityGateway.intent.capture.LocalModelSlot();
+        svc.setModelSlot(slot);
+        java.util.concurrent.CompletableFuture<String> question = new java.util.concurrent.CompletableFuture<>();
+        assertThat(slot.background(question)).isTrue();
+        nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
+                + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+
+        IntentCaptureService.CaptureResult r = svc.capture("share me tesla stock news");
+
+        assertThat(r.outcome()).isEqualTo("MODEL");
+        assertThat(question.isCancelled()).isTrue();
+        assertThat(slot.yielded()).isEqualTo(1);
+        assertThat(slot.quiet(0)).as("the read is over").isTrue();
+    }
 }
+

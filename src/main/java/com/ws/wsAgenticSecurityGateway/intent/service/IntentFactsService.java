@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
+import com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -24,6 +25,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TrustMarks;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
@@ -55,6 +57,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 /**
@@ -109,6 +112,7 @@ public class IntentFactsService {
     private volatile HoldService holdService;
     private volatile GatewayAuditService audit;
     private volatile TrustMarks marks;
+    private volatile LabelPreviews previews;
 
     public IntentFactsService(IntentProperties properties, TaskStore taskStore, TaskStateRegistry states,
                               ToolLabelCatalog labels) {
@@ -139,6 +143,31 @@ public class IntentFactsService {
     @Autowired(required = false)
     public void setTrustMarks(TrustMarks marks) {
         this.marks = marks;
+    }
+
+    /**
+     * Labels tried in preview (build order step 42): what one would have done with a step is worked out beside the
+     * step and only recorded. Absent in unit tests that don't need it.
+     */
+    @Autowired(required = false)
+    public void setLabelPreviews(LabelPreviews previews) {
+        this.previews = previews;
+    }
+
+    /** The label in preview for this step's tool, or null; never throws. */
+    private LabelPreviews.Applied previewFor(Hop hop, String tenant) {
+        LabelPreviews p = previews;
+        if (p == null || hop.capabilityType() == null) {
+            return null;
+        }
+        try {
+            String t = hop.stepMode() != null && hop.stepMode().tenant() != null ? hop.stepMode().tenant() : tenant;
+            return p.forHop(hop, t).orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Intent: whether a label is in preview for '{}' couldn't be read ({}); nothing is previewed for "
+                    + "this step", hop.publicName(), e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     /**
@@ -202,9 +231,12 @@ public class IntentFactsService {
         if (hop == null || request == null || !hop.stepMode().mode().readsRequest()) {
             return; // a step in Off gets no facts: it is decided exactly as before the feature
         }
+        // A label in preview for this tool (build order step 42) is worked out beside the step, never for a run the
+        // person approved: that run was asked about already.
+        LabelPreviews.Applied preview = executingApproval ? null : previewFor(hop, tenant);
         Map<String, Object> facts;
         try {
-            facts = compute(hop, chain, tenant, inputSchema, executingApproval);
+            facts = compute(hop, chain, tenant, inputSchema, executingApproval, preview);
         } catch (RuntimeException e) {
             releaseQuietly(hop);
             log.warn("Intent facts: couldn't check '{}' against the task ({}); it counts as having no valid task",
@@ -220,12 +252,18 @@ public class IntentFactsService {
             merged.keySet().removeIf(IntentFacts::isReserved);
             merged.putAll(facts);
             request.setCustomAttributes(merged);
+            if (preview != null && !Boolean.TRUE.equals(facts.get(IntentFacts.TASK_VALID))) {
+                hop.setPreviewFacts(PreviewFacts.same(preview.id())); // no valid request: no label changes that
+            }
             // The facts this step is decided on, for the person's step list when the step is over (piece 13).
             hop.setIntentFacts(Collections.unmodifiableMap(new LinkedHashMap<>(facts)), Instant.now());
         } catch (RuntimeException e) {
             // Give back anything reserved, and leave the step with no valid task, so the gate rule denies it. The
             // request may already carry facts (an approved run's stored request does): replace them all.
             releaseQuietly(hop);
+            if (preview != null) {
+                hop.setPreviewFacts(PreviewFacts.same(preview.id()));
+            }
             log.warn("Intent facts: couldn't add the facts for '{}' ({}); it counts as having no valid task",
                     hop.publicName(), e.getClass().getSimpleName());
             try {
@@ -477,7 +515,7 @@ public class IntentFactsService {
     // ── Working out the facts ────────────────────────────────────────────────────────────────────────────
 
     private Map<String, Object> compute(Hop hop, ActChain chain, String tenant, String inputSchema,
-                                        boolean executingApproval) {
+                                        boolean executingApproval, LabelPreviews.Applied preview) {
         TaskRef ref = hop.taskRef();
         if (hop.runOffSeen()) {
             // The request already ran a step while task checks were off (M0b): its task is stopped, or it has none.
@@ -507,46 +545,18 @@ public class IntentFactsService {
         CapabilityType type = hop.capabilityType();
         boolean readByKind = type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE;
         Optional<ToolLabel> label = readByKind ? Optional.empty() : labels.labelForHop(hop, tenant);
-        boolean broken = label.isPresent() && labelBroken(label.get(), inputSchema);
-        boolean unlabelled = !readByKind && (label.isEmpty() || broken);
         // Reviewed once, but changed beyond wording since (build order step 41): its label decides nothing until an
         // admin approves it again, so it is unreviewed like any other, and the person is told it changed.
         boolean toolChanged = !readByKind && label.isEmpty() && labels.changedForHop(hop, tenant).isPresent();
-        ToolEffect effect = readByKind ? ToolEffect.READ : label.map(ToolLabel::effect).orElse(null);
 
         // The task
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
         boolean open = spec.open() || fallback;
         Set<String> named = upper(spec.targets() == null ? List.of()
                 : spec.targets().stream().map(TaskTarget::value).toList());
-        Set<String> called = label.isPresent() ? upper(label.get().targets(hop.arguments())) : Set.of();
 
-        // A tool nobody reviewed (no label, or one naming inputs the tool doesn't have) may change or send anything: it
-        // counts as both (M1). EFFECT still reports what a label says. A step for another agent that is unreviewed, or
-        // would change or send something, is a handover, which can't be approved yet. Work handed to an agent runs only
-        // when two admins marked the agent as acting only through the gateway, which checks every step it takes (build
-        // order step 39); otherwise it is refused too.
-        boolean unknownTool = unlabelled && type == CapabilityType.TOOL;
-        boolean unmarked = type == CapabilityType.SKILL && !unlabelled && effect == ToolEffect.HANDOVER
-                && !gatewayOnly(hop, tenant);
-        boolean handover = type == CapabilityType.SKILL
-                && (unlabelled || effect == ToolEffect.WRITE || effect == ToolEffect.SEND || unmarked);
-        boolean sends = effect == ToolEffect.SEND || unknownTool;
-        boolean changes = effect == ToolEffect.WRITE || unknownTool;
-
-        // A broken label's value checks can't be trusted, and a handover is refused whatever its values: skip both.
-        OffTask off = label.isPresent() && effect != null && !broken && !handover
-                ? offTask(effect, label.get(), hop.arguments(), called, named, spec, envelope, open, fallback)
-                : OffTask.ON;
-
-        boolean sendNotAsked = sends && !spec.sendAsked();
-        boolean changeInResearch = changes && spec.mode() == TaskMode.READ;
-        boolean changeNotConfirmed = changes && spec.mode() == TaskMode.WRITE;
-        boolean anySend = sends;
-        // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing.
-        ValueScan.Result scan = unknownTool ? valueScan.scan(hop.arguments()) : ValueScan.Result.NONE;
-        boolean unlabelledValue = unknownTool && scan.flagged();
-        String loopKey = loopKey(hop, chain, label.orElse(null), inputSchema, envelope);
+        Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
+                open, fallback, named, () -> gatewayOnly(hop, tenant));
 
         // Reserve: room for unnamed companies (open task), the repeat count, one step. Given back if anything fails.
         TaskState state = states.get(ref.id(), Instant.ofEpochSecond(envelope.exp()));
@@ -564,20 +574,20 @@ public class IntentFactsService {
         int loopCount;
         int step;
         try {
-            if (!off.off() && !off.toHold().isEmpty()) {
-                Set<String> got = state.reserveTargets(off.toHold(), properties.getOpenTargetLimit());
+            if (!reading.off().off() && !reading.off().toHold().isEmpty()) {
+                Set<String> got = state.reserveTargets(reading.off().toHold(), properties.getOpenTargetLimit());
                 if (got == null) {
                     openRefused = true;
                 } else {
                     held = got;
                 }
             }
-            loopCount = state.recordSent(loopKey);
+            loopCount = state.recordSent(reading.loopKey());
             loopReserved = true;
             step = state.reserveStep();
         } catch (RuntimeException e) {
             if (loopReserved) {
-                state.releaseSent(loopKey);
+                state.releaseSent(reading.loopKey());
             }
             if (!held.isEmpty()) {
                 state.releaseTargets(held);
@@ -586,50 +596,137 @@ public class IntentFactsService {
         }
         boolean loop = loopCount > properties.getLoopCap();
         // A broken label no longer vouches for itself (M1): an unreviewed tool's answer counts as outside content.
-        boolean marksOutsideContent = readByKind || unlabelled || label.get().outsideContent();
-        IntentReservation reservation = new IntentReservation(ref.id(), state, loopKey, true, held, loop,
-                marksOutsideContent, hop.publicName(), envelope);
+        IntentReservation reservation = new IntentReservation(ref.id(), state, reading.loopKey(), true, held, loop,
+                reading.marksOutsideContent(), hop.publicName(), envelope);
 
         try {
-            boolean offTask = off.off() || openRefused;
-            // The room is all or nothing per call, so the reason holds whether it was used up or this call is too big.
-            String offWhy = openRefused ? openLimitReason(properties.getOpenTargetLimit()) : off.why();
             long allowance = allowance(named.size(), state.allowanceGrants());
-            boolean budgetReached = step > allowance;
-
-            Map<String, Object> facts = always(hop, TaskCheck.Result.VALID.name(), ref.id());
-            facts.put(IntentFacts.TASK_MODE, spec.mode() != null ? spec.mode().name() : IntentFacts.Values.UNKNOWN);
-            facts.put(IntentFacts.OPEN_TASK, open);
-            facts.put(IntentFacts.FALLBACK, fallback);
-            facts.put(IntentFacts.EFFECT, effect != null ? effect.name() : IntentFacts.Values.UNKNOWN);
-            facts.put(IntentFacts.UNLABELLED, unlabelled);
-            facts.put(IntentFacts.LABEL_BROKEN, broken);
-            facts.put(IntentFacts.TOOL_CHANGED, toolChanged);
-            facts.put(IntentFacts.OFF_TASK, offTask);
-            facts.put(IntentFacts.SEND_NOT_ASKED, sendNotAsked);
-            facts.put(IntentFacts.CHANGE_IN_RESEARCH, changeInResearch);
-            facts.put(IntentFacts.CHANGE_NOT_CONFIRMED, changeNotConfirmed);
-            facts.put(IntentFacts.ANY_SEND, anySend);
-            facts.put(IntentFacts.LOOP, loop);
-            facts.put(IntentFacts.LOOP_COUNT, (long) loopCount);
-            facts.put(IntentFacts.STEPS_USED, (long) step);
-            facts.put(IntentFacts.STEP_ALLOWANCE, allowance);
-            facts.put(IntentFacts.BUDGET_REACHED, budgetReached);
-            facts.put(IntentFacts.BUDGET_QUESTION_PENDING, state.budgetQuestionPending());
-            facts.put(IntentFacts.OUTSIDE_CONTENT_READ, state.outsideContentRead());
-            facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.targetsInUse());
-            facts.put(IntentFacts.HANDOVER, handover);
-            facts.put(IntentFacts.UNLABELLED_VALUE, unlabelledValue);
-            facts.put(IntentFacts.REASON, cap(firstReason(hop, new Why(fallback, sendNotAsked, offTask, offWhy, loop,
-                    unlabelled, broken, toolChanged, unknownTool, handover, unmarked, unlabelledValue, scan,
-                    changeInResearch, changeNotConfirmed, anySend, budgetReached))));
-            // Last: only now has every fact been worked out.
-            facts.put(IntentFacts.TASK_VALID, true);
+            Map<String, Object> facts = validFacts(hop, ref.id(), spec, state, reading, openRefused, loopCount, step,
+                    allowance, open, fallback);
             hop.setIntentReservation(reservation);
+            if (preview != null) {
+                hop.setPreviewFacts(previewFacts(preview, hop, chain, tenant, inputSchema, ref.id(), spec, envelope,
+                        state, reading, loopCount, step, allowance, open, fallback, named));
+            }
             return facts;
         } catch (RuntimeException e) {
             reservation.release();
             throw e;
+        }
+    }
+
+    /**
+     * What a step is under one label, or under none: what it does, whether it counts as reviewed, and what the
+     * request's checks make of its values. Reserves nothing. The step's own check reserves from it; a label in preview
+     * (build order step 42) is worked out from it and reserves nothing at all.
+     */
+    private record Reading(boolean broken, boolean unlabelled, boolean toolChanged, ToolEffect effect,
+                        boolean unknownTool, boolean unmarked, boolean handover, OffTask off, boolean sendNotAsked,
+                        boolean changeInResearch, boolean changeNotConfirmed, boolean anySend,
+                        ValueScan.Result scan, boolean unlabelledValue, String loopKey, boolean marksOutsideContent) {
+    }
+
+    private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
+                      boolean readByKind, TaskSpec spec, TaskEnvelope envelope, boolean open, boolean fallback,
+                      Set<String> named, BooleanSupplier marked) {
+        CapabilityType type = hop.capabilityType();
+        boolean broken = label != null && labelBroken(label, inputSchema);
+        boolean unlabelled = !readByKind && (label == null || broken);
+        ToolEffect effect = readByKind ? ToolEffect.READ : label != null ? label.effect() : null;
+        Set<String> called = label != null ? upper(label.targets(hop.arguments())) : Set.of();
+
+        // A tool nobody reviewed (no label, or one naming inputs the tool doesn't have) may change or send anything: it
+        // counts as both (M1). EFFECT still reports what a label says. A step for another agent that is unreviewed, or
+        // would change or send something, is a handover, which can't be approved yet. Work handed to an agent runs only
+        // when two admins marked the agent as acting only through the gateway, which checks every step it takes (build
+        // order step 39); otherwise it is refused too.
+        boolean unknownTool = unlabelled && type == CapabilityType.TOOL;
+        boolean unmarked = type == CapabilityType.SKILL && !unlabelled && effect == ToolEffect.HANDOVER
+                && !marked.getAsBoolean();
+        boolean handover = type == CapabilityType.SKILL
+                && (unlabelled || effect == ToolEffect.WRITE || effect == ToolEffect.SEND || unmarked);
+        boolean sends = effect == ToolEffect.SEND || unknownTool;
+        boolean changes = effect == ToolEffect.WRITE || unknownTool;
+
+        // A broken label's value checks can't be trusted, and a handover is refused whatever its values: skip both.
+        OffTask off = label != null && effect != null && !broken && !handover
+                ? offTask(effect, label, hop.arguments(), called, named, spec, envelope, open, fallback)
+                : OffTask.ON;
+
+        // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing.
+        ValueScan.Result scan = unknownTool ? valueScan.scan(hop.arguments()) : ValueScan.Result.NONE;
+        return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
+                sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ,
+                changes && spec.mode() == TaskMode.WRITE, sends, scan, unknownTool && scan.flagged(),
+                loopKey(hop, chain, label, inputSchema, envelope),
+                readByKind || unlabelled || label.outsideContent());
+    }
+
+    /** A valid step's facts, under one label (or none), from what its check read and reserved. */
+    private Map<String, Object> validFacts(Hop hop, UUID taskId, TaskSpec spec, TaskState state, Reading s,
+                                           boolean openRefused, int loopCount, int step, long allowance, boolean open,
+                                           boolean fallback) {
+        boolean offTask = s.off().off() || openRefused;
+        // The room is all or nothing per call, so the reason holds whether it was used up or this call is too big.
+        String offWhy = openRefused ? openLimitReason(properties.getOpenTargetLimit()) : s.off().why();
+        boolean loop = loopCount > properties.getLoopCap();
+        boolean budgetReached = step > allowance;
+
+        Map<String, Object> facts = always(hop, TaskCheck.Result.VALID.name(), taskId);
+        facts.put(IntentFacts.TASK_MODE, spec.mode() != null ? spec.mode().name() : IntentFacts.Values.UNKNOWN);
+        facts.put(IntentFacts.OPEN_TASK, open);
+        facts.put(IntentFacts.FALLBACK, fallback);
+        facts.put(IntentFacts.EFFECT, s.effect() != null ? s.effect().name() : IntentFacts.Values.UNKNOWN);
+        facts.put(IntentFacts.UNLABELLED, s.unlabelled());
+        facts.put(IntentFacts.LABEL_BROKEN, s.broken());
+        facts.put(IntentFacts.TOOL_CHANGED, s.toolChanged());
+        facts.put(IntentFacts.OFF_TASK, offTask);
+        facts.put(IntentFacts.SEND_NOT_ASKED, s.sendNotAsked());
+        facts.put(IntentFacts.CHANGE_IN_RESEARCH, s.changeInResearch());
+        facts.put(IntentFacts.CHANGE_NOT_CONFIRMED, s.changeNotConfirmed());
+        facts.put(IntentFacts.ANY_SEND, s.anySend());
+        facts.put(IntentFacts.LOOP, loop);
+        facts.put(IntentFacts.LOOP_COUNT, (long) loopCount);
+        facts.put(IntentFacts.STEPS_USED, (long) step);
+        facts.put(IntentFacts.STEP_ALLOWANCE, allowance);
+        facts.put(IntentFacts.BUDGET_REACHED, budgetReached);
+        facts.put(IntentFacts.BUDGET_QUESTION_PENDING, state.budgetQuestionPending());
+        facts.put(IntentFacts.OUTSIDE_CONTENT_READ, state.outsideContentRead());
+        facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.targetsInUse());
+        facts.put(IntentFacts.HANDOVER, s.handover());
+        facts.put(IntentFacts.UNLABELLED_VALUE, s.unlabelledValue());
+        facts.put(IntentFacts.REASON, cap(firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
+                s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
+                s.unlabelledValue(), s.scan(), s.changeInResearch(), s.changeNotConfirmed(), s.anySend(),
+                budgetReached))));
+        // Last: only now has every fact been worked out.
+        facts.put(IntentFacts.TASK_VALID, true);
+        return facts;
+    }
+
+    /**
+     * The facts this step would have had if the label in preview decided it (build order step 42), worked out from
+     * what the step's own check read and reserved, reserving nothing: the same step number, allowance and request,
+     * room for unnamed items only checked, and the repeat count of the call as that label would key it. A failure
+     * is recorded as a failed preview check; the step itself goes on as decided.
+     */
+    private PreviewFacts previewFacts(LabelPreviews.Applied preview, Hop hop, ActChain chain, String tenant,
+                                      String inputSchema, UUID taskId, TaskSpec spec, TaskEnvelope envelope,
+                                      TaskState state, Reading real, int loopCount, int step, long allowance,
+                                      boolean open, boolean fallback, Set<String> named) {
+        try {
+            TrustMarks m = marks;
+            Reading s = reading(hop, chain, inputSchema, preview.label(), false, false, spec, envelope, open, fallback,
+                    named, () -> m != null && m.gatewayOnly(tenant, preview.protocol(), preview.owner()));
+            boolean openRefused = !s.off().off() && !s.off().toHold().isEmpty()
+                    && !state.wouldFitTargets(s.off().toHold(), properties.getOpenTargetLimit());
+            int loops = s.loopKey().equals(real.loopKey()) ? loopCount : state.sentCount(s.loopKey()) + 1;
+            return PreviewFacts.of(preview.id(), validFacts(hop, taskId, spec, state, s, openRefused, loops, step,
+                    allowance, open, fallback));
+        } catch (RuntimeException e) {
+            log.warn("Intent: what the label in preview for '{}' would have done couldn't be worked out ({}); "
+                    + "recorded as a failed preview check", hop.publicName(), e.getClass().getSimpleName());
+            return PreviewFacts.failed(preview.id());
         }
     }
 

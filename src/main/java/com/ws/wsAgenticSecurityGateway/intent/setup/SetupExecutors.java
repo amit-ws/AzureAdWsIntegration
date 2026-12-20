@@ -32,6 +32,15 @@ public class SetupExecutors {
     /** Drafting runs waiting at most: requests are merged, so at most one run waits at a time. */
     static final int DRAFT_QUEUE = 16;
 
+    /** The bean name of the writer of steps worked out for labels in preview (build order step 42). */
+    public static final String PREVIEW_STEP_EXECUTOR = "previewStepExecutor";
+
+    /** Preview steps waiting to be written at most; past that a step is counted as unrecorded, never waited for. */
+    static final int PREVIEW_QUEUE = 1000;
+
+    /** The bean name of the local model's suggestions for drafts' blanks (build order step 42). */
+    public static final String MODEL_SUGGEST_EXECUTOR = "modelSuggestExecutor";
+
     @Bean(name = CAPABILITY_PIN_EXECUTOR)
     public Executor capabilityPinExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
@@ -78,6 +87,40 @@ public class SetupExecutors {
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(10);
         // the default refusal policy throws, so the listener learns the queue is full
+        executor.initialize();
+        return executor;
+    }
+
+    /**
+     * The writer of steps worked out for labels in preview (build order step 42): one worker and a bounded queue that
+     * refuses when full, so a busy gateway costs at most unrecorded preview steps, never a person's time.
+     */
+    @Bean(name = PREVIEW_STEP_EXECUTOR)
+    public Executor previewStepExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
+        executor.setQueueCapacity(PREVIEW_QUEUE);
+        executor.setThreadNamePrefix("gw-preview-step-");
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(5);
+        // the default refusal policy throws, so the recorder counts the step as unrecorded
+        executor.initialize();
+        return executor;
+    }
+
+    /**
+     * The local model's suggestions for drafts' blanks (build order step 42): one worker, one pass at a time, a
+     * pass waiting at most. A pass that can't be queued is simply run by the next one.
+     */
+    @Bean(name = MODEL_SUGGEST_EXECUTOR)
+    public Executor modelSuggestExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
+        executor.setQueueCapacity(1);
+        executor.setThreadNamePrefix("gw-model-suggest-");
+        executor.setWaitForTasksToCompleteOnShutdown(false);
         executor.initialize();
         return executor;
     }

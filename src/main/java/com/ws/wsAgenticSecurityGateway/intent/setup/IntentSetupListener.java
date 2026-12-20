@@ -124,6 +124,14 @@ public class IntentSetupListener {
         }
     }
 
+    /** The local model's suggestions for drafts' blanks (build order step 42); absent in tests. */
+    private volatile ModelGapFiller gapFiller;
+
+    @Autowired(required = false)
+    void setGapFiller(ModelGapFiller gapFiller) {
+        this.gapFiller = gapFiller;
+    }
+
     void request(Work work) {
         pending.add(work);
         schedule();
@@ -172,6 +180,10 @@ public class IntentSetupListener {
             if (r.changed()) {
                 log.info("Label drafts for tenant '{}'{}: {} drafted for review, {} closed", w.tenant(),
                         w.whole() ? "" : " ('" + w.owner() + "')", r.drafted(), r.closed());
+            }
+            ModelGapFiller g = gapFiller;
+            if (g != null && r.drafted() > 0) {
+                g.kick(); // the local model may fill the new drafts' blanks, as evidence only (build order step 42)
             }
             if (r.addressUnknown() > 0) {
                 log.info("{} tool(s) or skill(s) of tenant '{}' can't be drafted yet: their server or agent address "

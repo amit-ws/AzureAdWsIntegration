@@ -125,6 +125,14 @@ public class SetupService {
         this.owners = owners;
     }
 
+    /** Labels in preview (build order step 42): a draft closed here takes its preview with it. */
+    private volatile LabelPreviews previews;
+
+    @Autowired(required = false)
+    void setLabelPreviews(LabelPreviews previews) {
+        this.previews = previews;
+    }
+
     /**
      * Builds what one kept tool or skill declares with what the gateway's own setup says about its agent or server,
      * read once per agent or server and address per run. A fact that can't be read counts as no (the stricter draft:
@@ -288,6 +296,10 @@ public class SetupService {
             if (!listed.contains(e.getKey()) && close(tenant, e.getValue(), NOT_LISTED, now)) {
                 closed++;
             }
+        }
+        LabelPreviews p = previews;
+        if (closed > 0 && p != null) {
+            p.forget(tenant); // a closed draft's label in preview stops applying at once, not at the next read
         }
         return new Result(drafted, kept, closed, addressUnknown, unreadable, rejected);
     }

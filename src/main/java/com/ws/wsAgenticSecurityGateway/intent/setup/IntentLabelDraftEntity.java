@@ -191,4 +191,24 @@ public class IntentLabelDraftEntity {
     private LocalDateTime reopenedAt;
     @Column(name = "reopened_by")
     private String reopenedBy;
+
+    /**
+     * What the gateway's local model suggested for what this draft leaves blank (build order step 42), kept beside the
+     * draft as evidence only: it never changes the draft's content, how sure it is, its questions or whether it can be
+     * approved with others. Null until asked; then SUGGESTED (a suggestion passed every check), NOTHING (it had none),
+     * DROPPED (every answer failed a check) or FAILED (no usable answer after the last try).
+     */
+    @Column(name = "model_state", length = 16)
+    private String modelState;
+
+    /** How many times the model was asked about this draft. */
+    @Column(name = "model_tries")
+    private Integer modelTries;
+
+    @Column(name = "model_asked_at")
+    private LocalDateTime modelAskedAt;
+
+    /** The checked suggestions, what was dropped and why, the model and the prompt's version, as JSON. */
+    @Column(name = "model_json", columnDefinition = "text")
+    private String modelJson;
 }

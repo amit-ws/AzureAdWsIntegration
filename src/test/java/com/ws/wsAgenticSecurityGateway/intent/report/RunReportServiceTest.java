@@ -670,4 +670,28 @@ class RunReportServiceTest {
         assertThat(page.get("next")).isNull();
         verifyNoMoreInteractions(gateway);
     }
+
+    @Test
+    @DisplayName("build order step 42: each step carries what a label in preview would have done with it, found by its "
+            + "correlation id; none when no label in preview applied, and none when they can't be read")
+    void stepsCarryWhatALabelInPreviewWouldHaveDone() throws IOException {
+        com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews previews =
+                mock(com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews.class);
+        Map<String, Object> row = Map.of("preview", "p-1", "tool", "broker_place_order", "decided", "asked",
+                "would", "allowed", "differs", true);
+        org.mockito.Mockito.when(previews.byCorrelation(any(), any()))
+                .thenReturn(Map.of("corr-02-order", List.of(row)));
+        service.setPreviews(previews);
+        String[] names = {"on-lookup-sent", "on-order-held"};
+        given(run("ON"), stored(names));
+
+        Map<String, Object> report = service.report(run("ON"));
+
+        assertThat(step(report, "corr-02-order").get("previews")).isEqualTo(List.of(row));
+        assertThat(step(report, scenario("on-lookup-sent").get("expect").get("correlation").asText())
+                .get("previews")).isEqualTo(List.of());
+        org.mockito.Mockito.when(previews.byCorrelation(any(), any())).thenThrow(new IllegalStateException("down"));
+        assertThat(step(service.report(run("ON")), "corr-02-order").get("previews")).isEqualTo(List.of());
+    }
 }
+

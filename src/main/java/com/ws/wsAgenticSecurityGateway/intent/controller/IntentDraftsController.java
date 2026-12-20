@@ -1,11 +1,13 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.service.SetupDraftView;
+import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelTransfer;
 import com.ws.wsAgenticSecurityGateway.intent.setup.SetupReviewService;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -17,6 +19,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -69,6 +72,15 @@ public class IntentDraftsController {
 
     /** Drafts to approve together, by id, with an optional reason for all of them. */
     public record ApproveManyRequest(List<String> ids, String reason) {
+    }
+
+    /** Drafts of one group to approve together, with the reason for all of them (build order step 42). */
+    public record ApproveGroupRequest(String protocol, String server, String group, List<String> ids,
+                                      String reason) {
+    }
+
+    /** A review queue's time target, in days (build order step 42). */
+    public record TargetRequest(String protocol, String server, Integer days) {
     }
 
     /** A second admin's decision on a waiting change: a note to approve (optional), a reason to decline (required). */
@@ -192,6 +204,51 @@ public class IntentDraftsController {
         }
         return answer(() -> reviews.approveMany(admin.tenant(), ids, body.reason(), admin.recordedName(),
                 admin.sub(), Instant.now()));
+    }
+
+    /** Approves drafts of one group together, with one reason (build order step 42). */
+    @PostMapping("/drafts/approve-group")
+    public ResponseEntity<?> approveGroup(HttpServletRequest request,
+                                          @RequestBody(required = false) ApproveGroupRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        if (body == null || !queue(body.protocol(), body.server())) {
+            return error(HttpStatus.BAD_REQUEST, NAME_SERVER);
+        }
+        List<UUID> ids = new ArrayList<>();
+        if (body.ids() == null || body.ids().isEmpty() || body.ids().size() > SetupReviewService.MAX_BULK) {
+            return error(HttpStatus.BAD_REQUEST, NAME_DRAFTS);
+        }
+        for (String raw : body.ids()) {
+            UUID one = raw == null ? null : id(raw);
+            if (one == null) {
+                return error(HttpStatus.BAD_REQUEST, NAME_DRAFTS);
+            }
+            ids.add(one);
+        }
+        return answer(() -> reviews.approveGroup(admin.tenant(), body.protocol(), body.server(), body.group(), ids,
+                body.reason(), admin.recordedName(), admin.sub(), Instant.now()));
+    }
+
+    /** Sets how many days an admin has to review a draft of one server or agent (build order step 42). */
+    @PutMapping("/queues/target")
+    public ResponseEntity<?> target(HttpServletRequest request, @RequestBody(required = false) TargetRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        if (body == null || !queue(body.protocol(), body.server())) {
+            return error(HttpStatus.BAD_REQUEST, NAME_SERVER);
+        }
+        return answer(() -> reviews.setTarget(admin.tenant(), body.protocol(), body.server(), body.days(),
+                admin.recordedName(), admin.sub(), Instant.now()));
+    }
+
+    private static boolean queue(String protocol, String server) {
+        return ("MCP".equals(protocol) || "A2A".equals(protocol)) && server != null && !server.isBlank()
+                && server.length() <= 255;
     }
 
     /** A review whose body can't be read at all gets a plain answer, and changes nothing. */
@@ -371,6 +428,84 @@ public class IntentDraftsController {
 
     private static ResponseEntity<Map<String, String>> error(HttpStatus status, String text) {
         return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(Map.of("error", text));
+    }
+
+    // ── Labels in preview (build order step 42) ──────────────────────────────────────────────────────────────────
+
+    static final String NO_SUCH_PREVIEW = "There is no such preview.";
+
+    private LabelPreviews previews;
+
+    @Autowired(required = false)
+    void setPreviews(LabelPreviews previews) {
+        this.previews = previews;
+    }
+
+    /** Starts trying a draft's label in preview, as drafted or with the admin's changes. */
+    @PostMapping("/drafts/{id}/preview")
+    public ResponseEntity<?> preview(@PathVariable("id") String id, HttpServletRequest request,
+                                     @RequestBody(required = false) SetupReviewService.PreviewRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID draftId = id(id);
+        if (draftId == null) {
+            return notFound();
+        }
+        return answer(() -> reviews.preview(admin.tenant(), draftId, body, admin.recordedName(), admin.sub(),
+                Instant.now()));
+    }
+
+    /** The tenant's running previews, and the ones that ended in the last 30 days. */
+    @GetMapping("/previews")
+    public ResponseEntity<?> previews(HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        LabelPreviews p = previews;
+        if (p == null) {
+            return unavailable();
+        }
+        return read(() -> p.list(admin.tenant()));
+    }
+
+    /** One preview: its label, its counts, and the newest steps where it would have gone another way. */
+    @GetMapping("/previews/{id}")
+    public ResponseEntity<?> previewView(@PathVariable("id") String id, HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID previewId = id(id);
+        LabelPreviews p = previews;
+        if (previewId == null || p == null) {
+            return error(HttpStatus.NOT_FOUND, NO_SUCH_PREVIEW);
+        }
+        try {
+            Optional<Map<String, Object>> found = p.view(admin.tenant(), previewId);
+            if (found.isEmpty()) {
+                return error(HttpStatus.NOT_FOUND, NO_SUCH_PREVIEW);
+            }
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(found.get());
+        } catch (RuntimeException e) {
+            return unavailable();
+        }
+    }
+
+    /** Stops a running preview. */
+    @PostMapping("/previews/{id}/stop")
+    public ResponseEntity<?> stopPreview(@PathVariable("id") String id, HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        UUID previewId = id(id);
+        if (previewId == null) {
+            return error(HttpStatus.NOT_FOUND, NO_SUCH_PREVIEW);
+        }
+        return answer(() -> reviews.stopPreview(admin.tenant(), previewId, admin.recordedName(), Instant.now()));
     }
 
     @GetMapping("/drafts/{id}")

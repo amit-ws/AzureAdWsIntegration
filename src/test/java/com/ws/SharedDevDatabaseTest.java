@@ -37,6 +37,7 @@ import java.lang.annotation.Target;
 @Tag(SharedDevDatabaseTest.TAG)
 @SpringBootTest(properties = {
         "ws.gateway.intent.background-jobs=false",
+        "ws.gateway.intent.setup.model.enabled=false",
         "ws.gateway.intent.setup.enabled=false",
         "ws.gateway.intent.mode-seed-writes=false",
         "ws.gateway.session.cleanup-on-startup=false",

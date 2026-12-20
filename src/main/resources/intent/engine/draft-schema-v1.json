@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "properties": {
+    "effect": {
+      "type": "object",
+      "properties": {
+        "answer": {"type": "string", "enum": ["READ", "WRITE", "SEND", "UNSURE"]},
+        "quote": {"type": "string", "maxLength": 200}
+      },
+      "required": ["answer", "quote"],
+      "additionalProperties": false
+    },
+    "roles": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "properties": {
+          "input": {"type": "string", "maxLength": 80},
+          "role": {"type": "string", "enum": ["RECIPIENT", "DESTINATION", "AMOUNT", "QUANTITY", "NEW_VALUE", "ACTION", "TARGET", "SCOPE", "QUERY", "PAYLOAD", "PAGE_SIZE", "FORMAT", "UNSURE"]},
+          "quote": {"type": "string", "maxLength": 200}
+        },
+        "required": ["input", "role", "quote"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["effect", "roles"],
+  "additionalProperties": false
+}

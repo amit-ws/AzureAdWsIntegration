@@ -355,4 +355,105 @@ class IntentDraftsControllerTest {
         assertThat(r.getStatusCode().value()).isEqualTo(200);
         assertThat(body(r)).containsEntry("approved", 1);
     }
+
+    // ── Build order step 42 ──────────────────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("previews, groups and review targets need an admin sign-in too, and read nothing without one")
+    void step42RoutesNeedSignIn() {
+        MockHttpServletRequest none = new MockHttpServletRequest();
+        com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews previews =
+                mock(com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews.class);
+        controller.setPreviews(previews);
+        String id = UUID.randomUUID().toString();
+        assertThat(controller.preview(id, none, null).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.previews(none).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.previewView(id, none).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.stopPreview(id, none).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.approveGroup(none, new IntentDraftsController.ApproveGroupRequest("MCP", "s",
+                "g", List.of(id), "r")).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.target(none, new IntentDraftsController.TargetRequest("MCP", "s", 3))
+                .getStatusCode().value()).isEqualTo(401);
+        verifyNoInteractions(view, reviews, previews);
+    }
+
+    @Test
+    @DisplayName("a preview starts and stops for the admin's tenant as the admin signed in; one is read only there")
+    void previews() {
+        com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews previews =
+                mock(com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews.class);
+        controller.setPreviews(previews);
+        UUID draft = UUID.fromString("00000000-0000-0000-0000-0000000000d4");
+        UUID preview = UUID.fromString("00000000-0000-0000-0000-0000000000e5");
+        SetupReviewService.PreviewRequest req = new SetupReviewService.PreviewRequest(null, 3);
+        when(reviews.preview(eq("acme.example"), eq(draft), eq(req), eq("gw-admin"), eq("sub-1"), any()))
+                .thenReturn(new SetupReviewService.Review(SetupReviewService.Status.DONE, null,
+                        Map.of("preview", preview.toString())));
+        ResponseEntity<?> started = controller.preview(draft.toString(), signedIn("acme.example"), req);
+        assertThat(started.getStatusCode().value()).isEqualTo(200);
+        assertThat(body(started)).containsEntry("preview", preview.toString());
+        assertThat(controller.preview("not-an-id", signedIn("acme.example"), req).getStatusCode().value())
+                .isEqualTo(404);
+
+        when(previews.list("acme.example")).thenReturn(Map.of("running", List.of()));
+        ResponseEntity<?> listed = controller.previews(signedIn("acme.example"));
+        assertThat(listed.getStatusCode().value()).isEqualTo(200);
+        assertThat(listed.getHeaders().getCacheControl()).isEqualTo("no-store");
+        when(previews.view("acme.example", preview)).thenReturn(Optional.of(Map.of("id", preview.toString())));
+        when(previews.view("other.example", preview)).thenReturn(Optional.empty());
+        assertThat(controller.previewView(preview.toString(), signedIn("acme.example")).getStatusCode().value())
+                .isEqualTo(200);
+        ResponseEntity<?> theirs = controller.previewView(preview.toString(), signedIn("other.example"));
+        assertThat(theirs.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(theirs)).containsEntry("error", IntentDraftsController.NO_SUCH_PREVIEW);
+        assertThat(controller.previewView("../x", signedIn("acme.example")).getStatusCode().value()).isEqualTo(404);
+        when(previews.view("down.example", preview)).thenThrow(new IllegalStateException("db down"));
+        ResponseEntity<?> down = controller.previewView(preview.toString(), signedIn("down.example"));
+        assertThat(down.getStatusCode().value()).isEqualTo(503);
+        assertThat(String.valueOf(body(down))).doesNotContain("db down");
+
+        when(reviews.stopPreview(eq("acme.example"), eq(preview), eq("gw-admin"), any())).thenReturn(
+                new SetupReviewService.Review(SetupReviewService.Status.CONFLICT, "This preview already ended.",
+                        Map.of()));
+        ResponseEntity<?> stopped = controller.stopPreview(preview.toString(), signedIn("acme.example"));
+        assertThat(stopped.getStatusCode().value()).isEqualTo(409);
+        assertThat(body(stopped)).containsEntry("error", "This preview already ended.");
+        assertThat(controller.stopPreview("x", signedIn("acme.example")).getStatusCode().value()).isEqualTo(404);
+    }
+
+    @Test
+    @DisplayName("a group approval needs a known kind of queue and real draft ids; a target needs a known queue")
+    void groupsAndTargets() {
+        String one = "00000000-0000-0000-0000-0000000000f6";
+        for (IntentDraftsController.ApproveGroupRequest bad : List.of(
+                new IntentDraftsController.ApproveGroupRequest("SMTP", "s", "g", List.of(one), "r"),
+                new IntentDraftsController.ApproveGroupRequest("MCP", " ", "g", List.of(one), "r"),
+                new IntentDraftsController.ApproveGroupRequest("MCP", "s", "g", List.of(), "r"),
+                new IntentDraftsController.ApproveGroupRequest("MCP", "s", "g", List.of("nope"), "r"))) {
+            assertThat(controller.approveGroup(signedIn("acme.example"), bad).getStatusCode().value()).isEqualTo(400);
+        }
+        assertThat(controller.approveGroup(signedIn("acme.example"), null).getStatusCode().value()).isEqualTo(400);
+        assertThat(controller.target(signedIn("acme.example"), new IntentDraftsController.TargetRequest("X", "s",
+                3)).getStatusCode().value()).isEqualTo(400);
+        verifyNoInteractions(reviews);
+
+        when(reviews.approveGroup(eq("acme.example"), eq("MCP"), eq("catalog"), eq("AbCdEfGhIjKlMnOp"),
+                eq(List.of(UUID.fromString(one))), eq("Looked at each of them."), eq("gw-admin"), eq("sub-1"), any()))
+                .thenReturn(new SetupReviewService.Review(SetupReviewService.Status.DONE, null, Map.of("approved",
+                        1)));
+        ResponseEntity<?> r = controller.approveGroup(signedIn("acme.example"),
+                new IntentDraftsController.ApproveGroupRequest("MCP", "catalog", "AbCdEfGhIjKlMnOp", List.of(one),
+                        "Looked at each of them."));
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(body(r)).containsEntry("approved", 1);
+
+        when(reviews.setTarget(eq("acme.example"), eq("A2A"), eq("news"), eq(91), eq("gw-admin"), eq("sub-1"),
+                any())).thenReturn(new SetupReviewService.Review(SetupReviewService.Status.BAD_REQUEST,
+                "Choose 1 to 90 days.", Map.of()));
+        ResponseEntity<?> t = controller.target(signedIn("acme.example"),
+                new IntentDraftsController.TargetRequest("A2A", "news", 91));
+        assertThat(t.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(t)).containsEntry("error", "Choose 1 to 90 days.");
+    }
 }
+

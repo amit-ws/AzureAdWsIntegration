@@ -195,6 +195,17 @@ ws:
         refresh-ms: ${WS_INTENT_LABEL_REFRESH_MS:5000}  # How often each tenant's approved labels are read again (an approval on another gateway copy applies within this time; one on this copy applies at once)
       setup:
         enabled: ${WS_INTENT_SETUP_ENABLED:true}  # Keep what tool servers and agents declare, with fingerprints and their history, and record whether tool results match their declared shape. Needs background-jobs on
+        review-days: ${WS_INTENT_SETUP_REVIEW_DAYS:7}  # Days an admin has to review a new draft, for a server or agent with no review target of its own (1 to 90)
+        preview-sweep-ms: ${WS_INTENT_SETUP_PREVIEW_SWEEP_MS:60000}  # How often labels in preview are checked for their end (their time ran out, or their draft was reviewed)
+        model:  # The local model fills blanks the drafter left, as evidence only: it never changes a draft or a label, and gives way to reading people's requests
+          enabled: ${WS_INTENT_SETUP_MODEL_ENABLED:true}  # Ask the capture model about drafts' blanks; needs a capture url
+          pass-ms: ${WS_INTENT_SETUP_MODEL_PASS_MS:60000}  # How often to look for drafts with blanks (also right after drafting)
+          per-pass: ${WS_INTENT_SETUP_MODEL_PER_PASS:10}  # The most drafts asked about in one pass
+          per-hour: ${WS_INTENT_SETUP_MODEL_PER_HOUR:60}  # Its own budget: the most questions an hour
+          timeout: ${WS_INTENT_SETUP_MODEL_TIMEOUT:30s}  # The longest one question may take
+          max-output-tokens: ${WS_INTENT_SETUP_MODEL_MAX_OUTPUT_TOKENS:300}  # The longest answer the model may give
+          max-tries: ${WS_INTENT_SETUP_MODEL_MAX_TRIES:3}  # A draft whose questions keep failing is left alone after this many
+          quiet-ms: ${WS_INTENT_SETUP_MODEL_QUIET_MS:1500}  # Start a question only when no request was read for this long
     server-config-encryption:
       key: ${WS_GATEWAY_SERVER_CONFIG_ENCRYPTION_KEY:}
     pdp:

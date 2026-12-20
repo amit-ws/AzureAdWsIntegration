@@ -512,6 +512,25 @@ public interface PdpAuditLogRepository extends JpaRepository<PdpAuditLog, UUID> 
     List<PdpAuditLog> findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(String wsTenantName,
                                                                                     java.util.Collection<String> correlationIds);
 
+    // ── Intent engine build order step 42: what people get from one tool now ─────────────────────────────────────
+
+    /**
+     * What people got from one tool, by its published name, in one tenant since a time on the gateway's clock: the
+     * decisions made with an intent state, counted as allowed, asked and blocked. An approved card's run was answered by
+     * the approval, so it isn't counted again. Columns: allowed, asked, blocked.
+     */
+    @Query(value = """
+            SELECT COUNT(*) FILTER (WHERE upper(p.pdp_decision) = 'ALLOW') AS allowed,
+                   COUNT(*) FILTER (WHERE upper(p.pdp_decision) = 'REQUIRE_APPROVAL') AS asked,
+                   COUNT(*) FILTER (WHERE upper(p.pdp_decision) = 'DENY') AS blocked
+            FROM ws_agentic_security.pdp_audit_log p
+            WHERE p.ws_tenant_name = :tenant AND p.event_type = 'PDP_DECISION_RENDERED'
+              AND p.intent_mode IS NOT NULL AND p.pdp_resource = :tool AND p.timestamp >= :since
+              AND COALESCE(p.mode_source, '') <> 'APPROVED_CARD'
+            """, nativeQuery = true)
+    List<Object[]> toolOutcomes(@Param("tenant") String tenant, @Param("tool") String tool,
+                                @Param("since") LocalDateTime since);
+
     // ── Intent engine build order step 17: activity totals (tenant-scoped reads only) ─────────────────────────
 
     /**
