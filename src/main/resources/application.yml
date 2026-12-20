@@ -118,7 +118,7 @@ logging:
   level:
     com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound: INFO
     com.ws.wsAgenticSecurityGateway.audit: DEBUG
-    io.modelcontextprotocol: DEBUG
+    io.modelcontextprotocol: INFO  # The tool library writes whole messages (inputs, tool replies) at DEBUG: keep it at INFO (build order step 58)
   pattern:
     console: "%d{yyyy-MM-dd HH:mm:ss} - %msg%n"
 
@@ -232,6 +232,10 @@ ws:
     # Read-only: opens values sealed before keys had ids (ENCv1). Nothing new is sealed with it.
     server-config-encryption:
       key: ${WS_GATEWAY_SERVER_CONFIG_ENCRYPTION_KEY:}
+    # Read-only: opens the older Azure features' secrets saved before build order step 58, which were encrypted with a
+    # key written in the code. Saving one again moves it to the gateway's keys. Blank = those older values can't be read.
+    azure-legacy-encryption:
+      key: ${WS_AZURE_LEGACY_ENCRYPTION_KEY:}
     pdp:
       anthropic-api-key: ${WS_GATEWAY_ANTHROPIC_API_KEY:}   # Anthropic API key for LLM policy generation
 

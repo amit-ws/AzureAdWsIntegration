@@ -89,17 +89,19 @@ class GatewayAuditKnownSecretsTest {
     }
 
     @Test
-    @DisplayName("a skill's reply repeating the key, and a decision context holding it, are stored with the marker")
+    @DisplayName("a skill's reply repeating the key, and a decision context holding it, are stored with the marker; the "
+            + "call's inputs in the context are hidden altogether (build order step 58)")
     void skillMarkerAndDecisionContext() {
         audit.auditOrchestrationCallForwarded("c2", "s2", "market-data", "quote", 3L, "r2", "advisor",
                 LocalDateTime.now(), 2, "SKILL", "The provider said: key " + KEY + " is over its limit");
         assertThat(all(saved())).doesNotContain(KEY).contains(MARKER);
 
         audit.auditPdpDecisionRendered("c3", "s3", "advisor", "market-data/quote", "tools/call", "ALLOW", "policy",
-                "allowed", "market-data", Map.of("arguments", Map.of("note", "use " + KEY)), 4L, "r3", "advisor",
-                LocalDateTime.now(), 3);
+                "allowed", "market-data", Map.of("arguments", Map.of("note", "use " + KEY), "agentNote", "use " + KEY),
+                4L, "r3", "advisor", LocalDateTime.now(), 3);
         PdpAuditLog decision = savedDecision();
         assertThat(String.valueOf(decision.getPdpContext())).doesNotContain(KEY).contains(MARKER);
+        assertThat(decision.getPdpContext().get("arguments").get("note").get("hidden").asText()).isEqualTo("text");
     }
 
     @Test

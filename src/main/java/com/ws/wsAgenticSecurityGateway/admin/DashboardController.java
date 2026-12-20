@@ -101,6 +101,27 @@ public class DashboardController {
         return ResponseEntity.ok(summary);
     }
 
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /**
+     * A call's inputs as this page shows them (build order step 58): the calls are handed over with their values
+     * already hidden; inputs that still read as plain JSON are hidden here too. A resource's address, which isn't
+     * JSON, is shown as it is: it's the resource's name.
+     */
+    static String hiddenInputs(String requestArgs) {
+        if (requestArgs == null || requestArgs.isBlank() || requestArgs.charAt(0) != '{') {
+            return requestArgs;
+        }
+        try {
+            com.fasterxml.jackson.databind.JsonNode node = JSON.readTree(requestArgs);
+            return node != null && node.isObject() ? String.valueOf(
+                    com.ws.wsAgenticSecurityGateway.audit.service.RecordInputs.maskInputs(node, null, null))
+                    : "(hidden)";
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            return "(hidden)"; // cut short, or not JSON after all: never shown
+        }
+    }
+
     @GetMapping("/in-flight")
     public ResponseEntity<Map<String, Object>> getInFlight() {
         Collection<InFlightRequestRegistry.InFlightEntry> entries = inFlightRegistry.getActiveEntries();
@@ -122,7 +143,7 @@ public class DashboardController {
             map.put("agentName", entry.getAgentName());
             map.put("agentVersion", entry.getAgentVersion());
             map.put("tokenMode", entry.getTokenMode());
-            map.put("requestArgs", entry.getRequestArgs());
+            map.put("requestArgs", hiddenInputs(entry.getRequestArgs()));
             map.put("responseSummary", entry.getResponseSummary());
             map.put("responseContentCount", entry.getResponseContentCount());
             map.put("responseContentTypes", entry.getResponseContentTypes());
@@ -150,7 +171,7 @@ public class DashboardController {
             map.put("agentName", h.getAgentName());
             map.put("agentVersion", h.getAgentVersion());
             map.put("tokenMode", h.getTokenMode());
-            map.put("requestArgs", h.getRequestArgs());
+            map.put("requestArgs", hiddenInputs(h.getRequestArgs()));
             map.put("responseSummary", h.getResponseSummary());
             map.put("responseContentCount", h.getResponseContentCount());
             map.put("responseContentTypes", h.getResponseContentTypes());

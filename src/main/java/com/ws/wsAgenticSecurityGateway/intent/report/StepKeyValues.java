@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.report;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.ws.wsAgenticSecurityGateway.audit.service.RecordInputs;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -9,32 +10,26 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * Intent engine M0b step 10: what a step was called with, short enough for a report line. A tool shows its argument
- * names with short values; a skill shows a 120-character excerpt of the message its agent sent. Values that look like
- * secrets are hidden by their argument's name, and addresses and tokens inside text are replaced, so a report never
- * carries them.
+ * What a step was called with, as a report line (intent engine M0b step 10): a tool's input names, a skill's message.
+ * Since build order step 58 a report never shows a value: each one reads as hidden, with what it was (so many
+ * characters, a number, a list of so many) and its match when the record has one, so an admin can tell two steps used
+ * the same value without seeing it. The person sees the exact values on their own card. Records kept before step 58
+ * still hold values; they're hidden here the same way.
  */
 final class StepKeyValues {
 
     static final int MAX_PAIRS = 8;
-    static final int MAX_VALUE = 40;
-    static final int EXCERPT = 120;
 
     private static final Pattern ARG_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]{0,40}");
-    private static final Pattern SECRET_NAME = Pattern.compile(
-            "(?i).*(key|token|secret|passw|pwd|auth|credential|cookie|session|bearer|signature|private).*");
-    private static final Pattern EMAIL_LIKE = Pattern.compile(
-            "[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*");
-    private static final Pattern TOKEN_LIKE = Pattern.compile("eyJ[A-Za-z0-9_-]{2,}\\.[A-Za-z0-9_-]{2,}\\.[A-Za-z0-9_-]*");
-    private static final Pattern LONG_OPAQUE = Pattern.compile("[A-Za-z0-9+/_=-]{32,}");
     private static final List<String> MESSAGE_FIELDS = List.of("input", "message", "text", "query", "prompt");
 
-    static final String HIDDEN = "(hidden)";
+    static final String EMPTY = "(empty)";
 
-    record KeyValue(String name, String value) {
+    /** One input: its name, what its value was (in words), and its match (null when the record has none). */
+    record KeyValue(String name, String value, String match) {
     }
 
-    /** The key values; how many more arguments there were; for a skill, the excerpt instead. */
+    /** The inputs; how many more there were; for a skill, its message (one hidden input) and no excerpt. */
     record View(List<KeyValue> values, int more, String excerpt) {
         static final View NONE = new View(List.of(), 0, null);
     }
@@ -46,18 +41,19 @@ final class StepKeyValues {
         if (args == null || !args.isObject() || args.isEmpty()) {
             return View.NONE;
         }
+        JsonNode inputs = RecordInputs.maskInputs(args, null, null); // a hidden record stays as it is
         if ("skill".equals(kind)) {
             for (String field : MESSAGE_FIELDS) {
-                JsonNode v = args.get(field);
-                if (v != null && v.isTextual() && !v.asText().isBlank()) {
-                    return new View(List.of(), 0, shorten(clean(v.asText()), EXCERPT));
+                JsonNode v = inputs.get(field);
+                if (v != null && !RecordInputs.EMPTY.equals(v.path(RecordInputs.HIDDEN).asText())) {
+                    return new View(List.of(keyValue(field, v)), 0, null);
                 }
             }
             return new View(List.of(), 0, null);
         }
         List<KeyValue> values = new ArrayList<>();
         int more = 0;
-        Iterator<Map.Entry<String, JsonNode>> fields = args.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = inputs.fields();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> f = fields.next();
             String name = f.getKey();
@@ -65,48 +61,27 @@ final class StepKeyValues {
                 more++;
                 continue;
             }
-            values.add(new KeyValue(name, SECRET_NAME.matcher(name).matches() ? HIDDEN : value(f.getValue())));
+            values.add(keyValue(name, f.getValue()));
         }
         return new View(values, more, null);
     }
 
-    private static String value(JsonNode v) {
-        if (v == null || v.isNull()) {
-            return "(empty)";
-        }
-        if (v.isTextual()) {
-            return shorten(clean(v.asText()), MAX_VALUE);
-        }
-        if (v.isNumber() || v.isBoolean()) {
-            return shorten(v.asText(), MAX_VALUE);
-        }
-        if (v.isArray()) {
-            return v.size() == 1 ? "(a list of 1)" : "(a list of " + v.size() + ")";
-        }
-        return "(details not shown)";
+    private static KeyValue keyValue(String name, JsonNode marker) {
+        JsonNode match = marker.get(RecordInputs.MATCH);
+        return new KeyValue(name, words(marker), match != null && match.isTextual() ? match.textValue() : null);
     }
 
-    /** Text without control characters, addresses, tokens or long opaque strings, with spaces collapsed. */
-    static String clean(String text) {
-        StringBuilder sb = new StringBuilder(Math.min(text.length(), 4096));
-        text.codePoints().limit(4096).forEach(c -> {
-            int type = Character.getType(c);
-            boolean unsafe = type == Character.CONTROL || type == Character.FORMAT || type == Character.SURROGATE
-                    || type == Character.PRIVATE_USE || type == Character.LINE_SEPARATOR
-                    || type == Character.PARAGRAPH_SEPARATOR;
-            sb.appendCodePoint(unsafe || Character.isWhitespace(c) ? ' ' : c);
-        });
-        String out = TOKEN_LIKE.matcher(sb.toString()).replaceAll("(a token)");
-        out = EMAIL_LIKE.matcher(out).replaceAll("(an address)");
-        out = LONG_OPAQUE.matcher(out).replaceAll("(a long code)");
-        return out.replaceAll(" {2,}", " ").strip();
-    }
-
-    static String shorten(String text, int max) {
-        if (text.codePointCount(0, text.length()) <= max) {
-            return text;
-        }
-        int end = text.offsetByCodePoints(0, max);
-        return text.substring(0, end).stripTrailing() + "...";
+    /** What a hidden value was, in words: "hidden (4 characters)", "hidden (a number)", ... */
+    static String words(JsonNode marker) {
+        String kind = marker.path(RecordInputs.HIDDEN).asText("");
+        int size = marker.path(RecordInputs.SIZE).asInt(0);
+        return switch (kind) {
+            case RecordInputs.EMPTY -> EMPTY;
+            case RecordInputs.NUMBER -> "hidden (a number)";
+            case RecordInputs.TRUE_FALSE -> "hidden (true or false)";
+            case RecordInputs.LIST -> size == 1 ? "hidden (a list of 1)" : "hidden (a list of " + size + ")";
+            case RecordInputs.OBJECT -> size == 1 ? "hidden (1 detail)" : "hidden (" + size + " details)";
+            default -> size == 1 ? "hidden (1 character)" : "hidden (" + size + " characters)";
+        };
     }
 }

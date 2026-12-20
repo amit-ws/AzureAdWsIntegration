@@ -68,6 +68,9 @@ public class PdpAuditLog {
     @Column(name = "pdp_action", nullable = false, length = 128)
     private String pdpAction;
 
+    /** A call's inputs are hidden here (build order step 58), and on every admin page that shows it. */
+    @com.fasterxml.jackson.databind.annotation.JsonSerialize(
+            using = com.ws.wsAgenticSecurityGateway.audit.service.HiddenInputsSerializer.class)
     @Convert(converter = JsonNodeColumnConverter.class)
     @Column(name = "pdp_context", columnDefinition = "JSONB")
     private JsonNode pdpContext;

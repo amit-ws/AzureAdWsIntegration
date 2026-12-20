@@ -46,8 +46,8 @@ public class Constant {
     public static final String AZURE_SUBSCRIPTION_ID_UPDATED = "Subscription ID updated for Azure user credential";
 
 
-    // Secret Encryption related
-    public static final String ENCRYPTION_KEY = "12345678901234567890123456789012";
+    // Secret encryption: the older Azure features use the gateway's keys (build order step 58); only the older
+    // values' algorithm stays, to open them while the read-only setting holds their key.
     public static final String ENCRYPTION_STANDARD = "AES";
 
     // Azure AD constants

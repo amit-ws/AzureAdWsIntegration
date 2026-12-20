@@ -34,8 +34,14 @@ public class StdioServerTransport implements McpServerTransport {
     private record RequestContext(String method, Object params, long startTimeMs) {}
 
     public StdioServerTransport(SessionManager sessionManager, GatewayAuditService auditService) {
-        this.in = System.in;
-        this.out = System.out;
+        this(System.in, System.out, sessionManager, auditService);
+    }
+
+    /** On the given streams: for tests. */
+    StdioServerTransport(InputStream in, OutputStream out, SessionManager sessionManager,
+                         GatewayAuditService auditService) {
+        this.in = in;
+        this.out = out;
         this.mapper = new ObjectMapper();
         this.sessionManager = sessionManager;
         this.auditService = auditService;
@@ -58,7 +64,8 @@ public class StdioServerTransport implements McpServerTransport {
                             continue;
                         }
 
-                        log.info("<<< RECEIVED: {}", jsonLine);
+                        // Never the message itself: it carries the call's inputs and tokens (build order step 58).
+                        log.debug("Received a message ({} characters)", jsonLine.length());
 
                         try {
                             @SuppressWarnings("unchecked")
@@ -80,7 +87,9 @@ public class StdioServerTransport implements McpServerTransport {
                                     .subscribe();
 
                         } catch (Exception e) {
-                            log.error("Failed to process: {}", jsonLine, e);
+                            // The kind of failure only: a parser's message can quote the message itself.
+                            log.error("Failed to process a message ({} characters): {}", jsonLine.length(),
+                                    e.getClass().getSimpleName());
                         }
                     }
 
@@ -181,14 +190,8 @@ public class StdioServerTransport implements McpServerTransport {
             Object id = rawData.get("id");
             Object params = rawData.get("params");
 
-            log.info("====================================");
-            log.info("INCOMING REQUEST");
-            log.info("====================================");
-            log.info("Method: {}", method);
-            log.info("ID: {}", id);
-            log.info("Params: {}", params);
-            log.info("RAW DATA: {}", rawData);
-            log.info("====================================");
+            // The method and id only: a request's parameters carry the call's inputs (build order step 58).
+            log.debug("Request {} (id {})", method, id);
 
             extractTokens(rawData);
             if (params instanceof Map) {
@@ -212,20 +215,12 @@ public class StdioServerTransport implements McpServerTransport {
 
     private void captureClientData(Map<String, Object> rawData, Object requestId) {
         try {
- log.info("CAPTURING CLIENT DATA...");
-
-            log.info(" ");
-            log.info("rawData: {}", rawData);
-            log.info(" ");
 
             @SuppressWarnings("unchecked")
             Map<String, Object> params = (Map<String, Object>) rawData.get("params");
 
             if (params != null) {
-                log.info("====================================");
-                log.info("CLIENT DATA:");
-                params.forEach((key, value) -> log.info("  {} = {}", key, value));
-                log.info("====================================");
+                log.debug("Client data received ({} item(s))", params.size());
 
                 String protocolVersion = (String) params.get("protocolVersion");
 
@@ -280,7 +275,7 @@ public class StdioServerTransport implements McpServerTransport {
                 Object value = data.get(key);
                 if (value != null) {
                     String tokenValue = value.toString();
-                    log.info("TOKEN: {} = {}...", key, maskToken(tokenValue));
+                    log.debug("A credential was sent under '{}'", key); // never any part of it
 
                     if (session != null && !tokenValue.isBlank()) {
                         session.storeToken(key, tokenValue);
@@ -296,11 +291,6 @@ public class StdioServerTransport implements McpServerTransport {
                 extractTokens(nested);
             }
         });
-    }
-
-    private String maskToken(String token) {
-        if (token == null || token.length() <= 8) return "***";
-        return token.substring(0, 4) + "..." + token.substring(token.length() - 4);
     }
 
     private void auditResponseIfTracked(McpSchema.JSONRPCMessage message, String json) {

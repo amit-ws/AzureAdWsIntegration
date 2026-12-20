@@ -98,7 +98,7 @@ class RootKeysTest {
         assertThatThrownBy(() -> roots(Map.of()).root(props("file:" + f)))
                 .isInstanceOf(KeySetupException.class).hasMessageContaining("32 random bytes");
 
-        Files.writeString(f, "12345678901234567890123456789012");
+        Files.writeString(f, "30741852963074185296307418529630");
         assertThatThrownBy(() -> roots(Map.of()).root(props("file:" + f))).as("a number string, not a key")
                 .isInstanceOf(KeySetupException.class);
 

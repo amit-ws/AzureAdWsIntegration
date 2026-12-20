@@ -219,6 +219,16 @@ public class HopOrchestrator {
     }
 
     /**
+     * A call's inputs as the calls-running-now page shows them (build order step 58): names only, each value hidden as
+     * the records keep it, cut to 2,000 characters.
+     */
+    static String inFlightInputs(JsonNode args) {
+        String shown = String.valueOf(com.ws.wsAgenticSecurityGateway.audit.service.RecordInputs.maskInputs(args, null,
+                null));
+        return shown.length() > 2000 ? shown.substring(0, 2000) + "..." : shown;
+    }
+
+    /**
      * Adds the step's intent facts to its policy request, right after the front door. In Off and On the request it
      * returns is that same request. In Watch only it returns a copy of the request as built, taken before the facts
      * are added: Off's rules decide on it and the records show it, while the request with facts is only used to work
@@ -1389,9 +1399,7 @@ public class HopOrchestrator {
                     publicName, serverName, "Argument conversion failed: " + e.getMessage());
         }
 
-        String argsStr = argsAsJson.toString();
-        inFlightRegistry.updateRequest(correlationId,
-                argsStr.length() > 2000 ? argsStr.substring(0, 2000) + "..." : argsStr);
+        inFlightRegistry.updateRequest(correlationId, inFlightInputs(argsAsJson));
 
         MintedToken minted;
         try {
@@ -1776,9 +1784,7 @@ public class HopOrchestrator {
         if (clientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, clientSessionId);
         }
-        String argsStr = argsAsJson.toString();
-        inFlightRegistry.updateRequest(correlationId,
-                argsStr.length() > 2000 ? argsStr.substring(0, 2000) + "..." : argsStr);
+        inFlightRegistry.updateRequest(correlationId, inFlightInputs(argsAsJson));
 
         // 8. The delegation token, with the task sealed in (refused for a revoked agent session).
         MintedToken minted;
@@ -2135,9 +2141,7 @@ public class HopOrchestrator {
                     publicName, serverName, "Argument conversion failed: " + e.getMessage());
         }
 
-        String argsStr = argsAsJson.toString();
-        inFlightRegistry.updateRequest(correlationId,
-                argsStr.length() > 2000 ? argsStr.substring(0, 2000) + "..." : argsStr);
+        inFlightRegistry.updateRequest(correlationId, inFlightInputs(argsAsJson));
 
         MintedToken minted;
         try {
@@ -2449,9 +2453,8 @@ public class HopOrchestrator {
         }
 
         try {
-            String pArgsStr = objectMapper.writeValueAsString(hop.arguments() != null ? hop.arguments() : java.util.Map.of());
-            inFlightRegistry.updateRequest(correlationId,
-                    pArgsStr.length() > 2000 ? pArgsStr.substring(0, 2000) + "..." : pArgsStr);
+            inFlightRegistry.updateRequest(correlationId, inFlightInputs(
+                    objectMapper.valueToTree(hop.arguments() != null ? hop.arguments() : java.util.Map.of())));
         } catch (Exception ignored) {}
 
         MintedToken minted;

@@ -172,6 +172,17 @@ public class GatewayAuditService {
                 this.mustWrite = mustWrite;
         }
 
+        /**
+         * Makes the match of each hidden input (build order step 58). Optional, like the rest: without it inputs are
+         * hidden all the same, with no match.
+         */
+        private volatile RecordInputs.Matcher inputMatcher;
+
+        @Autowired(required = false)
+        public void setInputMatcher(RecordValueMatcher inputMatcher) {
+                this.inputMatcher = inputMatcher;
+        }
+
         /** Adds decisions and intent records to their tenant's chain (build order step 57). Optional, like the rest. */
         private volatile RecordChain chain;
 
@@ -3647,6 +3658,10 @@ public class GatewayAuditService {
                 if (legProtocol != null && !legProtocol.isBlank()) {
                 	auditLog.setProtocol(legProtocol);
                 }
+                // A call's inputs are kept hidden, never in plain (build order step 58), before anything is fitted or
+                // chained, so the chain seals the hidden form.
+                auditLog.setRequestPayload(RecordInputs.mask(auditLog.getRequestPayload(), auditLog.getWsTenantName(),
+                                inputMatcher));
                 // Every value fits its column, so a long or unstorable value the sender chose can't make the save
                 // fail and lose the record (M1 review).
                 AuditMasking.mask(auditLog);   // known tool-server credentials, before fit copies any full value
@@ -3711,6 +3726,8 @@ public class GatewayAuditService {
                         // thread and pdp_audit_log.ws_tenant_name is NOT NULL — never let a null crash the row.
                         pdpLog.setWsTenantName("system");
                 }
+                pdpLog.setPdpContext(RecordInputs.mask(pdpLog.getPdpContext(), pdpLog.getWsTenantName(),
+                                inputMatcher));   // as for the gateway's records (build order step 58)
                 AuditMasking.mask(pdpLog);
                 AuditColumns.fit(pdpLog);   // as for the gateway's records (M1 review)
         }

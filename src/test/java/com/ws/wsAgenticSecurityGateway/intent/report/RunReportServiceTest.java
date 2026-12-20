@@ -545,8 +545,8 @@ class RunReportServiceTest {
     }
 
     @Test
-    @DisplayName("key values: argument names with short values, secrets hidden by name, addresses and tokens replaced; "
-            + "a skill shows an excerpt of its message")
+    @DisplayName("key values (build order step 58): input names with every value hidden, as what it was; a record "
+            + "written hidden keeps its match; a skill's message is one hidden input, with no excerpt")
     void keyValues() throws IOException {
         ObjectNode args = JSON.createObjectNode();
         args.put("symbol", "TSLA");
@@ -554,20 +554,42 @@ class RunReportServiceTest {
         args.put("note", "to someone@example.org, eyJhbGciOi.eyJzdWIi.sig");
         args.put("quantity", 1000);
         args.putArray("tickers").add("A").add("B");
+        args.putNull("memo");
+        args.putObject("params").put("full", true);
+        args.put("flag", false);
         StepKeyValues.View tool = StepKeyValues.of("tool", args);
         assertThat(tool.values()).extracting(StepKeyValues.KeyValue::name)
-                .containsExactly("symbol", "api_key", "note", "quantity", "tickers");
+                .containsExactly("symbol", "api_key", "note", "quantity", "tickers", "memo", "params", "flag");
         assertThat(tool.values()).extracting(StepKeyValues.KeyValue::value)
-                .containsExactly("TSLA", "(hidden)", "to (an address), (a token)", "1000", "(a list of 2)");
+                .containsExactly("hidden (4 characters)", "hidden (6 characters)", "hidden (47 characters)",
+                        "hidden (a number)", "hidden (a list of 2)", "(empty)", "hidden (1 detail)",
+                        "hidden (true or false)");
+        assertThat(tool.values()).extracting(StepKeyValues.KeyValue::match).containsOnlyNulls();
+        assertThat(tool.values().toString()).doesNotContain("TSLA", "abc123", "someone", "1000");
+
+        // A record written since step 58 keeps its inputs hidden, each with its match: read as it is.
+        ObjectNode written = (ObjectNode) com.ws.wsAgenticSecurityGateway.audit.service.RecordInputs.maskInputs(args,
+                "acme", (tenant, value) -> "dk-1:" + "A".repeat(22));
+        StepKeyValues.View again = StepKeyValues.of("tool", written);
+        assertThat(again.values()).extracting(StepKeyValues.KeyValue::value)
+                .isEqualTo(tool.values().stream().map(StepKeyValues.KeyValue::value).toList());
+        assertThat(again.values().get(0).match()).isEqualTo("dk-1:" + "A".repeat(22));
+        assertThat(again.values().get(5).match()).isNull(); // an empty value has nothing to match
+
         ObjectNode skill = JSON.createObjectNode();
         skill.put("input", "reach me at someone@example.org about " + "TSLA news ".repeat(30));
         StepKeyValues.View view = StepKeyValues.of("skill", skill);
-        assertThat(view.values()).isEmpty();
-        assertThat(view.excerpt()).startsWith("reach me at (an address) about TSLA news").endsWith("...")
-                .hasSizeLessThanOrEqualTo(StepKeyValues.EXCERPT + 3).doesNotContain("@");
+        assertThat(view.excerpt()).isNull();
+        assertThat(view.values()).extracting(StepKeyValues.KeyValue::name).containsExactly("input");
+        assertThat(view.values().get(0).value()).isEqualTo("hidden (338 characters)");
         ObjectNode longCode = JSON.createObjectNode();
         longCode.put("ref", "x".repeat(300));
-        assertThat(StepKeyValues.of("tool", longCode).values().get(0).value()).isEqualTo("(a long code)");
+        assertThat(StepKeyValues.of("tool", longCode).values().get(0).value()).isEqualTo("hidden (300 characters)");
+        ObjectNode oneChar = JSON.createObjectNode();
+        oneChar.put("side", "b");
+        oneChar.putArray("one").add(1);
+        assertThat(StepKeyValues.of("tool", oneChar).values()).extracting(StepKeyValues.KeyValue::value)
+                .containsExactly("hidden (1 character)", "hidden (a list of 1)");
     }
 
     @Test

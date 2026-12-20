@@ -634,9 +634,20 @@ public class RunReportService {
         m.put("kind", s.kind());
         m.put("resource", s.resource());
         m.put("server", s.server());
+        // Build order step 58: every value reads as hidden; its match (when the record has one) tells an admin two
+        // inputs held the same value without showing it.
         StepKeyValues.View values = StepKeyValues.of(s.kind(), s.arguments());
-        List<Map<String, String>> kv = new ArrayList<>();
-        values.values().forEach(v -> kv.add(Map.of("name", v.name(), "value", v.value())));
+        List<Map<String, Object>> kv = new ArrayList<>();
+        values.values().forEach(v -> {
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("name", v.name());
+            one.put("value", v.value());
+            one.put("hidden", !StepKeyValues.EMPTY.equals(v.value()));
+            if (v.match() != null) {
+                one.put("match", v.match());
+            }
+            kv.add(one);
+        });
         m.put("keyValues", kv);
         m.put("moreValues", values.more());
         m.put("excerpt", values.excerpt());

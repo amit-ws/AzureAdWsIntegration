@@ -164,6 +164,9 @@ public class GatewayAuditLog {
     @Column(name = "comment", columnDefinition = "text")
     private String comment;
 
+    /** A call's inputs are hidden here (build order step 58), and on every admin page that shows it. */
+    @com.fasterxml.jackson.databind.annotation.JsonSerialize(
+            using = com.ws.wsAgenticSecurityGateway.audit.service.HiddenInputsSerializer.class)
     @Convert(converter = JsonNodeColumnConverter.class)
     @Column(name = "request_payload", columnDefinition = "JSONB")
     private JsonNode requestPayload;

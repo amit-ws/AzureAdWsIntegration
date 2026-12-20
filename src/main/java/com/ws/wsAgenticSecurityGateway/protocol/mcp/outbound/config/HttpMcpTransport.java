@@ -78,7 +78,7 @@ public class HttpMcpTransport implements McpClientTransport {
         return Mono.fromRunnable(() -> {
             try {
                 String json = mapper.writeValueAsString(message);
- log.debug("Sending: {}", json);
+ log.debug("Sending a message ({} characters)", json.length()); // never its body: inputs (build order step 58)
 
                 byte[] body = json.getBytes(StandardCharsets.UTF_8);
                 // Carry the negotiated streamable-HTTP session on every follow-up request.
@@ -154,7 +154,7 @@ public class HttpMcpTransport implements McpClientTransport {
                     try (var is = conn.getInputStream()) {
                         String resp = new String(is.readAllBytes(), StandardCharsets.UTF_8);
                         if (!resp.trim().isEmpty()) {
- log.debug("JSON response: {}", resp);
+ log.debug("Got a JSON answer ({} characters)", resp.length()); // never its body: a tool's reply
                             processMessage(resp);
                         }
                     }
@@ -288,7 +288,7 @@ public class HttpMcpTransport implements McpClientTransport {
                         String msg = data.toString().trim();
                         data.setLength(0);
                         if (!msg.isEmpty()) {
- log.debug("SSE: {}", msg);
+ log.debug("Got a stream message ({} characters)", msg.length()); // never its body
                             processMessage(msg);
                         }
                     }
@@ -324,7 +324,7 @@ public class HttpMcpTransport implements McpClientTransport {
                         .subscribe();
             }
         } catch (Exception e) {
- log.error("Process failed: {}", e.getMessage());
+ log.error("Process failed: {}", e.getClass().getSimpleName()); // a parser's message can quote the reply
         }
     }
 
