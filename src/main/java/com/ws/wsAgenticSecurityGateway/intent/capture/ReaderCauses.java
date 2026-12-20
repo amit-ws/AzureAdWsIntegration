@@ -30,6 +30,14 @@ public final class ReaderCauses {
     public static final String READER_SLOW = "reader-slow";
     /** The reader answered, but couldn't tell what was asked (or its answer didn't fit). */
     public static final String UNSURE = "unsure";
+    /**
+     * Build order step 45: the app the person used has no request form in force for what they asked (its config pack
+     * isn't approved, or that part of it is suspended). Sending again won't help until an admin sets it up.
+     */
+    public static final String NOT_SET_UP = "not-set-up";
+
+    /** The capture cause for a request the door's config pack has no form in force for (build order step 45). */
+    public static final String NO_FORM_CAUSE = "no-request-form";
 
     /** The person sent more new messages in a minute than the limit allows. */
     public static final String TOO_MANY_MESSAGES = "too-many-messages";
@@ -51,11 +59,12 @@ public final class ReaderCauses {
     static final Reason SLOW = new Reason("slow", "Too slow");
     static final Reason DIDNT_FIT = new Reason("didnt-fit", "Its answer didn't fit");
     static final Reason COULDNT_TELL = new Reason("unsure", "Couldn't tell what was asked");
+    static final Reason NO_FORM = new Reason("no-form", "No request form in force at the door");
     static final Reason OTHER = new Reason("other", "Other");
 
     /** Every admin reason, in the order the card lists them. */
     public static final List<Reason> REASONS = List.of(UNAVAILABLE, WRONG_MODEL, ERROR, SLOW, DIDNT_FIT,
-            COULDNT_TELL, OTHER);
+            COULDNT_TELL, NO_FORM, OTHER);
 
     private static final Map<String, Reason> BY_CAUSE = Map.of(
             "model-down", UNAVAILABLE,
@@ -65,7 +74,8 @@ public final class ReaderCauses {
             "model-error", ERROR,
             "timeout", SLOW,
             "invalid-output", DIDNT_FIT,
-            "unsure", COULDNT_TELL);
+            "unsure", COULDNT_TELL,
+            NO_FORM_CAUSE, NO_FORM);
 
     private ReaderCauses() {
     }
@@ -84,6 +94,9 @@ public final class ReaderCauses {
         Reason r = reason(captureCause);
         if (r == UNAVAILABLE || r == WRONG_MODEL || r == ERROR) {
             return READER_UNAVAILABLE;
+        }
+        if (r == NO_FORM) {
+            return NOT_SET_UP;
         }
         return r == SLOW ? READER_SLOW : UNSURE;
     }

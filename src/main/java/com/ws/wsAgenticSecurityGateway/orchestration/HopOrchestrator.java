@@ -586,6 +586,13 @@ public class HopOrchestrator {
             + "changed or sent for it. Send your message again to continue.";
 
     /**
+     * The same refusal for a request the app it came from isn't set up to read (build order step 45): sending it again
+     * won't help until an administrator sets the app up, so the agent isn't told to have the person try again.
+     */
+    static final String NOT_SET_UP_STEP_TEXT = "This app isn't set up to read requests like this one yet, so nothing "
+            + "can be changed or sent for it. Sending the message again won't help until an administrator sets it up.";
+
+    /**
      * The check's answer when it couldn't be completed: a refusal, decided by the failure (the engine's own marker).
      */
     static PolicyEvaluationResult failClosedResult() {
@@ -756,7 +763,7 @@ public class HopOrchestrator {
                 return OFF_STEP_TEXT;
             }
             if ((IntentRules.OFF_TASK.equals(id) || IntentRules.SEND_NOT_ASKED.equals(id)) && couldNotBeRead(hop)) {
-                return FALLBACK_STEP_TEXT;
+                return notSetUp(hop) ? NOT_SET_UP_STEP_TEXT : FALLBACK_STEP_TEXT;
             }
             Optional<IntentRules.Rule> rule = IntentRules.find(id);
             if (rule.isPresent() && rule.get().agentReason() != null) {
@@ -778,10 +785,20 @@ public class HopOrchestrator {
         return facts != null && Boolean.TRUE.equals(facts.get(IntentFacts.LOOP));
     }
 
-    /** Whether the step was refused because its request couldn't be read with confidence (M1). */
+    /**
+     * Whether the step was refused because its request couldn't be read with confidence (M1), or wasn't read because
+     * the app isn't set up for it (build order step 45).
+     */
     private static boolean couldNotBeRead(Hop hop) {
         Map<String, Object> facts = hop == null ? null : hop.intentFacts();
-        return facts != null && IntentFacts.Values.FALLBACK_REASON.equals(facts.get(IntentFacts.REASON));
+        return facts != null && (IntentFacts.Values.FALLBACK_REASON.equals(facts.get(IntentFacts.REASON))
+                || IntentFacts.Values.NOT_SET_UP_REASON.equals(facts.get(IntentFacts.REASON)));
+    }
+
+    /** Whether the step's request wasn't read because the app isn't set up for it (build order step 45). */
+    private static boolean notSetUp(Hop hop) {
+        Map<String, Object> facts = hop == null ? null : hop.intentFacts();
+        return facts != null && IntentFacts.Values.NOT_SET_UP_REASON.equals(facts.get(IntentFacts.REASON));
     }
 
     /** Whether the step's request already ran a step while task checks were off (M0b). */

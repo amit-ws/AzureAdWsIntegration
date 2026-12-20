@@ -133,6 +133,14 @@ public final class IntentFacts {
         public static final String FALLBACK_REASON = "your request couldn't be read with confidence, so nothing can "
                 + "be changed or sent for it; please send your message again";
 
+        /**
+         * {@link IntentFacts#REASON} in place of {@link #FALLBACK_REASON} when the request wasn't read because the app
+         * it came from has no request form in force for it (build order step 45): sending it again won't help until an
+         * administrator sets the app up, so the person isn't told to.
+         */
+        public static final String NOT_SET_UP_REASON = "this app isn't set up to read requests like yours yet, so "
+                + "nothing can be changed or sent for it until an administrator sets it up";
+
         private Values() {
         }
     }

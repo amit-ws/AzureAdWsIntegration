@@ -563,6 +563,30 @@ class IntentFactsServiceTest {
     }
 
     @Test
+    @DisplayName("a request the app isn't set up to read (build order step 45): its order and its send are refused "
+            + "saying so, never telling the person to send it again; reads still work")
+    void notSetUpTask() {
+        TaskSpec base = spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK);
+        givenTask(new TaskSpec(base.mode(), base.open(), base.targets(), base.side(), base.quantity(), base.sendAsked(),
+                base.recipient(), new CaptureInfo(CaptureMethod.FALLBACK, "no-request-form", "m", "h", "p", "v")));
+        String notSetUp = "this app isn't set up to read requests like yours yet, so nothing can be changed or sent "
+                + "for it until an administrator sets it up";
+        Map<String, Object> order = facts(tool(ORDER, args("symbol", "NVDA", "side", "BUY", "quantity", 5)));
+        assertThat(order).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.FALLBACK, true)
+                .containsEntry(IntentFacts.REASON, notSetUp);
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.SEND_NOT_ASKED, true)
+                .containsEntry(IntentFacts.REASON, notSetUp);
+        assertThat(facts(tool(QUOTE, args("symbol", "NVDA")))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.REASON, IntentFacts.Values.ON_TASK);
+        assertThat(notSetUp).hasSizeLessThanOrEqualTo(IntentFacts.Values.MAX_REASON).doesNotContain("again")
+                .isEqualTo(IntentFacts.Values.NOT_SET_UP_REASON);
+        assertThat(IntentFactsService.notSetUp(spec(TaskMode.READ, true, null, null, false, null,
+                CaptureMethod.FALLBACK), FALLBACK_REASON)).as("any other fallback keeps the read-again advice")
+                .isEqualTo(FALLBACK_REASON);
+        assertThat(IntentFactsService.notSetUp(null, FALLBACK_REASON)).isEqualTo(FALLBACK_REASON);
+    }
+
+    @Test
     @DisplayName("fallback task: an order naming no company is off task with the read-again reason too")
     void fallbackOrderNamingNoCompany() {
         givenTask(spec(TaskMode.WRITE, false, null, null, false, null, CaptureMethod.FALLBACK));

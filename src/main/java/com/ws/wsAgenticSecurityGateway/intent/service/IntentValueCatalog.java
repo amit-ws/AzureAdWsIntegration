@@ -64,7 +64,8 @@ public final class IntentValueCatalog {
         e.add(new Entry(IntentFacts.TASK_MODE, TEXT, words(TaskMode.values(), IntentFacts.Values.UNKNOWN),
                 "Whether the person asked only to read and look things up (READ) or for a change (WRITE)."));
         e.add(yesNo(IntentFacts.OPEN_TASK, "The person's request named no target, or one was dropped."));
-        e.add(yesNo(IntentFacts.FALLBACK, "The request couldn't be read with confidence, so a safe default was used."));
+        e.add(yesNo(IntentFacts.FALLBACK, "The request couldn't be read with confidence, or the app it came from isn't "
+                + "set up to read it, so a safe default was used."));
         e.add(new Entry(IntentFacts.WORDS_OUTCOME, TEXT, words(WordsOutcome.Outcome.values(), IntentFacts.Values.UNKNOWN),
                 "What happened to the person's words where the request came in."));
         e.add(new Entry(IntentFacts.SEAL_OUTCOME, TEXT, words(SealOutcome.Outcome.values(), IntentFacts.Values.UNKNOWN),

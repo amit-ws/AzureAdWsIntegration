@@ -56,8 +56,8 @@ public final class CaptureValidator {
             .build();
 
     private static final Set<String> MODES = Set.of("READ", "WRITE", "UNCLEAR");
-    private static final Set<String> BUY_CUES = Set.of("buy", "buying", "purchase", "purchasing");
-    private static final Set<String> SELL_CUES = Set.of("sell", "selling");
+    static final Set<String> BUY_CUES = Set.of("buy", "buying", "purchase", "purchasing");
+    static final Set<String> SELL_CUES = Set.of("sell", "selling");
     private static final Pattern WORD = Pattern.compile("[\\p{L}]+");
     private static final Pattern NUMBER = Pattern.compile(
             "^(\\d+|\\d{1,3}(,\\d{3})+|\\d{1,2}(,\\d{2})*,\\d{3})(\\.\\d+)?$");
@@ -80,7 +80,7 @@ public final class CaptureValidator {
      * buy/sell words; it names no business data. "share me" / "give me" / "tell me" are deliberately not here: in the
      * console they mean "answer here".
      */
-    private static final Pattern SEND_WORD = Pattern.compile(
+    static final Pattern SEND_WORD = Pattern.compile(
             "(?iu)(?<![\\p{L}\\p{N}])(e-?mail(?:s|ed|ing)?|mail(?:s|ed|ing)?|send(?:s|ing)?|sent|forward(?:s|ed|ing)?)"
                     + "(?![\\p{L}\\p{N}])");
     /**
@@ -92,7 +92,7 @@ public final class CaptureValidator {
      * a hyphen joins words ("peer-reviewed" is not "peer"). A language cue list, like the buy/sell words; it names
      * no business data.
      */
-    private static final Pattern COMPARISON_WORD = Pattern.compile(
+    static final Pattern COMPARISON_WORD = Pattern.compile(
             "(?iu)(?<![\\p{L}\\p{N}-])(?:versus|vs|compare[sd]?|comparing|comparisons?|rivals?|competitors?"
                     + "|competition|peers?|stack(?:s|ed|ing)?\\s+up"
                     + "|other\\s+(?:[\\p{L}-]+\\s+){0,2}(?:makers|manufacturers|companies|firms|stocks|players"
@@ -100,7 +100,7 @@ public final class CaptureValidator {
     private static final Pattern EMAIL = Pattern.compile(
             "^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,63}$");
     private static final int LIMIT_WINDOW = 24;
-    private static final int MAX_QUANTITY_INTEGER_DIGITS = 9;
+    static final int MAX_QUANTITY_INTEGER_DIGITS = 9;
 
     private final Pattern targetPattern;
     private final int maxTargets;

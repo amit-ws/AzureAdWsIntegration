@@ -2828,6 +2828,111 @@ public class GatewayAuditService {
                                 .build(), RunStamp.NONE);
         }
 
+        /**
+         * Build order step 45: an admin installed a config pack on a door, approved some of its items, or removed it.
+         * Mirrors the change into the audit trail; the items' history is the record.
+         *
+         * @param kind    INSTALLED, APPROVED or REMOVED
+         * @param titles  the items changed, by their titles
+         * @param skipped items an approval of several left out, with why
+         */
+        @Async("auditExecutor")
+        public void auditIntentPackChanged(String tenant, String door, String pack, int packVersion, String kind,
+                        java.util.List<String> titles, java.util.Map<String, String> skipped, String adminSubject,
+                        String adminName, String reason, String requestId) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("door", door != null ? door : "");
+                payload.put("pack", pack != null ? pack : "");
+                payload.put("packVersion", packVersion);
+                payload.put("kind", kind != null ? kind : "");
+                payload.put("items", titles != null ? titles : java.util.List.of());
+                payload.put("skipped", skipped != null ? skipped : java.util.Map.of());
+                payload.put("reason", reason != null ? cut(reason, 500) : "");
+                int n = titles != null ? titles.size() : 0;
+                String items = n + " item" + (n == 1 ? "" : "s");
+                String named = "config pack " + (pack != null ? pack : "") + " version " + packVersion;
+                String what = switch (kind != null ? kind : "") {
+                        case "INSTALLED" -> "C" + named.substring(1) + " installed (" + items + " to review)";
+                        case "REMOVED" -> "C" + named.substring(1) + " removed (" + items + ")";
+                        default -> items + " of " + named + " approved";
+                };
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_PACK_CHANGED)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.SUCCESS)
+                                .severity("REMOVED".equals(kind) ? AuditSeverity.WARN : AuditSeverity.INFO)
+                                .wsTenantName(cut(tenant, 255))
+                                .intentDoor(doorValue(door))
+                                .correlationId(generateCorrelationId())
+                                .requestId(cut(requestId, 64))
+                                .protocol("HTTP")
+                                .protocolMethod("admin")
+                                .userIdentity(cut(adminName != null && !adminName.isBlank() ? adminName : adminSubject,
+                                                255))
+                                .authIdentity(cut(adminSubject, 255))
+                                .requestPayload(toJson(payload))
+                                .comment(cut(what + ": " + (reason != null ? reason : ""), 1000))
+                                .build(), RunStamp.NONE);
+        }
+
+        /** One config pack item that stopped deciding (with why) or decides again (build order step 45). */
+        public record PackItemNote(String title, String why) {
+        }
+
+        /**
+         * Build order step 45: approved config pack items of one door stopped deciding (a label they rely on stopped
+         * deciding as when they were approved), or decide again. Items that stopped for the same reason are named
+         * together, each reason once: one changed tool usually stops several items.
+         *
+         * @param stopped true when they stopped, false when they decide again
+         * @param items   the items, in order: each title, and for a stop, why
+         */
+        public void auditIntentPackItemsState(String tenant, String door, boolean stopped,
+                        java.util.List<PackItemNote> items) {
+                java.util.List<PackItemNote> list = items != null ? items : java.util.List.of();
+                java.util.List<java.util.Map<String, Object>> rows = new java.util.ArrayList<>();
+                java.util.Map<String, java.util.List<String>> byWhy = new java.util.LinkedHashMap<>();
+                for (PackItemNote item : list) {
+                        java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+                        row.put("title", item.title() != null ? item.title() : "");
+                        if (stopped) {
+                                row.put("why", item.why() != null ? item.why() : "");
+                        }
+                        rows.add(row);
+                        String why = item.why() == null ? "" : item.why().strip();
+                        byWhy.computeIfAbsent(why.endsWith(".") ? why.substring(0, why.length() - 1) : why,
+                                        w -> new java.util.ArrayList<>()).add(item.title() != null ? item.title() : "");
+                }
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("door", door != null ? door : "");
+                payload.put("items", rows);
+                int n = list.size();
+                String said;
+                if (stopped) {
+                        java.util.List<String> groups = new java.util.ArrayList<>();
+                        byWhy.forEach((why, titles) -> groups.add(String.join(", ", titles)
+                                        + (why.isEmpty() ? "" : " (" + why + ")")));
+                        said = n + " config pack item" + (n == 1 ? "" : "s") + " stopped deciding: "
+                                        + String.join("; ", groups);
+                } else {
+                        said = (n == 1 ? "1 config pack item decides again: " : n + " config pack items decide again: ")
+                                        + String.join(", ", list.stream().map(x -> x.title() != null ? x.title() : "")
+                                                        .toList());
+                }
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(stopped ? AuditEventType.INTENT_PACK_ITEMS_SUSPENDED
+                                                : AuditEventType.INTENT_PACK_ITEMS_RESUMED)
+                                .module(AuditModule.INTENT)
+                                .status(stopped ? AuditStatus.FAILURE : AuditStatus.SUCCESS)
+                                .severity(stopped ? AuditSeverity.WARN : AuditSeverity.INFO)
+                                .wsTenantName(cut(tenant, 255))
+                                .intentDoor(doorValue(door))
+                                .correlationId(generateCorrelationId())
+                                .requestPayload(toJson(payload))
+                                .comment(cut(said, 1000))
+                                .build(), RunStamp.NONE);
+        }
+
         /** Build order step 44: a tenant's stored door disagrees with its own history; the history keeps deciding. */
         public void auditIntentDoorOutsideChange(String tenant, String clientId, long historyVersion,
                         Long storedVersion) {

@@ -662,6 +662,26 @@ class IntentRulesOrchestrationTest {
                 other)).as("only the two rules that refuse it").isNotEqualTo(HopOrchestrator.FALLBACK_STEP_TEXT);
     }
 
+    @Test
+    @DisplayName("agentDenyReason: a change or a send refused because the app isn't set up to read the request "
+            + "(build order step 45) tells the agent so, never to have the person send it again")
+    void agentDenyReasonWhenTheAppIsNotSetUp() {
+        for (String rule : List.of(IntentRules.OFF_TASK, IntentRules.SEND_NOT_ASKED)) {
+            Hop step = new Hop(CapabilityType.TOOL, "broker_place_order", Map.of(), null, RequestContext.empty());
+            step.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON,
+                    IntentFacts.Values.NOT_SET_UP_REASON), Instant.now());
+            assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(rule), 1L), step)).as(rule)
+                    .isEqualTo(HopOrchestrator.NOT_SET_UP_STEP_TEXT)
+                    .isEqualTo("This app isn't set up to read requests like this one yet, so nothing can be changed or "
+                            + "sent for it. Sending the message again won't help until an administrator sets it up.");
+        }
+        Hop other = new Hop(CapabilityType.TOOL, "broker_send_report", Map.of(), null, RequestContext.empty());
+        other.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, IntentFacts.Values.NOT_SET_UP_REASON),
+                Instant.now());
+        assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.ANY_SEND), 1L),
+                other)).as("only the two rules that refuse it").isNotEqualTo(HopOrchestrator.NOT_SET_UP_STEP_TEXT);
+    }
+
     // ── Refused tries, the refusal limit and outside content whatever came back (engine plan M1) ────────────
 
     private static final String NEWS_TOOL = "broker_news";

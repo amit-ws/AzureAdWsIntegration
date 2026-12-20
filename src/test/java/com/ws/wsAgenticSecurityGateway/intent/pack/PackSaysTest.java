@@ -1,0 +1,103 @@
+package com.ws.wsAgenticSecurityGateway.intent.pack;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Build order step 45: what an admin reads about each config pack item before approving it. Every line comes from the
+ * item's content, so the page can't say one thing while the item does another; other items are named by their titles.
+ */
+class PackSaysTest {
+
+    static final PackFile FINANCE = PackFiles.load("classpath*:intent/packs/*/pack.json").get(0);
+    static final PackFile SUPPORT = PackFiles.load("classpath*:intent/testpacks/*/pack.json").get(0);
+
+    static List<String> says(PackFile p, String section, String key) {
+        Map<String, String> titles = new HashMap<>();
+        p.items().forEach(i -> titles.put(i.section().name() + "/" + i.key(), i.title()));
+        PackFile.Item item = p.items().stream()
+                .filter(i -> i.section().name().equals(section) && i.key().equals(key)).findFirst().orElseThrow();
+        return PackSays.lines(item.section(), item.bodyJson(), titles);
+    }
+
+    @Test
+    @DisplayName("Kinds: the pattern, the number, the address, capitals, names, the person's own words, the plural")
+    void kinds() {
+        assertThat(FINANCE.name()).isEqualTo("finance");
+        assertThat(says(FINANCE, "KIND", "company")).containsExactly(
+                "Written to match the pattern ^[A-Z][A-Z0-9]{0,9}([.-][A-Z0-9]{1,4}){0,2}$.",
+                "Read in capitals.",
+                "A name the person writes may be read as its code.",
+                "Called companies when there are several.");
+        assertThat(says(FINANCE, "KIND", "shares")).containsExactly(
+                "A whole or decimal number, with at most 9 digits before the point.",
+                "Called numbers of shares when there are several.");
+        assertThat(says(FINANCE, "KIND", "email-address")).containsExactly(
+                "An email address.",
+                "Words that mean the person themself: me, myself.",
+                "Called email addresses when there are several.");
+    }
+
+    @Test
+    @DisplayName("Actions: what they do, the ways an order goes and the words that ask for a send or don't")
+    void actions() {
+        assertThat(says(FINANCE, "ACTION", "look-up")).containsExactly("Only reads.");
+        assertThat(says(FINANCE, "ACTION", "order")).containsExactly("Changes something.",
+                "Goes one of these ways, told apart by these words: BUY (buy, buying, purchase, purchasing); "
+                        + "SELL (sell, selling).");
+        List<String> send = says(FINANCE, "ACTION", "send");
+        assertThat(send).hasSize(3);
+        assertThat(send.get(0)).isEqualTo("Sends something out.");
+        assertThat(send.get(1)).startsWith("Words that ask for it: email, emails, emailed, emailing, e-mail,")
+                .endsWith("forwarded, forwarding.");
+        assertThat(send.get(2)).isEqualTo("Words that don't: share me, give me, tell me, show me.");
+    }
+
+    @Test
+    @DisplayName("Request forms: the part, the action by its title, each value kept and how, and what opens it")
+    void forms() {
+        List<String> research = says(FINANCE, "FORM", "research");
+        assertThat(research).hasSize(4);
+        assertThat(research.get(0)).isEqualTo("The part of a request that reads, through the action Look up "
+                + "companies.");
+        assertThat(research.get(1)).isEqualTo("It keeps the target, a company, as the request names it (at most 10).");
+        assertThat(research.get(2)).startsWith("Words that let it reach values the request doesn't name: versus, vs,");
+        assertThat(research.get(3)).isEqualTo("So does \"other\" followed within 2 words by one of: makers, "
+                + "manufacturers, companies, firms, stocks, players, brands, names.");
+        assertThat(says(FINANCE, "FORM", "send")).containsExactly(
+                "The part of a request that sends something out, through the action Send a report.",
+                "It keeps the recipient, an email address, exactly as typed.");
+        assertThat(says(SUPPORT, "FORM", "refund")).contains("It keeps the quantity, an amount, no more than asked.");
+    }
+
+    @Test
+    @DisplayName("Wording, limits, approvals and relations")
+    void theRest() {
+        assertThat(says(FINANCE, "WORDING", "open-room")).containsExactly(
+                "Reads: a request can look up at most {limit} companies you didn't name, and this step would go past "
+                        + "that",
+                "When the number is one: a request can look up at most one of the companies you didn't name, and this "
+                        + "step would go past that");
+        assertThat(says(FINANCE, "WORDING", "card-change-to-confirm")).containsExactly("Reads: Confirm this order");
+        assertThat(says(FINANCE, "LIMIT", "read-request-lifetime")).containsExactly("At most 15 minutes.");
+        assertThat(says(FINANCE, "APPROVAL", "send")).containsExactly(
+                "Send a report: the person is asked every time, and the step waits up to 10 minutes for their answer.");
+        assertThat(says(SUPPORT, "RELATION", "found-tickets")).containsExactly(
+                "What helpdesk_find_tickets returns in its field ticket_id counts as a ticket the request may use.");
+    }
+
+    @Test
+    @DisplayName("An item whose content can't be read says so instead of failing the page")
+    void unreadable() {
+        assertThat(PackSays.lines(PackSection.KIND, "{not json", Map.of())).containsExactly(
+                "Its content can't be read.");
+        assertThat(PackSays.lines(PackSection.FORM, "{\"part\":\"read\",\"action\":\"gone\"}", Map.of()))
+                .containsExactly("The part of a request that reads, through the action gone.");
+    }
+}

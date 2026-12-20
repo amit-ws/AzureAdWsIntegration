@@ -211,6 +211,82 @@ class GatewayAuditServiceRunStampTest {
     }
 
     @Test
+    @DisplayName("build order step 45: a door's config pack installed, approved or removed is recorded with who, why "
+            + "and which items; items that stop or start deciding again are recorded by the gateway")
+    void packChanges() {
+        audit.auditIntentPackChanged("acme", "agent-console", "finance", 1, "INSTALLED",
+                java.util.List.of("A company", "An order"), java.util.Map.of(), "sub-1", "gw-admin",
+                "Setting up the advisor", "req-1");
+        GatewayAuditLog installed = gatewayRow();
+        assertThat(installed.getEventType()).isEqualTo(AuditEventType.INTENT_PACK_CHANGED);
+        assertThat(installed.getSeverity()).isEqualTo(AuditSeverity.INFO);
+        assertThat(installed.getIntentDoor()).isEqualTo("agent-console");
+        assertThat(installed.getUserIdentity()).isEqualTo("gw-admin");
+        assertThat(installed.getAuthIdentity()).isEqualTo("sub-1");
+        assertThat(installed.getRequestId()).isEqualTo("req-1");
+        assertThat(installed.getComment()).isEqualTo("Config pack finance version 1 installed (2 items to review): "
+                + "Setting up the advisor");
+        assertThat(String.valueOf(installed.getRequestPayload())).contains("\"items\":[\"A company\",\"An order\"]");
+
+        org.mockito.Mockito.clearInvocations(repository);
+        audit.auditIntentPackChanged("acme", "agent-console", "finance", 1, "APPROVED", java.util.List.of("A company"),
+                java.util.Map.of("An order", "it changed since the page was read"), "sub-1", "", "Reviewed today",
+                null);
+        GatewayAuditLog approved = gatewayRow();
+        assertThat(approved.getComment()).isEqualTo("1 item of config pack finance version 1 approved: Reviewed today");
+        assertThat(approved.getUserIdentity()).as("no display name: the subject").isEqualTo("sub-1");
+        assertThat(String.valueOf(approved.getRequestPayload())).contains("it changed since the page was read");
+
+        org.mockito.Mockito.clearInvocations(repository);
+        audit.auditIntentPackChanged("acme", "agent-console", "finance", 1, "REMOVED",
+                java.util.List.of("A company", "An order", "Orders ask the person"), null, "sub-1", "gw-admin",
+                "Moving to a new pack", null);
+        GatewayAuditLog removed = gatewayRow();
+        assertThat(removed.getSeverity()).isEqualTo(AuditSeverity.WARN);
+        assertThat(removed.getComment()).isEqualTo("Config pack finance version 1 removed (3 items): Moving to a new "
+                + "pack");
+
+        org.mockito.Mockito.clearInvocations(repository);
+        String changed = "The tool broker_place_order changed since its label was approved; its label waits for review.";
+        audit.auditIntentPackItemsState("acme", "agent-console", true, java.util.List.of(
+                new GatewayAuditService.PackItemNote("An order", changed)));
+        GatewayAuditLog stopped = gatewayRow();
+        assertThat(stopped.getEventType()).isEqualTo(AuditEventType.INTENT_PACK_ITEMS_SUSPENDED);
+        assertThat(stopped.getStatus()).isEqualTo(AuditStatus.FAILURE);
+        assertThat(stopped.getSeverity()).isEqualTo(AuditSeverity.WARN);
+        assertThat(stopped.getUserIdentity()).as("no person did it").isNull();
+        assertThat(stopped.getComment()).isEqualTo("1 config pack item stopped deciding: An order (The tool "
+                + "broker_place_order changed since its label was approved; its label waits for review)");
+        assertThat(String.valueOf(stopped.getRequestPayload())).contains("\"title\":\"An order\"")
+                .contains("\"why\":\"" + changed + "\"");
+
+        org.mockito.Mockito.clearInvocations(repository);
+        audit.auditIntentPackItemsState("acme", "agent-console", true, java.util.List.of(
+                new GatewayAuditService.PackItemNote("Place an order", changed),
+                new GatewayAuditService.PackItemNote("A report sent", "The tool broker_send_report changed since its "
+                        + "label was approved; its label waits for review."),
+                new GatewayAuditService.PackItemNote("An order", changed)));
+        assertThat(gatewayRow().getComment()).as("each reason once, with the items it stopped").isEqualTo("3 config "
+                + "pack items stopped deciding: Place an order, An order (The tool broker_place_order changed since its "
+                + "label was approved; its label waits for review); A report sent (The tool broker_send_report changed "
+                + "since its label was approved; its label waits for review)");
+
+        org.mockito.Mockito.clearInvocations(repository);
+        audit.auditIntentPackItemsState("acme", "not an app id", false, java.util.List.of(
+                new GatewayAuditService.PackItemNote("An order", null),
+                new GatewayAuditService.PackItemNote("Place an order", null)));
+        GatewayAuditLog resumed = gatewayRow();
+        assertThat(resumed.getEventType()).isEqualTo(AuditEventType.INTENT_PACK_ITEMS_RESUMED);
+        assertThat(resumed.getStatus()).isEqualTo(AuditStatus.SUCCESS);
+        assertThat(resumed.getIntentDoor()).isNull();
+        assertThat(resumed.getComment()).isEqualTo("2 config pack items decide again: An order, Place an order");
+        org.mockito.Mockito.clearInvocations(repository);
+        audit.auditIntentPackItemsState("acme", "agent-console", false, java.util.List.of(
+                new GatewayAuditService.PackItemNote("An order", null)));
+        assertThat(gatewayRow().getComment()).isEqualTo("1 config pack item decides again: An order");
+    }
+
+    @Test
     @DisplayName("build order step 44: a door change that may turn its checks down is a warning")
     void doorTurnedDown() {
         assertThat(GatewayAuditService.doorTurnedDown("on", "watch")).isTrue();

@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureDefaults;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
@@ -94,6 +95,8 @@ public class IntentFactsService {
     public static final String OFF_STEP_REASON = IntentFacts.Values.OFF_STEP_REASON;
     private static final String NO_COMPANY = "a company not in your request";
     static final String FALLBACK_REASON = IntentFacts.Values.FALLBACK_REASON;
+    /** {@link #FALLBACK_REASON} for a request the app isn't set up to read (build order step 45). */
+    static final String NOT_SET_UP_REASON = IntentFacts.Values.NOT_SET_UP_REASON;
     /** The most targets an open request may look up that the person didn't name, until a card can add more. */
     static final int OPEN_LIMIT_MAX = 3;
     private static final Set<String> SELF = Set.of("me", "myself");
@@ -695,10 +698,11 @@ public class IntentFactsService {
         facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.targetsInUse());
         facts.put(IntentFacts.HANDOVER, s.handover());
         facts.put(IntentFacts.UNLABELLED_VALUE, s.unlabelledValue());
-        facts.put(IntentFacts.REASON, cap(firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
+        String reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.unlabelledValue(), s.scan(), s.changeInResearch(), s.changeNotConfirmed(), s.anySend(),
-                budgetReached))));
+                budgetReached));
+        facts.put(IntentFacts.REASON, cap(notSetUp(spec, reason)));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
         return facts;
@@ -859,6 +863,16 @@ public class IntentFactsService {
     }
 
     // ── Reasons, in rule order; tickers, sides and numbers only, never the person's words ───────────────────
+
+    /**
+     * The reason as the person reads it (build order step 45): a request the app's config pack has no request form in
+     * force for was never read, so the read-again advice of {@link #FALLBACK_REASON} would be wrong; the person is told
+     * the app isn't set up for it instead. Every other reason is kept as it is.
+     */
+    static String notSetUp(TaskSpec spec, String reason) {
+        return FALLBACK_REASON.equals(reason) && spec != null && spec.capture() != null
+                && ReaderCauses.NO_FORM_CAUSE.equals(spec.capture().fallbackCause()) ? NOT_SET_UP_REASON : reason;
+    }
 
     /** What a valid step's facts found, for its reason. */
     private record Why(boolean fallback, boolean sendNotAsked, boolean offTask, String offWhy, boolean loop,

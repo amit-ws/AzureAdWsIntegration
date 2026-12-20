@@ -156,6 +156,17 @@ public enum AuditEventType {
     // history keeps deciding
     INTENT_DOOR_OUTSIDE_CHANGE,
 
+    // Build order step 45: an admin installed a config pack on a door, approved some of its items, or removed it; the
+    // items' history is the record, this row mirrors it
+    INTENT_PACK_CHANGED,
+
+    // Build order step 45: approved config pack items stopped deciding, because a label they rely on stopped deciding
+    // as when they were approved
+    INTENT_PACK_ITEMS_SUSPENDED,
+
+    // Build order step 45: suspended config pack items decide again, their labels deciding as when they were approved
+    INTENT_PACK_ITEMS_RESUMED,
+
     // Intent engine M0b: an admin opened a run's report, or saved it as a file; written before the report is sent, so
     // every look at a person's request is on record
     INTENT_RUN_REPORT_VIEWED,

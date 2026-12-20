@@ -1,0 +1,54 @@
+package com.ws.wsAgenticSecurityGateway.intent.pack;
+
+/**
+ * The sections of a config pack (engine plan section 7, build order step 45), in the order a pack view lists them.
+ * Each section holds items of one sort; an item's key is unique within its section.
+ */
+public enum PackSection {
+
+    /** The kinds of value people name, with their shape. */
+    KIND("Kinds", "Kinds of value people name"),
+    /** What people can ask for, with the words that tell one action from another. */
+    ACTION("Actions", "What people can ask for"),
+    /** The forms a request can take, the parts the gateway reads from a person's words. */
+    FORM("Request forms", "The forms a request can take"),
+    /** What people read. */
+    WORDING("Wording", "What people read"),
+    /** Limits that may only be lower than the gateway's own. */
+    LIMIT("Limits", "Limits, never above the gateway's own"),
+    /** Which actions ask the person, and how long a card waits. */
+    APPROVAL("Approvals", "Which actions ask the person"),
+    /** Which tool returns which kind of value. */
+    RELATION("Relations", "Which tool returns which kind of value");
+
+    private final String title;
+    private final String about;
+
+    PackSection(String title, String about) {
+        this.title = title;
+        this.about = about;
+    }
+
+    /** The section's name for people. */
+    public String title() {
+        return title;
+    }
+
+    /** One line on what the section holds, for people. */
+    public String about() {
+        return about;
+    }
+
+    /** The section with this name, or null for anything else. */
+    public static PackSection of(String name) {
+        if (name == null) {
+            return null;
+        }
+        for (PackSection s : values()) {
+            if (s.name().equals(name)) {
+                return s;
+            }
+        }
+        return null;
+    }
+}

@@ -22,6 +22,8 @@ class ReaderCausesTest {
         assertThat(ReaderCauses.forPerson("timeout")).isEqualTo(ReaderCauses.READER_SLOW);
         assertThat(ReaderCauses.forPerson("unsure")).isEqualTo(ReaderCauses.UNSURE);
         assertThat(ReaderCauses.forPerson("invalid-output")).isEqualTo(ReaderCauses.UNSURE);
+        // Build order step 45: the app has no request form in force for what was asked; sending again won't help.
+        assertThat(ReaderCauses.forPerson(ReaderCauses.NO_FORM_CAUSE)).isEqualTo(ReaderCauses.NOT_SET_UP);
     }
 
     @Test
@@ -44,6 +46,9 @@ class ReaderCausesTest {
         assertThat(ReaderCauses.reason("timeout").code()).isEqualTo("slow");
         assertThat(ReaderCauses.reason("invalid-output").code()).isEqualTo("didnt-fit");
         assertThat(ReaderCauses.reason("unsure").code()).isEqualTo("unsure");
+        assertThat(ReaderCauses.reason(ReaderCauses.NO_FORM_CAUSE).code()).isEqualTo("no-form");
+        assertThat(ReaderCauses.reason(ReaderCauses.NO_FORM_CAUSE).label())
+                .isEqualTo("No request form in force at the door");
         assertThat(ReaderCauses.REASONS).extracting(ReaderCauses.Reason::label)
                 .doesNotHaveDuplicates().allSatisfy(l -> assertThat(l).doesNotContain("model-").doesNotContain("—"));
     }

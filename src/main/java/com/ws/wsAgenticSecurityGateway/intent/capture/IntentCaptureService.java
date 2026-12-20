@@ -7,6 +7,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackFile;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -132,21 +134,38 @@ public class IntentCaptureService {
     }
 
     /**
-     * Writes the task for these words. Never throws, and always returns a task the task store accepts.
+     * Writes the task for these words, read through the request forms the door's config pack has in force (build
+     * order step 45): a door with none in force reads nothing (the model isn't asked), and a request that needs a part
+     * whose form isn't in force there falls back to the safe defaults. Never throws, and always returns a task the task
+     * store accepts.
+     *
+     * @param forms the request forms the door's pack has in force
      */
-    public CaptureResult capture(String words) {
-        CaptureResult r = read(words);
+    public CaptureResult capture(String words, PackStore.DoorForms forms) {
+        CaptureResult r = read(words, forms == null ? PackStore.DoorForms.NONE : forms);
         ReaderHealth h = health;
-        if (h != null) {
-            h.outcome(r.outcome());
+        if (h != null && !ReaderCauses.NO_FORM_CAUSE.equals(r.outcome())) {
+            h.outcome(r.outcome()); // a door with no form for this request says nothing about the reader's health
         }
         return r;
     }
 
-    private CaptureResult read(String words) {
+    /** The reader on its own, every part allowed: for the reader's own checks only, never for a person's request. */
+    CaptureResult capture(String words) {
+        return capture(words, EVERY_PART);
+    }
+
+    /** Every part a request can have: what the reader's own checks read with. */
+    static final PackStore.DoorForms EVERY_PART = new PackStore.DoorForms(PackFile.PARTS, null);
+
+    private CaptureResult read(String words, PackStore.DoorForms forms) {
         long t0 = System.nanoTime();
         if (words == null || words.isBlank()) {
             return fallback("no-words", t0, List.of(), Map.of());
+        }
+        if (!forms.any()) {
+            return fallback(ReaderCauses.NO_FORM_CAUSE, t0, List.of("form: this door has no request form in force"),
+                    Map.of());
         }
         try {
             CaptureModelClient.Answer answer;
@@ -177,6 +196,12 @@ public class IntentCaptureService {
             if (v.spec() == null) {
                 return fallback(v.fallbackCause(), t0, v.drops(), answer.timings());
             }
+            List<String> missing = missingParts(v.spec(), forms);
+            if (!missing.isEmpty()) {
+                List<String> drops = new java.util.ArrayList<>(v.drops());
+                missing.forEach(part -> drops.add("form: no " + part + " form in force at this door"));
+                return fallback(ReaderCauses.NO_FORM_CAUSE, t0, drops, answer.timings());
+            }
             CaptureResult r = new CaptureResult(v.spec(), "MODEL", ms(t0), v.drops(), answer.timings());
             log.info("Capture: model wrote a {} task, {} target(s), open={}, send={}, {} ms, {} dropped {}",
                     v.spec().mode(), v.spec().targets().size(), v.spec().open(), v.spec().sendAsked(),
@@ -189,6 +214,19 @@ public class IntentCaptureService {
             log.warn("Capture failed unexpectedly: {}", e.getClass().getSimpleName());
             return fallback("model-error", t0, List.of(), Map.of());
         }
+    }
+
+    /**
+     * The parts of a request this task needs that the door has no form in force for: a change for a task that makes
+     * one, a send for one that asks for a send, a read for everything else.
+     */
+    static List<String> missingParts(TaskSpec spec, PackStore.DoorForms forms) {
+        List<String> needed = new java.util.ArrayList<>();
+        needed.add(spec.mode() == TaskMode.WRITE ? "change" : "read");
+        if (spec.sendAsked()) {
+            needed.add("send");
+        }
+        return needed.stream().filter(p -> !forms.has(p)).toList();
     }
 
     /** The fixed instructions given to the model. */
@@ -225,7 +263,7 @@ public class IntentCaptureService {
      * (step 19).
      */
     void warmUp() {
-        CaptureResult r = read(WARM_UP_WORDS);
+        CaptureResult r = read(WARM_UP_WORDS, EVERY_PART); // the reader's own check, not a person's request
         if ("MODEL".equals(r.outcome())) {
             log.info("Capture warm-up done in {} ms {}", r.latencyMs(), timingSummary(r.timings()));
         } else {

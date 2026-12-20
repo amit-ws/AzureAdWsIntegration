@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
@@ -26,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -46,6 +48,7 @@ class IntentCaptureServiceTest {
     private volatile String nextContent;
     private volatile int nextStatus = 200;
     private volatile String servedModel = "qwen3.5-4b-q4km";
+    private final java.util.concurrent.atomic.AtomicInteger modelCalls = new java.util.concurrent.atomic.AtomicInteger();
 
     private TaskStore store;
 
@@ -83,6 +86,7 @@ class IntentCaptureServiceTest {
     private String startModel() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/chat/completions", ex -> {
+            modelCalls.incrementAndGet();
             ex.getRequestBody().readAllBytes();
             String body = JSON.writeValueAsString(JSON.readTree("{\"model\":" + JSON.writeValueAsString(servedModel)
                     + ",\"choices\":[{\"finish_reason\":\"stop\","
@@ -298,5 +302,92 @@ class IntentCaptureServiceTest {
         assertThat(slot.yielded()).isEqualTo(1);
         assertThat(slot.quiet(0)).as("the read is over").isTrue();
     }
-}
 
+    // ── Build order step 45: a door reads only through the request forms its config pack has in force ─────────
+
+    private static com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms forms(String... parts) {
+        return new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms(java.util.Set.of(parts), "finance");
+    }
+
+    private static final String ORDER_ANSWER = "{\"mode\":\"WRITE\",\"targets\":[{\"value\":\"MSFT\","
+            + "\"quote\":\"MSFT\"}],\"unnamedTargets\":false,\"side\":{\"value\":\"BUY\",\"quote\":\"Buy\"},"
+            + "\"quantity\":{\"quote\":\"10\"},\"sendAsked\":false,\"recipient\":null}";
+    private static final String SEND_ANSWER = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"MSFT\","
+            + "\"quote\":\"MSFT\"}],\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":true,"
+            + "\"recipient\":{\"quote\":\"me\"}}";
+
+    @Test
+    @DisplayName("build order step 45: a door with no request form in force reads nothing; the model isn't asked")
+    void noFormReadsNothing() throws IOException {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
+        ReaderHealth health = new ReaderHealth(enabledProps("http://127.0.0.1:1"));
+        svc.setReaderHealth(health);
+        nextContent = ORDER_ANSWER;
+
+        IntentCaptureService.CaptureResult none = svc.capture("Buy 10 MSFT",
+                com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms.NONE);
+        assertFallback(none, ReaderCauses.NO_FORM_CAUSE);
+        assertThat(none.drops()).containsExactly("form: this door has no request form in force");
+        assertFallback(svc.capture("Buy 10 MSFT", null), ReaderCauses.NO_FORM_CAUSE);
+        assertThat(modelCalls.get()).as("the model is never asked").isZero();
+        assertThat(health.snapshot().lastFallbackAt()).as("not the reader's failure").isNull();
+        assertThat(storeAndCheck("Buy 10 MSFT", none).result()).isEqualTo(TaskCheck.Result.VALID);
+        assertThat(ReaderCauses.forPerson(none.spec().capture().fallbackCause())).isEqualTo(ReaderCauses.NOT_SET_UP);
+    }
+
+    @Test
+    @DisplayName("build order step 45: a request needing a part with no form in force at the door falls back; one "
+            + "within the door's forms is read as before")
+    void partsWithoutAForm() throws IOException {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
+        ReaderHealth health = new ReaderHealth(enabledProps("http://127.0.0.1:1"));
+        svc.setReaderHealth(health);
+
+        nextContent = ORDER_ANSWER;
+        IntentCaptureService.CaptureResult order = svc.capture("Buy 10 MSFT", forms("read"));
+        assertFallback(order, ReaderCauses.NO_FORM_CAUSE);
+        assertThat(order.drops()).contains("form: no change form in force at this door");
+        assertThat(health.snapshot().lastFallbackAt()).isNull();
+
+        IntentCaptureService.CaptureResult allowed = svc.capture("Buy 10 MSFT", forms("read", "change"));
+        assertThat(allowed.outcome()).isEqualTo("MODEL");
+        assertThat(allowed.spec().mode()).isEqualTo(TaskMode.WRITE);
+
+        nextContent = SEND_ANSWER;
+        String words = "email me the MSFT report";
+        IntentCaptureService.CaptureResult send = svc.capture(words, forms("read", "change"));
+        assertFallback(send, ReaderCauses.NO_FORM_CAUSE);
+        assertThat(send.drops()).contains("form: no send form in force at this door");
+        IntentCaptureService.CaptureResult sendOk = svc.capture(words, forms("read", "send"));
+        assertThat(sendOk.outcome()).isEqualTo("MODEL");
+        assertThat(sendOk.spec().sendAsked()).isTrue();
+
+        nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
+                + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        assertFallback(svc.capture("share me tesla stock news", forms("change", "send")), ReaderCauses.NO_FORM_CAUSE);
+        assertThat(svc.capture("share me tesla stock news", forms("read")).outcome()).isEqualTo("MODEL");
+        assertThat(modelCalls.get()).isEqualTo(6);
+
+        nextContent = "{\"mode\":\"UNCLEAR\",\"targets\":[],\"unnamedTargets\":false,\"side\":null,"
+                + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        assertFallback(svc.capture("hmm", forms("read")), "unsure");
+        assertThat(health.snapshot().lastFallbackCause()).as("the reader's own fallbacks still count")
+                .isEqualTo("unsure");
+    }
+
+    @Test
+    @DisplayName("build order step 45: which parts a task needs: a change for an order, a send when one is asked, "
+            + "a read otherwise")
+    void partsATaskNeeds() {
+        TaskSpec read = new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null, null);
+        TaskSpec order = new TaskSpec(TaskMode.WRITE, false, List.of(), null, null, false, null, null);
+        TaskSpec readAndSend = new TaskSpec(TaskMode.READ, false, List.of(), null, null, true, null, null);
+        TaskSpec orderAndSend = new TaskSpec(TaskMode.WRITE, false, List.of(), null, null, true, null, null);
+        assertThat(IntentCaptureService.missingParts(read, forms())).containsExactly("read");
+        assertThat(IntentCaptureService.missingParts(order, forms("read"))).containsExactly("change");
+        assertThat(IntentCaptureService.missingParts(readAndSend, forms("read"))).containsExactly("send");
+        assertThat(IntentCaptureService.missingParts(orderAndSend, forms("read"))).containsExactly("change", "send");
+        assertThat(IntentCaptureService.missingParts(orderAndSend, forms("change", "send"))).isEmpty();
+        assertThat(IntentCaptureService.missingParts(read, IntentCaptureService.EVERY_PART)).isEmpty();
+    }
+}

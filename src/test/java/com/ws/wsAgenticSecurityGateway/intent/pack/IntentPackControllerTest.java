@@ -1,0 +1,333 @@
+package com.ws.wsAgenticSecurityGateway.intent.pack;
+
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorSetting;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.setup.TenantLabelsFixture;
+import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * Build order step 45: a door's config pack for a gateway admin. Only with an admin sign-in and only the admin's own
+ * tenant's doors; an approval names the item version the page showed and is refused without one (428) or from an old
+ * one (412); every refusal reads as plain words; the page shows each item by section, where it stands, what it says
+ * and the labels it relies on, and what the door reads now.
+ */
+class IntentPackControllerTest {
+
+    static final UUID CONSOLE_ID = UUID.fromString("00000000-0000-0000-0000-0000000000c1");
+    static final UUID DIRECT_ID = UUID.fromString("00000000-0000-0000-0000-0000000000d1");
+    static final UUID GONE_ID = UUID.fromString("00000000-0000-0000-0000-0000000000e1");
+    static final String WHY = "Reviewed with the business owner.";
+
+    final DoorRegistry doors = mock(DoorRegistry.class);
+    PackStoreTest f;
+    IntentPackController controller;
+
+    final DoorRegistry.Door console = new DoorRegistry.Door(CONSOLE_ID, PackStoreTest.TENANT, "agent-console",
+            "Agent console", true, "agent-console", DoorSetting.FOLLOW, true, 1L,
+            Instant.parse("2026-12-20T04:00:00Z"), "sub-1", "gw-admin", "The default door", true);
+    final DoorRegistry.Door direct = new DoorRegistry.Door(DIRECT_ID, PackStoreTest.TENANT, "mcp-client-stateful",
+            "Direct tool calls", false, "agent-console", DoorSetting.FOLLOW, true, 1L,
+            Instant.parse("2026-12-20T04:10:00Z"), "sub-1", "gw-admin", "Direct calls from the CLI", true);
+    final DoorRegistry.Door gone = new DoorRegistry.Door(GONE_ID, PackStoreTest.TENANT, "old-portal",
+            "Old portal", true, "agent-console", DoorSetting.FOLLOW, false, 3L,
+            Instant.parse("2026-12-20T04:20:00Z"), "sub-1", "gw-admin", "No longer used", true);
+
+    @BeforeEach
+    void setUp() {
+        f = new PackStoreTest();
+        f.setUp();
+        controller = new IntentPackController(doors, f.store);
+        when(doors.byId(PackStoreTest.TENANT, CONSOLE_ID)).thenReturn(Optional.of(console));
+        when(doors.byId(PackStoreTest.TENANT, DIRECT_ID)).thenReturn(Optional.of(direct));
+        when(doors.byId(PackStoreTest.TENANT, GONE_ID)).thenReturn(Optional.of(gone));
+    }
+
+    static MockHttpServletRequest signedIn() {
+        MockHttpServletRequest r = new MockHttpServletRequest();
+        r.setAttribute(AdminActor.ATTR, new AdminActor("sub-1", "gw-admin", PackStoreTest.TENANT));
+        return r;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> body(ResponseEntity<?> r) {
+        return (Map<String, Object>) r.getBody();
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> sections(ResponseEntity<?> r) {
+        return (List<Map<String, Object>>) body(r).get("sections");
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> item(ResponseEntity<?> r, String section, String key) {
+        for (Map<String, Object> s : sections(r)) {
+            if (s.get("section").equals(section)) {
+                for (Map<String, Object> i : (List<Map<String, Object>>) s.get("items")) {
+                    if (i.get("key").equals(key)) {
+                        return i;
+                    }
+                }
+            }
+        }
+        throw new AssertionError(section + " " + key);
+    }
+
+    @Test
+    @DisplayName("Without an admin sign-in every route answers 401 and reads or changes nothing")
+    void needsSignIn() {
+        MockHttpServletRequest none = new MockHttpServletRequest();
+        UUID item = UUID.randomUUID();
+        assertThat(controller.view(none, CONSOLE_ID).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.install(none, CONSOLE_ID, null, new IntentPackController.InstallRequest("finance", WHY))
+                .getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.approve(none, CONSOLE_ID, item, "\"v1\"", null,
+                new IntentPackController.ReasonRequest(WHY)).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.approveAll(none, CONSOLE_ID, null, null).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.remove(none, CONSOLE_ID, null, null).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.history(none, CONSOLE_ID, item, 20).getStatusCode().value()).isEqualTo(401);
+        verifyNoInteractions(doors);
+        assertThat(f.rows).isEmpty();
+    }
+
+    @Test
+    @DisplayName("A door of another tenant, or none, is not found")
+    void unknownDoor() {
+        UUID other = UUID.randomUUID();
+        ResponseEntity<?> r = controller.view(signedIn(), other);
+        assertThat(r.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(r)).containsEntry("error", "There's no such door in this tenant.");
+        assertThat(controller.install(signedIn(), other, null, new IntentPackController.InstallRequest("finance",
+                WHY)).getStatusCode().value()).isEqualTo(404);
+        assertThat(f.rows).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Before a pack: the door, nothing in force, and the shipped packs to choose from")
+    void beforeAPack() {
+        ResponseEntity<?> r = controller.view(signedIn(), CONSOLE_ID);
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(r.getHeaders().getCacheControl()).isEqualTo("no-store");
+        Map<String, Object> b = body(r);
+        assertThat(b.get("pack")).isNull();
+        assertThat(b.get("sections")).isEqualTo(List.of());
+        assertThat(b.get("reads")).isEqualTo(List.of());
+        assertThat(b).doesNotContainKey("note");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> shipped = (List<Map<String, Object>>) b.get("shipped");
+        assertThat(shipped).extracting(m -> m.get("name")).containsExactly("finance", "support-desk");
+        assertThat(shipped.get(0)).containsEntry("version", 1).containsEntry("items", 33);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> door = (Map<String, Object>) b.get("door");
+        assertThat(door).containsEntry("app", "agent-console").containsEntry("name", "Agent console")
+                .containsEntry("takesWords", true);
+
+        assertThat(body(controller.view(signedIn(), DIRECT_ID))).containsEntry("note", IntentPackController.NOT_USED);
+    }
+
+    @Test
+    @DisplayName("Installing drafts every item, shown by section with what each says and the labels it needs")
+    void install() {
+        ResponseEntity<?> r = controller.install(signedIn(), CONSOLE_ID, "req-1",
+                new IntentPackController.InstallRequest("finance", WHY));
+        assertThat(r.getStatusCode().value()).isEqualTo(201);
+        Map<String, Object> b = body(r);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> pack = (Map<String, Object>) b.get("pack");
+        assertThat(pack).containsEntry("name", "finance").containsEntry("version", 1);
+        assertThat((String) pack.get("about")).startsWith("The finance demo's config pack");
+        assertThat(b.get("counts")).isEqualTo(Map.of("draft", 33L, "inForce", 0L, "suspended", 0L));
+        assertThat(sections(r)).extracting(s -> s.get("title")).containsExactly("Kinds", "Actions", "Request forms",
+                "Wording", "Limits", "Approvals", "Relations");
+
+        Map<String, Object> order = item(r, "FORM", "order");
+        assertThat(order).containsEntry("title", "An order").containsEntry("state", "DRAFT")
+                .containsEntry("stateText", "Waiting for approval").containsEntry("version", 1L)
+                .containsEntry("canApprove", false).containsEntry("changedBy", "gw-admin")
+                .containsEntry("reason", WHY).containsEntry("source", "Version 1 of the finance config pack");
+        assertThat(order.get("needs")).isEqualTo(List.of(Map.of("name", "broker_place_order",
+                "state", "its label isn't approved", "decides", false)));
+        assertThat(order.get("says")).isEqualTo(List.of(
+                "The part of a request that changes something, through the action Place an order.",
+                "It keeps the target, a company, as the request names it.",
+                "It keeps the direction, exactly as asked.",
+                "It keeps the quantity, a number of shares, exactly as asked."));
+        assertThat(item(r, "APPROVAL", "order").get("says")).isEqualTo(List.of(
+                "Place an order: the person is asked every time, and the step waits up to 10 minutes for their "
+                        + "answer."));
+        assertThat(item(r, "LIMIT", "open-room").get("says")).isEqualTo(List.of("At most 3 companies."));
+        assertThat(item(r, "FORM", "research").get("canApprove")).isEqualTo(true);
+        assertThat(String.valueOf(b)).doesNotContain("door_client_id").doesNotContain("suspended_cause")
+                .doesNotContain("intent_pack").doesNotContain(PackStoreTest.TENANT);
+
+        assertThat(controller.install(signedIn(), CONSOLE_ID, null, new IntentPackController.InstallRequest("finance",
+                WHY)).getStatusCode().value()).as("again: nothing changes").isEqualTo(200);
+        ResponseEntity<?> other = controller.install(signedIn(), CONSOLE_ID, null,
+                new IntentPackController.InstallRequest("support-desk", WHY));
+        assertThat(other.getStatusCode().value()).isEqualTo(409);
+        assertThat(body(other)).containsEntry("error", "This door has the finance config pack. Remove it before "
+                + "installing another one.");
+    }
+
+    @Test
+    @DisplayName("Install refusals read as plain words")
+    void installRefusals() {
+        assertThat(body(controller.install(signedIn(), CONSOLE_ID, null, null)))
+                .containsEntry("error", IntentPackController.BAD_INSTALL);
+        ResponseEntity<?> shortReason = controller.install(signedIn(), CONSOLE_ID, null,
+                new IntentPackController.InstallRequest("finance", "ok"));
+        assertThat(shortReason.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(shortReason)).containsEntry("error", "Give a reason of 10 to 500 characters.");
+        ResponseEntity<?> unknown = controller.install(signedIn(), CONSOLE_ID, null,
+                new IntentPackController.InstallRequest("playbook", WHY));
+        assertThat(unknown.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(unknown)).containsEntry("error", "There's no shipped config pack by that name.");
+        ResponseEntity<?> removed = controller.install(signedIn(), GONE_ID, null,
+                new IntentPackController.InstallRequest("finance", WHY));
+        assertThat(removed.getStatusCode().value()).isEqualTo(409);
+        assertThat(body(removed)).containsEntry("error", IntentPackController.REMOVED_DOOR);
+        assertThat(f.rows).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Approving one item names the version the page showed: none is 428, an old one 412")
+    void approveOne() {
+        controller.install(signedIn(), CONSOLE_ID, null, new IntentPackController.InstallRequest("finance", WHY));
+        UUID research = f.row(PackStoreTest.CONSOLE, "FORM", "research").getId();
+        IntentPackController.ReasonRequest why = new IntentPackController.ReasonRequest(WHY);
+
+        ResponseEntity<?> noTag = controller.approve(signedIn(), CONSOLE_ID, research, null, null, why);
+        assertThat(noTag.getStatusCode().value()).isEqualTo(428);
+        assertThat(body(noTag)).containsEntry("error", IntentPackController.RELOAD_FIRST);
+        assertThat(controller.approve(signedIn(), CONSOLE_ID, research, "W/\"v1\"", null, why).getStatusCode()
+                .value()).as("a weak tag").isEqualTo(428);
+
+        ResponseEntity<?> old = controller.approve(signedIn(), CONSOLE_ID, research, "\"v7\"", null, why);
+        assertThat(old.getStatusCode().value()).isEqualTo(412);
+        assertThat(old.getHeaders().getETag()).isEqualTo("\"v1\"");
+        assertThat(body(old)).containsEntry("error", IntentPackController.CHANGED_ELSEWHERE)
+                .containsEntry("currentVersion", 1L);
+
+        ResponseEntity<?> ok = controller.approve(signedIn(), CONSOLE_ID, research, "\"v1\"", "req-2", why);
+        assertThat(ok.getStatusCode().value()).isEqualTo(200);
+        assertThat(item(ok, "FORM", "research")).containsEntry("state", "IN_FORCE").containsEntry("version", 2L)
+                .containsEntry("approvedBy", "gw-admin").containsKey("approvedAt");
+        assertThat(body(ok).get("reads")).isEqualTo(List.of("Research on companies"));
+
+        UUID order = f.row(PackStoreTest.CONSOLE, "FORM", "order").getId();
+        ResponseEntity<?> noLabel = controller.approve(signedIn(), CONSOLE_ID, order, "\"v1\"", null, why);
+        assertThat(noLabel.getStatusCode().value()).isEqualTo(409);
+        assertThat(body(noLabel)).containsEntry("error", "Approve the label of broker_place_order on the Intent setup "
+                + "page first: its label isn't approved.");
+
+        assertThat(controller.approve(signedIn(), DIRECT_ID, order, "\"v1\"", null, why).getStatusCode().value())
+                .as("another door's item").isEqualTo(404);
+        assertThat(controller.approve(signedIn(), CONSOLE_ID, research, "\"v2\"", null,
+                new IntentPackController.ReasonRequest("no")).getStatusCode().value()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("Approving several approves what the page showed; the rest are listed with why")
+    void approveSeveral() {
+        controller.install(signedIn(), CONSOLE_ID, null, new IntentPackController.InstallRequest("finance", WHY));
+        assertThat(controller.approveAll(signedIn(), CONSOLE_ID, null,
+                new IntentPackController.ApproveRequest(WHY, List.of())).getStatusCode().value()).isEqualTo(400);
+        assertThat(controller.approveAll(signedIn(), CONSOLE_ID, null, new IntentPackController.ApproveRequest(WHY,
+                List.of(new IntentPackController.Seen(UUID.randomUUID(), null)))).getStatusCode().value())
+                .isEqualTo(400);
+
+        f.labelsNow.set(TenantLabelsFixture.of(List.of(PackStoreTest.sendReport(LabelStatus.APPROVED)), List.of()));
+        List<IntentPackController.Seen> seen = f.rows.values().stream()
+                .map(r -> new IntentPackController.Seen(r.getId(), r.getVersion())).toList();
+        ResponseEntity<?> r = controller.approveAll(signedIn(), CONSOLE_ID, "req-3",
+                new IntentPackController.ApproveRequest(WHY, seen));
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(body(r).get("counts")).isEqualTo(Map.of("draft", 3L, "inForce", 30L, "suspended", 0L));
+        @SuppressWarnings("unchecked")
+        Map<String, String> skipped = (Map<String, String>) body(r).get("skipped");
+        assertThat(skipped).hasSize(3).containsKeys("An order", "Place an order", "Orders ask the person");
+        assertThat(body(r).get("reads")).isEqualTo(List.of("Research on companies", "A report sent"));
+    }
+
+    @Test
+    @DisplayName("A suspended item shows why and since when; the item's history reads newest first")
+    void suspendedAndHistory() {
+        controller.install(signedIn(), CONSOLE_ID, null, new IntentPackController.InstallRequest("finance", WHY));
+        f.labelsNow.set(TenantLabelsFixture.of(List.of(PackStoreTest.placeOrder(LabelStatus.APPROVED, null, "symbol"),
+                PackStoreTest.sendReport(LabelStatus.APPROVED)), List.of()));
+        List<IntentPackController.Seen> seen = f.rows.values().stream()
+                .map(r -> new IntentPackController.Seen(r.getId(), r.getVersion())).toList();
+        controller.approveAll(signedIn(), CONSOLE_ID, null, new IntentPackController.ApproveRequest(WHY, seen));
+        f.labelsNow.set(TenantLabelsFixture.of(List.of(PackStoreTest.sendReport(LabelStatus.APPROVED)),
+                List.of(PackStoreTest.placeOrder(LabelStatus.STALE, "CHANGED", "symbol"))));
+        f.clock.move(30);
+        f.store.upkeep(PackStoreTest.TENANT);
+
+        ResponseEntity<?> r = controller.view(signedIn(), CONSOLE_ID);
+        assertThat(body(r).get("counts")).isEqualTo(Map.of("draft", 0L, "inForce", 30L, "suspended", 3L));
+        assertThat(item(r, "FORM", "order")).containsEntry("state", "SUSPENDED").containsEntry("stateText", "Suspended")
+                .containsEntry("why", "The tool broker_place_order changed since its label was approved; its label "
+                        + "waits for review.")
+                .containsEntry("suspendedSince", "2026-12-20T05:00:30Z").containsEntry("canApprove", false);
+        assertThat(body(r).get("reads")).isEqualTo(List.of("Research on companies", "A report sent"));
+
+        UUID order = f.row(PackStoreTest.CONSOLE, "FORM", "order").getId();
+        ResponseEntity<?> h = controller.history(signedIn(), CONSOLE_ID, order, 20);
+        assertThat(h.getStatusCode().value()).isEqualTo(200);
+        assertThat(body(h)).containsEntry("item", "An order");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> entries = (List<Map<String, Object>>) body(h).get("entries");
+        assertThat(entries).extracting(e -> e.get("what")).containsExactly("Stopped deciding", "Approved",
+                "Installed for review");
+        assertThat(entries.get(0)).containsEntry("by", "The gateway").containsEntry("byGateway", true);
+        assertThat(entries.get(1)).containsEntry("by", "gw-admin").containsEntry("reason", WHY);
+        assertThat(controller.history(signedIn(), DIRECT_ID, order, 20).getStatusCode().value()).isEqualTo(404);
+        assertThat(controller.history(signedIn(), CONSOLE_ID, UUID.randomUUID(), 20).getStatusCode().value())
+                .isEqualTo(404);
+    }
+
+    @Test
+    @DisplayName("Removing the pack: every item stops, the history stays")
+    void remove() {
+        controller.install(signedIn(), CONSOLE_ID, null, new IntentPackController.InstallRequest("finance", WHY));
+        assertThat(controller.remove(signedIn(), CONSOLE_ID, null, new IntentPackController.ReasonRequest("x"))
+                .getStatusCode().value()).isEqualTo(400);
+        ResponseEntity<?> r = controller.remove(signedIn(), CONSOLE_ID, "req-4",
+                new IntentPackController.ReasonRequest(WHY));
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(body(r).get("pack")).isNull();
+        assertThat(sections(r)).isEmpty();
+        ResponseEntity<?> again = controller.remove(signedIn(), CONSOLE_ID, null,
+                new IntentPackController.ReasonRequest(WHY));
+        assertThat(again.getStatusCode().value()).isEqualTo(409);
+        assertThat(body(again)).containsEntry("error", "This door has no config pack.");
+    }
+
+    @Test
+    @DisplayName("When the store can't be written the answer says to try again shortly")
+    void unavailable() {
+        when(f.items.holdTenantChanges(anyString())).thenThrow(new IllegalStateException("lock timeout"));
+        ResponseEntity<?> r = controller.install(signedIn(), CONSOLE_ID, null,
+                new IntentPackController.InstallRequest("finance", WHY));
+        assertThat(r.getStatusCode().value()).isEqualTo(503);
+        assertThat(r.getHeaders().getFirst("Retry-After")).isEqualTo("5");
+        assertThat(body(r)).containsEntry("error", IntentPackController.UNAVAILABLE);
+    }
+}

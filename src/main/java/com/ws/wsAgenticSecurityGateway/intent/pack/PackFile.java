@@ -1,0 +1,572 @@
+package com.ws.wsAgenticSecurityGateway.intent.pack;
+
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
+
+/**
+ * One config pack file (build order step 45): a business's setup for a door, as data. It is read and checked here;
+ * any mistake refuses the whole file with a plain message naming the item. The checks are the file's own structure
+ * and its references (a form's action and kinds, an approval's action, a relation's kind must be in the same pack);
+ * what a pack may mean is checked when it is approved (build order step 46).
+ *
+ * <p>Format 1:
+ * <pre>
+ * { "version": 1, "pack": "name", "packVersion": 1, "about": "...",
+ *   "items": [ { "section": "KIND", "key": "...", "title": "...", "body": { ... },
+ *                "needs": [ { "protocol": "MCP", "owner": "...", "key": "...", "pinFormat": "...", "pin": "..." } ] } ] }
+ * </pre>
+ * {@code needs} lists the labels an item relies on, with the version of each tool the file was written for; the
+ * item binds to each label as it decides when an admin approves the item.
+ */
+public final class PackFile {
+
+    /** The one format this version reads. */
+    public static final int FORMAT = 1;
+    /** The most items one pack may hold. */
+    public static final int MAX_ITEMS = 200;
+    /** The most canonical bytes one item's body may hold. */
+    public static final int MAX_BODY_BYTES = 8192;
+    /** The most labels one item may rely on. */
+    public static final int MAX_NEEDS = 10;
+
+    /** The parts of a request today's reader writes: what it reads, a change it makes, a send. */
+    public static final Set<String> PARTS = Set.of("read", "change", "send");
+    /** What an action does. */
+    public static final Set<String> EFFECTS = Set.of("READ", "CHANGE", "SEND");
+    /** How a request form holds a value to what the person typed. */
+    public static final Set<String> RULES = Set.of("is", "exactly", "as typed", "at most");
+    /** The formats a kind may have instead of a shape. */
+    public static final Set<String> FORMATS = Set.of("number", "email");
+
+    public static final Pattern NAME = Pattern.compile("[a-z][a-z0-9-]{0,31}");
+    public static final Pattern KEY = Pattern.compile("[a-z][a-z0-9-]{0,47}");
+    static final Pattern OWNER = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}");
+    static final Pattern TOOL_KEY = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}");
+    static final Pattern PIN_FORMAT = Pattern.compile("[a-z0-9.]{1,24}/[0-9]{1,4}");
+    static final Pattern PIN = Pattern.compile("[A-Za-z0-9_-]{16,128}");
+    static final Pattern ROLE = Pattern.compile("[a-z][a-z-]{0,31}");
+    private static final Pattern CONTROL = Pattern.compile("[\\p{Cntrl}]");
+
+    private static final ObjectMapper STRICT = JsonMapper.builder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .build();
+
+    /**
+     * One label an item relies on, with the version of its tool the file was written for.
+     *
+     * @param protocol  MCP (a tool) or A2A (a skill)
+     * @param owner     the server's or agent's name
+     * @param key       the tool's or skill's own name there
+     * @param pinFormat the format of {@code pin}
+     * @param pin       the fingerprint of the tool version the item was written for
+     */
+    public record Need(String protocol, String owner, String key, String pinFormat, String pin) {
+
+        /** The tool this need names, as one string: protocol, owner and key. */
+        public String tool() {
+            return protocol + ":" + owner + ":" + key;
+        }
+    }
+
+    /**
+     * One item.
+     *
+     * @param section   its section
+     * @param key       its key, unique in its section
+     * @param title     its name for people
+     * @param body      what it says (an object)
+     * @param bodyS256  the fingerprint of the body's canonical bytes
+     * @param needs     the labels it relies on
+     */
+    public record Item(PackSection section, String key, String title, ObjectNode body, String bodyS256,
+                       List<Need> needs) {
+
+        /** The canonical body, as stored. */
+        public String bodyJson() {
+            return new String(CanonicalJson.bytes(body), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    private final String name;
+    private final int packVersion;
+    private final String about;
+    private final List<Item> items;
+
+    private PackFile(String name, int packVersion, String about, List<Item> items) {
+        this.name = name;
+        this.packVersion = packVersion;
+        this.about = about;
+        this.items = Collections.unmodifiableList(items);
+    }
+
+    public String name() {
+        return name;
+    }
+
+    public int packVersion() {
+        return packVersion;
+    }
+
+    public String about() {
+        return about;
+    }
+
+    public List<Item> items() {
+        return items;
+    }
+
+    /** Where it comes from, as items record it: {@code pack:<name>/<version>}. */
+    public String source() {
+        return "pack:" + name + "/" + packVersion;
+    }
+
+    /**
+     * Reads and checks a pack file.
+     *
+     * @throws IllegalArgumentException with a plain message for the first mistake found
+     */
+    public static PackFile read(String json) {
+        if (json == null || json.isBlank()) {
+            throw new IllegalArgumentException("The pack file is empty.");
+        }
+        JsonNode root;
+        try {
+            root = STRICT.readTree(json);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("The pack file isn't valid JSON (or repeats a key).");
+        }
+        if (root == null || !root.isObject()) {
+            throw new IllegalArgumentException("The pack file isn't a JSON object.");
+        }
+        onlyFields(root, "The pack file", Set.of("version", "pack", "packVersion", "about", "items"));
+        if (!root.path("version").isInt() || root.path("version").intValue() != FORMAT) {
+            throw new IllegalArgumentException("The pack file's format must be version " + FORMAT + ".");
+        }
+        String name = text(root, "pack");
+        if (name == null || !NAME.matcher(name).matches()) {
+            throw new IllegalArgumentException("The pack's name must be 1 to 32 lower-case letters, digits or dashes, "
+                    + "starting with a letter.");
+        }
+        JsonNode pv = root.path("packVersion");
+        if (!pv.isInt() || pv.intValue() < 1 || pv.intValue() > 1_000_000) {
+            throw new IllegalArgumentException("The pack's version must be a whole number from 1.");
+        }
+        String about = text(root, "about");
+        if (about == null || about.isBlank() || about.length() > 1000 || CONTROL.matcher(about).find()) {
+            throw new IllegalArgumentException("The pack needs an \"about\" of 1 to 1000 characters on one line.");
+        }
+        JsonNode list = root.path("items");
+        if (!list.isArray() || list.isEmpty()) {
+            throw new IllegalArgumentException("The pack has no items.");
+        }
+        if (list.size() > MAX_ITEMS) {
+            throw new IllegalArgumentException("The pack has more than " + MAX_ITEMS + " items.");
+        }
+        List<Item> items = new ArrayList<>();
+        Map<PackSection, Set<String>> keys = new EnumMap<>(PackSection.class);
+        for (int i = 0; i < list.size(); i++) {
+            Item item = item(list.get(i), i + 1);
+            if (!keys.computeIfAbsent(item.section(), s -> new HashSet<>()).add(item.key())) {
+                throw new IllegalArgumentException("Item " + where(item) + " appears twice.");
+            }
+            items.add(item);
+        }
+        checkReferences(items, keys);
+        return new PackFile(name, pv.intValue(), about, items);
+    }
+
+    // ── Items ────────────────────────────────────────────────────────────────────────────────────────
+
+    private static Item item(JsonNode n, int position) {
+        String at = "Item " + position;
+        if (n == null || !n.isObject()) {
+            throw new IllegalArgumentException(at + " isn't an object.");
+        }
+        onlyFields(n, at, Set.of("section", "key", "title", "body", "needs"));
+        PackSection section = PackSection.of(text(n, "section"));
+        if (section == null) {
+            throw new IllegalArgumentException(at + " has no section, or one this version doesn't know.");
+        }
+        String key = text(n, "key");
+        if (key == null || !KEY.matcher(key).matches()) {
+            throw new IllegalArgumentException(at + " needs a key of 1 to 48 lower-case letters, digits or dashes, "
+                    + "starting with a letter.");
+        }
+        at = "Item " + section.name() + " " + key;
+        String title = text(n, "title");
+        if (title == null || title.isBlank() || title.length() > 80 || CONTROL.matcher(title).find()) {
+            throw new IllegalArgumentException(at + " needs a title of 1 to 80 characters on one line.");
+        }
+        JsonNode body = n.get("body");
+        if (body == null || !body.isObject()) {
+            throw new IllegalArgumentException(at + " needs a body that is an object.");
+        }
+        byte[] canonical = CanonicalJson.bytes(body);
+        if (canonical.length > MAX_BODY_BYTES) {
+            throw new IllegalArgumentException(at + " has a body over " + MAX_BODY_BYTES + " bytes.");
+        }
+        List<Need> needs = needs(n.get("needs"), at);
+        ObjectNode copy = ((ObjectNode) body).deepCopy();
+        Item item = new Item(section, key, title.strip(), copy, CanonicalJson.s256(canonical), needs);
+        checkBody(item, at);
+        return item;
+    }
+
+    private static List<Need> needs(JsonNode list, String at) {
+        if (list == null || list.isNull()) {
+            return List.of();
+        }
+        if (!list.isArray()) {
+            throw new IllegalArgumentException(at + ": \"needs\" must be a list.");
+        }
+        if (list.size() > MAX_NEEDS) {
+            throw new IllegalArgumentException(at + " relies on more than " + MAX_NEEDS + " labels.");
+        }
+        List<Need> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (JsonNode n : list) {
+            if (n == null || !n.isObject()) {
+                throw new IllegalArgumentException(at + ": each label it needs must be an object.");
+            }
+            onlyFields(n, at + "'s label", Set.of("protocol", "owner", "key", "pinFormat", "pin"));
+            String protocol = text(n, "protocol");
+            if (!"MCP".equals(protocol) && !"A2A".equals(protocol)) {
+                throw new IllegalArgumentException(at + ": a label it needs must be for MCP or A2A.");
+            }
+            String owner = text(n, "owner");
+            String key = text(n, "key");
+            if (owner == null || !OWNER.matcher(owner).matches() || key == null || !TOOL_KEY.matcher(key).matches()) {
+                throw new IllegalArgumentException(at + ": a label it needs must name its server or agent and tool "
+                        + "or skill.");
+            }
+            String pinFormat = text(n, "pinFormat");
+            String pin = text(n, "pin");
+            if (pinFormat == null || !PIN_FORMAT.matcher(pinFormat).matches() || pin == null
+                    || !PIN.matcher(pin).matches()) {
+                throw new IllegalArgumentException(at + ": a label it needs must give the tool version it was written "
+                        + "for (pinFormat and pin).");
+            }
+            Need need = new Need(protocol, owner, key, pinFormat, pin);
+            if (!seen.add(need.tool())) {
+                throw new IllegalArgumentException(at + " names the same label twice.");
+            }
+            out.add(need);
+        }
+        return List.copyOf(out);
+    }
+
+    // ── Bodies, by section ───────────────────────────────────────────────────────────────────────────
+
+    private static void checkBody(Item item, String at) {
+        ObjectNode b = item.body();
+        switch (item.section()) {
+            case KIND -> {
+                onlyFields(b, at, Set.of("plural", "shape", "format", "capitals", "nameMayBeRead",
+                        "digitsBeforePointMost", "selfWords"));
+                line(b, "plural", at, 80, true);
+                String shape = text(b, "shape");
+                String format = text(b, "format");
+                if ((shape == null) == (format == null)) {
+                    throw new IllegalArgumentException(at + " needs either a shape or a format.");
+                }
+                if (shape != null) {
+                    if (shape.length() > 200 || !shape.startsWith("^") || !shape.endsWith("$")) {
+                        throw new IllegalArgumentException(at + ": its shape must be a pattern from ^ to $, up to 200 "
+                                + "characters.");
+                    }
+                    try {
+                        Pattern.compile(shape);
+                    } catch (PatternSyntaxException e) {
+                        throw new IllegalArgumentException(at + ": its shape isn't a valid pattern.");
+                    }
+                }
+                if (format != null && !FORMATS.contains(format)) {
+                    throw new IllegalArgumentException(at + ": its format must be one of " + FORMATS + ".");
+                }
+                flag(b, "capitals", at);
+                flag(b, "nameMayBeRead", at);
+                whole(b, "digitsBeforePointMost", at, 1, 30, false);
+                words(b, "selfWords", at, false);
+            }
+            case ACTION -> {
+                String effect = text(b, "effect");
+                if (effect == null || !EFFECTS.contains(effect)) {
+                    throw new IllegalArgumentException(at + ": its effect must be one of " + EFFECTS + ".");
+                }
+                for (Iterator<Map.Entry<String, JsonNode>> it = b.fields(); it.hasNext(); ) {
+                    Map.Entry<String, JsonNode> f = it.next();
+                    if (f.getKey().equals("effect")) {
+                        continue;
+                    }
+                    JsonNode v = f.getValue();
+                    if (v.isArray()) {
+                        words(b, f.getKey(), at, true);
+                    } else if (v.isObject()) {
+                        for (Iterator<String> names = v.fieldNames(); names.hasNext(); ) {
+                            String value = names.next();
+                            if (!value.matches("[A-Z][A-Z0-9_]{0,31}")) {
+                                throw new IllegalArgumentException(at + ": the values in \"" + f.getKey() + "\" must "
+                                        + "be capitals, digits or underscores.");
+                            }
+                            words((ObjectNode) v, value, at, true);
+                        }
+                    } else {
+                        throw new IllegalArgumentException(at + ": \"" + f.getKey() + "\" must be a list of words or "
+                                + "lists of words by value.");
+                    }
+                }
+            }
+            case FORM -> {
+                onlyFields(b, at, Set.of("part", "action", "slots", "openWords", "openPhrases"));
+                String part = text(b, "part");
+                if (part == null || !PARTS.contains(part)) {
+                    throw new IllegalArgumentException(at + ": its part must be one of " + PARTS + ".");
+                }
+                if (text(b, "action") == null) {
+                    throw new IllegalArgumentException(at + " needs the action it is for.");
+                }
+                JsonNode slots = b.get("slots");
+                if (slots == null || !slots.isArray() || slots.isEmpty() || slots.size() > 10) {
+                    throw new IllegalArgumentException(at + " needs 1 to 10 slots.");
+                }
+                Set<String> roles = new HashSet<>();
+                for (JsonNode s : slots) {
+                    if (!s.isObject()) {
+                        throw new IllegalArgumentException(at + ": each slot must be an object.");
+                    }
+                    onlyFields(s, at + "'s slot", Set.of("role", "kind", "rule", "most"));
+                    String role = text(s, "role");
+                    if (role == null || !ROLE.matcher(role).matches() || !roles.add(role)) {
+                        throw new IllegalArgumentException(at + ": each slot needs its own role of lower-case letters "
+                                + "or dashes.");
+                    }
+                    String rule = text(s, "rule");
+                    if (rule == null || !RULES.contains(rule)) {
+                        throw new IllegalArgumentException(at + ": a slot's rule must be one of " + RULES + ".");
+                    }
+                    if (s.has("kind") && (text(s, "kind") == null || !KEY.matcher(text(s, "kind")).matches())) {
+                        throw new IllegalArgumentException(at + ": a slot's kind must be a kind's key.");
+                    }
+                    whole((ObjectNode) s, "most", at, 1, 1000, false);
+                }
+                words(b, "openWords", at, false);
+                JsonNode phrases = b.get("openPhrases");
+                if (phrases != null) {
+                    if (!phrases.isArray() || phrases.size() > 20) {
+                        throw new IllegalArgumentException(at + ": \"openPhrases\" must be a list of up to 20.");
+                    }
+                    for (JsonNode p : phrases) {
+                        if (!p.isObject()) {
+                            throw new IllegalArgumentException(at + ": each open phrase must be an object.");
+                        }
+                        onlyFields(p, at + "'s open phrase", Set.of("first", "wordsBetweenMost", "last"));
+                        line((ObjectNode) p, "first", at, 40, true);
+                        whole((ObjectNode) p, "wordsBetweenMost", at, 0, 3, true);
+                        words((ObjectNode) p, "last", at, true);
+                    }
+                }
+            }
+            case WORDING -> {
+                onlyFields(b, at, Set.of("text", "textOne"));
+                line(b, "text", at, 300, true);
+                line(b, "textOne", at, 300, false); // the wording when the number it names is one
+            }
+            case LIMIT -> {
+                onlyFields(b, at, Set.of("value", "unit"));
+                whole(b, "value", at, 1, 1_000_000, true);
+                line(b, "unit", at, 32, true);
+            }
+            case APPROVAL -> {
+                onlyFields(b, at, Set.of("action", "asks", "waitMinutes"));
+                if (text(b, "action") == null) {
+                    throw new IllegalArgumentException(at + " needs the action it is for.");
+                }
+                if (!"every time".equals(text(b, "asks"))) {
+                    throw new IllegalArgumentException(at + ": \"asks\" must be \"every time\".");
+                }
+                whole(b, "waitMinutes", at, 1, 1440, false);
+            }
+            case RELATION -> {
+                onlyFields(b, at, Set.of("tool", "returns", "field"));
+                JsonNode tool = b.get("tool");
+                if (tool == null || !tool.isObject()) {
+                    throw new IllegalArgumentException(at + " needs the tool it is about.");
+                }
+                onlyFields(tool, at + "'s tool", Set.of("protocol", "owner", "key"));
+                String protocol = text(tool, "protocol");
+                String owner = text(tool, "owner");
+                String key = text(tool, "key");
+                if ((!"MCP".equals(protocol) && !"A2A".equals(protocol)) || owner == null
+                        || !OWNER.matcher(owner).matches() || key == null || !TOOL_KEY.matcher(key).matches()) {
+                    throw new IllegalArgumentException(at + ": its tool must give a protocol (MCP or A2A), its server "
+                            + "or agent and its name.");
+                }
+                if (text(b, "returns") == null) {
+                    throw new IllegalArgumentException(at + " needs the kind of value the tool returns.");
+                }
+                line(b, "field", at, 128, true);
+            }
+        }
+    }
+
+    /** A form's action, an approval's action, and every kind a form or relation names must be in the same pack. */
+    private static void checkReferences(List<Item> items, Map<PackSection, Set<String>> keys) {
+        Set<String> kinds = keys.getOrDefault(PackSection.KIND, Set.of());
+        Set<String> actions = keys.getOrDefault(PackSection.ACTION, Set.of());
+        Map<String, String> effects = new HashMap<>();
+        for (Item i : items) {
+            if (i.section() == PackSection.ACTION) {
+                effects.put(i.key(), text(i.body(), "effect"));
+            }
+        }
+        Set<String> parts = new LinkedHashSet<>();
+        for (Item i : items) {
+            String at = "Item " + where(i);
+            switch (i.section()) {
+                case FORM -> {
+                    String action = text(i.body(), "action");
+                    if (!actions.contains(action)) {
+                        throw new IllegalArgumentException(at + ": its action \"" + action + "\" isn't an action of "
+                                + "this pack.");
+                    }
+                    String part = text(i.body(), "part");
+                    String want = switch (part) {
+                        case "read" -> "READ";
+                        case "change" -> "CHANGE";
+                        default -> "SEND";
+                    };
+                    if (!want.equals(effects.get(action))) {
+                        throw new IllegalArgumentException(at + ": a form for the \"" + part + "\" part needs an action "
+                                + "whose effect is " + want + ".");
+                    }
+                    if (!parts.add(part)) {
+                        throw new IllegalArgumentException(at + ": the pack already has a form for the \"" + part
+                                + "\" part.");
+                    }
+                    for (JsonNode s : i.body().get("slots")) {
+                        String kind = text(s, "kind");
+                        if (kind != null && !kinds.contains(kind)) {
+                            throw new IllegalArgumentException(at + ": its slot \"" + text(s, "role") + "\" names the "
+                                    + "kind \"" + kind + "\", which isn't a kind of this pack.");
+                        }
+                    }
+                }
+                case APPROVAL -> {
+                    String action = text(i.body(), "action");
+                    if (!actions.contains(action)) {
+                        throw new IllegalArgumentException(at + ": its action \"" + action + "\" isn't an action of "
+                                + "this pack.");
+                    }
+                }
+                case RELATION -> {
+                    String kind = text(i.body(), "returns");
+                    if (!kinds.contains(kind)) {
+                        throw new IllegalArgumentException(at + ": the kind \"" + kind + "\" isn't a kind of this "
+                                + "pack.");
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
+
+    static String where(Item i) {
+        return i.section().name() + " " + i.key();
+    }
+
+    private static String text(JsonNode n, String field) {
+        JsonNode v = n == null ? null : n.get(field);
+        return v != null && v.isTextual() ? v.textValue() : null;
+    }
+
+    private static void onlyFields(JsonNode n, String at, Set<String> allowed) {
+        for (Iterator<String> it = n.fieldNames(); it.hasNext(); ) {
+            String f = it.next();
+            if (!allowed.contains(f)) {
+                throw new IllegalArgumentException(at + " has a field this version doesn't know: \"" + f + "\".");
+            }
+        }
+    }
+
+    private static void line(ObjectNode b, String field, String at, int max, boolean required) {
+        JsonNode v = b.get(field);
+        if (v == null) {
+            if (required) {
+                throw new IllegalArgumentException(at + " needs \"" + field + "\".");
+            }
+            return;
+        }
+        if (!v.isTextual() || v.textValue().isBlank() || v.textValue().length() > max
+                || CONTROL.matcher(v.textValue()).find()) {
+            throw new IllegalArgumentException(at + ": \"" + field + "\" must be 1 to " + max + " characters on one "
+                    + "line.");
+        }
+    }
+
+    private static void flag(ObjectNode b, String field, String at) {
+        JsonNode v = b.get(field);
+        if (v != null && !v.isBoolean()) {
+            throw new IllegalArgumentException(at + ": \"" + field + "\" must be true or false.");
+        }
+    }
+
+    private static void whole(ObjectNode b, String field, String at, int min, int max, boolean required) {
+        JsonNode v = b.get(field);
+        if (v == null) {
+            if (required) {
+                throw new IllegalArgumentException(at + " needs \"" + field + "\".");
+            }
+            return;
+        }
+        if (!v.isInt() || v.intValue() < min || v.intValue() > max) {
+            throw new IllegalArgumentException(at + ": \"" + field + "\" must be a whole number from " + min + " to "
+                    + max + ".");
+        }
+    }
+
+    private static void words(ObjectNode b, String field, String at, boolean required) {
+        JsonNode v = b.get(field);
+        if (v == null) {
+            if (required) {
+                throw new IllegalArgumentException(at + " needs \"" + field + "\".");
+            }
+            return;
+        }
+        if (!v.isArray() || v.isEmpty() || v.size() > 100) {
+            throw new IllegalArgumentException(at + ": \"" + field + "\" must be a list of 1 to 100 words.");
+        }
+        Set<String> seen = new HashSet<>();
+        for (JsonNode w : v) {
+            if (!w.isTextual() || w.textValue().isBlank() || w.textValue().length() > 40
+                    || !w.textValue().equals(w.textValue().strip()) || CONTROL.matcher(w.textValue()).find()) {
+                throw new IllegalArgumentException(at + ": each word in \"" + field + "\" must be 1 to 40 characters "
+                        + "with no spaces around it.");
+            }
+            if (!seen.add(w.textValue().toLowerCase(java.util.Locale.ROOT))) {
+                throw new IllegalArgumentException(at + ": \"" + field + "\" lists \"" + w.textValue() + "\" twice.");
+            }
+        }
+    }
+}

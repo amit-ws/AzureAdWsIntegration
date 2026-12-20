@@ -1,0 +1,478 @@
+{
+  "version": 1,
+  "pack": "finance",
+  "packVersion": 1,
+  "about": "The finance demo's config pack, version 1: what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read, the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "items": [
+    {
+      "section": "KIND",
+      "key": "company",
+      "title": "A company",
+      "body": {
+        "plural": "companies",
+        "shape": "^[A-Z][A-Z0-9]{0,9}([.-][A-Z0-9]{1,4}){0,2}$",
+        "capitals": true,
+        "nameMayBeRead": true
+      },
+      "needs": []
+    },
+    {
+      "section": "KIND",
+      "key": "shares",
+      "title": "A number of shares",
+      "body": {
+        "plural": "numbers of shares",
+        "format": "number",
+        "digitsBeforePointMost": 9
+      },
+      "needs": []
+    },
+    {
+      "section": "KIND",
+      "key": "email-address",
+      "title": "An email address",
+      "body": {
+        "plural": "email addresses",
+        "format": "email",
+        "selfWords": [
+          "me",
+          "myself"
+        ]
+      },
+      "needs": []
+    },
+    {
+      "section": "ACTION",
+      "key": "look-up",
+      "title": "Look up companies",
+      "body": {
+        "effect": "READ"
+      },
+      "needs": []
+    },
+    {
+      "section": "ACTION",
+      "key": "order",
+      "title": "Place an order",
+      "body": {
+        "effect": "CHANGE",
+        "directions": {
+          "BUY": [
+            "buy",
+            "buying",
+            "purchase",
+            "purchasing"
+          ],
+          "SELL": [
+            "sell",
+            "selling"
+          ]
+        }
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "broker",
+          "key": "place_order",
+          "pinFormat": "mcp.tool/1",
+          "pin": "RSZ4JzdyIQEgZuPyz9T3sPW0yEsMIJFqWk9mY8uAtUg"
+        }
+      ]
+    },
+    {
+      "section": "ACTION",
+      "key": "send",
+      "title": "Send a report",
+      "body": {
+        "effect": "SEND",
+        "words": [
+          "email",
+          "emails",
+          "emailed",
+          "emailing",
+          "e-mail",
+          "e-mails",
+          "e-mailed",
+          "e-mailing",
+          "mail",
+          "mails",
+          "mailed",
+          "mailing",
+          "send",
+          "sends",
+          "sending",
+          "sent",
+          "forward",
+          "forwards",
+          "forwarded",
+          "forwarding"
+        ],
+        "notWords": [
+          "share me",
+          "give me",
+          "tell me",
+          "show me"
+        ]
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "broker",
+          "key": "send_report",
+          "pinFormat": "mcp.tool/1",
+          "pin": "ilN42pc1kZz2Az7TvFPhaMtVJW0TMlS9hMMmqJGkltU"
+        }
+      ]
+    },
+    {
+      "section": "FORM",
+      "key": "research",
+      "title": "Research on companies",
+      "body": {
+        "part": "read",
+        "action": "look-up",
+        "slots": [
+          {
+            "role": "target",
+            "kind": "company",
+            "rule": "is",
+            "most": 10
+          }
+        ],
+        "openWords": [
+          "versus",
+          "vs",
+          "compare",
+          "compares",
+          "compared",
+          "comparing",
+          "comparison",
+          "comparisons",
+          "rival",
+          "rivals",
+          "competitor",
+          "competitors",
+          "competition",
+          "peer",
+          "peers",
+          "stack up",
+          "stacks up",
+          "stacked up",
+          "stacking up"
+        ],
+        "openPhrases": [
+          {
+            "first": "other",
+            "wordsBetweenMost": 2,
+            "last": [
+              "makers",
+              "manufacturers",
+              "companies",
+              "firms",
+              "stocks",
+              "players",
+              "brands",
+              "names"
+            ]
+          }
+        ]
+      },
+      "needs": []
+    },
+    {
+      "section": "FORM",
+      "key": "order",
+      "title": "An order",
+      "body": {
+        "part": "change",
+        "action": "order",
+        "slots": [
+          {
+            "role": "target",
+            "kind": "company",
+            "rule": "is"
+          },
+          {
+            "role": "direction",
+            "rule": "exactly"
+          },
+          {
+            "role": "quantity",
+            "kind": "shares",
+            "rule": "exactly"
+          }
+        ]
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "broker",
+          "key": "place_order",
+          "pinFormat": "mcp.tool/1",
+          "pin": "RSZ4JzdyIQEgZuPyz9T3sPW0yEsMIJFqWk9mY8uAtUg"
+        }
+      ]
+    },
+    {
+      "section": "FORM",
+      "key": "send",
+      "title": "A report sent",
+      "body": {
+        "part": "send",
+        "action": "send",
+        "slots": [
+          {
+            "role": "recipient",
+            "kind": "email-address",
+            "rule": "as typed"
+          }
+        ]
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "broker",
+          "key": "send_report",
+          "pinFormat": "mcp.tool/1",
+          "pin": "ilN42pc1kZz2Az7TvFPhaMtVJW0TMlS9hMMmqJGkltU"
+        }
+      ]
+    },
+    {
+      "section": "WORDING",
+      "key": "request-read",
+      "title": "A request that only reads",
+      "body": {
+        "text": "research"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "request-change",
+      "title": "A request that changes something",
+      "body": {
+        "text": "order"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "not-in-request",
+      "title": "A value the person didn't name",
+      "body": {
+        "text": "a company not in your request"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "change-names-nothing",
+      "title": "A change that names nothing from the request",
+      "body": {
+        "text": "the order names no company from your request"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "direction-differs",
+      "title": "A change that goes the other way",
+      "body": {
+        "text": "the order's side ({found}) differs from your request ({asked})"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "quantity-differs",
+      "title": "A change of another size",
+      "body": {
+        "text": "the order's quantity ({found}) differs from your request ({asked})"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "read-only-request",
+      "title": "A change in a request that only reads",
+      "body": {
+        "text": "your request was research-only"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "change-to-confirm",
+      "title": "A change waiting for the person",
+      "body": {
+        "text": "orders need your confirmation"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "open-room",
+      "title": "Past the room of an open request",
+      "body": {
+        "text": "a request can look up at most {limit} companies you didn't name, and this step would go past that",
+        "textOne": "a request can look up at most one of the companies you didn't name, and this step would go past that"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "send-to-confirm",
+      "title": "A send waiting for the person",
+      "body": {
+        "text": "sends need your confirmation"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "recipient-not-named",
+      "title": "A send to someone the request didn't name",
+      "body": {
+        "text": "a recipient your request didn't name"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "more-calls-needed",
+      "title": "A request that used its allowance of calls",
+      "body": {
+        "text": "this request needs more lookups"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-change-in-read",
+      "title": "Card: a change in a request that only reads",
+      "body": {
+        "text": "This places an order, but your request was research-only"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-change-to-confirm",
+      "title": "Card: a change to confirm",
+      "body": {
+        "text": "Confirm this order"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-send-to-confirm",
+      "title": "Card: a send to confirm",
+      "body": {
+        "text": "Confirm this send"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-more-calls",
+      "title": "Card: more calls needed",
+      "body": {
+        "text": "This request needs more lookups. Continue?"
+      }
+    },
+    {
+      "section": "LIMIT",
+      "key": "named-most",
+      "title": "Companies one request may name",
+      "body": {
+        "value": 10,
+        "unit": "companies"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "open-room",
+      "title": "Companies an open request may read without naming them",
+      "body": {
+        "value": 3,
+        "unit": "companies"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "calls-per-value",
+      "title": "Calls about one company in one request",
+      "body": {
+        "value": 30,
+        "unit": "calls"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "calls-per-request",
+      "title": "Calls in one request",
+      "body": {
+        "value": 100,
+        "unit": "calls"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "read-request-lifetime",
+      "title": "How long a request that only reads lasts",
+      "body": {
+        "value": 15,
+        "unit": "minutes"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "change-request-lifetime",
+      "title": "How long a request with an order lasts",
+      "body": {
+        "value": 5,
+        "unit": "minutes"
+      },
+      "needs": []
+    },
+    {
+      "section": "APPROVAL",
+      "key": "order",
+      "title": "Orders ask the person",
+      "body": {
+        "action": "order",
+        "asks": "every time",
+        "waitMinutes": 10
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "broker",
+          "key": "place_order",
+          "pinFormat": "mcp.tool/1",
+          "pin": "RSZ4JzdyIQEgZuPyz9T3sPW0yEsMIJFqWk9mY8uAtUg"
+        }
+      ]
+    },
+    {
+      "section": "APPROVAL",
+      "key": "send",
+      "title": "Reports sent ask the person",
+      "body": {
+        "action": "send",
+        "asks": "every time",
+        "waitMinutes": 10
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "broker",
+          "key": "send_report",
+          "pinFormat": "mcp.tool/1",
+          "pin": "ilN42pc1kZz2Az7TvFPhaMtVJW0TMlS9hMMmqJGkltU"
+        }
+      ]
+    }
+  ]
+}

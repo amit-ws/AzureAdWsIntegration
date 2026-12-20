@@ -3,6 +3,8 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilitySnapshotChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
@@ -100,6 +102,19 @@ public class DevSeed {
         this.marks = marks;
     }
 
+    /** The config pack installed on each tenant's default door (build order step 45); none in tests that leave it out. */
+    private volatile PackStore packs;
+    private volatile DoorRegistry doors;
+    private volatile String devPack = "";
+
+    @Autowired(required = false)
+    void setPacks(PackStore packs, DoorRegistry doors, IntentProperties properties) {
+        this.packs = packs;
+        this.doors = doors;
+        String name = properties.getLabels() == null ? null : properties.getLabels().getDevSeedPack();
+        this.devPack = name == null ? "" : name.strip();
+    }
+
     @PostConstruct
     void announce() {
         long skills = pack.labels().stream().filter(l -> "SKILL".equals(l.type().name())).count();
@@ -158,6 +173,29 @@ public class DevSeed {
         }
     }
 
+    /**
+     * Installs the development config pack on the tenant's default door and approves its items whose labels decide
+     * (build order step 45). Never throws.
+     */
+    void seedPack(String tenant) {
+        PackStore p = packs;
+        DoorRegistry d = doors;
+        String name = devPack;
+        if (p == null || d == null || name.isEmpty() || d.defaultClient() == null) {
+            return;
+        }
+        try {
+            int[] done = p.devSeed(tenant, d.defaultClient(), name);
+            if (done[0] + done[1] > 0) {
+                log.info("Config pack '{}' on tenant '{}''s default door: {} item(s) installed, {} approved "
+                        + "automatically by the development setup", name, tenant, done[0], done[1]);
+            }
+        } catch (RuntimeException e) {
+            log.warn("The development setup couldn't install the config pack for tenant '{}' ({}); it runs again when a "
+                    + "server or agent changes", tenant, e.getClass().getSimpleName());
+        }
+    }
+
     /** Installs and approves for one tenant. Never throws; a failure is logged and the next run tries again. */
     Result seed(String tenant) {
         if (!on || tenant == null || tenant.isBlank()) {
@@ -173,6 +211,7 @@ public class DevSeed {
                                 + "the gateway", tenant, pack.displayName(), r.drafted(), r.approved(), r.revised(),
                         r.retired(), r.waiting(), r.marked());
             }
+            seedPack(tenant);
             return r;
         } catch (RuntimeException e) {
             log.warn("The automatic development setup couldn't finish for tenant '{}' ({}); it runs again when a "

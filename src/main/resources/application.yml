@@ -194,6 +194,9 @@ ws:
       labels:
         dev-seed: ${WS_INTENT_LABEL_DEV_SEED:true}  # Development only: install the finance reference pack's labels as drafts and approve those written for the exact tool version the gateway sees, recorded as approved by the automatic development setup. Set false wherever a person must approve each label (then nothing is installed)
         refresh-ms: ${WS_INTENT_LABEL_REFRESH_MS:5000}  # How often each tenant's approved labels are read again (an approval on another gateway copy applies within this time; one on this copy applies at once)
+        dev-seed-pack: ${WS_INTENT_LABEL_DEV_SEED_PACK:finance}  # Development only, with dev-seed on: the shipped config pack installed on each tenant's default door, its items approved once their labels decide. A door that has ever had a pack is left as it is. Empty: none
+      packs:
+        upkeep-ms: ${WS_INTENT_PACK_UPKEEP_MS:10000}  # How often the gateway records which approved config pack items stopped deciding (a label they rely on changed) or decide again
       setup:
         enabled: ${WS_INTENT_SETUP_ENABLED:true}  # Keep what tool servers and agents declare, with fingerprints and their history, and record whether tool results match their declared shape. Needs background-jobs on
         review-days: ${WS_INTENT_SETUP_REVIEW_DAYS:7}  # Days an admin has to review a new draft, for a server or agent with no review target of its own (1 to 90)

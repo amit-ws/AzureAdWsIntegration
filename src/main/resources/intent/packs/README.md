@@ -1,10 +1,14 @@
 # Setup files shipped with the gateway
 
-Each folder here holds one setup file: the tool and skill labels of one reference setup, exported from the dashboard's
-Intent setup page after an admin drafted, tuned and approved them there, exactly as a customer would. The gateway
-ships the file as it was exported; it is never written by hand.
+Each folder here holds one reference setup in two files:
 
-`finance/labels.json` is the finance demo's setup: one label per tool or skill of the finance demo.
+- `labels.json`: the tool and skill labels, exported from the dashboard's Intent setup page after an admin drafted,
+  tuned and approved them there, exactly as a customer would. The gateway ships the file as it was exported; it is
+  never written by hand.
+- `pack.json`: the config pack, the business's setup for the requests people make at a door (see "Config packs"
+  below).
+
+`finance/` is the finance demo's setup: one label per tool or skill of the finance demo, and its config pack.
 
 ## What a file holds
 
@@ -43,3 +47,48 @@ admins mark that agent as acting only through the gateway, since the gateway the
 Change it on the page, never in the file: draft the server's or agent's tools again ("Draft again"), tune and approve
 the drafts, then export the setup's labels under its name with the next version ("Export a named setup"), and replace
 the file with the export.
+
+## Config packs (`pack.json`)
+
+A config pack is what a business sets up for the requests people make at one door: which values a request names, what
+people can ask for, which parts of a request the gateway reads, what people read, the limits and which actions ask the
+person. It is data, approved item by item; the engine's code holds none of it.
+
+The file has `version` (the format, 1 today), `pack` (the name, lower case), `packVersion`, `about` (one paragraph for
+the admin who installs it) and `items` (at most 200). Each item has a `section`, a `key` unique in its section, a
+`title` people read, a `body` (at most 8 KB) and `needs`: the labels it relies on, each pinned the way `labels.json`
+pins a label (`protocol`, `owner`, `key`, `pinFormat`, `pin`), at most 10. A field the format doesn't know is refused,
+so a typo never passes silently.
+
+The sections:
+
+- `KIND`: a kind of value people name, with its `shape` (a pattern from `^` to `$`) or a `format` (`number`, `email`),
+  and how it is read (`capitals`, `nameMayBeRead`, `digitsBeforePointMost`, `selfWords` such as "me").
+- `ACTION`: something people can ask for, with its `effect` (`READ`, `CHANGE` or `SEND`) and the words that ask for it
+  or tell its ways apart (for an order, the buy and sell words).
+- `FORM`: one part of a request the door reads (`read`, `change` or `send`, at most one form each), through one of the
+  pack's actions with a matching effect. Its `slots` say which roles it keeps, of which kind, and how (`is`,
+  `exactly`, `as typed`, `at most`); `openWords` and `openPhrases` let a read reach values the request doesn't name.
+- `WORDING`: a text people read (`text`, and `textOne` for one of something).
+- `LIMIT`: a number (`value`, `unit`). A pack may lower the gateway's own limits, never raise them.
+- `APPROVAL`: an action that asks the person (`asks`) and how long its card waits (`waitMinutes`).
+- `RELATION`: which tool returns which kind of value, and in which field.
+
+### How the gateway uses a pack
+
+- The gateway reads every shipped pack at startup and refuses to start on any mistake.
+- Installing a pack on a door (dashboard, Intent page, Config pack card) drafts every item for review. Nothing in it
+  applies until an admin approves it; an item that relies on a label can be approved only while that label decides.
+- A door reads people's requests only through its request forms in force. With none, or none for what was asked (an
+  order at a door whose order form isn't in force), the request isn't read: the person is told the app isn't set up
+  for requests like theirs, and every change or send in it is refused.
+- When a tool changes beyond its wording, the items that rely on its label are suspended until the label is approved
+  again, and decide again on their own once it is. A change to the wording only leaves them in force, flagged. A label
+  approved again with a different meaning needs the item approved again.
+- Every install, approval, removal, stop and return is kept in the item's history and the audit trail.
+- With the development setup on, `dev-seed-pack` installs the named pack on each tenant's default door and approves
+  its items once their labels decide. A door that ever had a pack is left alone.
+
+Today the gateway reads people's requests through the forms; the kinds, wording, limits and approvals are carried and
+approved but the engine still uses its own identical built-ins for them, and tests keep the finance pack equal to
+those built-ins until later steps read them from the pack.

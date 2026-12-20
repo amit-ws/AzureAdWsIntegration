@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
@@ -85,6 +86,17 @@ public class FrontDoorTaskBinder {
     @Autowired(required = false)
     public void setDoorRegistry(DoorRegistry doors) {
         this.doors = doors;
+    }
+
+    /**
+     * The config packs (build order step 45): the person's words are read only through the request forms the door's
+     * pack has in force. Without the store (tests that leave it out) a door has none, so nothing is read.
+     */
+    private volatile PackStore packs;
+
+    @Autowired(required = false)
+    public void setPackStore(PackStore packs) {
+        this.packs = packs;
     }
 
     /** M0b: the step's run, for the Off mark and the task's link. Optional, so tests can leave it out. */
@@ -227,7 +239,9 @@ public class FrontDoorTaskBinder {
                 return;
             }
             long captureStart = System.nanoTime();
-            IntentCaptureService.CaptureResult captured = captureService.capture(words.words());
+            PackStore p = packs;
+            PackStore.DoorForms forms = p != null ? p.forms(tenant, azp) : PackStore.DoorForms.NONE;
+            IntentCaptureService.CaptureResult captured = captureService.capture(words.words(), forms);
             long captureMs = Math.max(0L, (System.nanoTime() - captureStart) / 1_000_000L);
             IntentMode capturedIn = hop.stepMode().mode();
             // The trace id is only a hint for linking screens. A caller can set it on MCP; one too long for the

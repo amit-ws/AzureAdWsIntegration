@@ -140,10 +140,33 @@ public class IntentProperties {
         private boolean devSeed = false;
 
         /**
+         * Development only, with {@link #devSeed} on (build order step 45): the shipped config pack installed on each
+         * tenant's default door, its items approved automatically once the labels they rely on decide, recorded as
+         * approved by the automatic development setup. A door that has ever had a pack is left as it is, so a pack an
+         * admin removed stays removed. Empty: none is installed.
+         */
+        private String devSeedPack = "";
+
+        /**
          * How often a tenant's approved labels are read again from the database, so an approval made on another
          * gateway copy applies here too. An approval made on this copy applies at once.
          */
         private long refreshMs = 5000;
+    }
+
+    /** Config packs: each door's approved setup (build order step 45). */
+    private Packs packs = new Packs();
+
+    /** Settings for the config packs ({@code ws.gateway.intent.packs.*}). */
+    @Data
+    public static class Packs {
+
+        /**
+         * How often the gateway checks whether approved pack items still decide, recording in their history and the
+         * audit trail when one stops (a label it relies on stopped deciding as when it was approved) or decides again.
+         * Every read of a door's request forms checks this itself; the upkeep keeps the record.
+         */
+        private long upkeepMs = 10000;
     }
 
     /** Settings for keeping what servers and agents declare ({@code ws.gateway.intent.setup.*}). */
