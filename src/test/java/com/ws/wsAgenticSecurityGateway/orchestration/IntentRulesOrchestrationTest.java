@@ -61,6 +61,7 @@ import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
 import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
 import com.ws.wsAgenticSecurityGateway.support.Steps;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -171,7 +172,7 @@ class IntentRulesOrchestrationTest {
         props.setPerTargetCalls(30);
         registry = new TaskStateRegistry(props);
         long exp = Instant.now().getEpochSecond() + 900;
-        TaskSpec spec = new TaskSpec(TaskMode.READ, false,
+        TaskSpec spec = TaskFixtures.spec(TaskMode.READ, false,
                 List.of(new TaskTarget("TSLA", 0, 4, TaskTarget.Provenance.LITERAL)), null, null, sendAsked, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
         TaskEnvelope env = new TaskEnvelope(1, TASK_ID.toString(), TENANT,

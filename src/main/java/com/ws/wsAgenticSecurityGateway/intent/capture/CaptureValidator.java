@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
@@ -15,6 +16,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import java.math.BigDecimal;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -39,6 +41,10 @@ import java.util.regex.Pattern;
  * Anything that fails is dropped, never repaired. A dropped company makes the task open (reads allowed up to a limit,
  * changes still checked), so a mistake can't wrongly narrow the task. An answer that doesn't fit the output form at
  * all, or a model that says it can't tell, gives the fallback.
+ *
+ * <p>Since build order step 64 the checked reading is written as the request's parts ({@link LegacyFormMapper}), each
+ * reason the request is open is kept by name ({@link OfferCause}), and the amounts of money the words name are read by
+ * code ({@link AmountReader}), never by the model.
  *
  * <p>Drop reasons name the slot and the reason only, never the person's words, so they can be logged.
  */
@@ -75,6 +81,8 @@ public final class CaptureValidator {
     /** A limit word just after a number: "10 at most", "10 shares max", "10 or less", "10 tops". */
     private static final Pattern LIMIT_AFTER = Pattern.compile(
             "(?i)\\b(?:at\\s+most|max(?:imum)?|tops|or\\s+(?:less|fewer))\\b");
+    /** Why a quantity that is money, or a percentage, isn't kept. */
+    private static final String MONEY_NOT_QUANTITY = "quantity: a money amount or percentage, not shares";
     /** Money or a percentage around a number: it isn't a number of shares. */
     private static final Pattern MONEY_BEFORE = Pattern.compile("[$€£₹¥]\\s*$");
     private static final Pattern MONEY_AFTER = Pattern.compile(
@@ -103,10 +111,28 @@ public final class CaptureValidator {
                     + "|brands|names))(?![\\p{L}\\p{N}-])");
     private static final int LIMIT_WINDOW = 24;
 
+    /** The gateway's own currency when none is set: what a "$" amount reads as at a door whose pack names none. */
+    public static final String BASE_CURRENCY = "USD";
+
     private final int maxTargets;
+    private final String baseCurrency;
 
     public CaptureValidator(int maxTargets) {
+        this(maxTargets, BASE_CURRENCY);
+    }
+
+    /**
+     * @param maxTargets   the most values one request may name, at any door
+     * @param baseCurrency the gateway's own currency (ISO 4217): what a sign or word several currencies share reads as
+     *                     at a door whose config pack names no currency of that family; null for none
+     */
+    public CaptureValidator(int maxTargets, String baseCurrency) {
+        if (baseCurrency != null && !com.ws.wsAgenticSecurityGateway.intent.model.Money.knownCurrency(baseCurrency)) {
+            throw new IllegalStateException("ws.gateway.intent.capture.base-currency must be a currency code the "
+                    + "gateway knows (ISO 4217, for example USD)");
+        }
         this.maxTargets = maxTargets;
+        this.baseCurrency = baseCurrency;
     }
 
     /**
@@ -125,6 +151,15 @@ public final class CaptureValidator {
      * the door's limit, never above the gateway's own. An answer naming more doesn't fit, so the request falls back.
      */
     public Validated validate(String words, String content, CaptureInfo info, DoorKinds kinds, int namedMost) {
+        return validate(words, content, info, kinds, namedMost, Map.of());
+    }
+
+    /**
+     * As above, naming each part of the request by the action of the door's one form in force for it (build order step
+     * 64): {@code actions} maps a part ("read", "change", "send") to its action; a part with none is written with none.
+     */
+    public Validated validate(String words, String content, CaptureInfo info, DoorKinds kinds, int namedMost,
+                              Map<String, String> actions) {
         DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
         int most = namedMost >= 1 ? Math.min(namedMost, maxTargets) : maxTargets;
         List<String> drops = new ArrayList<>();
@@ -167,16 +202,32 @@ public final class CaptureValidator {
         ValueKind targetKind = k.of(DoorKinds.TARGET).orElse(null);
         List<int[]> valuePlaces = valuePlaces(words, o.targets(), targetKind, k.zone());
 
+        // The money amounts the words name (build order step 64), read once here to tell them from a quantity: a number
+        // inside one ("$900") is an amount, never another order's quantity, and the limit word that makes it "at most"
+        // ("at most $900", "900 dollars max") is the amount's, never the quantity's.
+        String doorCurrency = k.of(DoorKinds.AMOUNT).map(ValueKind::currency).orElse(null);
+        List<int[]> notAmounts = new ArrayList<>(valuePlaces);
+        if (recipient != null) {
+            notAmounts.add(new int[]{recipient.start(), recipient.end()});
+        }
+        List<int[]> amountPlaces = new ArrayList<>();
+        for (com.ws.wsAgenticSecurityGateway.intent.model.Money m
+                : AmountReader.read(words, doorCurrency, baseCurrency, notAmounts).amounts()) {
+            amountPlaces.add(AmountReader.placeWithLimit(words, m));
+        }
+        List<int[]> notQuantities = new ArrayList<>(valuePlaces);
+        notQuantities.addAll(amountPlaces);
+
         TaskSlot quantity = null;
         if (o.quantity() != null) {
             if (mode != TaskMode.WRITE) {
                 drops.add("quantity: not an order");
-            } else if (countNumbers(words, valuePlaces) > 1) {
+            } else if (countNumbers(words, notQuantities) > 1) {
                 // Several numbers (several orders, or a number repeated): one pinned quantity would wrongly block
                 // the other orders. Leave it unpinned; every order still asks a person.
                 drops.add("quantity: more than one number in the message");
             } else {
-                quantity = quantity(words, o.quantity().quote(), drops, k, valuePlaces);
+                quantity = quantity(words, o.quantity().quote(), drops, k, valuePlaces, amountPlaces);
             }
         }
 
@@ -235,10 +286,37 @@ public final class CaptureValidator {
             }
         }
 
-        // A comparison in the words opens the task even when the model didn't say so (see COMPARISON_WORD).
-        boolean open = targets.isEmpty() || o.unnamedTargets() || anyDropped || COMPARISON_WORD.matcher(words).find();
-        TaskSpec spec = new TaskSpec(mode, open, List.copyOf(targets.values()), side, quantity, sendAsked,
-                recipient, info);
+        // Why the request is open, each reason by name (build order step 64). A comparison in the words opens it even
+        // when the model didn't say so (see COMPARISON_WORD).
+        Set<OfferCause> offer = EnumSet.noneOf(OfferCause.class);
+        if (targets.isEmpty()) {
+            offer.add(OfferCause.NOTHING_NAMED);
+        }
+        if (o.unnamedTargets()) {
+            offer.add(OfferCause.UNNAMED);
+        }
+        if (anyDropped) {
+            offer.add(OfferCause.DROPPED);
+        }
+        if (COMPARISON_WORD.matcher(words).find()) {
+            offer.add(OfferCause.COMPARISON);
+        }
+
+        // The amounts of money the words name, read by code (build order step 64). Never inside another value: what
+        // the request is about (as the door's kind writes it, or as quoted), how many, or who it goes to.
+        List<int[]> otherValues = new ArrayList<>(valuePlaces);
+        targets.values().forEach(t -> otherValues.add(new int[]{t.start(), t.end()}));
+        if (quantity != null) {
+            otherValues.add(new int[]{quantity.start(), quantity.end()});
+        }
+        if (recipient != null) {
+            otherValues.add(new int[]{recipient.start(), recipient.end()});
+        }
+        AmountReader.Found amounts = AmountReader.read(words, doorCurrency, baseCurrency, otherValues);
+        drops.addAll(amounts.drops());
+
+        TaskSpec spec = LegacyFormMapper.map(new LegacyFormMapper.Reading(mode, List.copyOf(targets.values()), side,
+                quantity, sendAsked, recipient, offer, amounts.amounts()), actions, info);
         return new Validated(spec, null, List.copyOf(drops));
     }
 
@@ -270,7 +348,7 @@ public final class CaptureValidator {
     }
 
     private static TaskSlot quantity(String words, String quote, List<String> drops, DoorKinds kinds,
-                                     List<int[]> valuePlaces) {
+                                     List<int[]> valuePlaces, List<int[]> amountPlaces) {
         int[] span = findNumber(words, quote, valuePlaces);
         if (span == null) {
             drops.add("quantity: quote not in the words as a whole number");
@@ -281,14 +359,20 @@ public final class CaptureValidator {
             drops.add("quantity: not a plain number");
             return null;
         }
-        String before = words.substring(Math.max(0, span[0] - LIMIT_WINDOW), span[0]);
-        String after = words.substring(span[1], Math.min(words.length(), span[1] + LIMIT_WINDOW));
+        if (overlaps(span[0], span[1], amountPlaces)) {
+            drops.add(MONEY_NOT_QUANTITY);
+            return null;
+        }
+        // The words around it, with each money amount and its own limit word blanked (build order step 64).
+        String around = blanked(words, amountPlaces);
+        String before = around.substring(Math.max(0, span[0] - LIMIT_WINDOW), span[0]);
+        String after = around.substring(span[1], Math.min(around.length(), span[1] + LIMIT_WINDOW));
         if (LIMIT_BEFORE.matcher(before).find() || LIMIT_AFTER.matcher(after).find()) {
             drops.add("quantity: a limit, not an amount");
             return null;
         }
         if (MONEY_BEFORE.matcher(before).find() || MONEY_AFTER.matcher(after).find()) {
-            drops.add("quantity: a money amount or percentage, not shares");
+            drops.add(MONEY_NOT_QUANTITY);
             return null;
         }
         BigDecimal n = new BigDecimal(text.replace(",", ""));
@@ -419,6 +503,17 @@ public final class CaptureValidator {
             }
         }
         return false;
+    }
+
+    /** The words with these places blanked, each character a space, so every other place keeps its position. */
+    private static String blanked(String words, List<int[]> places) {
+        StringBuilder out = new StringBuilder(words);
+        for (int[] p : places) {
+            for (int i = Math.max(0, p[0]); i < Math.min(words.length(), p[1]); i++) {
+                out.setCharAt(i, ' ');
+            }
+        }
+        return out.toString();
     }
 
     /** How many standalone numbers the words contain outside the given places (values that have digits). */

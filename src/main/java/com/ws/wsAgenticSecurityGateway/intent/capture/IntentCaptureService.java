@@ -28,8 +28,8 @@ import java.util.Map;
  * model's checked task, or the safe fallback.
  *
  * <p><b>Fallback</b> (model down, too slow, an error, another model than the approved one, an answer that doesn't fit,
- * or the model can't tell): read only, open (reads of a limited number of companies, within the open-request limit),
- * no send, no side or quantity, marked with the cause. Every change and every send is then refused, never widened and
+ * or the model can't tell): no parts at all, open because it wasn't read (reads of a limited number of companies,
+ * within the open-request limit), no send, no side or quantity, marked with the cause. Every change and every send is then refused, never widened and
  * never offered to the person as a card (IntentFactsService). Screens show the cause only by its plain name
  * ({@link ReaderCauses}).
  *
@@ -108,7 +108,7 @@ public class IntentCaptureService {
 
         this.client = new CaptureModelClient(c.getUrl(), c.getTimeout(), c.getConnectTimeout(), c.getModelId(),
                 c.getMaxOutputTokens());
-        this.validator = new CaptureValidator(c.getMaxTargets());
+        this.validator = new CaptureValidator(c.getMaxTargets(), c.baseCurrencyOrNull());
         log.info("Intent capture is ready (model {} at {}, timeout {} ms, {})",
                 c.getModelId(), c.getUrl(), c.getTimeout().toMillis(), promptVersion);
         if (c.isWarmUp()) {
@@ -214,7 +214,7 @@ public class IntentCaptureService {
                 return fallback("model-mismatch", t0, List.of(), answer.timings());
             }
             CaptureValidator.Validated v = validator.validate(words, answer.content(), modelInfo(),
-                    kinds == null ? DoorKinds.NONE : kinds, namedMost);
+                    kinds == null ? DoorKinds.NONE : kinds, namedMost, forms.actions());
             if (v.spec() == null) {
                 return fallback(v.fallbackCause(), t0, v.drops(), answer.timings());
             }
@@ -225,9 +225,10 @@ public class IntentCaptureService {
                 return fallback(ReaderCauses.NO_FORM_CAUSE, t0, drops, answer.timings());
             }
             CaptureResult r = new CaptureResult(v.spec(), "MODEL", ms(t0), v.drops(), answer.timings());
-            log.info("Capture: model wrote a {} task, {} target(s), open={}, send={}, {} ms, {} dropped {}",
-                    v.spec().mode(), v.spec().targets().size(), v.spec().open(), v.spec().sendAsked(),
-                    r.latencyMs(), v.drops().size(), timingSummary(answer.timings()));
+            log.info("Capture: model wrote a {} task, {} part(s), {} target(s), offer={}, send={}, {} amount(s), {} ms, "
+                            + "{} dropped {}", v.spec().mode(), v.spec().clauses().size(), v.spec().targets().size(),
+                    v.spec().offer(), v.spec().sendAsked(), v.spec().ceilings().size(), r.latencyMs(),
+                    v.drops().size(), timingSummary(answer.timings()));
             if (!v.drops().isEmpty()) {
                 log.info("Capture dropped: {}", v.drops());
             }
@@ -273,7 +274,7 @@ public class IntentCaptureService {
         IntentProperties.Capture c = properties.getCapture();
         CaptureInfo info = new CaptureInfo(CaptureMethod.FALLBACK, cause, c.getModelId(), c.getModelFileS256(),
                 promptVersion, CaptureValidator.VERSION);
-        TaskSpec spec = new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null, info);
+        TaskSpec spec = LegacyFormMapper.notRead(info);
         CaptureResult r = new CaptureResult(spec, cause, ms(t0), drops, timings == null ? Map.of() : timings);
         log.info("Capture: fallback ({}) after {} ms {}", cause, r.latencyMs(), drops.isEmpty() ? "" : drops);
         return r;

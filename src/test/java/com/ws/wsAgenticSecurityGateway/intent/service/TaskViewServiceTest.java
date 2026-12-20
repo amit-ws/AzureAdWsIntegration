@@ -198,7 +198,8 @@ class TaskViewServiceTest {
         assertThat(r.retryAfter()).isNull();
         assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals");
         assertThat(map(r.body().get("task")).keySet()).containsExactly("kind", "named", "moreNamed", "open",
-                "openLimit", "fallback", "direction", "quantity", "send", "createdAt", "expiresAt", "line", "safeDefaults",
+                "openLimit", "fallback", "direction", "quantity", "send", "parts", "ceilings", "offer", "createdAt",
+                "expiresAt", "line", "safeDefaults",
                 "status", "readCause", "stopCause", "stopLimit", "steps", "nextStep");
     }
 

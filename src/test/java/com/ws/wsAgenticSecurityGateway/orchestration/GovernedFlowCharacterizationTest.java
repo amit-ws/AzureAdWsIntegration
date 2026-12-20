@@ -365,7 +365,7 @@ class GovernedFlowCharacterizationTest {
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStore store =
                 mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskStore.class);
         long exp = java.time.Instant.now().getEpochSecond() + 900;
-        com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec spec = new com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec(
+        com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec spec = com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.spec(
                 com.ws.wsAgenticSecurityGateway.intent.model.TaskMode.READ, true, java.util.List.of(), null, null,
                 sendAsked, null, new com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo(
                         com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod.MODEL, null, "m", "h", "p", "v"));

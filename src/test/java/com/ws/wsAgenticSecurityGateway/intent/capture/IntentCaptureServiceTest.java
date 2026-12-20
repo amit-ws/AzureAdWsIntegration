@@ -18,6 +18,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -212,10 +213,10 @@ class IntentCaptureServiceTest {
         assertThat(r.spec().capture().method()).isEqualTo(CaptureMethod.FALLBACK);
         assertThat(r.spec().capture().fallbackCause()).isEqualTo(cause);
         assertThat(r.spec().mode()).isEqualTo(TaskMode.READ);
-        assertThat(r.spec().open()).isTrue();
+        assertThat(r.spec().mayOffer()).isTrue();
         assertThat(r.spec().targets()).isEmpty();
         assertThat(r.spec().sendAsked()).isFalse();
-        assertThat(r.spec().side()).isNull();
+        assertThat(r.spec().direction()).isNull();
         assertThat(r.spec().quantity()).isNull();
         assertThat(r.spec().recipient()).isNull();
     }
@@ -368,6 +369,34 @@ class IntentCaptureServiceTest {
     }
 
     @Test
+    @DisplayName("build order step 64: each part of the request names the action of the door's form it was read "
+            + "through; with no action for a part, it names none")
+    void partsNameTheirAction() throws IOException {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
+        svc.setReaderHealth(new ReaderHealth(enabledProps("http://127.0.0.1:1")));
+        com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms all =
+                new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms(
+                        java.util.Set.of("read", "change", "send"), "finance",
+                        Map.of("read", "look-up", "change", "order", "send", "send"));
+
+        nextContent = ORDER_ANSWER;
+        IntentCaptureService.CaptureResult order = svc.capture("Buy 10 MSFT", all, FINANCE);
+        assertThat(order.outcome()).isEqualTo("MODEL");
+        assertThat(order.spec().clauses()).extracting(c -> c.action() + "/" + c.effect())
+                .containsExactly("order/CHANGE");
+
+        nextContent = SEND_ANSWER;
+        IntentCaptureService.CaptureResult send = svc.capture("email me the MSFT report", all, FINANCE);
+        assertThat(send.spec().clauses()).extracting(c -> c.action() + "/" + c.effect())
+                .containsExactly("look-up/READ", "send/SEND");
+
+        IntentCaptureService.CaptureResult unnamed = svc.capture("email me the MSFT report",
+                forms("read", "send"), FINANCE);
+        assertThat(unnamed.spec().clauses()).extracting(c -> c.action() + "/" + c.effect())
+                .containsExactly("null/READ", "null/SEND");
+    }
+
+    @Test
     @DisplayName("build order step 45: a request needing a part with no form in force at the door falls back; one "
             + "within the door's forms is read as before")
     void partsWithoutAForm() throws IOException {
@@ -412,10 +441,10 @@ class IntentCaptureServiceTest {
     @DisplayName("build order step 45: which parts a task needs: a change for an order, a send when one is asked, "
             + "a read otherwise")
     void partsATaskNeeds() {
-        TaskSpec read = new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null, null);
-        TaskSpec order = new TaskSpec(TaskMode.WRITE, false, List.of(), null, null, false, null, null);
-        TaskSpec readAndSend = new TaskSpec(TaskMode.READ, false, List.of(), null, null, true, null, null);
-        TaskSpec orderAndSend = new TaskSpec(TaskMode.WRITE, false, List.of(), null, null, true, null, null);
+        TaskSpec read = TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null, null);
+        TaskSpec order = TaskFixtures.spec(TaskMode.WRITE, false, List.of(), null, null, false, null, null);
+        TaskSpec readAndSend = TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, true, null, null);
+        TaskSpec orderAndSend = TaskFixtures.spec(TaskMode.WRITE, false, List.of(), null, null, true, null, null);
         assertThat(IntentCaptureService.missingParts(read, forms())).containsExactly("read");
         assertThat(IntentCaptureService.missingParts(order, forms("read"))).containsExactly("change");
         assertThat(IntentCaptureService.missingParts(readAndSend, forms("read"))).containsExactly("send");

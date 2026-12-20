@@ -3,6 +3,8 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
@@ -29,6 +31,12 @@ import java.util.regex.Pattern;
  * "change"), the values it names and a change's direction. People read a request as one line the gateway words from
  * the door's wording ({@link RequestLines}); a summary kept before step 54 (format 1) has no line from the gateway, and
  * the screens word it as they did before.
+ *
+ * <p>Since build order step 64 it also lists each part of the request ({@link #PARTS}) with the same safe pieces: its
+ * action and effect, whether it was asked to be done and how, the values it names, a change's direction and quantity,
+ * an amount, and who a send goes to (you, someone named, or no one named); new values, dates, groups and scopes only as
+ * flags, never their text. The amounts the request names ({@link #CEILINGS}) and why it may offer to add values
+ * ({@link #OFFER}) are listed as codes.
  */
 final class TaskSummary {
 
@@ -51,6 +59,28 @@ final class TaskSummary {
     static final String QUANTITY = "quantity";
     static final String SEND = "send";
     static final String TO = "to";
+    // Build order step 64: each part of the request, the amounts it names and why it may offer to add values.
+    static final String PARTS = "parts";
+    static final String CEILINGS = "ceilings";
+    static final String OFFER = "offer";
+    static final String ACTION = "action";
+    static final String EFFECT = "effect";
+    static final String ASKED = "asked";
+    static final String MOOD = "mood";
+    static final String AMOUNT = "amount";
+    static final String MORE_TO = "moreTo";
+    static final String NEW_VALUES = "newValues";
+    static final String DATED = "dated";
+    static final String TO_GROUP = "toGroup";
+    static final String SCOPED = "scoped";
+    static final String CURRENCY = "currency";
+    static final String VALUE = "value";
+    static final String OP = "op";
+
+    /** The most parts a summary lists; the store keeps at most this many. */
+    static final int PARTS_MOST = 20;
+    /** A config pack's action name, as shown. */
+    static final Pattern ACTION_NAME = Pattern.compile("[a-z0-9][a-z0-9-]{0,39}");
 
     /** A direction as a config pack names one: a code. */
     static final Pattern DIRECTION_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,19}");
@@ -71,13 +101,39 @@ final class TaskSummary {
     static Map<String, Object> of(TaskSpec spec, String ownerEmail, long iat, long exp, DoorKinds kinds,
                                   int listedMost, int openLimit) {
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
-        boolean open = spec.open() || fallback;
+        boolean open = spec.mayOffer() || fallback;
         DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
 
-        // Each value once: by its key when it is a value of the kind, else as written.
+        Named named = named(spec.targets(), k, listedMost);
+        boolean change = spec.mode() == TaskMode.WRITE;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put(KIND, change ? CHANGE : READ);
+        out.put(NAMED, named.shown());
+        out.put(MORE_NAMED, named.more());
+        out.put(OPEN, open);
+        out.put(OPEN_LIMIT, open ? openLimit : null);
+        out.put(FALLBACK, fallback);
+        out.put(DIRECTION, change ? direction(spec.direction()) : null);
+        out.put(QUANTITY, change ? quantity(spec.quantity(), k) : null);
+        out.put(SEND, spec.sendAsked() ? Map.of(TO, recipient(spec.recipient(), ownerEmail, k)) : null);
+        out.put(PARTS, parts(spec, ownerEmail, k, listedMost));
+        out.put(CEILINGS, spec.ceilings() == null ? List.of()
+                : spec.ceilings().stream().limit(PARTS_MOST).map(TaskSummary::money).toList());
+        out.put(OFFER, spec.offer() == null ? List.of() : spec.offer().stream().map(TaskSummary::code).toList());
+        out.put("createdAt", Instant.ofEpochSecond(iat).toString());
+        out.put("expiresAt", Instant.ofEpochSecond(exp).toString());
+        return out;
+    }
+
+    /** The values listed by name, and how many more there are. */
+    private record Named(List<String> shown, int more) {
+    }
+
+    /** Each value once: by its key when it is a value of the kind, else as written; listed only when of the kind. */
+    private static Named named(List<TaskTarget> targets, DoorKinds k, int listedMost) {
         Map<String, Optional<ValueKind.Read>> all = new LinkedHashMap<>();
-        if (spec.targets() != null) {
-            for (TaskTarget t : spec.targets()) {
+        if (targets != null) {
+            for (TaskTarget t : targets) {
                 if (t != null && t.value() != null && !t.value().isBlank()) {
                     Optional<ValueKind.Read> read = k.read(DoorKinds.TARGET, t.value());
                     all.putIfAbsent(read.map(r -> "k" + r.key()).orElse("w" + t.value().trim()), read);
@@ -93,21 +149,76 @@ final class TaskSummary {
                 more++;
             }
         }
+        return new Named(shown, more);
+    }
 
-        boolean change = spec.mode() == TaskMode.WRITE;
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put(KIND, change ? CHANGE : READ);
-        out.put(NAMED, shown);
-        out.put(MORE_NAMED, more);
-        out.put(OPEN, open);
-        out.put(OPEN_LIMIT, open ? openLimit : null);
-        out.put(FALLBACK, fallback);
-        out.put(DIRECTION, change ? direction(spec.side()) : null);
-        out.put(QUANTITY, change ? quantity(spec.quantity(), k) : null);
-        out.put(SEND, spec.sendAsked() ? Map.of(TO, recipient(spec.recipient(), ownerEmail, k)) : null);
-        out.put("createdAt", Instant.ofEpochSecond(iat).toString());
-        out.put("expiresAt", Instant.ofEpochSecond(exp).toString());
+    /** Each part of the request in safe pieces (build order step 64). */
+    private static List<Map<String, Object>> parts(TaskSpec spec, String ownerEmail, DoorKinds k, int listedMost) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (spec.clauses() == null) {
+            return out;
+        }
+        for (Clause c : spec.clauses()) {
+            if (c == null || c.effect() == null || out.size() >= PARTS_MOST) {
+                continue;
+            }
+            Named named = named(c.targets(), k, listedMost);
+            Map<String, Object> p = new LinkedHashMap<>();
+            p.put(ACTION, c.action() != null && ACTION_NAME.matcher(c.action()).matches() ? c.action() : null);
+            p.put(EFFECT, code(c.effect()));
+            p.put(ASKED, c.polarity() == Clause.Polarity.DO);
+            p.put(MOOD, c.mood() == null ? null : code(c.mood()));
+            p.put(NAMED, named.shown());
+            p.put(MORE_NAMED, named.more());
+            if (c.direction() != null) {
+                p.put(DIRECTION, direction(c.direction()));
+            }
+            if (c.quantity() != null) {
+                p.put(QUANTITY, quantity(c.quantity(), k));
+            }
+            if (c.amount() != null) {
+                p.put(AMOUNT, money(c.amount()));
+            }
+            if (c.effect() == Clause.Effect.SEND) {
+                List<TaskSlot> to = c.recipients() == null ? List.of() : c.recipients();
+                p.put(TO, recipient(to.isEmpty() ? null : to.get(0), ownerEmail, k));
+                p.put(MORE_TO, Math.max(0, to.size() - 1));
+            }
+            if (c.newValues() != null && !c.newValues().isEmpty()) {
+                p.put(NEW_VALUES, c.newValues().size());
+            }
+            if (c.date() != null) {
+                p.put(DATED, true);
+            }
+            if (c.audience() != null) {
+                p.put(TO_GROUP, true);
+            }
+            if (c.scope() != null) {
+                p.put(SCOPED, true);
+            }
+            out.add(p);
+        }
         return out;
+    }
+
+    /** An amount as codes: its currency, its value in the currency's own form and how it was asked; never the words. */
+    private static Map<String, Object> money(Money m) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (m == null || m.op() == null) {
+            return out;
+        }
+        out.put(OP, code(m.op()));
+        if (m.op() != Money.Op.FULL && m.problem() == null) {
+            String shown = m.shown();
+            out.put(CURRENCY, m.currency());
+            out.put(VALUE, shown.substring(shown.indexOf(' ') + 1));
+        }
+        return out;
+    }
+
+    /** An engine code as screens read it: lower case, words joined by dashes ("NOTHING_NAMED": "nothing-named"). */
+    private static String code(Enum<?> e) {
+        return e.name().toLowerCase(Locale.ROOT).replace('_', '-');
     }
 
     private static String direction(TaskSlot slot) {

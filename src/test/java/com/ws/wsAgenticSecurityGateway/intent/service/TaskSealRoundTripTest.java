@@ -159,7 +159,7 @@ class TaskSealRoundTripTest {
         // The task store answers VALID only for the person who owns the task.
         TaskStore store = org.mockito.Mockito.mock(TaskStore.class);
         long exp = java.time.Instant.now().getEpochSecond() + 900;
-        com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec spec = new com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec(
+        com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec spec = com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.spec(
                 com.ws.wsAgenticSecurityGateway.intent.model.TaskMode.READ, true, List.of(), null, null, false, null,
                 new com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo(
                         com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod.MODEL, null, "m", "h", "p", "v"));

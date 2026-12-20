@@ -92,6 +92,19 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
             + "GROUP BY x.outcome", nativeQuery = true)
     List<Object[]> readerOutcomes(@Param("tenant") String tenant, @Param("from") LocalDateTime from);
 
+    /** Build order step 64: whether the one-request-per-turn key exists (1 when the table was created correctly). */
+    @Query(value = "select count(*) from pg_constraint where conname = 'uk_intent_task_turn' "
+            + "and conrelid = to_regclass('ws_agentic_security.intent_task')", nativeQuery = true)
+    long countTurnKey();
+
+    /**
+     * Build order step 64: how many stored requests' bytes don't have this mark, a LIKE pattern for the current format's
+     * text (so are in another format). Text only: a row that isn't JSON is counted, not a failure.
+     */
+    @Query(value = "select count(*) from ws_agentic_security.intent_task t where t.task_json not like :mark",
+            nativeQuery = true)
+    long countNotMarked(@Param("mark") String mark);
+
     /** Build order step 13: a tenant's task's status and expiry, for whether an admin can still end it. */
     interface OpenView {
         String getStatus();

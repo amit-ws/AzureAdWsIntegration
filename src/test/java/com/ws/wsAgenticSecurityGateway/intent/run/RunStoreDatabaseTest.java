@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,7 +62,7 @@ class RunStoreDatabaseTest {
     }
 
     private TaskRef task(String turn, Instant at) {
-        TaskSpec spec = new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null,
+        TaskSpec spec = TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "test-model", null, "p1", "v1"));
         return tasks.create(new NewTask(tenant, SUB, IDP, "agent-console", "person@example.com", "person", turn,
                 "look something up", spec, null), at);

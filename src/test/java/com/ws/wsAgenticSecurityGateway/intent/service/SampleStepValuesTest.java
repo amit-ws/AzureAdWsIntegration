@@ -25,6 +25,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.service.SampleRequestValues;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -89,7 +90,7 @@ class SampleStepValuesTest {
     }
 
     private static TaskSpec spec(TaskMode mode, CaptureMethod method, String cause) {
-        return new TaskSpec(mode, false, List.of(new TaskTarget("ACME", 0, 4, TaskTarget.Provenance.LITERAL)), null,
+        return TaskFixtures.spec(mode, false, List.of(new TaskTarget("ACME", 0, 4, TaskTarget.Provenance.LITERAL)), null,
                 null, false, null, new CaptureInfo(method, cause, "m", "h", "p", "v"));
     }
 

@@ -69,6 +69,7 @@ import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
 import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsMintException;
 import com.ws.wsAgenticSecurityGateway.support.Steps;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -691,7 +692,7 @@ class ApprovedRunTest {
         registry = new TaskStateRegistry(props);
         TaskStore store = mock(TaskStore.class);
         long exp = Instant.now().getEpochSecond() + 900;
-        TaskSpec spec = new TaskSpec(TaskMode.WRITE, false,
+        TaskSpec spec = TaskFixtures.spec(TaskMode.WRITE, false,
                 List.of(new TaskTarget("TSLA", 0, 4, TaskTarget.Provenance.LITERAL)), new TaskSlot("BUY", 0, 1),
                 new TaskSlot("10", 0, 1), sendAsked, sendAsked ? new TaskSlot("me", 0, 1) : null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));

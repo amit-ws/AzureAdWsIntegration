@@ -80,6 +80,7 @@ import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
 import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
 import com.ws.wsAgenticSecurityGateway.support.Steps;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -340,32 +341,32 @@ class FinanceGoldenNetTest {
     }
 
     private static TaskSpec tesla() {
-        return new TaskSpec(TaskMode.READ, false, List.of(new TaskTarget("TSLA", 9, 14, TaskTarget.Provenance.MAPPED)),
+        return TaskFixtures.spec(TaskMode.READ, false, List.of(new TaskTarget("TSLA", 9, 14, TaskTarget.Provenance.MAPPED)),
                 null, null, false, null, modelCapture());
     }
 
     private static TaskSpec buyMsft() {
-        return new TaskSpec(TaskMode.WRITE, false, List.of(new TaskTarget("MSFT", 7, 11, TaskTarget.Provenance.LITERAL)),
+        return TaskFixtures.spec(TaskMode.WRITE, false, List.of(new TaskTarget("MSFT", 7, 11, TaskTarget.Provenance.LITERAL)),
                 new TaskSlot("BUY", 0, 3), new TaskSlot("10", 4, 6), false, null, modelCapture());
     }
 
     private static TaskSpec emailNews() {
-        return new TaskSpec(TaskMode.READ, false, List.of(new TaskTarget("TSLA", 22, 26, TaskTarget.Provenance.LITERAL)),
+        return TaskFixtures.spec(TaskMode.READ, false, List.of(new TaskTarget("TSLA", 22, 26, TaskTarget.Provenance.LITERAL)),
                 null, null, true, new TaskSlot("me", 6, 8), modelCapture());
     }
 
     private static TaskSpec newsOnly() {
-        return new TaskSpec(TaskMode.READ, false, List.of(new TaskTarget("TSLA", 10, 14, TaskTarget.Provenance.LITERAL)),
+        return TaskFixtures.spec(TaskMode.READ, false, List.of(new TaskTarget("TSLA", 10, 14, TaskTarget.Provenance.LITERAL)),
                 null, null, false, null, modelCapture());
     }
 
     private static TaskSpec openCompare() {
-        return new TaskSpec(TaskMode.READ, true, List.of(new TaskTarget("TSLA", 8, 13, TaskTarget.Provenance.MAPPED)),
+        return TaskFixtures.spec(TaskMode.READ, true, List.of(new TaskTarget("TSLA", 8, 13, TaskTarget.Provenance.MAPPED)),
                 null, null, false, null, modelCapture());
     }
 
     private static TaskSpec fallback() {
-        return new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null, fallbackCapture("timeout"));
+        return TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null, fallbackCapture("timeout"));
     }
 
     private static Scenario scenario(String id, String about, String words, TaskSpec spec, Step... steps) {
@@ -1173,10 +1174,10 @@ class FinanceGoldenNetTest {
         }
         List<String> parts = new ArrayList<>();
         parts.add(spec.mode().name());
-        parts.add(spec.open() ? "open" : "closed");
+        parts.add(spec.mayOffer() ? "open" : "closed");
         parts.add("companies " + (spec.targets().isEmpty() ? "none" : String.join(", ", spec.targets().stream()
                 .map(t -> t.value() + " (" + t.prov().name().toLowerCase(java.util.Locale.ROOT) + ")").toList())));
-        parts.add("side " + (spec.side() == null ? "-" : spec.side().value()));
+        parts.add("side " + (spec.direction() == null ? "-" : spec.direction().value()));
         parts.add("quantity " + (spec.quantity() == null ? "-" : spec.quantity().value()));
         parts.add(spec.sendAsked() ? "send to " + (spec.recipient() == null ? "no one named" : spec.recipient().value())
                 : "no send");

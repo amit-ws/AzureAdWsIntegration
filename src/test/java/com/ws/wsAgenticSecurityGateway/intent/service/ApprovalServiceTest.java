@@ -66,6 +66,7 @@ import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -177,7 +178,7 @@ class ApprovalServiceTest {
         long exp = Instant.now().getEpochSecond() + 900;
         state = registry.register(taskId, Instant.ofEpochSecond(exp));
         envelope = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "agent-console",
-                EMAIL), "turn", "w", new TaskSpec(TaskMode.WRITE, false, List.of(), null, null, false, null,
+                EMAIL), "turn", "w", TaskFixtures.spec(TaskMode.WRITE, false, List.of(), null, null, false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")), exp - 900, exp);
         taskIs(TaskCheck.Result.VALID);
         person = new ApprovalGuard.Person(SUB, IDP, TENANT, "amit", Instant.now().minusSeconds(30));
@@ -1366,7 +1367,7 @@ class ApprovalServiceTest {
     /** The request is an order: buy 10 MSFT, sent to the person themselves. */
     private void orderRequest() {
         envelope = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "agent-console",
-                EMAIL), "turn-1", "w", new TaskSpec(TaskMode.WRITE, false, List.of(target("MSFT")),
+                EMAIL), "turn-1", "w", TaskFixtures.spec(TaskMode.WRITE, false, List.of(target("MSFT")),
                 new TaskSlot("BUY", 0, 3), new TaskSlot("10", 4, 6), false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")), envelope.iat(), envelope.exp());
         taskIs(TaskCheck.Result.VALID);
@@ -1716,7 +1717,7 @@ class ApprovalServiceTest {
     @SuppressWarnings("unchecked")
     void taskView() throws Exception {
         long now = Instant.now().getEpochSecond();
-        TaskSpec research = new TaskSpec(TaskMode.READ, false,
+        TaskSpec research = TaskFixtures.spec(TaskMode.READ, false,
                 List.of(target("TSLA"), target("F"), target("GM"), target("NVDA"), target("tesla motors inc")),
                 null, null, true, new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot(EMAIL, 0, 1),
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
@@ -1765,7 +1766,7 @@ class ApprovalServiceTest {
     @SuppressWarnings("unchecked")
     void taskViewOrderAndStatus() throws Exception {
         long now = Instant.now().getEpochSecond();
-        TaskSpec order = new TaskSpec(TaskMode.WRITE, false, List.of(target("MSFT")),
+        TaskSpec order = TaskFixtures.spec(TaskMode.WRITE, false, List.of(target("MSFT")),
                 new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("BUY", 0, 3),
                 new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("10", 4, 6), true,
                 new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("boss@corp.example", 0, 1),
@@ -1778,7 +1779,7 @@ class ApprovalServiceTest {
                 .containsEntry("line", "An order: buy 10 MSFT, then send the result to a named recipient");
         assertThat(new ObjectMapper().writeValueAsString(task)).doesNotContain("boss@corp.example");
 
-        TaskSpec odd = new TaskSpec(TaskMode.WRITE, false, List.of(), null,
+        TaskSpec odd = TaskFixtures.spec(TaskMode.WRITE, false, List.of(), null,
                 new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("1e3", 0, 3), false, null,
                 new CaptureInfo(CaptureMethod.FALLBACK, "timeout", null, null, "p", "v"));
         ownTurn(odd, "STOPPED", now - 60, now + 240);
@@ -1806,7 +1807,7 @@ class ApprovalServiceTest {
         assertThat(unknown.status()).isEqualTo(404);
         assertThat(unknown.body()).isEqualTo(Map.of("error", "This request wasn't found.", "intent", "off"));
         long now = Instant.now().getEpochSecond();
-        ownTurn(new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+        ownTurn(TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")), "ACTIVE", now, now + 900);
         ApprovalService.Reply other = view().forTurn(new ApprovalGuard.Person("someone-else", IDP, TENANT, "x",
                 null), "turn-1", Instant.now());
@@ -1866,7 +1867,7 @@ class ApprovalServiceTest {
     @SuppressWarnings("unchecked")
     void taskViewOnlyOwnIntactApprovals() {
         long now = Instant.now().getEpochSecond();
-        ownTurn(new TaskSpec(TaskMode.READ, false, List.of(target("TSLA")), null, null, false, null,
+        ownTurn(TaskFixtures.spec(TaskMode.READ, false, List.of(target("TSLA")), null, null, false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")), "ACTIVE", now - 60, now + 840);
         UUID mine = quoteHold();
         UUID theirs = foreignOwnerHold();

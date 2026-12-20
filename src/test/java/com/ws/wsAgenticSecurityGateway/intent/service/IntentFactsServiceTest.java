@@ -45,6 +45,7 @@ import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.support.Steps;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -175,7 +176,7 @@ class IntentFactsServiceTest {
         for (String t : tickers) {
             targets.add(new TaskTarget(t, 0, t.length(), TaskTarget.Provenance.LITERAL));
         }
-        return new TaskSpec(mode, open, targets, side != null ? new TaskSlot(side, 0, 1) : null,
+        return TaskFixtures.spec(mode, open, targets, side != null ? new TaskSlot(side, 0, 1) : null,
                 quantity != null ? new TaskSlot(quantity, 0, 1) : null, sendAsked,
                 recipient != null ? new TaskSlot(recipient, 0, 1) : null, capture(method));
     }
@@ -626,7 +627,7 @@ class IntentFactsServiceTest {
             + "saying so, never telling the person to send it again; reads still work")
     void notSetUpTask() {
         TaskSpec base = spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK);
-        givenTask(new TaskSpec(base.mode(), base.open(), base.targets(), base.side(), base.quantity(), base.sendAsked(),
+        givenTask(TaskFixtures.spec(base.mode(), base.mayOffer(), base.targets(), base.direction(), base.quantity(), base.sendAsked(),
                 base.recipient(), new CaptureInfo(CaptureMethod.FALLBACK, "no-request-form", "m", "h", "p", "v")));
         String notSetUp = "this app isn't set up to read requests like yours yet, so nothing can be changed or sent "
                 + "for it until an administrator sets it up";

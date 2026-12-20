@@ -255,6 +255,19 @@ public class IntentProperties {
         /** At most this many named targets per request; each door's config pack may lower it (build order step 62). */
         private int maxTargets = 10;
 
+        /**
+         * The gateway's own currency (ISO 4217; build order step 64): what an amount written with a sign or word several
+         * currencies share ("$", "dollars", "¥") reads as at a door whose config pack names no currency of that
+         * family. An amount whose currency can't be told is not kept. Blank: such amounts are kept only at doors whose
+         * config pack names their currency.
+         */
+        private String baseCurrency = "USD";
+
+        /** The base currency as the reader takes it: null when blank. */
+        public String baseCurrencyOrNull() {
+            return baseCurrency == null || baseCurrency.isBlank() ? null : baseCurrency.trim();
+        }
+
         /** Cap on the model's answer length. */
         private int maxOutputTokens = 256;
 

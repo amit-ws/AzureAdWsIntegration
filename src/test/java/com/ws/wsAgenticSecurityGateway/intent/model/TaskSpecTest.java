@@ -1,0 +1,146 @@
+package com.ws.wsAgenticSecurityGateway.intent.model;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The request record, format 2 (build order step 64): each part with its values, and the views the checks read until
+ * each step is matched to one part. A part asked not to be done never counts as asked, and a value named by a read is
+ * never who a send goes to.
+ */
+class TaskSpecTest {
+
+    private static final CaptureInfo MODEL = new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v");
+    private static final TaskTarget AI202 = new TaskTarget("AI 202", 0, 6, TaskTarget.Provenance.LITERAL);
+    private static final TaskTarget BA117 = new TaskTarget("BA 117", 7, 13, TaskTarget.Provenance.LITERAL);
+    private static final TaskSlot UP = new TaskSlot("UP", 14, 16);
+    private static final TaskSlot TWO = new TaskSlot("2", 17, 18);
+    private static final TaskSlot ME = new TaskSlot("me", 19, 21);
+    private static final TaskSlot CREW = new TaskSlot("crew@example.com", 22, 38);
+
+    private static Clause part(Clause.Effect effect, Clause.Polarity polarity, List<TaskTarget> targets,
+                               TaskSlot direction, TaskSlot quantity, List<TaskSlot> to) {
+        return new Clause("act", effect, polarity, Clause.Mood.PLAIN, targets, direction, null, quantity, null,
+                List.of(), to, null, null);
+    }
+
+    private static TaskSpec spec(Clause... parts) {
+        return new TaskSpec(List.of(parts), List.of(), List.of(), List.of(), MODEL);
+    }
+
+    @Nested
+    @DisplayName("the views the checks read")
+    class Views {
+
+        @Test
+        @DisplayName("a change asked to be done makes the request a change; one asked not to be done doesn't")
+        void mode() {
+            assertThat(spec(part(Clause.Effect.CHANGE, Clause.Polarity.DO, List.of(AI202), UP, TWO, List.of())).mode())
+                    .isEqualTo(TaskMode.WRITE);
+            TaskSpec dont = spec(part(Clause.Effect.READ, Clause.Polarity.DO, List.of(AI202), null, null, List.of()),
+                    part(Clause.Effect.CHANGE, Clause.Polarity.DO_NOT, List.of(AI202), UP, TWO, List.of()));
+            assertThat(dont.mode()).isEqualTo(TaskMode.READ);
+            assertThat(dont.direction()).isNull();
+            assertThat(dont.quantity()).isNull();
+            assertThat(spec().mode()).isEqualTo(TaskMode.READ);
+        }
+
+        @Test
+        @DisplayName("a send counts only when a send part is asked to be done, and its first recipient is who it goes to")
+        void send() {
+            TaskSpec s = spec(part(Clause.Effect.READ, Clause.Polarity.DO, List.of(AI202), null, null, List.of()),
+                    part(Clause.Effect.SEND, Clause.Polarity.DO, List.of(AI202), null, null, List.of(ME, CREW)));
+            assertThat(s.sendAsked()).isTrue();
+            assertThat(s.recipient()).isEqualTo(ME);
+            TaskSpec dont = spec(part(Clause.Effect.SEND, Clause.Polarity.DO_NOT, List.of(AI202), null, null,
+                    List.of(CREW)));
+            assertThat(dont.sendAsked()).isFalse();
+            assertThat(dont.recipient()).isNull();
+            assertThat(spec(part(Clause.Effect.SEND, Clause.Polarity.DO, List.of(), null, null, List.of()))
+                    .recipient()).isNull();
+        }
+
+        @Test
+        @DisplayName("every value named once, in the order the parts name them, whichever part names it")
+        void targets() {
+            TaskSpec s = spec(part(Clause.Effect.READ, Clause.Polarity.DO, List.of(AI202, BA117), null, null, List.of()),
+                    part(Clause.Effect.SEND, Clause.Polarity.DO, List.of(BA117, AI202), null, null, List.of(ME)),
+                    part(Clause.Effect.CHANGE, Clause.Polarity.DO_NOT, List.of(BA117), null, null, List.of()));
+            assertThat(s.targets()).containsExactly(AI202, BA117);
+            assertThat(spec().targets()).isEmpty();
+            assertThat(new TaskSpec(null, List.of(), List.of(), List.of(), MODEL).targets()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("which way and how many come from the first change asked to be done")
+        void firstChange() {
+            TaskSlot down = new TaskSlot("DOWN", 30, 34);
+            TaskSpec s = spec(part(Clause.Effect.CHANGE, Clause.Polarity.DO_NOT, List.of(AI202), down, null, List.of()),
+                    part(Clause.Effect.CHANGE, Clause.Polarity.DO, List.of(AI202), UP, TWO, List.of()),
+                    part(Clause.Effect.CHANGE, Clause.Polarity.DO, List.of(BA117), down, null, List.of()));
+            assertThat(s.direction()).isEqualTo(UP);
+            assertThat(s.quantity()).isEqualTo(TWO);
+            assertThat(s.asked(Clause.Effect.CHANGE)).hasSize(2);
+        }
+
+        @Test
+        @DisplayName("it may offer to add values only when it says why")
+        void offer() {
+            assertThat(spec().mayOffer()).isFalse();
+            assertThat(new TaskSpec(List.of(), List.of(), List.of(), List.of(OfferCause.UNNAMED), MODEL).mayOffer())
+                    .isTrue();
+            assertThat(new TaskSpec(List.of(), List.of(), List.of(), null, MODEL).mayOffer()).isFalse();
+        }
+    }
+
+    @Nested
+    @DisplayName("its stored form")
+    class Stored {
+
+        private final ObjectMapper strict = JsonMapper.builder()
+                .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+                .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+                .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
+                .build();
+
+        @Test
+        @DisplayName("keeps only the record's own fields, never the views, and reads back to the same record")
+        void roundTrip() throws Exception {
+            Clause change = new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.CONDITION,
+                    List.of(AI202), UP, new Money("EUR", 30000L, Money.Op.LE, 40, 44), TWO, new TaskSlot("today", 45, 50),
+                    List.of(new Clause.NewValue("AI 202", "18:30", 51, 56)), List.of(), null, null);
+            Clause send = new Clause(null, Clause.Effect.SEND, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(AI202),
+                    null, null, null, null, List.of(), List.of(ME), new TaskSlot("the crew", 57, 65), null);
+            TaskSpec s = new TaskSpec(List.of(change, send),
+                    List.of(new ExcludedValue("target", "BA 117", 7, 13)),
+                    List.of(new Money(null, null, Money.Op.FULL, 66, 73)),
+                    List.of(OfferCause.UNNAMED), MODEL);
+            byte[] bytes = CanonicalJson.bytes(s);
+            JsonNode tree = strict.readTree(bytes);
+            assertThat(tree.fieldNames()).toIterable()
+                    .containsExactly("capture", "ceilings", "clauses", "excluded", "offer");
+            assertThat(tree.get("clauses").get(0).fieldNames()).toIterable().containsExactly("action", "amount",
+                    "audience", "date", "direction", "effect", "mood", "newValues", "polarity", "quantity",
+                    "recipients", "scope", "targets");
+            assertThat(tree.get("clauses").get(0).get("amount").fieldNames()).toIterable()
+                    .containsExactly("currency", "end", "minor", "op", "start");
+            assertThat(new String(bytes, StandardCharsets.UTF_8)).doesNotContain("\"mode\"")
+                    .doesNotContain("\"sendAsked\"").doesNotContain("\"asked\"").doesNotContain("\"shown\"");
+            TaskSpec back = strict.readValue(bytes, TaskSpec.class);
+            assertThat(back).isEqualTo(s);
+            assertThat(CanonicalJson.bytes(back)).isEqualTo(bytes);
+        }
+    }
+}

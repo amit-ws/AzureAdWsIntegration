@@ -1,7 +1,9 @@
 package com.ws.wsAgenticSecurityGateway.intent.support;
 
+import com.ws.wsAgenticSecurityGateway.intent.capture.LegacyFormMapper;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
@@ -12,8 +14,11 @@ import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -90,7 +95,25 @@ public final class TaskFixtures {
      * capture service builds it.
      */
     public static TaskSpec fallback(String cause) {
-        return new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null, fallbackCapture(cause));
+        return LegacyFormMapper.notRead(fallbackCapture(cause));
+    }
+
+    /**
+     * A request record built the way today's reader writes it (build order step 64): one read or change part with every
+     * named value, and a send part when a send was asked. {@code open} becomes the reason the reader would give: nothing
+     * named, or values referred to without being named.
+     */
+    public static TaskSpec spec(TaskMode mode, boolean open, List<TaskTarget> targets, TaskSlot direction,
+                                TaskSlot quantity, boolean sendAsked, TaskSlot recipient, CaptureInfo capture) {
+        if (capture != null && capture.method() == CaptureMethod.FALLBACK) {
+            return LegacyFormMapper.notRead(capture);
+        }
+        Set<OfferCause> offer = EnumSet.noneOf(OfferCause.class);
+        if (open) {
+            offer.add(targets == null || targets.isEmpty() ? OfferCause.NOTHING_NAMED : OfferCause.UNNAMED);
+        }
+        return LegacyFormMapper.map(new LegacyFormMapper.Reading(mode, targets == null ? List.of() : targets,
+                direction, quantity, sendAsked, recipient, offer, List.of()), Map.of(), capture);
     }
 
     /** A task the person typed, as words plus what was understood from them. */
@@ -171,7 +194,7 @@ public final class TaskFixtures {
                 int[] span = span(spanned.get(i));
                 built.add(new TaskTarget(targets.get(i), span[0], span[1], provenance.get(i)));
             }
-            return new TaskSpec(mode, open, List.copyOf(built), slotOf(side), slotOf(quantity), sendAsked,
+            return spec(mode, open, List.copyOf(built), slotOf(side), slotOf(quantity), sendAsked,
                     slotOf(recipient), capture);
         }
 
@@ -269,8 +292,11 @@ public final class TaskFixtures {
             return this;
         }
 
+        /** The task store's format since build order step 64. */
+        public static final int FORMAT = 2;
+
         public TaskEnvelope build() {
-            return new TaskEnvelope(1, id.toString(), tenant, new TaskEnvelope.Owner(sub, idp, azp, email), turnId,
+            return new TaskEnvelope(FORMAT, id.toString(), tenant, new TaskEnvelope.Owner(sub, idp, azp, email), turnId,
                     wordsS256, spec, iat, exp);
         }
     }

@@ -639,7 +639,7 @@ public class IntentFactsService {
 
         // The task
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
-        boolean open = spec.open() || fallback;
+        boolean open = spec.mayOffer() || fallback;
         Map<String, String> named = named(spec, kinds);
 
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
@@ -877,7 +877,7 @@ public class IntentFactsService {
         Optional<ToolLabel> label = readByKind ? Optional.empty() : labels.labelForHop(hop, tenant);
         boolean toolChanged = !readByKind && label.isEmpty() && labels.changedForHop(hop, tenant).isPresent();
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
-        boolean open = spec.open() || fallback;
+        boolean open = spec.mayOffer() || fallback;
         DoorKinds kinds = kindsFor(tenant, envelope);
         // Limits as the door's config pack sets them, never above the gateway's own (build order step 62).
         DoorLimits limits = limitsFor(tenant, envelope);
@@ -929,8 +929,8 @@ public class IntentFactsService {
                 if (!unnamed.isEmpty()) {
                     return OffTask.off(unnamedReason(effect, unnamed, named, words));
                 }
-                if (spec.side() != null && label.sideArg() != null) {
-                    String want = spec.side().value();
+                if (spec.direction() != null && label.sideArg() != null) {
+                    String want = spec.direction().value();
                     if (notOnePlainValue(args, label.sideArg())) {
                         return OffTask.off(words.reason(ReasonCode.NOT_ONE_VALUE, fills("asked", want)));
                     }

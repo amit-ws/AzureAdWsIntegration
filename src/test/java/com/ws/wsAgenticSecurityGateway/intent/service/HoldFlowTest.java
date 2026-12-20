@@ -34,6 +34,7 @@ import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -122,7 +123,7 @@ class HoldFlowTest {
         state = registry.register(taskId, Instant.ofEpochSecond(exp));
         envelope = new TaskEnvelope(1, taskId.toString(), TENANT,
                 new TaskEnvelope.Owner(SUB, IDP, "agent-console", "person@example.com"), "turn", "w",
-                new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null,
+                TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null,
                         new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")), exp - 900, exp);
     }
 

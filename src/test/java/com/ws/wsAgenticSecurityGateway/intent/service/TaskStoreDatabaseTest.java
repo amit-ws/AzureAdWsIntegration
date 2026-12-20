@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -58,7 +59,7 @@ class TaskStoreDatabaseTest {
 
     private NewTask newTask(String turn) {
         int at = WORDS.indexOf("aaa");
-        TaskSpec spec = new TaskSpec(TaskMode.READ, false,
+        TaskSpec spec = TaskFixtures.spec(TaskMode.READ, false,
                 List.of(new TaskTarget("AAA", at, at + 3, TaskTarget.Provenance.MAPPED)),
                 null, null, false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "test-model", null, "p1", "v1"));
@@ -204,5 +205,19 @@ class TaskStoreDatabaseTest {
         created.add(on.id());
         assertThat(repository.findById(on.id()).orElseThrow().isWatchOnly()).as("the older form: no mark").isFalse();
         assertThat(store.markEnforced(on.id())).isFalse();
+    }
+
+    @Test
+    @DisplayName("build order step 64: the startup check's queries run on the real table: the one-request-per-turn key "
+            + "is there, and a request of this format carries the format's mark, so it isn't counted as an older one")
+    void startupQueries() {
+        assertThat(repository.countTurnKey()).isEqualTo(1L);
+        String mark = "%" + TaskStore.FORMAT_MARK + "%";
+        long before = repository.countNotMarked(mark);
+        TaskRef ref = store.create(newTask("db-turn-v2"), Instant.now());
+        created.add(ref.id());
+        assertThat(repository.countNotMarked(mark)).isEqualTo(before);
+        assertThat(repository.findById(ref.id()).orElseThrow().getTaskJson()).contains(TaskStore.FORMAT_MARK);
+        store.checkStoredFormat();
     }
 }

@@ -67,6 +67,11 @@ public class RunReportService {
     private static final int SUMMARY_FIELDS = 20;
     private static final java.util.regex.Pattern SUMMARY_KEY = java.util.regex.Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,40}");
     private static final java.util.regex.Pattern SUMMARY_TOKEN = java.util.regex.Pattern.compile("[A-Za-z0-9._:+-]{1,40}");
+    /**
+     * Build order step 64: the summary's lists of rows (each part of the request, and the amounts it names). Each row is
+     * kept with the same short single-token values, lists of them and one level of such fields, and nothing deeper.
+     */
+    private static final Set<String> SUMMARY_ROWS = Set.of("parts", "ceilings");
     private static final LocalDateTime END_OF_TIME = LocalDateTime.of(9999, 12, 31, 0, 0);
     private static final UUID LAST_ID = new UUID(-1L, -1L);
 
@@ -493,13 +498,39 @@ public class RunReportService {
         ObjectNode out = JsonNodeFactory.instance.objectNode();
         recorded.fields().forEachRemaining(f -> {
             if (!"taskId".equals(f.getKey()) && SUMMARY_KEY.matcher(f.getKey()).matches()) {
-                JsonNode v = summaryValue(f.getValue(), true);
+                JsonNode v = SUMMARY_ROWS.contains(f.getKey()) ? summaryRows(f.getValue())
+                        : summaryValue(f.getValue(), true);
                 if (v != null) {
                     out.set(f.getKey(), v);
                 }
             }
         });
         return out.isEmpty() ? null : out;
+    }
+
+    /**
+     * A list of rows: each row an object of short single-token values, lists of them, and one level of objects with
+     * such values only. Anything else in a row, and anything in the list that isn't a row, stays out.
+     */
+    private static JsonNode summaryRows(JsonNode v) {
+        if (v == null || !v.isArray() || v.size() > SUMMARY_FIELDS) {
+            return null;
+        }
+        ArrayNode rows = JsonNodeFactory.instance.arrayNode();
+        for (JsonNode item : v) {
+            if (!item.isObject() || item.size() > SUMMARY_FIELDS) {
+                continue;
+            }
+            ObjectNode row = JsonNodeFactory.instance.objectNode();
+            item.fields().forEachRemaining(f -> {
+                JsonNode x = SUMMARY_KEY.matcher(f.getKey()).matches() ? summaryValue(f.getValue(), true) : null;
+                if (x != null) {
+                    row.set(f.getKey(), x);
+                }
+            });
+            rows.add(row);
+        }
+        return rows;
     }
 
     private static JsonNode summaryValue(JsonNode v, boolean nest) {

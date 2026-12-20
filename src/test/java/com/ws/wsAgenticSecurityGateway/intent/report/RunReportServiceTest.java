@@ -945,5 +945,29 @@ class RunReportServiceTest {
         org.mockito.Mockito.when(previews.byCorrelation(any(), any())).thenThrow(new IllegalStateException("down"));
         assertThat(step(service.report(run("ON")), "corr-02-order").get("previews")).isEqualTo(List.of());
     }
+
+    @Test
+    @DisplayName("build order step 64: each part of the request and its amounts are kept as rows of short codes; words, "
+            + "deeper objects and anything that isn't a row stay out")
+    void partsAsRows() throws IOException {
+        com.fasterxml.jackson.databind.JsonNode recorded = JSON.readTree("{\"kind\":\"change\",\"parts\":["
+                + "{\"action\":\"rebook\",\"effect\":\"change\",\"asked\":true,\"mood\":\"plain\","
+                + "\"named\":[\"AI202\",\"not a code\"],\"moreNamed\":1,\"amount\":{\"op\":\"le\","
+                + "\"currency\":\"EUR\",\"value\":\"300.00\",\"deep\":{\"x\":\"y\"}},\"words\":\"rebook my flight\"},"
+                + "\"not a row\",{\"effect\":\"send\",\"to\":\"you\",\"moreTo\":0}],"
+                + "\"ceilings\":[{\"op\":\"le\",\"currency\":\"EUR\",\"value\":\"300.00\"},[\"nested\"]],"
+                + "\"offer\":[\"unnamed\",\"comparison words\"]}");
+        assertThat(RunReportService.safeSummary(recorded).toString()).isEqualTo("{\"kind\":\"change\",\"parts\":["
+                + "{\"action\":\"rebook\",\"effect\":\"change\",\"asked\":true,\"mood\":\"plain\","
+                + "\"named\":[\"AI202\"],\"moreNamed\":1,\"amount\":{\"op\":\"le\",\"currency\":\"EUR\","
+                + "\"value\":\"300.00\"}},{\"effect\":\"send\",\"to\":\"you\",\"moreTo\":0}],"
+                + "\"ceilings\":[{\"op\":\"le\",\"currency\":\"EUR\",\"value\":\"300.00\"}],"
+                + "\"offer\":[\"unnamed\"]}");
+        StringBuilder many = new StringBuilder("{\"parts\":[");
+        for (int i = 0; i < 21; i++) {
+            many.append(i == 0 ? "" : ",").append("{\"effect\":\"read\"}");
+        }
+        assertThat(RunReportService.safeSummary(JSON.readTree(many + "]}"))).as("too many rows: none kept").isNull();
+    }
 }
 

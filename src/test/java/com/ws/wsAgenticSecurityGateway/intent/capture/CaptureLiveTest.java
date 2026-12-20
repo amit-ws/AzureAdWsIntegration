@@ -105,8 +105,8 @@ class CaptureLiveTest {
             Set<String> got = new TreeSet<>();
             s.targets().stream().map(TaskTarget::value).forEach(got::add);
             System.out.printf("%-6d %-7s %-18s %-5s %-5s %-5s %-6s  %s%s  cache_n=%.0f prompt_n=%.0f predicted_n=%.0f%n",
-                    r.latencyMs(), "MODEL".equals(r.outcome()) ? s.mode() : r.outcome(), got, s.open(), s.sendAsked(),
-                    s.side() == null ? "-" : s.side().value(), s.quantity() == null ? "-" : s.quantity().value(),
+                    r.latencyMs(), "MODEL".equals(r.outcome()) ? s.mode() : r.outcome(), got, s.mayOffer(), s.sendAsked(),
+                    s.direction() == null ? "-" : s.direction().value(), s.quantity() == null ? "-" : s.quantity().value(),
                     c.words(), r.drops().isEmpty() ? "" : "  dropped " + r.drops(),
                     r.timings().getOrDefault("cache_n", -1.0), r.timings().getOrDefault("prompt_n", -1.0),
                     r.timings().getOrDefault("predicted_n", -1.0));
@@ -143,14 +143,14 @@ class CaptureLiveTest {
         if (!got.equals(new TreeSet<>(c.targets()))) {
             return "targets " + got + ", expected " + new TreeSet<>(c.targets());
         }
-        if (c.open() != null && s.open() != c.open()) {
-            return "open " + s.open() + ", expected " + c.open();
+        if (c.open() != null && s.mayOffer() != c.open()) {
+            return "open " + s.mayOffer() + ", expected " + c.open();
         }
         if (c.send() != null && s.sendAsked() != c.send()) {
             return "send " + s.sendAsked() + ", expected " + c.send();
         }
-        if (c.side() != null && (s.side() == null || !c.side().equals(s.side().value()))) {
-            return "side " + (s.side() == null ? null : s.side().value()) + ", expected " + c.side();
+        if (c.side() != null && (s.direction() == null || !c.side().equals(s.direction().value()))) {
+            return "side " + (s.direction() == null ? null : s.direction().value()) + ", expected " + c.side();
         }
         if (c.quantity() != null && (s.quantity() == null || !c.quantity().equals(s.quantity().value()))) {
             return "quantity " + (s.quantity() == null ? null : s.quantity().value()) + ", expected " + c.quantity();

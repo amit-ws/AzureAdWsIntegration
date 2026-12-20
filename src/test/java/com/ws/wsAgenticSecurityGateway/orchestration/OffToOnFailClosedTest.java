@@ -62,6 +62,7 @@ import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.sts.model.TaskRefClaim;
 import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
 import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -239,7 +240,7 @@ class OffToOnFailClosedTest {
 
     private static TaskEnvelope envelope(UUID id) {
         long exp = Instant.now().getEpochSecond() + 900;
-        TaskSpec spec = new TaskSpec(TaskMode.READ, false,
+        TaskSpec spec = TaskFixtures.spec(TaskMode.READ, false,
                 List.of(new TaskTarget("TSLA", 0, 4, TaskTarget.Provenance.LITERAL)), null, null, false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
         return new TaskEnvelope(1, id.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "agent-console", null),

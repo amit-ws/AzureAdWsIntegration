@@ -30,6 +30,7 @@ import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -303,7 +304,7 @@ class RunReportDatabaseTest {
             + "report of a Watch run adds the checks' time")
     void captureTime() {
         Instant at = now();
-        TaskSpec spec = new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null,
+        TaskSpec spec = TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "test-model", null, "p1", "v1"));
         TaskRef ref = tasks.create(new NewTask(tenant, SUB, IDP, "agent-console", "person@example.com", "person",
                 "turn-cap", "look something up", spec, null), at);

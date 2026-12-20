@@ -13,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.intent.run.RunKey;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,12 +64,12 @@ class ReaderReportDatabaseTest {
     private final Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
 
     private static TaskSpec read() {
-        return new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null,
+        return TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "test-model", null, "p1", "v1"));
     }
 
     private static TaskSpec fellBack(String cause) {
-        return new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+        return TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
                 new CaptureInfo(CaptureMethod.FALLBACK, cause, "test-model", null, "p1", "v1"));
     }
 

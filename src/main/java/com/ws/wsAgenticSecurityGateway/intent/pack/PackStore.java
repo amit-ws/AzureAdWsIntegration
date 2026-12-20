@@ -234,12 +234,24 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     /**
      * The request forms a door's pack has in force: the parts of a request the gateway may read there.
      *
-     * @param parts the parts ("read", "change", "send") with a form in force
-     * @param pack  the pack's name, or null when the door has none
+     * @param parts   the parts ("read", "change", "send") with a form in force
+     * @param pack    the pack's name, or null when the door has none
+     * @param actions the action of the one form in force for a part (build order step 64), by part; a part read by
+     *                several forms in force has none here, since today's reader can't tell which of them a request meant
      */
-    public record DoorForms(Set<String> parts, String pack) {
+    public record DoorForms(Set<String> parts, String pack, Map<String, String> actions) {
 
         public static final DoorForms NONE = new DoorForms(Set.of(), null);
+
+        public DoorForms {
+            parts = parts == null ? Set.of() : Set.copyOf(parts);
+            actions = actions == null ? Map.of() : Map.copyOf(actions);
+        }
+
+        /** Forms with no actions named. */
+        public DoorForms(Set<String> parts, String pack) {
+            this(parts, pack, Map.of());
+        }
 
         public boolean has(String part) {
             return parts.contains(part);
@@ -416,19 +428,38 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         try {
             DoorPack p = view(tenant, door, rows(tenant));
             Set<String> parts = new LinkedHashSet<>();
+            Map<String, Set<String>> actionsByPart = new LinkedHashMap<>();
             for (ItemView i : p.items()) {
                 if (i.section() == PackSection.FORM && i.state() == State.IN_FORCE) {
-                    String part = MAPPER.readTree(i.row().getBody()).path("part").asText(null);
+                    JsonNode body = MAPPER.readTree(i.row().getBody());
+                    String part = body.path("part").asText(null);
                     if (part != null && PackFile.PARTS.contains(part)) {
                         parts.add(part);
+                        String action = body.path("action").asText(null);
+                        actionsByPart.computeIfAbsent(part, x -> new LinkedHashSet<>())
+                                .add(action == null || action.isBlank() ? "" : action);
                     }
                 }
             }
-            return new DoorForms(Set.copyOf(parts), p.pack());
+            return new DoorForms(parts, p.pack(), soleActions(actionsByPart));
         } catch (Exception e) {
             warnRead(tenant, e);
             return DoorForms.NONE;
         }
+    }
+
+    /**
+     * The action of each part's one form in force (build order step 64), by part. A part read by several forms in force
+     * has none: today's reader can't tell which of them a request meant, so none is guessed.
+     */
+    static Map<String, String> soleActions(Map<String, Set<String>> actionsByPart) {
+        Map<String, String> actions = new LinkedHashMap<>();
+        actionsByPart.forEach((part, names) -> {
+            if (names.size() == 1 && !names.iterator().next().isEmpty()) {
+                actions.put(part, names.iterator().next());
+            }
+        });
+        return actions;
     }
 
     /**

@@ -11,7 +11,11 @@ import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
 import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
+import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -23,6 +27,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -34,12 +39,15 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Keeps each person's task (intent-authZ MVP, piece 3): one task per console turn, stored as exact fingerprinted
@@ -56,12 +64,32 @@ import java.util.UUID;
  *
  * <p><b>Timing.</b> Creating a task commits on its own (no surrounding transaction), so the row exists before the
  * first step that uses it is sent. Methods take {@code now} so tests control time.
+ *
+ * <p><b>Format.</b> Since build order step 64 a task is kept in format 2: each part of the request with its values
+ * ({@link Clause}). A task an earlier version stored in another format is never read as this one: a step that names
+ * it has no usable request (the person asks again), screens skip it, and it stays in the table as it was, for the
+ * records. At startup the gateway says how many there are, and refuses to start without the table's one-request-per-turn
+ * key.
  */
 @Slf4j
 @Service
 public class TaskStore implements TaskKeyIds {
 
-    static final int FORMAT_VERSION = 1;
+    static final int FORMAT_VERSION = 2;
+    /**
+     * The canonical bytes of a task in this format always have this text: the envelope's keys are sorted and "v" is the
+     * one before "wordsS256", and a quote inside a value is always escaped, so no value can contain it.
+     */
+    static final String FORMAT_MARK = "\"v\":" + FORMAT_VERSION + ",\"wordsS256\":\"";
+    /** The most parts one request may have, and the most values one part may name for each of its parts. */
+    static final int MOST_PARTS = 20;
+    static final int MOST_VALUES = 50;
+    /** The most amounts and excluded values one request may keep. */
+    static final int MOST_AMOUNTS = 20;
+    /** A config pack's action, as its forms name one ("look-up", "rebook"). */
+    private static final Pattern ACTION = Pattern.compile("[a-z0-9][a-z0-9-]{0,63}");
+    /** A part of a request, as a config pack names parts ("target", "new-value"). */
+    private static final Pattern ROLE = Pattern.compile("[a-z][a-z-]{0,31}");
     static final int MAX_WORDS_BYTES = TurnWords.MAX_WORDS_BYTES;
     static final int MAX_TURN_ID_LENGTH = TurnWords.MAX_TURN_ID_LENGTH;
     static final String ACTIVE = "ACTIVE";
@@ -84,6 +112,9 @@ public class TaskStore implements TaskKeyIds {
      * encrypted; a person can type anything, so the wrapper makes sure their words are always encrypted.
      */
     static final String WORDS_WRAPPER = "words:";
+
+    /** Reads only the format number of stored bytes, whatever else they hold. */
+    private static final ObjectMapper LENIENT = new ObjectMapper();
 
     private static final ObjectMapper READER = JsonMapper.builder()
             .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
@@ -136,6 +167,25 @@ public class TaskStore implements TaskKeyIds {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setLimits(RequestLimits limits) {
         this.limits = limits;
+    }
+
+    /**
+     * Build order step 64: the table must have its one-request-per-turn key, or two parallel calls in one turn could each
+     * store a request; the gateway doesn't start without it. Requests stored in an earlier format are counted, not
+     * changed: they can't be used, and stay for the records.
+     */
+    @PostConstruct
+    void checkStoredFormat() {
+        long key = repository.countTurnKey();
+        if (key != 1) {
+            throw new IllegalStateException("The intent_task table is missing its unique key uk_intent_task_turn; "
+                    + "requests can't be stored safely. Recreate the intent_task table.");
+        }
+        long older = repository.countNotMarked("%" + FORMAT_MARK + "%");
+        if (older > 0) {
+            log.warn("{} stored request(s) are in an earlier format: they can't be used (a step naming one has no "
+                    + "request, so the person asks again) and are kept as they are for the records", older);
+        }
     }
 
     // ── Finding and creating ─────────────────────────────────────────────────────────────────────────
@@ -232,9 +282,10 @@ public class TaskStore implements TaskKeyIds {
         if (!t.watchOnly()) {
             created.firstEnforcedUse(); // nothing to clear for a task captured outside Watch only (M0b)
         }
-        log.info("Task {} created: {} task, {} target(s), open={}, send={}, by {}, valid for {}s{}",
-                id, spec.mode(), spec.targets().size(), spec.open(), spec.sendAsked(),
-                spec.capture().method(), ttl.getSeconds(), t.watchOnly() ? ", in Watch only" : "");
+        log.info("Task {} created: {} task, {} part(s), {} target(s), offer={}, send={}, {} amount(s), by {}, "
+                        + "valid for {}s{}", id, spec.mode(), spec.clauses().size(), spec.targets().size(),
+                spec.offer(), spec.sendAsked(), spec.ceilings().size(), spec.capture().method(), ttl.getSeconds(),
+                t.watchOnly() ? ", in Watch only" : "");
         return new Created(new TaskRef(id, taskS256), true);
     }
 
@@ -279,6 +330,14 @@ public class TaskStore implements TaskKeyIds {
         if (tokenS256 == null || !tokenS256.equals(row.getTaskS256())) {
             log.warn("Task {} doesn't match the version sealed into the caller's token", taskId);
             return TaskCheck.of(TaskCheck.Result.TOKEN_MISMATCH);
+        }
+        Integer format = formatOf(json);
+        if (format != null && format != FORMAT_VERSION) {
+            // Stored by an earlier version of the gateway (build order step 64): intact, but not readable as a task of
+            // this format, so the step has no usable request. Not an edit.
+            log.info("Task {} was stored in format {}, not {}: it can't be used, so the step has no request",
+                    taskId, format, FORMAT_VERSION);
+            return TaskCheck.of(TaskCheck.Result.NONE);
         }
         TaskEnvelope env;
         try {
@@ -564,22 +623,7 @@ public class TaskStore implements TaskKeyIds {
         if (spec == null) {
             throw new IllegalArgumentException("The typed task is missing");
         }
-        if (spec.mode() == null) {
-            throw new IllegalArgumentException("The task's mode (read or write) is missing");
-        }
-        if (spec.targets() == null) {
-            throw new IllegalArgumentException("The task's targets are missing (use an empty list for none)");
-        }
-        for (TaskTarget target : spec.targets()) {
-            if (target == null || isBlank(target.value()) || target.prov() == null) {
-                throw new IllegalArgumentException("Every target needs a value and where it came from");
-            }
-            requireSpan(target.start(), target.end(), words, "target");
-        }
-        requireSlot(spec.side(), words, "side");
-        requireSlot(spec.quantity(), words, "quantity");
-        requireSlot(spec.recipient(), words, "recipient");
-
+        validateParts(spec, words);
         CaptureInfo capture = spec.capture();
         if (capture == null || capture.method() == null) {
             throw new IllegalArgumentException("How the task was captured is missing");
@@ -589,6 +633,129 @@ public class TaskStore implements TaskKeyIds {
         }
         if (capture.method() == CaptureMethod.MODEL && isBlank(capture.modelId())) {
             throw new IllegalArgumentException("A task written by the model must say which model");
+        }
+        // A request that couldn't be read has no parts and says so; one that was read has at least one part.
+        boolean notRead = spec.offer().contains(OfferCause.NOT_READ);
+        if (capture.method() == CaptureMethod.FALLBACK && (!spec.clauses().isEmpty() || !notRead)) {
+            throw new IllegalArgumentException("A request that couldn't be read has no parts and says it wasn't read");
+        }
+        if (capture.method() != CaptureMethod.FALLBACK && (spec.clauses().isEmpty() || notRead)) {
+            throw new IllegalArgumentException("A request that was read has at least one part");
+        }
+    }
+
+    /** Build order step 64: every part of the request, the values it names, and what it excludes and is capped at. */
+    private static void validateParts(TaskSpec spec, String words) {
+        if (spec.clauses() == null || spec.excluded() == null || spec.ceilings() == null || spec.offer() == null) {
+            throw new IllegalArgumentException("The task's parts, excluded values, amounts and offer reasons are "
+                    + "missing (use empty lists for none)");
+        }
+        if (spec.clauses().size() > MOST_PARTS) {
+            throw new IllegalArgumentException("A request has at most " + MOST_PARTS + " parts");
+        }
+        for (Clause c : spec.clauses()) {
+            validatePart(c, words);
+        }
+        if (spec.excluded().size() > MOST_VALUES) {
+            throw new IllegalArgumentException("A request excludes at most " + MOST_VALUES + " values");
+        }
+        for (ExcludedValue x : spec.excluded()) {
+            if (x == null || isBlank(x.value()) || x.role() == null || !ROLE.matcher(x.role()).matches()) {
+                throw new IllegalArgumentException("Every excluded value needs a value and the part it is for");
+            }
+            requireSpan(x.start(), x.end(), words, "excluded value");
+        }
+        if (spec.ceilings().size() > MOST_AMOUNTS) {
+            throw new IllegalArgumentException("A request keeps at most " + MOST_AMOUNTS + " amounts");
+        }
+        for (Money m : spec.ceilings()) {
+            requireMoney(m, words);
+        }
+        Set<OfferCause> seen = EnumSet.noneOf(OfferCause.class);
+        for (OfferCause cause : spec.offer()) {
+            if (cause == null || !seen.add(cause)) {
+                throw new IllegalArgumentException("Every reason the request may offer to add values is named once");
+            }
+        }
+    }
+
+    private static void validatePart(Clause c, String words) {
+        if (c == null || c.effect() == null || c.polarity() == null || c.mood() == null) {
+            throw new IllegalArgumentException("Every part of a request says what it does, whether it is asked to be "
+                    + "done, and how it was asked");
+        }
+        if (c.action() != null && !ACTION.matcher(c.action()).matches()) {
+            throw new IllegalArgumentException("A part's action must be a config pack action name");
+        }
+        if (c.targets() == null || c.newValues() == null || c.recipients() == null) {
+            throw new IllegalArgumentException("A part's values are missing (use empty lists for none)");
+        }
+        if (c.targets().size() > MOST_VALUES || c.newValues().size() > MOST_VALUES
+                || c.recipients().size() > MOST_VALUES) {
+            throw new IllegalArgumentException("A part names at most " + MOST_VALUES + " values of each kind");
+        }
+        Set<String> targetValues = new java.util.HashSet<>();
+        for (TaskTarget target : c.targets()) {
+            if (target == null || isBlank(target.value()) || target.prov() == null) {
+                throw new IllegalArgumentException("Every target needs a value and where it came from");
+            }
+            requireSpan(target.start(), target.end(), words, "target");
+            targetValues.add(target.value());
+        }
+        boolean change = c.effect() == Clause.Effect.CHANGE;
+        boolean send = c.effect() == Clause.Effect.SEND;
+        if (c.direction() != null && !change) {
+            throw new IllegalArgumentException("Only a change goes one way or another");
+        }
+        requireSlot(c.direction(), words, "direction");
+        requireSlot(c.quantity(), words, "quantity");
+        requireSlot(c.date(), words, "date");
+        if (c.amount() != null) {
+            requireMoney(c.amount(), words);
+        }
+        if (!c.newValues().isEmpty() && !change) {
+            throw new IllegalArgumentException("Only a change asks for new values");
+        }
+        for (Clause.NewValue v : c.newValues()) {
+            if (v == null || isBlank(v.value()) || v.target() == null || !targetValues.contains(v.target())) {
+                throw new IllegalArgumentException("Every new value needs a value and one of its part's targets");
+            }
+            requireSpan(v.start(), v.end(), words, "new value");
+        }
+        if ((!c.recipients().isEmpty() || c.audience() != null) && !send) {
+            throw new IllegalArgumentException("Only a send goes to someone");
+        }
+        for (TaskSlot r : c.recipients()) {
+            if (r == null) {
+                throw new IllegalArgumentException("Every recipient needs a value");
+            }
+            requireSlot(r, words, "recipient");
+        }
+        requireSlot(c.audience(), words, "audience");
+        if (c.scope() != null && c.effect() != Clause.Effect.READ) {
+            throw new IllegalArgumentException("Only a read covers what it names no target for");
+        }
+        requireSlot(c.scope(), words, "scope");
+    }
+
+    private static void requireMoney(Money m, String words) {
+        if (m == null) {
+            throw new IllegalArgumentException("Every amount needs a value");
+        }
+        String problem = m.problem();
+        if (problem != null) {
+            throw new IllegalArgumentException(problem);
+        }
+        requireSpan(m.start(), m.end(), words, "amount");
+    }
+
+    /** The format number of stored bytes, or null when they aren't an object with one. Never throws. */
+    static Integer formatOf(String json) {
+        try {
+            com.fasterxml.jackson.databind.JsonNode v = LENIENT.readTree(json).get("v");
+            return v != null && v.isInt() ? v.intValue() : null;
+        } catch (Exception e) {
+            return null;
         }
     }
 

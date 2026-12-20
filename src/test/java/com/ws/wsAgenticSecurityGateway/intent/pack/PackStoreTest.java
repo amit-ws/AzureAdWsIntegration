@@ -185,6 +185,8 @@ class PackStoreTest {
         approveKinds(CONSOLE);
         assertThat(approve(row(CONSOLE, "FORM", "research"))).isInstanceOf(PackStore.Done.class);
         assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactly("read");
+        // Build order step 64: the part names its one form's action.
+        assertThat(store.forms(TENANT, CONSOLE).actions()).isEqualTo(Map.of("read", "look-up"));
 
         IntentPackItemEntity order = row(CONSOLE, "FORM", "order");
         assertThat(approve(order)).isEqualTo(new PackStore.Refused("Approve the label of broker_place_order on the "
@@ -1317,5 +1319,20 @@ class PackStoreTest {
         public Instant instant() {
             return now;
         }
+    }
+
+    @Test
+    @DisplayName("Build order step 64: a part read by one form in force names its action; by several, or by a form "
+            + "with none, it names none")
+    void soleActions() {
+        Map<String, java.util.Set<String>> byPart = new java.util.LinkedHashMap<>();
+        byPart.put("read", java.util.Set.of("look-up"));
+        byPart.put("change", new java.util.LinkedHashSet<>(List.of("rebook", "cancel")));
+        byPart.put("send", java.util.Set.of(""));
+        assertThat(PackStore.soleActions(byPart)).isEqualTo(Map.of("read", "look-up"));
+        assertThat(PackStore.soleActions(Map.of())).isEmpty();
+        assertThat(new PackStore.DoorForms(java.util.Set.of("read"), "p").actions()).isEmpty();
+        assertThat(new PackStore.DoorForms(null, null, null)).isEqualTo(new PackStore.DoorForms(java.util.Set.of(),
+                null, Map.of()));
     }
 }

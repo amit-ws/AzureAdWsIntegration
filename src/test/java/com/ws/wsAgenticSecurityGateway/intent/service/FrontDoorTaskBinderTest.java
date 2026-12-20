@@ -29,6 +29,7 @@ import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.support.Steps;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -116,7 +117,7 @@ class FrontDoorTaskBinderTest {
     }
 
     private static TaskSpec modelSpec() {
-        return new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null,
+        return TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
     }
 
@@ -292,7 +293,7 @@ class FrontDoorTaskBinderTest {
         when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
         when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(id, "s256"), true));
         long now = java.time.Instant.now().getEpochSecond();
-        TaskSpec spec = new TaskSpec(TaskMode.WRITE, false,
+        TaskSpec spec = TaskFixtures.spec(TaskMode.WRITE, false,
                 List.of(new com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget("TSLA", 9, 14,
                         com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget.Provenance.MAPPED)),
                 new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("BUY", 0, 3),
@@ -514,7 +515,7 @@ class FrontDoorTaskBinderTest {
     @Test
     @DisplayName("when the model falls back, the fallback task is stored all the same")
     void fallbackStored() {
-        TaskSpec fb = new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+        TaskSpec fb = TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
                 new CaptureInfo(CaptureMethod.FALLBACK, "timeout", "m", "h", "p", "v"));
         when(capture.capture(anyString(), any(), any(), anyInt())).thenReturn(new IntentCaptureService.CaptureResult(fb, "timeout", 4000,
                 List.of(), Map.of()));

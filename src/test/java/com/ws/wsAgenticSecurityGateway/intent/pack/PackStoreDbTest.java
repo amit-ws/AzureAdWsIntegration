@@ -150,7 +150,9 @@ class PackStoreDbTest {
         assertThat(approved.getVersion()).isEqualTo(2L);
         assertThat(approved.getApprovedByName()).isEqualTo("gw-admin");
         assertThat(approved.getBound()).contains(PackStoreTest.ORDER_PIN);
-        assertThat(store.forms(tenant, DOOR)).isEqualTo(new PackStore.DoorForms(Set.of("change"), "finance"));
+        // Build order step 64: each part names the action of its one form in force.
+        assertThat(store.forms(tenant, DOOR)).isEqualTo(new PackStore.DoorForms(Set.of("change"), "finance",
+                java.util.Map.of("change", "order")));
 
         assertThat(store.remove(tenant, DOOR, WHY, "sub-1", "gw-admin", "req-3")).isInstanceOf(PackStore.Done.class);
         assertThat(items.findByDoor(tenant, DOOR)).allSatisfy(r ->
@@ -222,7 +224,8 @@ class PackStoreDbTest {
         assertThat(order.getSuspendedCause()).isEqualTo(PackStore.LABEL_CHANGED);
         assertThat(order.getSuspendedSince()).isNotNull();
         assertThat(order.getStatus()).as("still approved: it decides again on its own").isEqualTo("APPROVED");
-        assertThat(store.forms(tenant, DOOR)).isEqualTo(new PackStore.DoorForms(Set.of("read", "send"), "finance"));
+        assertThat(store.forms(tenant, DOOR)).isEqualTo(new PackStore.DoorForms(Set.of("read", "send"), "finance",
+                java.util.Map.of("read", "look-up", "send", "send")));
         assertThat(store.upkeep(tenant)).as("nothing new").containsExactly(0, 0);
 
         deciding();
@@ -230,7 +233,7 @@ class PackStoreDbTest {
         assertThat(row(tenant, "FORM", "order").getSuspendedCause()).isNull();
         assertThat(kinds(order.getId())).containsExactly("RESUMED", "SUSPENDED", "APPROVED", "INSTALLED");
         assertThat(store.forms(tenant, DOOR)).isEqualTo(new PackStore.DoorForms(Set.of("read", "change", "send"),
-                "finance"));
+                "finance", java.util.Map.of("read", "look-up", "change", "order", "send", "send")));
     }
 
     @Test

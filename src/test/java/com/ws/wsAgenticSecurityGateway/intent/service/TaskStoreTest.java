@@ -6,7 +6,11 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
+import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
@@ -15,6 +19,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -39,6 +44,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -127,14 +133,14 @@ class TaskStoreTest {
 
     private static TaskSpec readSpec() {
         int at = WORDS.indexOf("aaa");
-        return new TaskSpec(TaskMode.READ, false,
+        return TaskFixtures.spec(TaskMode.READ, false,
                 List.of(new TaskTarget("AAA", at, at + 3, TaskTarget.Provenance.MAPPED)),
                 null, null, false, null, model());
     }
 
     private static TaskSpec writeSpec() {
         String w = "buy 10 aaa";
-        return new TaskSpec(TaskMode.WRITE, false,
+        return TaskFixtures.spec(TaskMode.WRITE, false,
                 List.of(new TaskTarget("AAA", 7, 10, TaskTarget.Provenance.MAPPED)),
                 new TaskSlot("BUY", 0, 3), new TaskSlot("10", 4, 6), false, null, model());
     }
@@ -238,7 +244,7 @@ class TaskStoreTest {
         @Test
         @DisplayName("words that happen to look already encrypted are still encrypted, and read back exactly")
         void wordsLookingEncryptedAreStillEncrypted() {
-            TaskSpec fallback = new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+            TaskSpec fallback = TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
                     new CaptureInfo(CaptureMethod.FALLBACK, "model-down", null, null, null, "v1"));
             int n = 0;
             for (String words : List.of("ENCv1: what is going on today?", "ENCv2:dk-20261220-AAAAAAAA: going on?")) {
@@ -267,7 +273,8 @@ class TaskStoreTest {
             TaskRef ref = store.create(newTask("turn-1"), NOW);
             String json = rows.get(ref.id()).getTaskJson();
             assertThat(json).startsWith("{\"exp\":").doesNotContain(": ").doesNotContain(", ");
-            assertThat(json).contains("\"side\":null", "\"recipient\":null");
+            assertThat(json).contains("\"direction\":null", "\"amount\":null", "\"recipients\":[]",
+                    "\"excluded\":[]", "\"ceilings\":[]", "\"offer\":[]", "\"v\":2,\"wordsS256\":\"");
         }
 
         @Test
@@ -276,7 +283,7 @@ class TaskStoreTest {
             TaskRef ref = store.create(newTask("turn-1"), NOW);
             TaskCheck c = check(ref);
             TaskEnvelope env = c.task().envelope();
-            assertThat(env.v()).isEqualTo(1);
+            assertThat(env.v()).isEqualTo(2);
             assertThat(env.id()).isEqualTo(ref.id().toString());
             assertThat(env.tenant()).isEqualTo("tenant-a");
             assertThat(env.owner().sub()).isEqualTo("sub-1");
@@ -293,7 +300,7 @@ class TaskStoreTest {
             TaskRef read = store.create(newTask("t-read"), NOW);
             TaskRef write = store.create(newTask("t-write", "buy 10 aaa", writeSpec()), NOW);
             String sendWords = "email me the aaa news";
-            TaskSpec send = new TaskSpec(TaskMode.READ, false,
+            TaskSpec send = TaskFixtures.spec(TaskMode.READ, false,
                     List.of(new TaskTarget("AAA", 13, 16, TaskTarget.Provenance.MAPPED)),
                     null, null, true, new TaskSlot("me", 6, 8), model());
             TaskRef sendTask = store.create(newTask("t-send", sendWords, send), NOW);
@@ -345,7 +352,7 @@ class TaskStoreTest {
         @Test
         @DisplayName("a fallback task (model down) needs no targets and is stored like any other")
         void fallbackTask() {
-            TaskSpec fallback = new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+            TaskSpec fallback = TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
                     new CaptureInfo(CaptureMethod.FALLBACK, "model-down", null, null, null, "v1"));
             TaskRef ref = store.create(newTask("turn-fb", WORDS, fallback), NOW);
             assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.VALID);
@@ -397,7 +404,7 @@ class TaskStoreTest {
         }
 
         private TaskSpec fallbackSpec() {
-            return new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+            return TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
                     new CaptureInfo(CaptureMethod.FALLBACK, "model-down", null, null, null, "v1"));
         }
     }
@@ -658,19 +665,21 @@ class TaskStoreTest {
         }
 
         @Test
-        @DisplayName("the typed task needs a mode and capture details; a fallback must say why")
+        @DisplayName("the typed task needs what each part does and capture details; a fallback must say why")
         void typedTask() {
             assertBad(newTask("t", WORDS, null));
-            assertBad(newTask("t", WORDS, new TaskSpec(null, false, List.of(), null, null, false, null, model())));
-            assertBad(newTask("t", WORDS, new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null, null)));
-            assertBad(newTask("t", WORDS, new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
+            assertBad(newTask("t", WORDS, new TaskSpec(List.of(new Clause(null, null, Clause.Polarity.DO,
+                    Clause.Mood.PLAIN, List.of(), null, null, null, null, List.of(), List.of(), null, null)), List.of(),
+                    List.of(), List.of(), model())));
+            assertBad(newTask("t", WORDS, TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null, null)));
+            assertBad(newTask("t", WORDS, TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
                     new CaptureInfo(CaptureMethod.FALLBACK, " ", null, null, null, "v1"))));
-            assertBad(newTask("t", WORDS, new TaskSpec(TaskMode.READ, false, List.of(), null, null, false, null,
+            assertBad(newTask("t", WORDS, TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null,
                     new CaptureInfo(CaptureMethod.MODEL, null, null, null, null, "v1"))));
         }
 
         private TaskSpec specWithTarget(TaskTarget t) {
-            return new TaskSpec(TaskMode.READ, false, List.of(t), null, null, false, null, model());
+            return TaskFixtures.spec(TaskMode.READ, false, List.of(t), null, null, false, null, model());
         }
 
         private void assertBad(NewTask task) {
@@ -876,6 +885,236 @@ class TaskStoreTest {
             when(repository.markEnforced(broken)).thenThrow(new IllegalStateException("db down"));
             assertThat(store.markEnforced(broken)).isFalse();
             assertThat(store.markEnforced(null)).isFalse();
+        }
+    }
+
+    // ── build order step 64: format 2, each part of the request ──────────────────────────────────────────
+
+    @Nested
+    @DisplayName("step 64: format 2")
+    class Format2 {
+
+        /** Words naming every kind of value one request may hold, at known places. */
+        private static final String ALL_WORDS =
+                "rebook AI 202 up to EUR 300 today to 18:30, not BA 117, send me and the crew, all open tickets";
+
+        private int at(String what) {
+            int i = ALL_WORDS.indexOf(what);
+            if (i < 0) {
+                throw new IllegalArgumentException(what);
+            }
+            return i;
+        }
+
+        private TaskSlot slot(String value, String what) {
+            return new TaskSlot(value, at(what), at(what) + what.length());
+        }
+
+        private TaskTarget target(String value) {
+            return new TaskTarget(value, at(value), at(value) + value.length(), TaskTarget.Provenance.LITERAL);
+        }
+
+        private Clause change(TaskSlot direction, Money amount, List<Clause.NewValue> newValues) {
+            return new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.PLAIN,
+                    List.of(target("AI 202")), direction, amount, null, slot("today", "today"), newValues, List.of(),
+                    null, null);
+        }
+
+        private Clause read(TaskSlot scope) {
+            return new Clause("look-up", Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.QUESTION, List.of(),
+                    null, null, null, null, List.of(), List.of(), null, scope);
+        }
+
+        private Clause send(List<TaskSlot> to, TaskSlot audience) {
+            return new Clause(null, Clause.Effect.SEND, Clause.Polarity.DO_NOT, Clause.Mood.CONDITION,
+                    List.of(target("AI 202")), null, null, null, null, List.of(), to, audience, null);
+        }
+
+        private Money upTo300() {
+            return new Money("EUR", 30000L, Money.Op.LE, at("EUR 300"), at("EUR 300") + 7);
+        }
+
+        private TaskSpec full() {
+            return new TaskSpec(List.of(
+                    change(slot("UP", "rebook"), upTo300(),
+                            List.of(new Clause.NewValue("AI 202", "18:30", at("18:30"), at("18:30") + 5))),
+                    send(List.of(slot("me", "me")), slot("the crew", "the crew")),
+                    read(slot("all open tickets", "all open tickets"))),
+                    List.of(new ExcludedValue("target", "BA 117", at("BA 117"), at("BA 117") + 6)),
+                    List.of(upTo300()), List.of(OfferCause.UNNAMED, OfferCause.COMPARISON), model());
+        }
+
+        private TaskSpec with(Clause... parts) {
+            return new TaskSpec(List.of(parts), List.of(), List.of(), List.of(), model());
+        }
+
+        private void bad(TaskSpec spec, String message) {
+            assertThatThrownBy(() -> store.create(newTask("t64", ALL_WORDS, spec), NOW))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(message);
+        }
+
+        @Test
+        @DisplayName("a request with every kind of part and value is kept as it is and reads back exactly")
+        void everyField() {
+            TaskSpec spec = full();
+            TaskRef ref = store.create(newTask("t64", ALL_WORDS, spec), NOW);
+            TaskCheck c = check(ref);
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(c.task().envelope().task()).isEqualTo(spec);
+            assertThat(rows.get(ref.id()).getTaskJson()).contains(TaskStore.FORMAT_MARK);
+        }
+
+        @Test
+        @DisplayName("each part says what it does, whether it is asked, how, and names a config pack action")
+        void partBasics() {
+            Clause noPolarity = new Clause("rebook", Clause.Effect.READ, null, Clause.Mood.PLAIN, List.of(), null,
+                    null, null, null, List.of(), List.of(), null, null);
+            Clause noMood = new Clause("rebook", Clause.Effect.READ, Clause.Polarity.DO, null, List.of(), null, null,
+                    null, null, List.of(), List.of(), null, null);
+            Clause badAction = new Clause("Look Up", Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN,
+                    List.of(), null, null, null, null, List.of(), List.of(), null, null);
+            Clause noLists = new Clause("rebook", Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN, null,
+                    null, null, null, null, List.of(), List.of(), null, null);
+            bad(with(noPolarity), "says what it does");
+            bad(with(noMood), "says what it does");
+            bad(with(badAction), "config pack action name");
+            bad(with(noLists), "values are missing");
+            bad(new TaskSpec(null, List.of(), List.of(), List.of(), model()), "missing");
+            bad(new TaskSpec(java.util.Collections.nCopies(TaskStore.MOST_PARTS + 1, read(null)), List.of(),
+                    List.of(), List.of(), model()), "at most " + TaskStore.MOST_PARTS + " parts");
+        }
+
+        @Test
+        @DisplayName("values belong to the parts that can have them: which way and new values only on a change, "
+                + "recipients and groups only on a send, a scope only on a read")
+        void valuesBelong() {
+            Clause readWithWay = new Clause(null, Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN,
+                    List.of(), slot("UP", "rebook"), null, null, null, List.of(), List.of(), null, null);
+            Clause readWithNewValue = new Clause(null, Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN,
+                    List.of(target("AI 202")), null, null, null, null,
+                    List.of(new Clause.NewValue("AI 202", "18:30", at("18:30"), at("18:30") + 5)), List.of(), null,
+                    null);
+            Clause changeWithRecipient = new Clause(null, Clause.Effect.CHANGE, Clause.Polarity.DO,
+                    Clause.Mood.PLAIN, List.of(), null, null, null, null, List.of(), List.of(slot("me", "me")), null,
+                    null);
+            Clause readWithGroup = new Clause(null, Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN,
+                    List.of(), null, null, null, null, List.of(), List.of(), slot("the crew", "the crew"), null);
+            Clause changeWithScope = new Clause(null, Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.PLAIN,
+                    List.of(), null, null, null, null, List.of(), List.of(), null, slot("all", "all open tickets"));
+            bad(with(readWithWay), "Only a change goes one way");
+            bad(with(readWithNewValue), "Only a change asks for new values");
+            bad(with(changeWithRecipient), "Only a send goes to someone");
+            bad(with(readWithGroup), "Only a send goes to someone");
+            bad(with(changeWithScope), "Only a read covers");
+        }
+
+        @Test
+        @DisplayName("a new value is for one of its part's own targets; every value points at the person's words")
+        void newValuesAndSpans() {
+            bad(with(change(null, null, List.of(new Clause.NewValue("BA 117", "18:30", at("18:30"), at("18:30") + 5)))),
+                    "one of its part's targets");
+            bad(with(change(null, null, List.of(new Clause.NewValue("AI 202", " ", at("18:30"), at("18:30") + 5)))),
+                    "one of its part's targets");
+            bad(with(change(null, null, List.of(new Clause.NewValue("AI 202", "18:30", 0, ALL_WORDS.length() + 1)))),
+                    "must point at characters");
+            bad(with(send(List.of(new TaskSlot("me", -1, 2)), null)), "must point at characters");
+            bad(with(send(java.util.Arrays.asList((TaskSlot) null), null)), "needs a value");
+        }
+
+        @Test
+        @DisplayName("an amount has a currency the gateway knows and a whole, non-negative number of its smallest "
+                + "unit; the full amount has neither")
+        void amounts() {
+            int a = at("EUR 300");
+            bad(with(change(null, new Money("XYZ", 100L, Money.Op.EQ, a, a + 7), List.of())), "currency");
+            bad(with(change(null, new Money("eur", 100L, Money.Op.EQ, a, a + 7), List.of())), "currency");
+            bad(with(change(null, new Money("EUR", -1L, Money.Op.LE, a, a + 7), List.of())), "smallest unit");
+            bad(with(change(null, new Money("EUR", null, Money.Op.LE, a, a + 7), List.of())), "smallest unit");
+            bad(with(change(null, new Money("EUR", 100L, Money.Op.FULL, a, a + 7), List.of())), "no number");
+            bad(with(change(null, new Money("EUR", 100L, null, a, a + 7), List.of())), "how it was asked");
+            bad(with(change(null, new Money("EUR", 100L, Money.Op.EQ, a, ALL_WORDS.length() + 9), List.of())),
+                    "must point at characters");
+            bad(new TaskSpec(List.of(read(null)), List.of(), java.util.Arrays.asList((Money) null), List.of(),
+                    model()), "Every amount needs a value");
+            store.create(newTask("t64-full", ALL_WORDS, with(change(null, new Money(null, null, Money.Op.FULL, a,
+                    a + 7), List.of()))), NOW);
+        }
+
+        @Test
+        @DisplayName("an excluded value names its part and a value; each reason to offer is named once")
+        void excludedAndOffer() {
+            int b = at("BA 117");
+            bad(new TaskSpec(List.of(read(null)), List.of(new ExcludedValue("Target", "BA 117", b, b + 6)), List.of(),
+                    List.of(), model()), "the part it is for");
+            bad(new TaskSpec(List.of(read(null)), List.of(new ExcludedValue("target", " ", b, b + 6)), List.of(),
+                    List.of(), model()), "the part it is for");
+            bad(new TaskSpec(List.of(read(null)), List.of(), List.of(),
+                    List.of(OfferCause.UNNAMED, OfferCause.UNNAMED), model()), "named once");
+        }
+
+        @Test
+        @DisplayName("a request that couldn't be read has no parts and says so; one that was read has a part and "
+                + "doesn't say it wasn't")
+        void readOrNot() {
+            CaptureInfo fallback = new CaptureInfo(CaptureMethod.FALLBACK, "unsure", null, null, null, "v1");
+            bad(new TaskSpec(List.of(read(null)), List.of(), List.of(), List.of(OfferCause.NOT_READ), fallback),
+                    "couldn't be read has no parts");
+            bad(new TaskSpec(List.of(), List.of(), List.of(), List.of(), fallback), "couldn't be read has no parts");
+            bad(new TaskSpec(List.of(), List.of(), List.of(), List.of(), model()), "at least one part");
+            bad(new TaskSpec(List.of(read(null)), List.of(), List.of(), List.of(OfferCause.NOT_READ), model()),
+                    "at least one part");
+            store.create(newTask("t64-fallback", ALL_WORDS, TaskFixtures.fallback("unsure")), NOW);
+        }
+
+        @Test
+        @DisplayName("a request stored in an earlier format can't be used: the step has no request (not an edited one), "
+                + "and screens skip it")
+        void earlierFormat() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            String old = row.getTaskJson().replace("\"v\":2,", "\"v\":1,");
+            row.setTaskJson(old);
+            row.setTaskS256(CanonicalJson.s256(old));
+            sealAsTheGateway(row);
+            TaskRef oldRef = new TaskRef(ref.id(), row.getTaskS256());
+            assertThat(check(oldRef).result()).isEqualTo(TaskCheck.Result.NONE);
+            assertThat(store.findForTurn("tenant-a", "sub-1", "agent-console", "turn-1", WORDS)).isPresent();
+            // Bytes that aren't a task at all are still an edit.
+            String broken = "{\"v\":2,\"nope\":true}";
+            row.setTaskJson(broken);
+            row.setTaskS256(CanonicalJson.s256(broken));
+            sealAsTheGateway(row);
+            assertThat(check(new TaskRef(ref.id(), row.getTaskS256())).result()).isEqualTo(TaskCheck.Result.EDITED);
+            assertThat(TaskStore.formatOf("not json")).isNull();
+            assertThat(TaskStore.formatOf("{\"v\":\"2\"}")).isNull();
+            assertThat(TaskStore.formatOf(old)).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("startup: no start without the one-request-per-turn key; earlier-format requests are counted, "
+                + "never changed")
+        void startup() {
+            when(repository.countTurnKey()).thenReturn(0L);
+            assertThatThrownBy(store::checkStoredFormat).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("uk_intent_task_turn").hasMessageContaining("Recreate the intent_task table");
+            when(repository.countTurnKey()).thenReturn(1L);
+            when(repository.countNotMarked(anyString())).thenReturn(3L);
+            store.checkStoredFormat();
+            verify(repository).countNotMarked("%\"v\":2,\"wordsS256\":\"%");
+            org.mockito.Mockito.verify(repository, org.mockito.Mockito.never()).deleteAll();
+            org.mockito.Mockito.verify(repository, org.mockito.Mockito.never()).deleteById(any());
+        }
+
+        @Test
+        @DisplayName("the format's mark is in every request of this format, and no value can put it in another's")
+        void mark() {
+            TaskRef ref = store.create(newTask("t64-mark", ALL_WORDS, full()), NOW);
+            assertThat(rows.get(ref.id()).getTaskJson()).containsOnlyOnce(TaskStore.FORMAT_MARK);
+            String json = new String(CanonicalJson.bytes(new TaskSpec(List.of(new Clause(null, Clause.Effect.READ,
+                    Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(new TaskTarget("\"v\":2,\"wordsS256\":\"", 0, 1,
+                    TaskTarget.Provenance.LITERAL)), null, null, null, null, List.of(), List.of(), null, null)),
+                    List.of(), List.of(), List.of(), model())), java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(json).doesNotContain(TaskStore.FORMAT_MARK);
         }
     }
 }

@@ -1,28 +1,110 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
- * The typed task: what the person asked for, written once from their words (piece 4) and then checked against every
- * step (piece 7). It holds no instructions, only facts the rules compare with.
+ * The typed request (format 2, build order step 64): what the person asked for, written once from their words and then
+ * checked against every step. It holds no instructions, only facts the rules compare with: each part of the request
+ * with its values ({@link Clause}), the values the person excluded, the amounts the request may not go above, and why it
+ * may offer to add values it doesn't name.
  *
- * @param mode      read only, or a change
- * @param open      true when the person referred to things without naming them ("EV stocks", "its peers"), or when
- *                  the fallback applies: reads of up to a fixed number of distinct targets are allowed
- * @param targets   what the person named, each pointing at their words (empty for an open task that named nothing)
- * @param side      the buy/sell direction, when the person gave one
- * @param quantity  the amount, when the person gave one
- * @param sendAsked true when the person asked for something to be sent
- * @param recipient who to send to, when the person said ({@code me} = the person themselves)
- * @param capture   how this task was written
+ * <p>Until each step is matched to one part (engine plan M14), the checks read the request through the views below,
+ * which give exactly what the request said before parts existed: so every decision stays the same.
+ *
+ * @param clauses  each part of the request; none for a request that couldn't be read
+ * @param excluded the values the person excluded; a step carrying one never passes (build order step 67)
+ * @param ceilings the amounts of money the words name, kept as the most the request may move
+ * @param offer    why the request may reach values it doesn't name, each once; empty when it may not
+ * @param capture  how this request was written
  */
 public record TaskSpec(
-        TaskMode mode,
-        boolean open,
-        List<TaskTarget> targets,
-        TaskSlot side,
-        TaskSlot quantity,
-        boolean sendAsked,
-        TaskSlot recipient,
+        List<Clause> clauses,
+        List<ExcludedValue> excluded,
+        List<Money> ceilings,
+        List<OfferCause> offer,
         CaptureInfo capture) {
+
+    /**
+     * Whether the request changes something: a part asks for a change to be done. One asked not to be done changes
+     * nothing.
+     */
+    @JsonIgnore
+    public TaskMode mode() {
+        return first(Clause.Effect.CHANGE) != null ? TaskMode.WRITE : TaskMode.READ;
+    }
+
+    /** Whether the request asks for something to be sent. */
+    @JsonIgnore
+    public boolean sendAsked() {
+        return first(Clause.Effect.SEND) != null;
+    }
+
+    /**
+     * Whether the request may reach values it doesn't name: today its reads of unnamed values run up to the door's open
+     * room, from the engine plan's M10 they ask with one card. Never a change or a send.
+     */
+    @JsonIgnore
+    public boolean mayOffer() {
+        return offer != null && !offer.isEmpty();
+    }
+
+    /** Every value the request names, once each, in the order its parts name them. */
+    @JsonIgnore
+    public List<TaskTarget> targets() {
+        Set<TaskTarget> all = new LinkedHashSet<>();
+        if (clauses != null) {
+            for (Clause c : clauses) {
+                if (c != null && c.targets() != null) {
+                    all.addAll(c.targets());
+                }
+            }
+        }
+        return List.copyOf(all);
+    }
+
+    /** Which way the request's change goes, when it says. */
+    @JsonIgnore
+    public TaskSlot direction() {
+        Clause c = first(Clause.Effect.CHANGE);
+        return c != null ? c.direction() : null;
+    }
+
+    /** How many the request's change is for, when it says. */
+    @JsonIgnore
+    public TaskSlot quantity() {
+        Clause c = first(Clause.Effect.CHANGE);
+        return c != null ? c.quantity() : null;
+    }
+
+    /** Who the request's send goes to, when it says. */
+    @JsonIgnore
+    public TaskSlot recipient() {
+        Clause c = first(Clause.Effect.SEND);
+        return c != null && c.recipients() != null && !c.recipients().isEmpty() ? c.recipients().get(0) : null;
+    }
+
+    /** Every part asked to be done, of this effect. */
+    @JsonIgnore
+    public List<Clause> asked(Clause.Effect effect) {
+        List<Clause> out = new ArrayList<>();
+        if (clauses != null) {
+            for (Clause c : clauses) {
+                if (c != null && c.effect() == effect && c.asked()) {
+                    out.add(c);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** The first part asked to be done, of this effect, or null. */
+    private Clause first(Clause.Effect effect) {
+        List<Clause> found = asked(effect);
+        return found.isEmpty() ? null : found.get(0);
+    }
 }

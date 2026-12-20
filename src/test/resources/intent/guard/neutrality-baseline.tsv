@@ -1,7 +1,7 @@
 # NeutralityRatchetTest baseline: finance words left in engine code. Rows may only be lowered or deleted.
 # format	1
 # tokens	sha256:a0d5f56cdcd400db1beccf64f90bb29e17b047f1cd37a29d9cf7863c9fc3da4c
-# totals	id=65	str=41	shape=0	com=84	res=0
+# totals	id=60	str=40	shape=0	com=81	res=0
 intent/IntentProperties.java	str	console	1
 intent/capture/CaptureOutput.java	id	side	3
 intent/capture/CaptureOutput.java	com	buy	2
@@ -59,10 +59,6 @@ intent/model/IntentRules.java	str	research	1
 intent/model/IntentRules.java	com	lookups	1
 intent/model/TaskMode.java	com	research	1
 intent/model/TaskMode.java	com	trade	1
-intent/model/TaskSpec.java	id	side	1
-intent/model/TaskSpec.java	com	buy	1
-intent/model/TaskSpec.java	com	sell	1
-intent/model/TaskSpec.java	com	stocks	1
 intent/model/TaskTarget.java	com	company	3
 intent/model/TaskTarget.java	com	ticker	2
 intent/model/ToolLabel.java	id	side	3
@@ -77,7 +73,7 @@ intent/service/HoldService.java	id	research	2
 intent/service/HoldService.java	com	company	1
 intent/service/HoldService.java	com	research	1
 intent/service/IntentFactsService.java	id	research	6
-intent/service/IntentFactsService.java	id	side	17
+intent/service/IntentFactsService.java	id	side	15
 intent/service/IntentFactsService.java	str	buy	1
 intent/service/IntentFactsService.java	str	sell	1
 intent/service/IntentFactsService.java	com	buy	2
@@ -88,7 +84,4 @@ intent/service/IntentFactsService.java	com	sell	2
 intent/service/IntentFactsService.java	com	tickers	1
 intent/service/IntentFactsService.java	com	tsla	2
 intent/service/StepWords.java	com	tickers	1
-intent/service/TaskStore.java	id	side	1
-intent/service/TaskStore.java	str	side	1
-intent/service/TaskSummary.java	id	side	1
 orchestration/adapter/A2aAdapter.java	com	advisor	1
