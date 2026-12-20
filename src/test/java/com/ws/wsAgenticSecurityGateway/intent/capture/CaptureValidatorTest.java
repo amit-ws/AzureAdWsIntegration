@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.capture;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
@@ -9,8 +11,14 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
-import java.util.regex.Pattern;
+import java.util.List;
+import java.util.Random;
+import java.util.stream.Stream;
+
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -22,12 +30,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class CaptureValidatorTest {
 
-    private static final Pattern TICKER = Pattern.compile(IntentCaptureDefaults.TARGET_PATTERN);
     private static final CaptureInfo INFO = new CaptureInfo(CaptureMethod.MODEL, null, "test-model", "hash", "p", "v");
-    private final CaptureValidator validator = new CaptureValidator(TICKER, 10);
+    private final CaptureValidator validator = new CaptureValidator(10);
 
+    /** Read as the finance demo's door reads: its kinds, from the config pack the gateway ships (step 61). */
     private CaptureValidator.Validated run(String words, String modelJson) {
-        return validator.validate(words, modelJson, INFO);
+        return validator.validate(words, modelJson, INFO, TestKinds.finance());
     }
 
     private static String out(String mode, String targets, boolean unnamed, String side, String qty,
@@ -471,6 +479,197 @@ class CaptureValidatorTest {
                     false, "null"));
             assertThat(v.fallbackCause()).isNull();
             assertThat(v.spec()).isNotNull();
+        }
+    }
+
+    // ── Kinds of value (build order step 61) ─────────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("step 61: what a request names is read as the kind the door's config pack gives that part")
+    class Kinds {
+
+        private CaptureValidator.Validated read(String words, String modelJson, DoorKinds kinds) {
+            return validator.validate(words, modelJson, INFO, kinds);
+        }
+
+        @Test
+        @DisplayName("finance: exchange codes that start with digits are companies; a code in small letters is a "
+                + "copied name, so it is dropped and the task opens")
+        void financeCodes() {
+            TaskSpec s = run("compare 7203.T with 0700.HK", out("READ", t("7203.T", "7203.T") + ","
+                    + t("0700.HK", "0700.HK"), false, "null", "null", false, "null")).spec();
+            assertThat(s.targets()).extracting(TaskTarget::value).containsExactly("7203.T", "0700.HK");
+            CaptureValidator.Validated lower = run("msft news", out("READ", t("msft", "msft"), false, "null", "null",
+                    false, "null"));
+            assertThat(lower.drops()).containsExactly("target: not a value of its kind");
+            assertThat(lower.spec().targets()).isEmpty();
+            assertThat(lower.spec().open()).isTrue();
+        }
+
+        @Test
+        @DisplayName("support desk: a ticket in small letters is the same ticket, read in capitals")
+        void ticketsInCapitals() {
+            TaskSpec s = read("look at ticket t-0042", out("READ", t("t-0042", "t-0042"), false, "null", "null",
+                    false, "null"), TestKinds.supportDesk()).spec();
+            assertThat(s.targets()).containsExactly(new TaskTarget("T-0042", 15, 21, TaskTarget.Provenance.LITERAL));
+            assertThat(s.open()).isFalse();
+        }
+
+        @Test
+        @DisplayName("travel desk: a flight written with a space or a dash is one flight, kept as the person wrote "
+                + "it")
+        void flights() {
+            String words = "look up AI 202 and ai-202 and BA 7";
+            TaskSpec s = read(words, out("READ", t("AI 202", "AI 202") + "," + t("AI-202", "ai-202") + ","
+                    + t("BA 7", "BA 7"), false, "null", "null", false, "null"), TestKinds.travelDesk()).spec();
+            assertThat(s.targets()).extracting(TaskTarget::value).containsExactly("AI 202", "BA 7");
+            assertThat(s.targets().get(0).prov()).isEqualTo(TaskTarget.Provenance.LITERAL);
+            assertThat(s.open()).isFalse();
+        }
+
+        @Test
+        @DisplayName("the digits of a value the request names are part of that value, not a second amount")
+        void digitsInAValue() {
+            assertThat(run("Buy 10 7203.T", out("WRITE", t("7203.T", "7203.T"), false, side("BUY", "Buy"), q("10"),
+                    false, "null")).spec().quantity()).isEqualTo(new TaskSlot("10", 4, 6));
+            assertThat(run("Buy 10 7203.T and 5 0700.HK", out("WRITE", t("7203.T", "7203.T") + ","
+                    + t("0700.HK", "0700.HK"), false, side("BUY", "Buy"), q("10"), false, "null")).spec().quantity())
+                    .as("two amounts outside the values").isNull();
+            CaptureValidator.Validated sameDigits = read("change AI 2 to 2 seats", out("WRITE", t("AI 2", "AI 2"),
+                    false, "null", q("2"), false, "null"), TestKinds.travelDesk());
+            assertThat(sameDigits.spec().quantity()).as("the amount, not the flight's digit")
+                    .isEqualTo(new TaskSlot("2", 15, 16));
+            assertThat(sameDigits.spec().targets()).extracting(TaskTarget::value).containsExactly("AI 2");
+            assertThat(sameDigits.spec().open()).isFalse();
+            for (String quote : new String[]{"MSFT and 20", "10 MSFT and 20"}) {
+                CaptureValidator.Validated v = run("Buy 10 MSFT and 20 AAPL", out("WRITE", t("MSFT", quote), false,
+                        side("BUY", "Buy"), q("10"), false, "null"));
+                assertThat(v.spec().targets()).as("the target is kept: %s", quote).extracting(TaskTarget::value)
+                        .containsExactly("MSFT");
+                assertThat(v.spec().quantity()).as("a quote that isn't the value as written hides no number: %s",
+                        quote).isNull();
+            }
+        }
+
+        @Test
+        @DisplayName("travel desk: a number of seats is a whole number of at most two digits")
+        void seats() {
+            DoorKinds travel = TestKinds.travelDesk();
+            assertThat(read("change AI 202 to 3 seats", out("WRITE", t("AI 202", "AI 202"), false, "null", q("3"),
+                    false, "null"), travel).spec().quantity()).isEqualTo(new TaskSlot("3", 17, 18));
+            for (String n : new String[]{"2.5", "100"}) {
+                CaptureValidator.Validated v = read("change AI 202 to " + n + " seats", out("WRITE",
+                        t("AI 202", "AI 202"), false, "null", q(n), false, "null"), travel);
+                assertThat(v.spec().quantity()).as(n).isNull();
+            }
+        }
+
+        @Test
+        @DisplayName("a door's own words for the person, or an address of its kind; with no kinds, neither")
+        void recipients() {
+            String words = "send the itinerary to myself";
+            String answer = out("READ", t("AI 202", "AI 202"), false, "null", "null", true, q("myself"));
+            assertThat(read("AI 202: " + words, answer, TestKinds.travelDesk()).spec().recipient().value())
+                    .isEqualTo("me");
+            CaptureValidator.Validated none = read("AI 202: " + words, answer, DoorKinds.NONE);
+            assertThat(none.spec().recipient()).isNull();
+            assertThat(none.drops()).contains("recipient: not a word for the person or a value of its kind",
+                    "target: not a value of its kind");
+            assertThat(none.spec().targets()).as("nothing is read as a value of a kind").isEmpty();
+        }
+    }
+
+    // ── Never wider than the words, whatever the config pack (build order step 61) ───────────────────
+
+    static Stream<Arguments> doorKinds() {
+        return Stream.of(Arguments.of("finance", TestKinds.finance()),
+                Arguments.of("support desk", TestKinds.supportDesk()),
+                Arguments.of("travel desk", TestKinds.travelDesk()),
+                Arguments.of("no config pack", DoorKinds.NONE));
+    }
+
+    /** Pieces of requests from every pack, and other words. */
+    private static final List<String> PIECES = List.of("TSLA", "tesla", "MSFT", "msft", "7203.T", "0700.HK",
+            "T-0042", "t-0042", "AI 202", "ai-202", "BKG0042", "LH 4011", "10", "2", "3.5", "1,000", "0", "me",
+            "myself", "ana.lee@example.com", "Ana.Lee@Example.com", "buy", "sell", "send", "email", "news", "and",
+            "to", "seats", "up to", "EUR 12", "2026-12-24", "18:30", "economy", "coach", "its rivals");
+
+    private static String piece(Random random) {
+        return PIECES.get(random.nextInt(PIECES.size()));
+    }
+
+    private static String slot(Random random, String words) {
+        return random.nextInt(4) == 0 ? "null" : q(random.nextBoolean() ? piece(random) : wordsPiece(random, words));
+    }
+
+    /** A run of the words, most of the time; a reader quotes the words but may quote too much or too little. */
+    private static String wordsPiece(Random random, String words) {
+        int a = random.nextInt(words.length());
+        int b = Math.min(words.length(), a + 1 + random.nextInt(12));
+        return words.substring(a, b).replace("\"", "");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("doorKinds")
+    @DisplayName("step 61, seeded: whatever a reader answers, every value kept is in the words and is a value of "
+            + "its part's kind, a request naming nothing is open, and a door with no kinds keeps no value")
+    void readerAnswersNeverWiden(String pack, DoorKinds kinds) {
+        Random random = new Random(616L * 31 + pack.length());
+        int kept = 0;
+        for (int i = 0; i < 400; i++) {
+            StringBuilder w = new StringBuilder();
+            for (int j = 2 + random.nextInt(6); j > 0; j--) {
+                w.append(w.length() == 0 ? "" : " ").append(piece(random));
+            }
+            String words = w.toString();
+            StringBuilder targets = new StringBuilder();
+            for (int j = random.nextInt(4); j > 0; j--) {
+                String value = random.nextBoolean() ? piece(random) : wordsPiece(random, words);
+                String quote = random.nextInt(3) > 0 ? value : random.nextBoolean() ? piece(random)
+                        : wordsPiece(random, words);
+                targets.append(targets.length() == 0 ? "" : ",").append(t(value, quote));
+            }
+            boolean write = random.nextBoolean();
+            String answer = out(write ? "WRITE" : "READ", targets.toString(), random.nextInt(4) == 0,
+                    random.nextBoolean() ? "null" : side("BUY", "buy"), slot(random, words), random.nextBoolean(),
+                    slot(random, words));
+            CaptureValidator.Validated v = validator.validate(words, answer, INFO, kinds);
+            TaskSpec s = v.spec();
+            if (s == null) {
+                continue;
+            }
+            String why = pack + ": " + words + " / " + answer;
+            for (TaskTarget t : s.targets()) {
+                assertThat(kinds.valid(DoorKinds.TARGET, t.value())).as(why).isTrue();
+                assertThat(t.start()).as(why).isGreaterThanOrEqualTo(0).isLessThan(t.end());
+                assertThat(t.end()).as(why).isLessThanOrEqualTo(words.length());
+                kept++;
+            }
+            assertThat(s.targets()).as(why).hasSizeLessThanOrEqualTo(10);
+            if (s.targets().isEmpty()) {
+                assertThat(s.open()).as(why).isTrue();
+            }
+            if (s.quantity() != null) {
+                assertThat(s.mode()).as(why).isEqualTo(TaskMode.WRITE);
+                assertThat(kinds.valid(DoorKinds.QUANTITY, s.quantity().value())).as(why).isTrue();
+                String said = words.substring(s.quantity().start(), s.quantity().end()).replace(",", "");
+                assertThat(new java.math.BigDecimal(said)).as(why)
+                        .isEqualByComparingTo(new java.math.BigDecimal(s.quantity().value()));
+            }
+            if (s.recipient() != null) {
+                assertThat(s.sendAsked()).as(why).isTrue();
+                String said = words.substring(s.recipient().start(), s.recipient().end());
+                assertThat(kinds.isSelf(DoorKinds.RECIPIENT, said) || (kinds.valid(DoorKinds.RECIPIENT, said)
+                        && said.equals(s.recipient().value()))).as(why).isTrue();
+            }
+            if (!kinds.any()) {
+                assertThat(s.targets()).as(why).isEmpty();
+                assertThat(s.quantity()).as(why).isNull();
+                assertThat(s.recipient()).as(why).isNull();
+            }
+        }
+        if (kinds.any()) {
+            assertThat(kept).as("some values are kept").isPositive();
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
@@ -35,6 +36,7 @@ class IntentFactsStepFilingTest {
     void setUp() {
         registry = new TaskStateRegistry(props);
         facts = new IntentFactsService(props, mock(TaskStore.class), registry, mock(ToolLabelCatalog.class));
+        facts.setKinds(TestKinds.financeEverywhere());
         state = registry.register(taskId, Instant.now().plusSeconds(900));
     }
 

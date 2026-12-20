@@ -144,7 +144,7 @@ public class TaskViewService {
         Map<String, Object> counts = new LinkedHashMap<>();
         if (state.isPresent() && state.get().isKnown()) {
             int used = state.get().stepsUsed();
-            long allowance = facts.allowanceFor(env.task(), state.get());
+            long allowance = facts.allowanceFor(env.task(), state.get(), facts.kindsFor(env.tenant(), env));
             counts.put("used", used);
             counts.put("allowance", allowance);
             counts.put("detail", "full");
@@ -236,7 +236,7 @@ public class TaskViewService {
      */
     Map<String, Object> summary(TaskEnvelope env) {
         Map<String, Object> m = TaskSummary.of(env.task(), env.owner().email(), env.iat(), env.exp(),
-                facts::isTickerShaped, TaskSummary.LISTED_MOST, properties.getOpenTargetLimit());
+                facts.kindsFor(env.tenant(), env), TaskSummary.LISTED_MOST, properties.getOpenTargetLimit());
         Wording words = lineWords(env);
         m.put("line", RequestLines.of(m, words));
         m.put("safeDefaults", RequestLines.safeDefaults(m, words));

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "pack": "broken-sized-role",
+  "packVersion": 1,
+  "about": "A test pack with one mistake, for the config pack validator's tests: a quantity read as a code, which has no size.",
+  "items": [
+    {"section": "KIND", "key": "ticket", "title": "A ticket", "body": {"plural": "tickets", "shape": "^T-[0-9]{4,8}$", "capitals": true}},
+    {"section": "KIND", "key": "batch", "title": "A batch", "body": {"plural": "batches", "shape": "^B[0-9]{2}$", "capitals": true}},
+    {"section": "ACTION", "key": "read-ticket", "title": "Read tickets", "body": {"effect": "READ"}},
+    {"section": "ACTION", "key": "copy-ticket", "title": "Copy a ticket", "body": {"effect": "CHANGE"}},
+    {"section": "FORM", "key": "tickets", "title": "Tickets to read", "body": {"part": "read", "action": "read-ticket", "slots": [{"role": "target", "kind": "ticket", "rule": "is", "most": 5}]}},
+    {"section": "FORM", "key": "copies", "title": "Copies of a ticket", "body": {"part": "change", "action": "copy-ticket", "slots": [{"role": "target", "kind": "ticket", "rule": "is"}, {"role": "quantity", "kind": "batch", "rule": "exactly"}]}},
+    {"section": "LIMIT", "key": "named-most", "title": "Tickets one request may name", "body": {"value": 5, "unit": "tickets"}}
+  ]
+}

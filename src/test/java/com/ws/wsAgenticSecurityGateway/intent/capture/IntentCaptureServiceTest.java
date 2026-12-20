@@ -6,6 +6,8 @@ import com.sun.net.httpserver.HttpServer;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
@@ -45,6 +47,8 @@ import static org.mockito.Mockito.when;
 class IntentCaptureServiceTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    /** Read as the finance demo's door reads: its kinds, from the config pack the gateway ships (step 61). */
+    private static final DoorKinds FINANCE = TestKinds.finance();
     private HttpServer server;
     private volatile String nextContent;
     private volatile int nextStatus = 200;
@@ -116,7 +120,7 @@ class IntentCaptureServiceTest {
                 + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
         String words = "share me tesla stock news, and its pricing";
 
-        IntentCaptureService.CaptureResult r = svc.capture(words);
+        IntentCaptureService.CaptureResult r = svc.capture(words, FINANCE);
         assertThat(r.outcome()).isEqualTo("MODEL");
         assertThat(r.spec().capture().method()).isEqualTo(CaptureMethod.MODEL);
         assertThat(r.spec().capture().promptVersion()).startsWith("capture-v1/");
@@ -133,7 +137,7 @@ class IntentCaptureServiceTest {
         IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
         nextContent = "{\"mode\":\"UNCLEAR\",\"targets\":[],\"unnamedTargets\":false,\"side\":null,"
                 + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
-        IntentCaptureService.CaptureResult r = svc.capture("hmm, what about that thing");
+        IntentCaptureService.CaptureResult r = svc.capture("hmm, what about that thing", FINANCE);
         assertFallback(r, "unsure");
         assertThat(storeAndCheck("hmm, what about that thing", r).result()).isEqualTo(TaskCheck.Result.VALID);
     }
@@ -142,7 +146,7 @@ class IntentCaptureServiceTest {
     @DisplayName("the model is down → the fallback (read only, open, no send)")
     void downFallsBack() {
         IntentCaptureService svc = new IntentCaptureService(enabledProps("http://127.0.0.1:1"));
-        IntentCaptureService.CaptureResult r = svc.capture("share me tesla news");
+        IntentCaptureService.CaptureResult r = svc.capture("share me tesla news", FINANCE);
         assertFallback(r, "model-down");
         assertThat(storeAndCheck("share me tesla news", r).result()).isEqualTo(TaskCheck.Result.VALID);
     }
@@ -153,7 +157,7 @@ class IntentCaptureServiceTest {
         IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
         nextStatus = 500;
         nextContent = "{}";
-        assertFallback(svc.capture("share me tesla news"), "model-error");
+        assertFallback(svc.capture("share me tesla news", FINANCE), "model-error");
     }
 
     @Test
@@ -163,7 +167,7 @@ class IntentCaptureServiceTest {
         servedModel = "some-other-model";
         nextContent = "{\"mode\":\"READ\",\"targets\":[],\"unnamedTargets\":true,\"side\":null,"
                 + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
-        assertFallback(svc.capture("what's moving today?"), "model-mismatch");
+        assertFallback(svc.capture("what's moving today?", FINANCE), "model-mismatch");
     }
 
     @Test
@@ -179,8 +183,8 @@ class IntentCaptureServiceTest {
     @DisplayName("no words → the fallback, without asking the model")
     void noWords() {
         IntentCaptureService svc = new IntentCaptureService(enabledProps("http://127.0.0.1:1"));
-        assertFallback(svc.capture("   "), "no-words");
-        assertFallback(svc.capture(null), "no-words");
+        assertFallback(svc.capture("   ", FINANCE), "no-words");
+        assertFallback(svc.capture(null, FINANCE), "no-words");
     }
 
     @Test
@@ -191,7 +195,7 @@ class IntentCaptureServiceTest {
         IntentCaptureService svc = new IntentCaptureService(off);
         assertThat(svc.systemPrompt()).isNotBlank();
         assertThat(svc.promptVersion()).startsWith("capture-v1/");
-        assertFallback(svc.capture("   "), "no-words");
+        assertFallback(svc.capture("   ", FINANCE), "no-words");
     }
 
     @Test
@@ -228,7 +232,7 @@ class IntentCaptureServiceTest {
 
         nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
                 + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
-        assertThat(svc.capture("share me tesla stock news").outcome()).isEqualTo("MODEL");
+        assertThat(svc.capture("share me tesla stock news", FINANCE).outcome()).isEqualTo("MODEL");
         assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.UP);
         assertThat(health.snapshot().lastSuccessAt()).isNotNull();
         assertThat(health.snapshot().runningModel()).isEqualTo("qwen3.5-4b-q4km");
@@ -236,12 +240,12 @@ class IntentCaptureServiceTest {
 
         nextContent = "{\"mode\":\"UNCLEAR\",\"targets\":[],\"unnamedTargets\":false,\"side\":null,"
                 + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
-        assertThat(svc.capture("hmm, what about that thing").outcome()).isEqualTo("unsure");
+        assertThat(svc.capture("hmm, what about that thing", FINANCE).outcome()).isEqualTo("unsure");
         assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.UP);
         assertThat(health.snapshot().lastFallbackCause()).isEqualTo("unsure");
 
         servedModel = "some-other-model";
-        assertThat(svc.capture("hmm, what about that thing").outcome()).isEqualTo("model-mismatch");
+        assertThat(svc.capture("hmm, what about that thing", FINANCE).outcome()).isEqualTo("model-mismatch");
         assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.WRONG_MODEL);
         assertThat(health.snapshot().runningModel()).isEqualTo("some-other-model");
     }
@@ -258,17 +262,17 @@ class IntentCaptureServiceTest {
         nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
                 + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
         IntentCaptureService.CaptureResult read = svc.captureSample("share me tesla stock news",
-                IntentCaptureService.EVERY_PART);
+                IntentCaptureService.EVERY_PART, FINANCE);
         assertThat(read.outcome()).isEqualTo("MODEL");
         assertThat(read.spec().targets()).extracting(TaskTarget::value).containsExactly("TSLA");
 
         servedModel = "some-other-model";
-        assertThat(svc.captureSample("hmm, what about that thing", IntentCaptureService.EVERY_PART).outcome())
+        assertThat(svc.captureSample("hmm, what about that thing", IntentCaptureService.EVERY_PART, FINANCE).outcome())
                 .isEqualTo("model-mismatch");
         assertThat(health.snapshot()).as("nothing a sample read found reached the health card").isEqualTo(before);
         assertThat(modelCalls.get()).as("both were really read").isEqualTo(2);
 
-        assertThat(svc.captureSample("share me tesla stock news", null).outcome())
+        assertThat(svc.captureSample("share me tesla stock news", null, FINANCE).outcome())
                 .as("no forms: the safe defaults, without asking the reader").isEqualTo(ReaderCauses.NO_FORM_CAUSE);
         assertThat(modelCalls.get()).isEqualTo(2);
     }
@@ -280,7 +284,7 @@ class IntentCaptureServiceTest {
         IntentCaptureService svc = new IntentCaptureService(p);
         ReaderHealth health = new ReaderHealth(p);
         svc.setReaderHealth(health);
-        assertFallback(svc.capture("share me tesla news"), "model-down");
+        assertFallback(svc.capture("share me tesla news", FINANCE), "model-down");
         assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.DOWN);
         assertThat(health.snapshot().lastFallbackCause()).isEqualTo("model-down");
         assertThat(health.snapshot().lastSuccessAt()).isNull();
@@ -323,7 +327,7 @@ class IntentCaptureServiceTest {
         nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
                 + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
 
-        IntentCaptureService.CaptureResult r = svc.capture("share me tesla stock news");
+        IntentCaptureService.CaptureResult r = svc.capture("share me tesla stock news", FINANCE);
 
         assertThat(r.outcome()).isEqualTo("MODEL");
         assertThat(question.isCancelled()).isTrue();
@@ -353,10 +357,10 @@ class IntentCaptureServiceTest {
         nextContent = ORDER_ANSWER;
 
         IntentCaptureService.CaptureResult none = svc.capture("Buy 10 MSFT",
-                com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms.NONE);
+                com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms.NONE, FINANCE);
         assertFallback(none, ReaderCauses.NO_FORM_CAUSE);
         assertThat(none.drops()).containsExactly("form: this door has no request form in force");
-        assertFallback(svc.capture("Buy 10 MSFT", null), ReaderCauses.NO_FORM_CAUSE);
+        assertFallback(svc.capture("Buy 10 MSFT", null, FINANCE), ReaderCauses.NO_FORM_CAUSE);
         assertThat(modelCalls.get()).as("the model is never asked").isZero();
         assertThat(health.snapshot().lastFallbackAt()).as("not the reader's failure").isNull();
         assertThat(storeAndCheck("Buy 10 MSFT", none).result()).isEqualTo(TaskCheck.Result.VALID);
@@ -372,33 +376,34 @@ class IntentCaptureServiceTest {
         svc.setReaderHealth(health);
 
         nextContent = ORDER_ANSWER;
-        IntentCaptureService.CaptureResult order = svc.capture("Buy 10 MSFT", forms("read"));
+        IntentCaptureService.CaptureResult order = svc.capture("Buy 10 MSFT", forms("read"), FINANCE);
         assertFallback(order, ReaderCauses.NO_FORM_CAUSE);
         assertThat(order.drops()).contains("form: no change form in force at this door");
         assertThat(health.snapshot().lastFallbackAt()).isNull();
 
-        IntentCaptureService.CaptureResult allowed = svc.capture("Buy 10 MSFT", forms("read", "change"));
+        IntentCaptureService.CaptureResult allowed = svc.capture("Buy 10 MSFT", forms("read", "change"), FINANCE);
         assertThat(allowed.outcome()).isEqualTo("MODEL");
         assertThat(allowed.spec().mode()).isEqualTo(TaskMode.WRITE);
 
         nextContent = SEND_ANSWER;
         String words = "email me the MSFT report";
-        IntentCaptureService.CaptureResult send = svc.capture(words, forms("read", "change"));
+        IntentCaptureService.CaptureResult send = svc.capture(words, forms("read", "change"), FINANCE);
         assertFallback(send, ReaderCauses.NO_FORM_CAUSE);
         assertThat(send.drops()).contains("form: no send form in force at this door");
-        IntentCaptureService.CaptureResult sendOk = svc.capture(words, forms("read", "send"));
+        IntentCaptureService.CaptureResult sendOk = svc.capture(words, forms("read", "send"), FINANCE);
         assertThat(sendOk.outcome()).isEqualTo("MODEL");
         assertThat(sendOk.spec().sendAsked()).isTrue();
 
         nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
                 + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
-        assertFallback(svc.capture("share me tesla stock news", forms("change", "send")), ReaderCauses.NO_FORM_CAUSE);
-        assertThat(svc.capture("share me tesla stock news", forms("read")).outcome()).isEqualTo("MODEL");
+        assertFallback(svc.capture("share me tesla stock news", forms("change", "send"), FINANCE),
+                ReaderCauses.NO_FORM_CAUSE);
+        assertThat(svc.capture("share me tesla stock news", forms("read"), FINANCE).outcome()).isEqualTo("MODEL");
         assertThat(modelCalls.get()).isEqualTo(6);
 
         nextContent = "{\"mode\":\"UNCLEAR\",\"targets\":[],\"unnamedTargets\":false,\"side\":null,"
                 + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
-        assertFallback(svc.capture("hmm", forms("read")), "unsure");
+        assertFallback(svc.capture("hmm", forms("read"), FINANCE), "unsure");
         assertThat(health.snapshot().lastFallbackCause()).as("the reader's own fallbacks still count")
                 .isEqualTo("unsure");
     }

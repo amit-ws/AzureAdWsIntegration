@@ -138,6 +138,12 @@ class PackStoreDbTest {
         assertThat(store.approve(tenant, DOOR, asks, 1L, WHY, "sub-1", "gw-admin", "req-2"))
                 .isInstanceOf(PackStore.Done.class);
         assertThat(store.approve(tenant, DOOR, order, 1L, WHY, "sub-1", "gw-admin", "req-2"))
+                .as("then the kinds of value it reads").isEqualTo(new PackStore.Refused(PackStoreTest.COMPANY_WAITS));
+        for (String kind : List.of("company", "shares")) {
+            assertThat(store.approve(tenant, DOOR, row(tenant, "KIND", kind).getId(), 1L, WHY, "sub-1", "gw-admin",
+                    "req-2")).as(kind).isInstanceOf(PackStore.Done.class);
+        }
+        assertThat(store.approve(tenant, DOOR, order, 1L, WHY, "sub-1", "gw-admin", "req-2"))
                 .isInstanceOf(PackStore.Done.class);
         IntentPackItemEntity approved = items.findById(order).orElseThrow();
         assertThat(approved.getStatus()).isEqualTo(IntentPackItemEntity.APPROVED);
@@ -164,6 +170,8 @@ class PackStoreDbTest {
     @DisplayName("Two admins approving one item at once: one approves it, the other is told it changed")
     void approvalsAtOnce() throws Exception {
         store.install(tenant, DOOR, "finance", WHY, "sub-1", "gw-admin", null);
+        assertThat(store.approve(tenant, DOOR, row(tenant, "KIND", "company").getId(), 1L, WHY, "sub-1", "gw-admin",
+                null)).as("its kind of value first").isInstanceOf(PackStore.Done.class);
         UUID research = row(tenant, "FORM", "research").getId();
         List<PackStore.Result> results = atOnce(
                 () -> store.approve(tenant, DOOR, research, 1L, WHY, "sub-1", "Admin A", null),

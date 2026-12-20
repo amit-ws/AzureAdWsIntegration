@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.MustWriteRecords;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
@@ -87,6 +88,7 @@ class AnswerRecordDbTest {
         audit.setMustWriteRecords(new MustWriteRecords(transactions, gaps, Duration.ofSeconds(5)));
         IntentProperties on = new IntentProperties();
         holds = new HoldService(on, store, keys, new TaskStateRegistry(on), mock(ToolLabelCatalog.class), audit);
+        holds.setKinds(TestKinds.financeEverywhere());
         holds.setAnswerTransactions(transactions, Duration.ofSeconds(5));
     }
 

@@ -21,11 +21,4 @@ public final class IntentCaptureDefaults {
      * Recorded with every task the model writes.
      */
     public static final String MODEL_FILE_S256 = "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14";
-
-    /**
-     * The shape a target value must have, checked in code (never given to the model, which would push it to bend a
-     * company name into a well-formed but wrong code). A capital letter, up to 9 more capitals or digits, then up to
-     * two parts after a dot or dash: covers class shares and exchange suffixes. It names no company.
-     */
-    public static final String TARGET_PATTERN = "^[A-Z][A-Z0-9]{0,9}([.-][A-Z0-9]{1,4}){0,2}$";
 }

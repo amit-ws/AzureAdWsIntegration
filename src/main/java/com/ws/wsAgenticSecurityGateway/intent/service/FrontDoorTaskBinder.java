@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
@@ -241,7 +242,9 @@ public class FrontDoorTaskBinder {
             long captureStart = System.nanoTime();
             PackStore p = packs;
             PackStore.DoorForms forms = p != null ? p.forms(tenant, azp) : PackStore.DoorForms.NONE;
-            IntentCaptureService.CaptureResult captured = captureService.capture(words.words(), forms);
+            IntentFactsService kf = facts;
+            DoorKinds doorKinds = kf != null ? kf.kindsForDoor(tenant, azp) : DoorKinds.NONE;
+            IntentCaptureService.CaptureResult captured = captureService.capture(words.words(), forms, doorKinds);
             long captureMs = Math.max(0L, (System.nanoTime() - captureStart) / 1_000_000L);
             IntentMode capturedIn = hop.stepMode().mode();
             // The trace id is only a hint for linking screens. A caller can set it on MCP; one too long for the
@@ -348,9 +351,10 @@ public class FrontDoorTaskBinder {
             StoredTask t = stored.get();
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("taskId", t.id().toString());
+            DoorKinds kinds = f.kindsFor(tenant, t.envelope());
             payload.putAll(TaskSummary.of(t.envelope().task(), t.envelope().owner().email(), t.envelope().iat(),
-                    t.envelope().exp(), f::isTickerShaped, TaskSummary.LISTED_MOST, properties.getOpenTargetLimit()));
-            payload.put("allowance", f.allowanceFor(t.envelope().task(), null));
+                    t.envelope().exp(), kinds, TaskSummary.LISTED_MOST, properties.getOpenTargetLimit()));
+            payload.put("allowance", f.allowanceFor(t.envelope().task(), null, kinds));
             a.auditIntentTaskCreated(tenant, hop.traceId(), MDC.get("correlationId"), null,
                     hop.capabilityType() == CapabilityType.SKILL ? "A2A" : "MCP", payload, LocalDateTime.now());
         } catch (RuntimeException e) {

@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.SharedDevDatabaseTest;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
@@ -72,6 +73,7 @@ class ApprovalDatabaseTest {
         IntentProperties on = new IntentProperties();
         holds = new HoldService(on, store, keys, new TaskStateRegistry(on), mock(ToolLabelCatalog.class),
                 mock(GatewayAuditService.class));
+        holds.setKinds(TestKinds.financeEverywhere());
     }
 
     @AfterEach

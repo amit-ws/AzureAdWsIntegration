@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.pack;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -20,13 +21,22 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ShapeAutomatonTest {
 
     static final String COMPANY = "^[A-Z][A-Z0-9]{0,9}([.-][A-Z0-9]{1,4}){0,2}$";
+    /** The finance pack's company shape since its version 5: exchange codes that start with digits too. */
+    static final String COMPANY_V5 = "^(?:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,4}){0,2}|[0-9]{1,6}\\.[A-Z]{1,4})$";
     static final String TICKET = "^T-[0-9]{4,8}$";
 
     static final List<String> SHAPES = List.of(
             COMPANY,
+            COMPANY_V5,
             TICKET,
-            PackCatalog.formatShape("number", 9),
-            PackCatalog.formatShape("email", null),
+            written(ValueKind.Format.NUMBER, 9),
+            written(ValueKind.Format.EMAIL, null),
+            written(ValueKind.Format.INTEGER, 4),
+            written(ValueKind.Format.DATE, null),
+            written(ValueKind.Format.TIME, null),
+            written(ValueKind.Format.DATE_TIME, null),
+            ValueKind.writtenShape(ValueKind.Format.MONEY, null, 6, "EUR", null),
+            ValueKind.writtenShape(ValueKind.Format.MONEY, null, 6, "JPY", null),
             "^(AB|CD){1,3}X?$",
             "^[^a-z ]{2,4}$",
             "^\\d{3}-\\w{2}\\s?[a-c]$",
@@ -37,7 +47,14 @@ class ShapeAutomatonTest {
             "TOOLONGNAME1", "T-1234", "T-123", "t-1234", "T-123456789", "12", "12.5", "1.", ".5", "123456789",
             "1234567890", "a@b.co", "first.last+tag@mail.example.org", "@b.co", "a@b", "ABCD", "CDCDX", "ABABABX",
             "x y", "AB C", "123-ab c", "123-a_ b", "123-ab d", "12345678-ABCD-ABCD-ABCD-1234567890AB", "ORD-12.",
-            "INV-123456.Z", "ORD-1.", "ÄB", "A\tB");
+            "INV-123456.Z", "ORD-1.", "ÄB", "A\tB", "7203.T", "0700.HK", "500325.BSE", "1234567.T", "7203.",
+            "2026-12-21", "2026-12-21 09:30", "2026-12-21T09:30:00Z", "2026-12-21T09:30+05:30", "09:30", "9:30",
+            "09:30:15", "EUR 12.50", "12.50 EUR", "EUR12", "12.5", "12.505", "JPY 500", "500.5 JPY", "1234");
+
+    /** What people write for a value of one of the gateway's own formats. */
+    static String written(ValueKind.Format format, Integer digits) {
+        return ValueKind.writtenShape(format, null, digits, null, null);
+    }
 
     @Test
     @DisplayName("Matches exactly as the gateway's own pattern engine does, on every shape and sample")
@@ -126,23 +143,80 @@ class ShapeAutomatonTest {
                 ShapeAutomaton.of("^[A-Z0-9]{4}$", false));
         assertThat(codes.example()).hasSize(4).matches("[A-Z]{2}[0-9]{2}");
 
-        // The finance pack's kinds can always be told apart.
-        ShapeAutomaton company = ShapeAutomaton.of(COMPANY, true);
-        ShapeAutomaton shares = ShapeAutomaton.ofTrusted(PackCatalog.formatShape("number", 9));
-        ShapeAutomaton email = ShapeAutomaton.ofTrusted(PackCatalog.formatShape("email", null));
-        assertThat(ShapeAutomaton.overlap(company, shares).overlaps()).isFalse();
-        assertThat(ShapeAutomaton.overlap(company, email).overlaps()).isFalse();
+        // The finance pack's kinds can always be told apart, before version 5 and since.
+        ShapeAutomaton shares = ShapeAutomaton.ofTrusted(written(ValueKind.Format.NUMBER, 9));
+        ShapeAutomaton email = ShapeAutomaton.ofTrusted(written(ValueKind.Format.EMAIL, null));
+        for (String shape : List.of(COMPANY, COMPANY_V5)) {
+            ShapeAutomaton company = ShapeAutomaton.of(shape, true);
+            assertThat(ShapeAutomaton.overlap(company, shares).overlaps()).as(shape).isFalse();
+            assertThat(ShapeAutomaton.overlap(company, email).overlaps()).as(shape).isFalse();
+            assertThat(ShapeAutomaton.overlap(company, shares).example()).as(shape).isNull();
+        }
         assertThat(ShapeAutomaton.overlap(shares, email).overlaps()).isFalse();
-        assertThat(ShapeAutomaton.overlap(company, shares).example()).isNull();
     }
 
     @Test
     @DisplayName("The gateway's own formats fit inside the size the checker reads")
     void ownFormatsFit() {
-        assertThat(ShapeAutomaton.ofTrusted(PackCatalog.formatShape("email", null)).size())
+        assertThat(ShapeAutomaton.ofTrusted(written(ValueKind.Format.EMAIL, null)).size())
                 .isLessThan(ShapeAutomaton.MAX_STATES);
-        assertThat(ShapeAutomaton.ofTrusted(PackCatalog.formatShape("number", 30)).size())
-                .isLessThan(ShapeAutomaton.MAX_STATES / 10);
-        assertThat(PackCatalog.formatShape("date", null)).isNull();
+        for (ValueKind.Format f : List.of(ValueKind.Format.NUMBER, ValueKind.Format.INTEGER, ValueKind.Format.DATE,
+                ValueKind.Format.TIME, ValueKind.Format.DATE_TIME)) {
+            assertThat(ShapeAutomaton.ofTrusted(written(f, 30)).size()).as(f.name())
+                    .isLessThan(ShapeAutomaton.MAX_STATES / 10);
+        }
+        assertThat(ShapeAutomaton.ofTrusted(ValueKind.writtenShape(ValueKind.Format.MONEY, null, null, "BHD", null),
+                true).size()).isLessThan(ShapeAutomaton.MAX_STATES / 10);
+        assertThat(ValueKind.writtenShape(ValueKind.Format.CODE, null, null, null, null))
+                .as("a code without a shape has none").isNull();
+        assertThat(ValueKind.writtenShape(ValueKind.Format.MONEY, null, null, "XYZ", null))
+                .as("an amount in a currency the gateway doesn't know has none").isNull();
+    }
+
+    @Test
+    @DisplayName("Build order step 61: a code's written shape takes its separators between its characters, never at "
+            + "either end, exactly as the gateway reads a value of the kind")
+    void separators() {
+        ShapeAutomaton flight = ShapeAutomaton.written("^[A-Z]{2}[0-9]{1,4}$", true, " -");
+        for (String yes : List.of("AI202", "AI 202", "AI-202", "ai-202", "A I 2 0 2", "AI - 202", "AI--202")) {
+            assertThat(flight.matches(yes)).as(yes).isTrue();
+        }
+        for (String no : List.of("-AI202", "AI202-", " AI202", "AI.202", "AI_202", "AI20202", "A1202", "")) {
+            assertThat(flight.matches(no)).as(no).isFalse();
+        }
+        assertThat(ShapeAutomaton.written(TICKET, true, "")).as("no separators: the shape itself")
+                .satisfies(a -> assertThat(a.matches("T-1234")).isTrue());
+
+        // The same answer as the gateway's reading of a value of the kind, on every short value of these characters.
+        ValueKind kind = ValueKind.of("flight", "A flight", new com.fasterxml.jackson.databind.ObjectMapper()
+                .createObjectNode().put("shape", "^[A-Z]{2}[0-9]{1,4}$").put("capitals", true)
+                .put("separators", " -"), ValueKind.Strength.STRONG, null);
+        char[] alphabet = {'A', 'i', '2', '0', ' ', '-', '.'};
+        java.util.Random seeded = new java.util.Random(61);
+        for (int n = 0; n < 4000; n++) {
+            StringBuilder sb = new StringBuilder();
+            int len = 1 + seeded.nextInt(8);
+            for (int i = 0; i < len; i++) {
+                sb.append(alphabet[seeded.nextInt(alphabet.length)]);
+            }
+            String v = sb.toString();
+            if (!v.equals(v.strip())) {
+                continue; // the gateway reads a value with its ends trimmed; people's written values have none
+            }
+            assertThat(flight.matches(v)).as("\"" + v + "\"")
+                    .isEqualTo(kind.readAsWritten(v, java.time.ZoneOffset.UTC).isPresent());
+        }
+    }
+
+    @Test
+    @DisplayName("Build order step 61: the characters every value of a shape starts with, up to a most")
+    void commonPrefix() {
+        assertThat(ShapeAutomaton.of(TICKET, true).commonPrefix(10)).isEqualTo("T-");
+        assertThat(ShapeAutomaton.of("^INV-[0-9]{6}$", false).commonPrefix(3)).isEqualTo("INV");
+        assertThat(ShapeAutomaton.of("^(ORD|OXX)-[0-9]+$", false).commonPrefix(10)).isEqualTo("O");
+        assertThat(ShapeAutomaton.of("^AB(CD)?$", false).commonPrefix(10)).as("a value may end after AB")
+                .isEqualTo("AB");
+        assertThat(ShapeAutomaton.of(COMPANY, true).commonPrefix(10)).isEmpty();
+        assertThat(ShapeAutomaton.of(COMPANY_V5, true).commonPrefix(10)).isEmpty();
     }
 }

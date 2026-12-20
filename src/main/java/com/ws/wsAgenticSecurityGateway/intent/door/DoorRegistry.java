@@ -87,6 +87,7 @@ public class DoorRegistry implements SmartInitializingSingleton {
 
     static final String BAD_REASON = "Give a reason of 10 to 500 characters.";
     static final String BAD_NAME = "Give the door a name of 1 to 60 characters.";
+    static final String BAD_ZONE = "Give the time zone by its name, such as Europe/Paris or America/New_York, or UTC.";
     static final String NAME_TAKEN = "Another door already has this name. Choose a different one.";
     static final String BAD_CLIENT = "An app id is letters, digits, dots, colons, dashes or underscores, up to 128 "
             + "characters.";
@@ -110,26 +111,90 @@ public class DoorRegistry implements SmartInitializingSingleton {
      * @param version          0 for the default door before it is stored and for its stored first entry; 1 for an
      *                         added door's first entry; one more for each change
      * @param stored           false for the default door before it is stored
+     * @param timeZone         the time zone its dates and times are read in (build order step 61): an IANA name, or
+     *                         UTC; null means UTC
      */
     public record Door(UUID id, String tenant, String clientId, String name, boolean takesWords,
                        String approvalsChannel, DoorSetting setting, boolean active, long version, Instant changedAt,
-                       String changedBy, String changedByName, String reason, boolean stored) {
+                       String changedBy, String changedByName, String reason, boolean stored, String timeZone) {
+
+        /** A door in UTC. */
+        public Door(UUID id, String tenant, String clientId, String name, boolean takesWords, String approvalsChannel,
+                    DoorSetting setting, boolean active, long version, Instant changedAt, String changedBy,
+                    String changedByName, String reason, boolean stored) {
+            this(id, tenant, clientId, name, takesWords, approvalsChannel, setting, active, version, changedAt,
+                    changedBy, changedByName, reason, stored, null);
+        }
 
         /** Who changed it, for people: the user name if known. */
         public String changedByShown() {
             return changedByName != null && !changedByName.isBlank() ? changedByName : changedBy;
         }
+
+        /** The time zone its dates and times are read in: UTC when it has none, or its name is no longer known. */
+        public java.time.ZoneId zone() {
+            return zoneOrUtc(timeZone);
+        }
+
+        /** Its time zone's name, as people read it: UTC when it has none. */
+        public String timeZoneShown() {
+            return timeZone == null ? UTC : timeZone;
+        }
     }
 
-    /** What an admin asks for: a new door, or a door's new name, words, approvals channel and setting. */
+    /**
+     * What an admin asks for: a new door, or a door's new name, words, approvals channel, setting and time zone.
+     *
+     * @param timeZone the door's time zone (an IANA name, or UTC); null keeps it as it is, and a blank one sets UTC
+     */
     public record Edit(String clientId, String name, Boolean takesWords, String approvalsChannel, String setting,
-                       String reason) {
+                       String reason, String timeZone) {
+
+        /** An edit that keeps the time zone. */
+        public Edit(String clientId, String name, Boolean takesWords, String approvalsChannel, String setting,
+                    String reason) {
+            this(clientId, name, takesWords, approvalsChannel, setting, reason, null);
+        }
     }
 
     /** One entry in a door's history, for the page. */
     public record HistoryEntry(UUID id, String kind, List<String> changes, String name, boolean takesWords,
                                String approvalsChannel, String setting, String from, String status, long version,
-                               Instant changedAt, String changedBy, String reason) {
+                               Instant changedAt, String changedBy, String reason, String timeZone) {
+
+        /** An entry in UTC. */
+        public HistoryEntry(UUID id, String kind, List<String> changes, String name, boolean takesWords,
+                            String approvalsChannel, String setting, String from, String status, long version,
+                            Instant changedAt, String changedBy, String reason) {
+            this(id, kind, changes, name, takesWords, approvalsChannel, setting, from, status, version, changedAt,
+                    changedBy, reason, UTC);
+        }
+    }
+
+    /** The name of the time zone a door has when it has none of its own. */
+    public static final String UTC = "UTC";
+
+    /**
+     * A time zone an admin may give a door: an IANA region name the gateway knows (Europe/Paris, Asia/Kolkata), or UTC.
+     * Fixed offsets aren't taken: a region keeps its daylight saving rules.
+     */
+    public static boolean validZone(String name) {
+        if (name == null || name.isBlank() || name.length() > 64) {
+            return false;
+        }
+        return UTC.equals(name) || (name.contains("/") && java.time.ZoneId.getAvailableZoneIds().contains(name));
+    }
+
+    /** A stored time zone, or UTC when there is none or its name is no longer known. */
+    static java.time.ZoneId zoneOrUtc(String name) {
+        if (name == null || UTC.equals(name)) {
+            return ZoneOffset.UTC;
+        }
+        try {
+            return java.time.ZoneId.of(name);
+        } catch (RuntimeException e) {
+            return ZoneOffset.UTC;
+        }
     }
 
     /** How a change went. */
@@ -326,6 +391,14 @@ public class DoorRegistry implements SmartInitializingSingleton {
      */
     public Optional<String> nameOf(String tenant, String clientId) {
         return any(tenant, clientId).map(Door::name).filter(n -> n != null && !n.isBlank() && !DEFAULT_NAME.equals(n));
+    }
+
+    /**
+     * The time zone a door's dates and times are read in (build order step 61): its own, removed or not; UTC for an
+     * app that has no door, and for a door with none.
+     */
+    public java.time.ZoneId zoneOf(String tenant, String clientId) {
+        return any(tenant, clientId).map(Door::zone).orElse(ZoneOffset.UTC);
     }
 
     /** A tenant's door for an app, removed or not. */
@@ -530,7 +603,7 @@ public class DoorRegistry implements SmartInitializingSingleton {
                     r.getToVersion() == null ? 0L : r.getToVersion(), instant(r.getChangedAt()),
                     r.getChangedByName() != null && !r.getChangedByName().isBlank()
                             ? r.getChangedByName() : r.getChangedBy(),
-                    r.getReason()));
+                    r.getReason(), r.getTimeZone() == null ? UTC : r.getTimeZone()));
         }
         return out;
     }
@@ -620,7 +693,8 @@ public class DoorRegistry implements SmartInitializingSingleton {
                 return new Refused(String.format(CHANNEL_IN_USE, users));
             }
             Door after = new Door(current.id(), tenant, current.clientId(), current.name(), current.takesWords(),
-                    current.approvalsChannel(), current.setting(), false, 0L, null, null, null, null, true);
+                    current.approvalsChannel(), current.setting(), false, 0L, null, null, null, null, true,
+                    current.timeZone());
             return state.store(current, after, "REMOVED", List.of(), at);
         });
     }
@@ -645,6 +719,14 @@ public class DoorRegistry implements SmartInitializingSingleton {
                 return Planned.refused(new Invalid(BAD_SETTING));
             }
             setting = parsed.get();
+        }
+        String zone = current.timeZone();
+        if (edit.timeZone() != null) {
+            String z = edit.timeZone().strip();
+            if (!z.isEmpty() && !validZone(z)) {
+                return Planned.refused(new Invalid(BAD_ZONE));
+            }
+            zone = z.isEmpty() || UTC.equals(z) ? null : z;
         }
         boolean words = edit.takesWords() != null ? edit.takesWords() : current.takesWords();
         String channel = edit.approvalsChannel() != null ? blankToNull(edit.approvalsChannel().strip())
@@ -690,8 +772,11 @@ public class DoorRegistry implements SmartInitializingSingleton {
         if (adding || setting != current.setting()) {
             changes.add("setting");
         }
+        if (adding ? zone != null : !Objects.equals(zone, current.timeZone())) {
+            changes.add("time zone");
+        }
         Door after = new Door(current.id(), current.tenant(), current.clientId(), name, words, channel, setting, true,
-                0L, null, null, null, null, true);
+                0L, null, null, null, null, true, zone);
         return new Planned(after, List.copyOf(changes), null);
     }
 
@@ -842,6 +927,7 @@ public class DoorRegistry implements SmartInitializingSingleton {
             row.setTakesWords(after.takesWords());
             row.setApprovalsChannel(after.approvalsChannel());
             row.setSetting(after.setting().name());
+            row.setTimeZone(after.timeZone());
             row.setStatus(after.active() ? ACTIVE : REMOVED);
             row.setVersion(next);
             row.setUpdatedAt(at);
@@ -853,6 +939,7 @@ public class DoorRegistry implements SmartInitializingSingleton {
                     .kind(kind).changes(changes.isEmpty() ? null : String.join(",", changes))
                     .displayName(after.name()).takesWords(after.takesWords())
                     .approvalsChannel(after.approvalsChannel()).toSetting(after.setting().name())
+                    .timeZone(after.timeZone())
                     .fromSetting(current.stored() && current.active() ? current.setting().name() : null)
                     .status(after.active() ? ACTIVE : REMOVED).toVersion(next).changedAt(at).changedBy(by)
                     .changedByName(byName).reason(reason).requestId(requestId).build());
@@ -1012,6 +1099,7 @@ public class DoorRegistry implements SmartInitializingSingleton {
                 && Boolean.TRUE.equals(row.getTakesWords()) == entry.takesWords()
                 && Objects.equals(row.getApprovalsChannel(), entry.approvalsChannel())
                 && DoorSetting.parse(row.getSetting()).orElse(null) == entry.setting()
+                && Objects.equals(row.getTimeZone(), entry.timeZone())
                 && (ACTIVE.equals(row.getStatus()) == entry.active());
     }
 
@@ -1052,7 +1140,8 @@ public class DoorRegistry implements SmartInitializingSingleton {
         return new Door(row.getDoorId(), row.getWsTenantName(), row.getClientId(), row.getDisplayName(),
                 Boolean.TRUE.equals(row.getTakesWords()), row.getApprovalsChannel(), setting,
                 ACTIVE.equals(row.getStatus()), row.getToVersion() == null ? 0L : row.getToVersion(),
-                instant(row.getChangedAt()), row.getChangedBy(), row.getChangedByName(), row.getReason(), true);
+                instant(row.getChangedAt()), row.getChangedBy(), row.getChangedByName(), row.getReason(), true,
+                row.getTimeZone());
     }
 
     /** The default door of a tenant before it is stored: from the gateway's settings, following the tenant. */

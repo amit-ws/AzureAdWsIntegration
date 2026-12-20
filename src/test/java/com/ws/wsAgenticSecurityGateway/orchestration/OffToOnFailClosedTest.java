@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
@@ -204,6 +205,7 @@ class OffToOnFailClosedTest {
         runs.setHoldService(holds);
         runs.setAuditService(auditService);
         IntentFactsService facts = new IntentFactsService(props, taskStore, states, labels);
+        facts.setKinds(TestKinds.financeEverywhere());
         FrontDoorTaskBinder binder = new FrontDoorTaskBinder(props, taskStore, mock(IntentCaptureService.class), sts,
                 auth);
         binder.setRunService(runs);

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -102,6 +103,7 @@ class PersonRoutesStateTest {
         ApprovalService approvals = new ApprovalService(holds, mock(HoldService.class), tasks,
                 mock(TaskStateRegistry.class), mock(HopOrchestrator.class), mock(GatewayAuditService.class), props,
                 TestLabels.fake().catalog());
+        approvals.setKinds(TestKinds.financeEverywhere());
         approvals.setIntentModeSource(source);
         TaskViewService view = new TaskViewService(tasks, mock(TaskStateRegistry.class), holds,
                 mock(IntentFactsService.class), props);

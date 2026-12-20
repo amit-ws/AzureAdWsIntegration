@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 4,
-  "about": "The finance demo's config pack, version 4: what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 5,
+  "about": "The finance demo's config pack, version 5 (a company's code may also be an exchange code that starts with digits, such as 7203.T): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -10,7 +10,7 @@
       "title": "A company",
       "body": {
         "plural": "companies",
-        "shape": "^[A-Z][A-Z0-9]{0,9}([.-][A-Z0-9]{1,4}){0,2}$",
+        "shape": "^(?:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,4}){0,2}|[0-9]{1,6}\\.[A-Z]{1,4})$",
         "capitals": true,
         "nameMayBeRead": true
       },

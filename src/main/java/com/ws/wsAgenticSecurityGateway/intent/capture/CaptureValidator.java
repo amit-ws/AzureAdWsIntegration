@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
@@ -11,11 +13,13 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 
 import java.math.BigDecimal;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -97,16 +101,11 @@ public final class CaptureValidator {
                     + "|competition|peers?|stack(?:s|ed|ing)?\\s+up"
                     + "|other\\s+(?:[\\p{L}-]+\\s+){0,2}(?:makers|manufacturers|companies|firms|stocks|players"
                     + "|brands|names))(?![\\p{L}\\p{N}-])");
-    private static final Pattern EMAIL = Pattern.compile(
-            "^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,63}$");
     private static final int LIMIT_WINDOW = 24;
-    static final int MAX_QUANTITY_INTEGER_DIGITS = 9;
 
-    private final Pattern targetPattern;
     private final int maxTargets;
 
-    public CaptureValidator(Pattern targetPattern, int maxTargets) {
-        this.targetPattern = targetPattern;
+    public CaptureValidator(int maxTargets) {
         this.maxTargets = maxTargets;
     }
 
@@ -114,8 +113,11 @@ public final class CaptureValidator {
      * @param words   the person's exact words
      * @param content the model's answer text
      * @param info    how the task was captured (recorded with a valid task)
+     * @param kinds   the kinds of value of the door the words came through (build order step 61): a value the model
+     *                gives for a part of a request is kept only when it is a value of the kind the door reads it as
      */
-    public Validated validate(String words, String content, CaptureInfo info) {
+    public Validated validate(String words, String content, CaptureInfo info, DoorKinds kinds) {
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
         List<String> drops = new ArrayList<>();
         CaptureOutput o;
         try {
@@ -146,20 +148,26 @@ public final class CaptureValidator {
             if (!sendAsked) {
                 drops.add("recipient: no send was asked");
             } else {
-                recipient = recipient(words, o.recipient().quote(), drops);
+                recipient = recipient(words, o.recipient().quote(), drops, k);
             }
         }
+
+        // The places in the words that are values of the door's kind for what a request is about, quoted as written
+        // (a flight "AI 202", a ticket "T-0042"): their digits belong to the value, not to an amount, so they are
+        // neither counted as numbers nor read as the quantity (build order step 61).
+        ValueKind targetKind = k.of(DoorKinds.TARGET).orElse(null);
+        List<int[]> valuePlaces = valuePlaces(words, o.targets(), targetKind, k.zone());
 
         TaskSlot quantity = null;
         if (o.quantity() != null) {
             if (mode != TaskMode.WRITE) {
                 drops.add("quantity: not an order");
-            } else if (countNumbers(words) > 1) {
+            } else if (countNumbers(words, valuePlaces) > 1) {
                 // Several numbers (several orders, or a number repeated): one pinned quantity would wrongly block
                 // the other orders. Leave it unpinned; every order still asks a person.
                 drops.add("quantity: more than one number in the message");
             } else {
-                quantity = quantity(words, o.quantity().quote(), drops);
+                quantity = quantity(words, o.quantity().quote(), drops, k, valuePlaces);
             }
         }
 
@@ -185,14 +193,19 @@ public final class CaptureValidator {
             taken.add(new int[]{recipient.start(), recipient.end()});
         }
         for (CaptureOutput.Target t : o.targets()) {
-            // Not upper-cased: a value that isn't already in capitals is the name copied, not a code. Upper-casing
-            // it would turn a name into a well-formed but wrong code and wrongly narrow the task.
-            String value = t.value().trim();
-            if (!targetPattern.matcher(value).matches()) {
-                drops.add("target: not a ticker shape");
+            // Read as the door's kind for what a request is about says (build order step 61). A kind whose names may be
+            // read as codes is read as written: a value that isn't already in capitals is the name copied, not a
+            // code, and upper-casing it would turn a name into a well-formed but wrong code and wrongly narrow the
+            // task.
+            String raw = t.value().trim();
+            Optional<ValueKind.Read> read = targetKind == null ? Optional.empty()
+                    : targetKind.readAsWritten(raw, k.zone());
+            if (read.isEmpty()) {
+                drops.add("target: not a value of its kind");
                 anyDropped = true;
                 continue;
             }
+            String value = read.get().shown();
             // The first place the quote appears that isn't inside the quantity or recipient (a company name can
             // also appear inside an email address).
             int[] span = find(words, t.quote(), taken);
@@ -202,13 +215,14 @@ public final class CaptureValidator {
                 anyDropped = true;
                 continue;
             }
-            TaskTarget.Provenance prov = words.substring(span[0], span[1]).equals(value)
+            TaskTarget.Provenance prov = words.substring(span[0], span[1]).equals(raw)
                     ? TaskTarget.Provenance.LITERAL : TaskTarget.Provenance.MAPPED;
             TaskTarget target = new TaskTarget(value, span[0], span[1], prov);
-            TaskTarget existing = targets.get(value);
+            String key = read.get().key();
+            TaskTarget existing = targets.get(key);
             if (existing == null
                     || (existing.prov() != TaskTarget.Provenance.LITERAL && prov == TaskTarget.Provenance.LITERAL)) {
-                targets.put(value, target);
+                targets.put(key, target);
             }
         }
 
@@ -246,8 +260,9 @@ public final class CaptureValidator {
         return new TaskSlot(cue, span[0], span[1]);
     }
 
-    private static TaskSlot quantity(String words, String quote, List<String> drops) {
-        int[] span = findNumber(words, quote);
+    private static TaskSlot quantity(String words, String quote, List<String> drops, DoorKinds kinds,
+                                     List<int[]> valuePlaces) {
+        int[] span = findNumber(words, quote, valuePlaces);
         if (span == null) {
             drops.add("quantity: quote not in the words as a whole number");
             return null;
@@ -268,27 +283,33 @@ public final class CaptureValidator {
             return null;
         }
         BigDecimal n = new BigDecimal(text.replace(",", ""));
-        if (n.signum() <= 0 || n.precision() - n.scale() > MAX_QUANTITY_INTEGER_DIGITS) {
+        // In range when it is a value of the door's quantity kind (build order step 61), and more than nothing.
+        Optional<ValueKind.Read> read = n.signum() <= 0 ? Optional.empty()
+                : kinds.read(DoorKinds.QUANTITY, n.stripTrailingZeros().toPlainString());
+        if (read.isEmpty()) {
             drops.add("quantity: out of range");
             return null;
         }
-        return new TaskSlot(n.stripTrailingZeros().toPlainString(), span[0], span[1]);
+        return new TaskSlot(read.get().shown(), span[0], span[1]);
     }
 
-    private static TaskSlot recipient(String words, String quote, List<String> drops) {
+    private static TaskSlot recipient(String words, String quote, List<String> drops, DoorKinds kinds) {
         int[] span = find(words, quote);
         if (span == null) {
             drops.add("recipient: quote not in the words");
             return null;
         }
         String text = words.substring(span[0], span[1]).trim();
-        if (text.equalsIgnoreCase("me") || text.equalsIgnoreCase("myself")) {
-            return new TaskSlot("me", span[0], span[1]);
+        // One of the recipient kind's words for the person ("me"), kept as the kind's first such word, or a value of
+        // the kind kept as written (build order step 61).
+        Optional<ValueKind> kind = kinds.of(DoorKinds.RECIPIENT);
+        if (kind.isPresent() && kind.get().isSelf(text)) {
+            return new TaskSlot(kind.get().selfWords().iterator().next(), span[0], span[1]);
         }
-        if (EMAIL.matcher(text).matches()) {
+        if (kinds.valid(DoorKinds.RECIPIENT, text)) {
             return new TaskSlot(text, span[0], span[1]);
         }
-        drops.add("recipient: not 'me' or an email address");
+        drops.add("recipient: not a word for the person or a value of its kind");
         return null;
     }
 
@@ -312,7 +333,48 @@ public final class CaptureValidator {
      * ("10" is not found in "10.5" or in "1,000").
      */
     static int[] findNumber(String words, String quote) {
-        return findWith(words, quote, "(?<![\\p{L}\\p{N}.,])", "(?![\\p{L}\\p{N}]|[.,]\\p{N})", List.of());
+        return findNumber(words, quote, List.of());
+    }
+
+    /** As {@link #findNumber(String, String)}, skipping any place that overlaps one of the {@code taken} spans. */
+    static int[] findNumber(String words, String quote, List<int[]> taken) {
+        return findWith(words, quote, "(?<![\\p{L}\\p{N}.,])", "(?![\\p{L}\\p{N}]|[.,]\\p{N})", taken);
+    }
+
+    /**
+     * Every place in the words where the model quotes a value of the door's kind for what a request is about, written
+     * as that very value: the quote, read as written, has the value's key (build order step 61). A quote that is a
+     * name the value goes by, or any other text, is no such place, so a quote can't hide a number.
+     * Exact case first, then any case, as quotes are found.
+     */
+    static List<int[]> valuePlaces(String words, List<CaptureOutput.Target> targets, ValueKind kind, ZoneId zone) {
+        List<int[]> out = new ArrayList<>();
+        if (words == null || targets == null || kind == null) {
+            return out;
+        }
+        for (CaptureOutput.Target t : targets) {
+            if (t == null || t.value() == null || t.quote() == null || t.quote().isBlank()) {
+                continue;
+            }
+            String q = t.quote().trim();
+            Optional<String> value = kind.readAsWritten(t.value().trim(), zone).map(ValueKind.Read::key);
+            if (value.isEmpty() || !value.equals(kind.readAsWritten(q, zone).map(ValueKind.Read::key))) {
+                continue;
+            }
+            String regex = "(?<![\\p{L}\\p{N}])" + Pattern.quote(q) + "(?![\\p{L}\\p{N}])";
+            int before = out.size();
+            addAll(out, Pattern.compile(regex).matcher(words));
+            if (out.size() == before) {
+                addAll(out, Pattern.compile(regex, Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(words));
+            }
+        }
+        return out;
+    }
+
+    private static void addAll(List<int[]> out, Matcher m) {
+        while (m.find()) {
+            out.add(new int[]{m.start(), m.end()});
+        }
     }
 
     private static int[] findWith(String words, String quote, String before, String after, List<int[]> taken) {
@@ -333,27 +395,31 @@ public final class CaptureValidator {
 
     private static int[] firstFree(Matcher m, List<int[]> taken) {
         while (m.find()) {
-            int[] span = {m.start(), m.end()};
-            boolean free = true;
-            for (int[] t : taken) {
-                if (span[0] < t[1] && t[0] < span[1]) {
-                    free = false;
-                    break;
-                }
-            }
-            if (free) {
-                return span;
+            if (!overlaps(m.start(), m.end(), taken)) {
+                return new int[]{m.start(), m.end()};
             }
         }
         return null;
     }
 
-    /** How many standalone numbers the words contain. */
-    private static int countNumbers(String words) {
+    /** Whether the span from {@code start} to {@code end} overlaps one of the spans. */
+    private static boolean overlaps(int start, int end, List<int[]> spans) {
+        for (int[] t : spans) {
+            if (start < t[1] && t[0] < end) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** How many standalone numbers the words contain outside the given places (values that have digits). */
+    private static int countNumbers(String words, List<int[]> outside) {
         int n = 0;
         Matcher m = NUMBER_TOKEN.matcher(words);
         while (m.find()) {
-            n++;
+            if (!overlaps(m.start(), m.end(), outside)) {
+                n++;
+            }
         }
         return n;
     }

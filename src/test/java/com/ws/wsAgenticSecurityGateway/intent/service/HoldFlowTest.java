@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
@@ -114,6 +115,7 @@ class HoldFlowTest {
                         ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n"))
                 .catalog();
         service = new HoldService(props, store, keys, registry, labels, mock(GatewayAuditService.class));
+        service.setKinds(TestKinds.financeEverywhere());
 
         taskId = UUID.randomUUID();
         long exp = Instant.now().getEpochSecond() + 900;

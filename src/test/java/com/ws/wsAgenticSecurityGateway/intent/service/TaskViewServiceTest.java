@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
@@ -75,6 +76,7 @@ class TaskViewServiceTest {
     void setUp() {
         registry = new TaskStateRegistry(props);
         IntentFactsService facts = new IntentFactsService(props, tasks, registry, mock(ToolLabelCatalog.class));
+        facts.setKinds(TestKinds.financeEverywhere());
         view = new TaskViewService(tasks, registry, holds, facts, props);
         view.setWording(FinanceWording.renderer()); // the finance demo's words (build order step 52)
         when(holds.forTask(any())).thenReturn(List.of());

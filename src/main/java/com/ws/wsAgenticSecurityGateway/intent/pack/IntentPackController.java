@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.pack;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.service.WordingSamples;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -47,7 +48,9 @@ import java.util.regex.Pattern;
  *   <li>POST .../pack/items/{itemId}/approve: approve one item, with its version as {@code If-Match};</li>
  *   <li>POST .../pack/approve: approve the items listed, each with the version the page showed;</li>
  *   <li>POST .../pack/remove: remove the door's pack (its items stop deciding; their history stays);</li>
- *   <li>GET .../pack/items/{itemId}/history: an item's history, newest first.</li>
+ *   <li>GET .../pack/items/{itemId}/history: an item's history, newest first;</li>
+ *   <li>POST .../pack/kinds/{key}/match: whether two values are the same value of one of the door's kinds of value
+ *       (build order step 61), drafts too; it changes nothing.</li>
  * </ul>
  */
 @Slf4j
@@ -98,6 +101,14 @@ public class IntentPackController {
     /** A text's wording to preview. */
     public record PreviewRequest(String text, String textOne) {
     }
+
+    /** Two values to try one of the door's kinds of value with (build order step 61). */
+    public record MatchRequest(String first, String second) {
+    }
+
+    static final String BAD_MATCH = "Give two values to compare, each 1 to 200 characters on one line.";
+    static final String NO_KIND = "This door's config pack has no kind of value by that name.";
+    static final String READ_UNAVAILABLE = "The config pack can't be read right now. Try again shortly.";
 
     static final String BAD_WORDING = "Give the text and a reason of 10 to 500 characters.";
     static final String NOT_A_TEXT = "That item isn't a text people read, so it has no preview.";
@@ -434,6 +445,7 @@ public class IntentPackController {
         doorPart.put("name", door.name());
         doorPart.put("active", door.active());
         doorPart.put("takesWords", door.takesWords());
+        doorPart.put("timeZone", door.timeZoneShown()); // its dates and times are read there (build order step 61)
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("door", doorPart);
@@ -458,12 +470,17 @@ public class IntentPackController {
         out.put("editsWaiting", p.items().stream().filter(i -> i.row().hasProposal()).count());
         out.put("reads", reads(p));
 
+        Map<String, List<String>> partsOf = PackStore.partsReadAs(p);
         List<Map<String, Object>> sections = new ArrayList<>();
         for (PackSection s : PackSection.values()) {
             List<Map<String, Object>> rows = new ArrayList<>();
             for (PackStore.ItemView i : p.items()) {
                 if (i.section() == s) {
-                    rows.add(item(i, titles));
+                    Map<String, Object> m = item(i, titles);
+                    if (s == PackSection.KIND) {
+                        kindOf(i, partsOf, m);
+                    }
+                    rows.add(m);
                 }
             }
             if (rows.isEmpty() && p.pack() == null) {
@@ -492,6 +509,114 @@ public class IntentPackController {
         }
         out.put("shipped", shipped);
         return out;
+    }
+
+    /**
+     * A kind of value for the page (build order step 61): how two of its values compare, whether it can be told apart
+     * in any text, and the parts of a request read as it. Left out when its body can't be read as a kind.
+     */
+    static void kindOf(PackStore.ItemView i, Map<String, List<String>> partsOf, Map<String, Object> m) {
+        try {
+            ValueKind k = PackKinds.kind(i.row().getItemKey(), i.row().getTitle(),
+                    PackStore.MAPPER.readTree(i.row().getBody()));
+            Map<String, Object> km = new LinkedHashMap<>();
+            km.put("format", k.format() == ValueKind.Format.CODE ? "code" : k.format().wire());
+            km.put("compares", k.compares());
+            km.put("strong", k.strength() == ValueKind.Strength.STRONG);
+            km.put("strengthText", k.strengthText());
+            km.put("zoned", k.format().zoned());
+            km.put("reads", partsOf.getOrDefault(i.row().getItemKey(), List.of()));
+            m.put("kind", km);
+        } catch (Exception e) {
+            // Its checks say what is wrong with it.
+        }
+    }
+
+    /**
+     * Whether two values are the same value of one of the door's kinds of value (build order step 61): each value, if
+     * it is one of the kind, and how it reads; then whether they match, in one plain sentence. Works on a kind not
+     * approved yet, so an admin can try it first. Dates and times are read in the door's time zone. Changes nothing.
+     */
+    @PostMapping("/kinds/{key}/match")
+    public ResponseEntity<?> match(HttpServletRequest request, @PathVariable("doorId") UUID doorId,
+                                   @PathVariable("key") String key, @RequestBody(required = false) MatchRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, NOT_SIGNED_IN);
+        }
+        Optional<DoorRegistry.Door> door = doors.byId(admin.tenant(), doorId);
+        if (door.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, NO_DOOR);
+        }
+        if (body == null || !oneLine(body.first()) || !oneLine(body.second())) {
+            return error(HttpStatus.BAD_REQUEST, BAD_MATCH);
+        }
+        Optional<ValueKind> kind;
+        try {
+            kind = packs.kindToTry(admin.tenant(), door.get().clientId(), key);
+        } catch (RuntimeException e) {
+            log.warn("Config pack of a door in tenant {} couldn't be read ({})", admin.tenant(),
+                    e.getClass().getSimpleName());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5")
+                    .cacheControl(CacheControl.noStore()).body(Map.of("error", READ_UNAVAILABLE));
+        }
+        if (kind.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, NO_KIND);
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(matched(kind.get(), door.get(), body.first(), body.second()));
+    }
+
+    static Map<String, Object> matched(ValueKind k, DoorRegistry.Door door, String first, String second) {
+        java.time.ZoneId zone = door.zone();
+        Optional<ValueKind.Read> a = k.read(first, zone);
+        Optional<ValueKind.Read> b = k.read(second, zone);
+        boolean same = a.isPresent() && b.isPresent() && a.get().key().equals(b.get().key());
+        String title = "\"" + k.title() + "\"";
+        String sentence;
+        if (same) {
+            sentence = "They match: both read as " + readsAs(k, a.get()) + ".";
+        } else if (a.isPresent() && b.isPresent()) {
+            sentence = "They don't match: the first reads as " + readsAs(k, a.get()) + " and the second as "
+                    + readsAs(k, b.get()) + ".";
+        } else if (a.isEmpty() && b.isEmpty()) {
+            sentence = "Neither is a value of " + title + ", so they don't match: a value that isn't one matches "
+                    + "nothing.";
+        } else {
+            sentence = "They don't match: the " + (a.isEmpty() ? "first" : "second") + " isn't a value of " + title
+                    + ".";
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("kind", k.title());
+        out.put("first", compared(k, first, a));
+        out.put("second", compared(k, second, b));
+        out.put("match", same);
+        out.put("sentence", sentence);
+        if (k.format().zoned()) {
+            out.put("timeZone", door.timeZoneShown());
+        }
+        return out;
+    }
+
+    private static Map<String, Object> compared(ValueKind k, String value, Optional<ValueKind.Read> read) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("value", value);
+        m.put("valid", read.isPresent());
+        m.put("readsAs", read.map(r -> readsAs(k, r)).orElse(null));
+        return m;
+    }
+
+    /**
+     * How a value reads, for an admin: a code or an email address as the gateway compares it (capitals and small letters
+     * the same), anything else as it is shown.
+     */
+    private static String readsAs(ValueKind k, ValueKind.Read r) {
+        return k.format() == ValueKind.Format.CODE || k.format() == ValueKind.Format.EMAIL ? r.key() : r.shown();
+    }
+
+    private static boolean oneLine(String v) {
+        return v != null && !v.isBlank() && v.length() <= ValueKind.MAX_VALUE && v.indexOf('\n') < 0
+                && v.indexOf('\r') < 0;
     }
 
     /** What the door reads of a request now: the titles of its request forms in force. */
@@ -534,9 +659,15 @@ public class IntentPackController {
             m.put("why", i.causeText());
         }
         m.put("checks", checks(i.checks()));
+        if (!i.dependsOn().isEmpty()) {
+            // The approval items and kinds of value it decides with, so the page can tell what approving several
+            // takes along with it (build order step 61).
+            m.put("dependsOn", i.dependsOn());
+        }
         if (i.waitsFor() != null) {
             m.put("waitsFor", i.waitsFor());
-            m.put("waitsForKey", i.waitsForKey()); // approving several approves that approval item first
+            m.put("waitsForKey", i.waitsForKey()); // approving several approves that approval item or kind first
+            m.put("waitsForSection", i.waitsForSection() == null ? null : i.waitsForSection().name());
         }
         if (i.flagged() != null) {
             m.put("flag", i.flagged());

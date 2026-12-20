@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.pack;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingLint;
 
 import java.util.ArrayList;
@@ -118,6 +119,10 @@ public final class PackValidator {
     public static final String WORD_TWICE = "word-twice";
     public static final String SHAPE_UNSAFE = "shape-unsafe";
     public static final String KINDS_OVERLAP = "kinds-overlap";
+    /** A code's separators are characters its own shape uses (build order step 61). */
+    public static final String KIND_SEPARATORS = "kind-separators";
+    /** Two forms read one part of a request as different kinds (build order step 61). */
+    public static final String ROLE_KINDS_DIFFER = "role-kinds-differ";
     public static final String OPEN_CHANGE = "open-change";
     public static final String REACH = "reach";
     public static final String NO_AMOUNT = "no-amount";
@@ -144,6 +149,8 @@ public final class PackValidator {
             Map.entry(WORD_TWICE, "Same word, two meanings"),
             Map.entry(SHAPE_UNSAFE, "Shape not allowed"),
             Map.entry(KINDS_OVERLAP, "Kinds can't be told apart"),
+            Map.entry(KIND_SEPARATORS, "Separator in its shape"),
+            Map.entry(ROLE_KINDS_DIFFER, "One part, two kinds"),
             Map.entry(OPEN_CHANGE, "Open form that acts"),
             Map.entry(REACH, "Its tool does more"),
             Map.entry(NO_AMOUNT, "No amount: always asks"),
@@ -222,6 +229,7 @@ public final class PackValidator {
         final Map<String, PackFile.Item> actions = new LinkedHashMap<>();
         final List<PackFile.Item> forms = new ArrayList<>();
         final List<PackFile.Item> kinds = new ArrayList<>();
+        final Map<String, PackFile.Item> kindsByKey = new LinkedHashMap<>();
         final Set<String> plurals = new LinkedHashSet<>();
 
         Pack(List<PackFile.Item> items) {
@@ -232,6 +240,7 @@ public final class PackValidator {
                     case FORM -> forms.add(i);
                     case KIND -> {
                         kinds.add(i);
+                        kindsByKey.put(i.key(), i);
                         String plural = text(i.body(), "plural");
                         if (plural != null) {
                             plurals.add(plural);
@@ -351,6 +360,8 @@ public final class PackValidator {
     // ── Request forms ───────────────────────────────────────────────────────────────────────────────────
 
     private static void forms(Pack p, Ceilings c, List<Finding> out) {
+        // Which kind each part is read as, and the first form that reads it so (build order step 61).
+        Map<String, Map<String, PackFile.Item>> kindsOfRole = new LinkedHashMap<>();
         for (PackFile.Item f : p.forms) {
             String action = text(f.body(), "action");
             String effect = p.effect(action);
@@ -376,6 +387,18 @@ public final class PackValidator {
                     refuse(out, ROLE_KIND, q(f) + " reads " + r.plain() + " (" + role + ") as a kind of value, but "
                             + "its values come from its action's own words.", f);
                 }
+                if (hasKind) {
+                    String kindKey = text(s, "kind");
+                    kindsOfRole.computeIfAbsent(role, k -> new LinkedHashMap<>()).putIfAbsent(kindKey, f);
+                    PackFile.Item kind = p.kindsByKey.get(kindKey);
+                    ValueKind.Format format = kind == null ? null : PackKinds.format(kind.body());
+                    if (format != null && PackCatalog.SIZED_ROLES.contains(role)
+                            && !PackCatalog.SIZED_FORMATS.contains(format)) {
+                        refuse(out, ROLE_KIND, q(f) + " reads " + r.plain() + " (" + role + ") as " + q(kind) + ", but "
+                                + r.plain() + " is compared by its size, so its kind must be a number, a whole number "
+                                + "or an amount of money.", f, kind);
+                    }
+                }
                 if (r.kinded() == PackCatalog.Kinded.NONE && act != null) {
                     String field = PackCatalog.ACTION_VALUES.entrySet().stream()
                             .filter(e -> e.getValue().equals(role)).map(Map.Entry::getKey).findFirst().orElse(null);
@@ -397,6 +420,24 @@ public final class PackValidator {
                         + "name: remove its open words and phrases. Only a form that reads may be open.", f);
             }
         }
+        kindsOfRole.forEach((role, byKind) -> {
+            if (byKind.size() < 2) {
+                return;
+            }
+            List<String> keys = new ArrayList<>(byKind.keySet());
+            PackFile.Item first = byKind.get(keys.get(0));
+            PackFile.Item second = byKind.get(keys.get(1));
+            PackCatalog.Role r = PackCatalog.ROLES.get(role);
+            refuse(out, ROLE_KINDS_DIFFER, q(first) + " and " + q(second) + " read " + r.plain() + " (" + role
+                    + ") as different kinds of value (" + kindName(p, keys.get(0)) + " and " + kindName(p, keys.get(1))
+                    + "). A request keeps one list of values for each part, so every form must read a part as the "
+                    + "same kind.", first, second);
+        });
+    }
+
+    private static String kindName(Pack p, String key) {
+        PackFile.Item k = p.kindsByKey.get(key);
+        return k != null ? q(k) : "\"" + key + "\"";
     }
 
     // ── Actions: their fields and words ─────────────────────────────────────────────────────────────────
@@ -455,20 +496,16 @@ public final class PackValidator {
     // ── Kinds: safe shapes, and kinds that can't be told apart ──────────────────────────────────────────
 
     private static void kinds(Pack p, List<Finding> out) {
+        // What people write for each kind (build order step 61): a code's shape with its separators between its
+        // characters, or the written form of one of the gateway's formats.
         Map<PackFile.Item, ShapeAutomaton> shapes = new LinkedHashMap<>();
         for (PackFile.Item k : p.kinds) {
-            String shape = text(k.body(), "shape");
             try {
-                if (shape != null) {
-                    shapes.put(k, ShapeAutomaton.of(shape, k.body().path("capitals").asBoolean(false)));
-                } else {
-                    Integer digits = k.body().has("digitsBeforePointMost")
-                            ? k.body().path("digitsBeforePointMost").asInt() : null;
-                    String own = PackCatalog.formatShape(text(k.body(), "format"), digits);
-                    if (own != null) {
-                        shapes.put(k, ShapeAutomaton.ofTrusted(own));
-                    }
+                ShapeAutomaton written = PackKinds.written(k.body());
+                if (written != null) {
+                    shapes.put(k, written);
                 }
+                separators(k, out);
             } catch (ShapeAutomaton.Unsafe e) {
                 refuse(out, SHAPE_UNSAFE, q(k) + ": its shape " + e.getMessage() + ".", k);
             }
@@ -492,6 +529,33 @@ public final class PackValidator {
                             + "same text.", a, b);
                 }
             }
+        }
+    }
+
+    /**
+     * A code's separators are taken out before its shape is read (build order step 61), so a separator its shape
+     * needs would make some of its own values unreadable: "T-0042" would be read as "T0042" and match nothing.
+     */
+    private static void separators(PackFile.Item k, List<Finding> out) {
+        String shape = text(k.body(), "shape");
+        String seps = text(k.body(), "separators");
+        if (shape == null || seps == null || seps.isEmpty()) {
+            return;
+        }
+        StringBuilder cls = new StringBuilder();
+        for (char ch : seps.toCharArray()) {
+            cls.append('\\').append(ch);
+        }
+        ShapeAutomaton.Overlap o = ShapeAutomaton.overlap(
+                ShapeAutomaton.of(shape, k.body().path("capitals").asBoolean(false)),
+                ShapeAutomaton.ofTrusted("^[ -~]*[" + cls + "][ -~]*$"));
+        if (o.gaveUp()) {
+            refuse(out, KIND_SEPARATORS, q(k) + ": its separators couldn't be checked against its shape, which is too "
+                    + "large. Keep it shorter.", k);
+        } else if (o.overlaps()) {
+            refuse(out, KIND_SEPARATORS, q(k) + ": its separators are left out before its shape is read, but its "
+                    + "shape uses one of them (for example in \"" + o.example() + "\"), so such values could never be "
+                    + "read. Take that character out of its separators or out of its shape.", k);
         }
     }
 
@@ -659,6 +723,29 @@ public final class PackValidator {
         return items.stream().filter(i -> i.section() == PackSection.APPROVAL
                         && action.equals(text(i.body(), "action")) && "every time".equals(text(i.body(), "asks")))
                 .findFirst().orElse(null);
+    }
+
+    /**
+     * The kinds a request form names, in the order its parts name them, each once (build order step 61): a form reads
+     * its parts only while every kind it names is in force. Empty for anything but a form.
+     */
+    static List<PackFile.Item> kindsNamed(List<PackFile.Item> items, PackFile.Item item) {
+        if (item.section() != PackSection.FORM) {
+            return List.of();
+        }
+        Set<String> keys = new LinkedHashSet<>();
+        for (JsonNode s : item.body().path("slots")) {
+            String k = text(s, "kind");
+            if (k != null) {
+                keys.add(k);
+            }
+        }
+        List<PackFile.Item> out = new ArrayList<>();
+        for (String k : keys) {
+            items.stream().filter(i -> i.section() == PackSection.KIND && k.equals(i.key())).findFirst()
+                    .ifPresent(out::add);
+        }
+        return out;
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────────────────────────────────

@@ -16,6 +16,7 @@ import org.springframework.transaction.support.TransactionOperations;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -606,5 +607,52 @@ class DoorRegistryTest {
         assertThat(r.strictestOwn(Set.of("acme"))).isNull();
         Optional<DoorRegistry.Door> none = r.ownSetting("acme", DIRECT);
         assertThat(none).isEmpty();
+    }
+
+    private static DoorRegistry.Edit zone(String timeZone) {
+        return new DoorRegistry.Edit(null, null, null, null, null, REASON, timeZone);
+    }
+
+    @Test
+    @DisplayName("step 61: a door's time zone is UTC until set; a region name or UTC is taken, anything else refused "
+            + "with nothing written; it is kept in the door's history, and a blank one sets UTC again")
+    void timeZone() {
+        DoorRegistry r = started();
+        DoorRegistry.Door d = addDirect(r, "on");
+        assertThat(d.timeZone()).isNull();
+        assertThat(d.timeZoneShown()).isEqualTo(DoorRegistry.UTC);
+        assertThat(r.zoneOf("acme", DIRECT)).isEqualTo(ZoneOffset.UTC);
+        int before = entries.size();
+        for (String bad : List.of("Mars/Olympus", "IST", "+05:30", "Asia/Kolkata; x", "asia/kolkata")) {
+            assertThat(r.change("acme", d.id(), 1L, zone(bad), "s", "n", null)).as(bad)
+                    .isEqualTo(new DoorRegistry.Invalid(DoorRegistry.BAD_ZONE));
+        }
+        assertThat(entries).hasSize(before);
+
+        DoorRegistry.Door india = saved(r.change("acme", d.id(), 1L, zone(" Asia/Kolkata "), "s", "n", "req-z"));
+        assertThat(india.timeZone()).isEqualTo("Asia/Kolkata");
+        assertThat(india.version()).isEqualTo(2L);
+        assertThat(india.zone()).isEqualTo(ZoneId.of("Asia/Kolkata"));
+        assertThat(r.zoneOf("acme", DIRECT)).isEqualTo(ZoneId.of("Asia/Kolkata"));
+        assertThat(entries.get(entries.size() - 1).getChanges()).isEqualTo("time zone");
+        assertThat(r.change("acme", d.id(), 2L, zone("Asia/Kolkata"), "s", "n", null))
+                .isInstanceOf(DoorRegistry.Unchanged.class);
+        DoorRegistry.Door watched = saved(r.change("acme", d.id(), 2L, edit(null, null, null, null, "watch"), "s",
+                "n", null));
+        assertThat(watched.timeZone()).as("an edit that names no time zone keeps it").isEqualTo("Asia/Kolkata");
+
+        DoorRegistry.Door utc = saved(r.change("acme", d.id(), 3L, zone(" "), "s", "n", null));
+        assertThat(utc.timeZone()).isNull();
+        assertThat(r.change("acme", d.id(), 4L, zone("UTC"), "s", "n", null))
+                .isInstanceOf(DoorRegistry.Unchanged.class);
+        assertThat(r.history("acme", d.id(), 10, null)).extracting(DoorRegistry.HistoryEntry::timeZone)
+                .containsExactly("UTC", "Asia/Kolkata", "Asia/Kolkata", "UTC");
+
+        DoorRegistry.Door paris = saved(r.add("acme", new DoorRegistry.Edit("desk-app", "Desk", true, null, "on",
+                REASON, "Europe/Paris"), "s", "n", null));
+        assertThat(paris.timeZone()).isEqualTo("Europe/Paris");
+        assertThat(entries.get(entries.size() - 1).getChanges()).isEqualTo("name,words,channel,setting,time zone");
+        assertThat(r.zoneOf("acme", "no-such-app")).isEqualTo(ZoneOffset.UTC);
+        assertThat(DoorRegistry.zoneOrUtc("Gone/Zone")).as("a stored name no longer known").isEqualTo(ZoneOffset.UTC);
     }
 }

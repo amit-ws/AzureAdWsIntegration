@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
@@ -173,6 +174,7 @@ class TaskSealRoundTripTest {
                                         "turn", "w", spec, exp - 900, exp), "ACTIVE", "t")));
         IntentFactsService facts = new IntentFactsService(props, store, new TaskStateRegistry(props),
                 org.mockito.Mockito.mock(ToolLabelCatalog.class));
+        facts.setKinds(TestKinds.financeEverywhere());
 
         Hop second = hop("news.sentiment", "news", attrsFrom(presented));
         binder.bind(second, carried, TENANT);

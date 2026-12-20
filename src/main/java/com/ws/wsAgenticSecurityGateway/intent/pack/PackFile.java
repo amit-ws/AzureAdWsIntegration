@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 
 import java.util.ArrayList;
@@ -53,8 +54,13 @@ public final class PackFile {
     public static final Set<String> EFFECTS = Set.of("READ", "CHANGE", "SEND");
     /** How a request form holds a value to what the person typed. */
     public static final Set<String> RULES = Set.of("is", "exactly", "as typed", "at most");
-    /** The formats a kind may have instead of a shape. */
-    public static final Set<String> FORMATS = Set.of("number", "email");
+    /** The formats a kind may have instead of a shape (build order step 61 added all but number and email). */
+    public static final Set<String> FORMATS = ValueKind.Format.wires();
+    /** The fields only a kind with a shape (a code) may have. */
+    static final Set<String> CODE_FIELDS = Set.of("capitals", "separators", "zeroPadding", "nameMayBeRead");
+    /** The most choices a kind may have, and the most other words for one choice. */
+    static final int CHOICES_MOST = 50;
+    static final int CHOICE_WORDS_MOST = 20;
 
     public static final Pattern NAME = Pattern.compile("[a-z][a-z0-9-]{0,31}");
     public static final Pattern KEY = Pattern.compile("[a-z][a-z0-9-]{0,47}");
@@ -280,8 +286,8 @@ public final class PackFile {
         ObjectNode b = item.body();
         switch (item.section()) {
             case KIND -> {
-                onlyFields(b, at, Set.of("plural", "shape", "format", "capitals", "nameMayBeRead",
-                        "digitsBeforePointMost", "selfWords", "words"));
+                onlyFields(b, at, Set.of("plural", "shape", "format", "capitals", "separators", "zeroPadding",
+                        "nameMayBeRead", "digitsBeforePointMost", "currency", "choices", "selfWords", "words"));
                 line(b, "plural", at, 80, true);
                 String shape = text(b, "shape");
                 String format = text(b, "format");
@@ -303,10 +309,12 @@ public final class PackFile {
                     throw new IllegalArgumentException(at + ": its format must be one of " + FORMATS + ".");
                 }
                 flag(b, "capitals", at);
+                flag(b, "zeroPadding", at);
                 flag(b, "nameMayBeRead", at);
                 whole(b, "digitsBeforePointMost", at, 1, 30, false);
                 words(b, "selfWords", at, false);
                 words(b, "words", at, false); // words people put next to a value of this kind (step 46)
+                kindFields(b, at, format);
             }
             case ACTION -> {
                 String effect = text(b, "effect");
@@ -504,6 +512,89 @@ public final class PackFile {
     private static String text(JsonNode n, String field) {
         JsonNode v = n == null ? null : n.get(field);
         return v != null && v.isTextual() ? v.textValue() : null;
+    }
+
+    /**
+     * The fields that belong to one format only (build order step 61): what makes a code (capitals, separators, zero
+     * padding, names read as codes), the digits of a number, whole number or amount, an amount's currency, a choice's
+     * choices and an email address's words for the person.
+     */
+    private static void kindFields(ObjectNode b, String at, String format) {
+        if (format != null) {
+            for (String f : CODE_FIELDS) {
+                if (b.has(f)) {
+                    throw new IllegalArgumentException(at + ": \"" + f + "\" belongs to a kind with a shape, not one "
+                            + "with a format.");
+                }
+            }
+        }
+        JsonNode sep = b.get("separators");
+        if (sep != null) {
+            String v = sep.isTextual() ? sep.textValue() : null;
+            boolean ok = v != null && !v.isEmpty() && v.length() <= 5;
+            Set<Character> seen = new HashSet<>();
+            for (int i = 0; ok && i < v.length(); i++) {
+                ok = ValueKind.SEPARATOR_CHARS.indexOf(v.charAt(i)) >= 0 && seen.add(v.charAt(i));
+            }
+            if (!ok) {
+                throw new IllegalArgumentException(at + ": \"separators\" must be 1 to 5 different characters from "
+                        + "space, dash, dot, slash, underscore and colon (\"" + ValueKind.SEPARATOR_CHARS + "\").");
+            }
+        }
+        if (b.has("digitsBeforePointMost") && !Set.of("number", "integer", "money").contains(format)) {
+            throw new IllegalArgumentException(at + ": \"digitsBeforePointMost\" belongs to a number, a whole number "
+                    + "or an amount of money.");
+        }
+        boolean money = "money".equals(format);
+        if (money != b.has("currency")) {
+            throw new IllegalArgumentException(at + (money ? " is an amount of money, so it needs its \"currency\"."
+                    : ": \"currency\" belongs to an amount of money."));
+        }
+        if (money && !ValueKind.knownCurrency(text(b, "currency"))) {
+            throw new IllegalArgumentException(at + ": its currency must be a three-letter ISO 4217 code in capitals "
+                    + "that the gateway knows, with its minor unit (for example USD, EUR or JPY).");
+        }
+        boolean choice = "choice".equals(format);
+        if (choice != b.has("choices")) {
+            throw new IllegalArgumentException(at + (choice ? " is a choice, so it needs its \"choices\"."
+                    : ": \"choices\" belongs to a choice."));
+        }
+        if (choice) {
+            choices(b.get("choices"), at);
+        }
+        if (b.has("selfWords") && !"email".equals(format)) {
+            throw new IllegalArgumentException(at + ": \"selfWords\" belongs to an email address.");
+        }
+    }
+
+    /** A choice's choices: 1 to 50 names, each with up to 20 other words; no word twice, in any case. */
+    private static void choices(JsonNode c, String at) {
+        if (!c.isObject() || c.isEmpty() || c.size() > CHOICES_MOST) {
+            throw new IllegalArgumentException(at + ": \"choices\" must name 1 to " + CHOICES_MOST + " choices, each "
+                    + "with a list of the other words people use for it.");
+        }
+        Set<String> seen = new HashSet<>();
+        for (Iterator<Map.Entry<String, JsonNode>> it = c.fields(); it.hasNext(); ) {
+            Map.Entry<String, JsonNode> e = it.next();
+            List<String> all = new ArrayList<>();
+            all.add(e.getKey());
+            JsonNode words = e.getValue();
+            if (!words.isArray() || words.size() > CHOICE_WORDS_MOST) {
+                throw new IllegalArgumentException(at + ": the choice \"" + e.getKey() + "\" needs a list of up to "
+                        + CHOICE_WORDS_MOST + " other words (it may be empty).");
+            }
+            words.forEach(w -> all.add(w.isTextual() ? w.textValue() : ""));
+            for (String w : all) {
+                if (!ValueKind.CHOICE_WORD.matcher(w).matches()) {
+                    throw new IllegalArgumentException(at + ": a choice and its words must be 1 to 40 letters, digits, "
+                            + "spaces, dashes or apostrophes, starting and ending with a letter or digit (\"" + w
+                            + "\" isn't).");
+                }
+                if (!seen.add(w.toLowerCase(java.util.Locale.ROOT))) {
+                    throw new IllegalArgumentException(at + ": \"" + w + "\" is listed twice among its choices.");
+                }
+            }
+        }
     }
 
     private static void onlyFields(JsonNode n, String at, Set<String> allowed) {

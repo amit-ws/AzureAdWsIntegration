@@ -6,6 +6,8 @@ import ch.qos.logback.core.read.ListAppender;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeService;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
@@ -73,6 +75,8 @@ class SampleStepValuesTest {
                 DOOR));
         when(views.summary(any())).thenReturn(Map.of("kind", "read"));
         when(facts.sampleFacts(any(), any(), anyString(), any(), any())).thenReturn(Map.of("intentOn", true));
+        when(facts.kindsForDoor(any(), any())).thenReturn(DoorKinds.NONE);
+        when(facts.kindsForDoor(TENANT, DOOR)).thenReturn(TestKinds.finance());
         logs = new ListAppender<>();
         logs.start();
         ((Logger) LoggerFactory.getLogger(SampleStepValues.class)).addAppender(logs);
@@ -89,7 +93,7 @@ class SampleStepValuesTest {
     }
 
     private void reads(TaskSpec spec) {
-        when(capture.captureSample(eq(WORDS), any())).thenReturn(
+        when(capture.captureSample(eq(WORDS), any(), any())).thenReturn(
                 new IntentCaptureService.CaptureResult(spec, spec.capture().method().name(), 3, List.of(), Map.of()));
     }
 
@@ -113,8 +117,8 @@ class SampleStepValuesTest {
         assertThat(s.applies()).isTrue();
         assertThat(s.note()).isNull();
 
-        verify(capture).captureSample(WORDS, forms);
-        verify(capture, never()).capture(any(), any());
+        verify(capture).captureSample(WORDS, forms, TestKinds.finance()); // with the app's kinds (build order step 61)
+        verify(capture, never()).capture(any(), any(), any());
 
         ArgumentCaptor<Hop> hop = ArgumentCaptor.forClass(Hop.class);
         ArgumentCaptor<ActChain> chain = ArgumentCaptor.forClass(ActChain.class);
@@ -164,7 +168,7 @@ class SampleStepValuesTest {
         when(modes.modeFor(TENANT)).thenReturn(new StepMode(TENANT, IntentMode.WATCH, 1L, StepMode.Source.STORED));
         assertThat(sampler.sample(TENANT, WORDS, null, step()).appState()).as("no app: the tenant's setting")
                 .isEqualTo("Watch only");
-        verify(capture).captureSample(WORDS, PackStore.DoorForms.NONE);
+        verify(capture).captureSample(WORDS, PackStore.DoorForms.NONE, DoorKinds.NONE);
     }
 
     @Test
@@ -221,6 +225,6 @@ class SampleStepValuesTest {
         sampler.sample(TENANT, WORDS, DOOR, step());
         verify(facts, never()).apply(any(), any(), any(), any(), any());
         verify(facts).sampleFacts(any(), any(), anyString(), any(), any());
-        verify(capture, never()).capture(any(), any());
+        verify(capture, never()).capture(any(), any(), any());
     }
 }

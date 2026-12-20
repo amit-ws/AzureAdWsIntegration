@@ -3,6 +3,9 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
@@ -162,10 +165,12 @@ class ApprovalServiceTest {
                         ToolEffect.READ, "symbols", true, null, null, null, false, "n"));
         labels = fake.catalog();
         holds = new HoldService(props, store, keys, registry, labels, mock(GatewayAuditService.class));
+        holds.setKinds(TestKinds.financeEverywhere());
         tasks = mock(TaskStore.class);
         orchestrator = mock(HopOrchestrator.class);
         audit = mock(GatewayAuditService.class);
         service = new ApprovalService(store, holds, tasks, registry, orchestrator, audit, props, labels);
+        service.setKinds(TestKinds.financeEverywhere());
         service.setWording(FinanceWording.renderer()); // the finance demo's words (build order step 52)
 
         taskId = UUID.randomUUID();
@@ -308,6 +313,7 @@ class ApprovalServiceTest {
         };
         ApprovalService unreadable = new ApprovalService(store, holds, tasks, registry, orchestrator, audit, props,
                 new ToolLabelCatalog(down, null));
+        unreadable.setKinds(TestKinds.financeEverywhere());
         ApprovalService.Reply u = unreadable.approve(person, held.toString(), null, Instant.now());
         assertThat(u.status()).isEqualTo(409);
         assertThat((String) u.body().get("error")).startsWith(ApprovalService.REVIEW_UNREADABLE);
@@ -1447,6 +1453,26 @@ class ApprovalServiceTest {
     }
 
     @Test
+    @DisplayName("step 61: with the request unverified, a card reads its values by the kinds of the app the person "
+            + "answers in, the one door known for sure; another door's words for the person don't count")
+    void cardKindsOfThePersonsApp() {
+        cardWords("advisor", TENANT);
+        taskIs(TaskCheck.Result.EDITED);
+        service.setKinds(new ValueKinds((tenant, door) -> "agent-console".equals(door) ? TestKinds.finance()
+                : DoorKinds.NONE));
+        UUID first = hold(SEND_TOOL, new HashMap<>(Map.of("to", "Myself", "body", "a")), SEND_SCHEMA,
+                facts("SEND", IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID, "intent-confirm-send");
+        assertThat(roles(onlyCard())).containsEntry("recipient", "Myself").containsEntry("toYou", true);
+        rows.get(first).setStatus("REJECTED");
+
+        service.setKinds(new ValueKinds((tenant, door) -> "agent-console".equals(door) ? DoorKinds.NONE
+                : TestKinds.finance()));
+        hold(SEND_TOOL, new HashMap<>(Map.of("to", "Myself", "body", "b")), SEND_SCHEMA,
+                facts("SEND", IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID, "intent-confirm-send");
+        assertThat(roles(onlyCard())).as("not claimed either way").containsEntry("toYou", null);
+    }
+
+    @Test
     @DisplayName("step 16: no role words for a tool nobody reviewed, a label that didn't match the tool when held, or "
             + "a label whose effect changed since; the card still has every exact value")
     void cardNoRoleWords() {
@@ -1665,8 +1691,9 @@ class ApprovalServiceTest {
 
     private TaskViewService view() {
         ToolLabelCatalog labels = mock(ToolLabelCatalog.class);
-        TaskViewService v = new TaskViewService(tasks, registry, store,
-                new IntentFactsService(props, tasks, registry, labels), props);
+        IntentFactsService facts = new IntentFactsService(props, tasks, registry, labels);
+        facts.setKinds(TestKinds.financeEverywhere());
+        TaskViewService v = new TaskViewService(tasks, registry, store, facts, props);
         v.setWording(FinanceWording.renderer());
         return v;
     }

@@ -3,6 +3,8 @@ package com.ws.wsAgenticSecurityGateway.intent.capture;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
@@ -13,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -48,13 +51,39 @@ class FinancePackMatchesReaderTest {
         return out;
     }
 
+    /** The one company shape the gateway had built in before kinds came from the config pack (step 61). */
+    private static final Pattern BUILT_IN_BEFORE = Pattern.compile("^[A-Z][A-Z0-9]{0,9}([.-][A-Z0-9]{1,4}){0,2}$");
+
     @Test
     @DisplayName("Its kinds: the company shape, the number of shares, the person's own words for themself")
     void kinds() throws IOException {
-        assertThat(item("KIND", "company").path("shape").asText()).isEqualTo(IntentCaptureDefaults.TARGET_PATTERN);
-        assertThat(item("KIND", "shares").path("digitsBeforePointMost").asInt())
-                .isEqualTo(CaptureValidator.MAX_QUANTITY_INTEGER_DIGITS);
+        assertThat(item("KIND", "company").path("capitals").asBoolean()).isTrue();
+        assertThat(item("KIND", "company").path("nameMayBeRead").asBoolean())
+                .as("a company's name may be written for its code, so the reader keeps only codes in capitals")
+                .isTrue();
+        assertThat(item("KIND", "shares").path("digitsBeforePointMost").asInt()).isEqualTo(9);
         assertThat(words(item("KIND", "email-address").path("selfWords"))).containsExactlyInAnyOrder("me", "myself");
+    }
+
+    @Test
+    @DisplayName("Version 5's company kind takes every code the old built-in shape took, and exchange codes that "
+            + "start with digits")
+    void companyCodes() {
+        ValueKind company = TestKinds.kind(TestKinds.FINANCE, "company");
+        for (String code : List.of("MSFT", "A", "BRK.B", "BRK-B", "RDS-A", "ABCDEFGHIJ", "X1.Y2-Z3", "VOD.L",
+                "SHOP.TO", "7203.T", "0700.HK", "500325.BSE", "005930.KS", "1.T")) {
+            assertThat(company.readAsWritten(code, ZoneOffset.UTC)).as(code).isPresent();
+        }
+        for (String code : List.of("MSFT", "BRK.B", "RDS-A", "ABCDEFGHIJ", "X1.Y2-Z3")) {
+            assertThat(BUILT_IN_BEFORE.matcher(code).matches()).as("taken before: " + code).isTrue();
+        }
+        for (String notCode : List.of("Microsoft", "msft", "ABCDEFGHIJK", "-MSFT", "MSFT.", "1234567.T", "7203",
+                "7203.TOKYO", "7203.t", "BRK.B.C.D", "")) {
+            assertThat(company.readAsWritten(notCode, ZoneOffset.UTC)).as(notCode).isEmpty();
+        }
+        assertThat(company.read("msft", ZoneOffset.UTC)).as("a step's value is read in capitals")
+                .map(ValueKind.Read::key).contains("MSFT");
+        assertThat(company.same("7203.t", "7203.T", ZoneOffset.UTC)).isTrue();
     }
 
     @Test

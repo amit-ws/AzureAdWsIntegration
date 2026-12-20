@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.capture;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
@@ -20,8 +21,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 /**
  * Capture (intent-authZ MVP, piece 4): the person's words go to the local model once, the model fills a fixed form,
@@ -107,15 +106,9 @@ public class IntentCaptureService {
         this.promptVersion = PROMPT_LABEL + CanonicalJson.s256(systemPrompt + "\n"
                 + new String(CanonicalJson.bytes(schemaNode), StandardCharsets.UTF_8));
 
-        Pattern targetPattern;
-        try {
-            targetPattern = Pattern.compile(c.getTargetPattern());
-        } catch (PatternSyntaxException | NullPointerException e) {
-            throw new IllegalStateException("ws.gateway.intent.capture.target-pattern is invalid", e);
-        }
         this.client = new CaptureModelClient(c.getUrl(), c.getTimeout(), c.getConnectTimeout(), c.getModelId(),
                 c.getMaxOutputTokens());
-        this.validator = new CaptureValidator(targetPattern, c.getMaxTargets());
+        this.validator = new CaptureValidator(c.getMaxTargets());
         log.info("Intent capture is ready (model {} at {}, timeout {} ms, {})",
                 c.getModelId(), c.getUrl(), c.getTimeout().toMillis(), promptVersion);
         if (c.isWarmUp()) {
@@ -140,9 +133,11 @@ public class IntentCaptureService {
      * store accepts.
      *
      * @param forms the request forms the door's pack has in force
+     * @param kinds the kinds of value the door's pack has in force, in the door's time zone (build order step 61): the
+     *              values the model gives are kept only when they are values of the kind the door reads them as
      */
-    public CaptureResult capture(String words, PackStore.DoorForms forms) {
-        CaptureResult r = read(words, forms == null ? PackStore.DoorForms.NONE : forms, true);
+    public CaptureResult capture(String words, PackStore.DoorForms forms, DoorKinds kinds) {
+        CaptureResult r = read(words, forms == null ? PackStore.DoorForms.NONE : forms, kinds, true);
         ReaderHealth h = health;
         if (h != null && !ReaderCauses.NO_FORM_CAUSE.equals(r.outcome())) {
             h.outcome(r.outcome()); // a door with no form for this request says nothing about the reader's health
@@ -155,19 +150,22 @@ public class IntentCaptureService {
      * person's message through the door's forms, but the reader's health isn't told about it, so the Request reader
      * card shows only what people's requests found. Never throws.
      */
-    public CaptureResult captureSample(String words, PackStore.DoorForms forms) {
-        return read(words, forms == null ? PackStore.DoorForms.NONE : forms, false);
+    public CaptureResult captureSample(String words, PackStore.DoorForms forms, DoorKinds kinds) {
+        return read(words, forms == null ? PackStore.DoorForms.NONE : forms, kinds, false);
     }
 
-    /** The reader on its own, every part allowed: for the reader's own checks only, never for a person's request. */
-    CaptureResult capture(String words) {
-        return capture(words, EVERY_PART);
+    /**
+     * The reader on its own, every part allowed, with the kinds given: for the reader's own checks only, never for a
+     * person's request.
+     */
+    CaptureResult capture(String words, DoorKinds kinds) {
+        return capture(words, EVERY_PART, kinds);
     }
 
     /** Every part a request can have: what the reader's own checks read with. */
     static final PackStore.DoorForms EVERY_PART = new PackStore.DoorForms(PackFile.PARTS, null);
 
-    private CaptureResult read(String words, PackStore.DoorForms forms, boolean counts) {
+    private CaptureResult read(String words, PackStore.DoorForms forms, DoorKinds kinds, boolean counts) {
         long t0 = System.nanoTime();
         if (words == null || words.isBlank()) {
             return fallback("no-words", t0, List.of(), Map.of());
@@ -201,7 +199,8 @@ public class IntentCaptureService {
                         answer.servedModel(), properties.getCapture().getModelId());
                 return fallback("model-mismatch", t0, List.of(), answer.timings());
             }
-            CaptureValidator.Validated v = validator.validate(words, answer.content(), modelInfo());
+            CaptureValidator.Validated v = validator.validate(words, answer.content(), modelInfo(),
+                    kinds == null ? DoorKinds.NONE : kinds);
             if (v.spec() == null) {
                 return fallback(v.fallbackCause(), t0, v.drops(), answer.timings());
             }
@@ -272,7 +271,8 @@ public class IntentCaptureService {
      * (step 19).
      */
     void warmUp() {
-        CaptureResult r = read(WARM_UP_WORDS, EVERY_PART, true); // the reader's own check, not a person's request
+        // The reader's own check, not a person's request: no door, so no kinds.
+        CaptureResult r = read(WARM_UP_WORDS, EVERY_PART, DoorKinds.NONE, true);
         if ("MODEL".equals(r.outcome())) {
             log.info("Capture warm-up done in {} ms {}", r.latencyMs(), timingSummary(r.timings()));
         } else {

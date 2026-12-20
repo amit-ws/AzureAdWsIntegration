@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
@@ -131,6 +132,7 @@ class HoldServiceTest {
         keys = TestHoldKeys.of(TestCrypto.crypto(), TENANT);
         audit = mock(GatewayAuditService.class);
         service = new HoldService(props, store, keys, registry, labels, audit);
+        service.setKinds(TestKinds.financeEverywhere());
         newTask();
 
         logs = new ListAppender<>();
@@ -757,6 +759,7 @@ class HoldServiceTest {
             }
         };
         service = new HoldService(props, slow, keys, registry, labels, audit);
+        service.setKinds(TestKinds.financeEverywhere());
         AtomicInteger n = new AtomicInteger();
         List<HoldOutcome> outcomes = race(16, () -> holdTool(SEARCH, args("q", "C" + n.getAndIncrement())));
         assertThat(outcomes.stream().filter(o -> o.result() == HoldOutcome.Result.HELD)).hasSize(3);
@@ -874,8 +877,10 @@ class HoldServiceTest {
         holdTool(QUOTE, args("symbol", "TSLA"));
         String first = store.created.get(0).callMac();
         FakeHoldStore otherKeyStore = new FakeHoldStore(props);
-        new HoldService(props, otherKeyStore, TestHoldKeys.of(TestCrypto.crypto(), TENANT), registry,
-                labels, audit).hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts()));
+        HoldService otherKeys = new HoldService(props, otherKeyStore, TestHoldKeys.of(TestCrypto.crypto(), TENANT),
+                registry, labels, audit);
+        otherKeys.setKinds(TestKinds.financeEverywhere());
+        otherKeys.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts()));
         assertThat(otherKeyStore.created.get(0).callMac()).isNotEqualTo(first)
                 .isNotEqualTo(CanonicalJson.s256("TSLA"));
         newTask();
@@ -960,6 +965,7 @@ class HoldServiceTest {
         };
         racy.rows.put(overdue.id(), overdue);
         service = new HoldService(props, racy, keys, registry, labels, audit);
+        service.setKinds(TestKinds.financeEverywhere());
         HoldOutcome o = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F"));
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
         assertThat(o.holdId()).isNotEqualTo(old);
@@ -1092,6 +1098,7 @@ class HoldServiceTest {
                     default -> p.setMaxHeldArgsBytes(100);
                 }
                 HoldService s = new HoldService(p, store, keys, registry, labels, audit);
+                s.setKinds(TestKinds.financeEverywhere());
                 assertThatThrownBy(s::validateSettings).as("case %s, starts on: %s", c, startsOn)
                         .isInstanceOf(IllegalStateException.class);
             }
@@ -1329,6 +1336,7 @@ class HoldServiceTest {
             IntentProperties p = new IntentProperties();
             p.setApprovalLoginMaxAge(bad);
             HoldService s = new HoldService(p, store, keys, registry, labels, audit);
+            s.setKinds(TestKinds.financeEverywhere());
             assertThatThrownBy(s::validateSettings).as(String.valueOf(bad)).isInstanceOf(IllegalStateException.class);
         }
         assertThat(store.restartMarks).isZero();

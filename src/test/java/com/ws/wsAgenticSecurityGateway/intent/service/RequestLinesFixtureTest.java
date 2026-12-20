@@ -3,7 +3,8 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
-import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureDefaults;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
@@ -23,8 +24,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Predicate;
-import java.util.regex.Pattern;
 
 import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.order;
 import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.research;
@@ -45,8 +44,8 @@ class RequestLinesFixtureTest {
     static final String FIXTURE = "/intent/report/request-lines-v1.json";
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Predicate<String> CODE =
-            Pattern.compile(IntentCaptureDefaults.TARGET_PATTERN).asMatchPredicate();
+    /** The finance demo's kinds of value, from the config pack the gateway ships (build order step 61). */
+    private static final DoorKinds FINANCE = TestKinds.finance();
     private static final long IAT = Instant.parse("2026-12-14T10:00:00Z").getEpochSecond();
     private static final long EXP = IAT + 900;
     private static final int OPEN_LIMIT = new IntentProperties().getOpenTargetLimit();
@@ -99,7 +98,7 @@ class RequestLinesFixtureTest {
             built.add(name);
             TaskSpec spec = requests.get(name);
             assertThat(spec).as("a request for the built example '%s'", name).isNotNull();
-            Map<String, Object> made = TaskSummary.of(spec, TaskFixtures.EMAIL, IAT, EXP, CODE,
+            Map<String, Object> made = TaskSummary.of(spec, TaskFixtures.EMAIL, IAT, EXP, FINANCE,
                     TaskSummary.LISTED_MOST, OPEN_LIMIT);
             assertThat(RequestLines.of(made, FinanceWording.get())).as("the line for '%s'", name)
                     .isEqualTo(c.get("line").asText());

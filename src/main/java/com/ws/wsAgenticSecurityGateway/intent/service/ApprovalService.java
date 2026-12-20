@@ -2,6 +2,8 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
@@ -192,6 +194,30 @@ public class ApprovalService {
     /** The words of the app each person answers in (build order step 52): neutral until it is set. */
     private volatile WordingRenderer wording = WordingRenderer.NEUTRAL;
 
+    /** The kinds of value of the door each request came through (build order step 61): none until it is set. */
+    private volatile ValueKinds kinds = ValueKinds.NONE;
+
+    /** Where the kinds of value come from: the config pack of the door each request came through. */
+    @Autowired(required = false)
+    public void setKinds(ValueKinds kinds) {
+        this.kinds = kinds != null ? kinds : ValueKinds.NONE;
+    }
+
+    /** The kinds of value of the door a request came through, as they are in force now. */
+    private DoorKinds kindsOf(TaskEnvelope task) {
+        return task == null ? DoorKinds.NONE
+                : kinds.forApp(task.tenant(), task.owner() != null ? task.owner().azp() : null);
+    }
+
+    /**
+     * The kinds of value a card's values are read by (build order step 61): those of its request's door once the
+     * request is verified; otherwise those of the app the person answers in, the one door known for sure, so a card
+     * never says more than its verified parts do.
+     */
+    private DoorKinds cardKinds(TaskEnvelope task, String tenant, String personApp) {
+        return task != null ? kindsOf(task) : kinds.forApp(tenant, personApp);
+    }
+
     /**
      * Where the cards' and answers' words come from: the config pack of the door each card's request came through.
      */
@@ -295,7 +321,7 @@ public class ApprovalService {
             }
             Owned o = owned(p, store.verify(row.id()));
             if (o != null && o.hold().pendingAt(now) && answeredHere(p, o)) {
-                cards.add(card(o, now, agentNames, wordsOf(p, o, words)));
+                cards.add(card(o, now, agentNames, wordsOf(p, o, words), appOf(p)));
             }
         }
         Map<String, Object> signIn = new LinkedHashMap<>();
@@ -1042,7 +1068,7 @@ public class ApprovalService {
             return refusedWaiting(p, o, answer, 422, "RETYPE_NEEDED", "Type the " + what + " to confirm this action.");
         }
         if (retyped.length() > MAX_RETYPED
-                || !IntentFactsService.retypeMatches(env.flags().effect(), held, retyped, task)) {
+                || !IntentFactsService.retypeMatches(env.flags().effect(), held, retyped, task, kindsOf(task))) {
             return refusedWaiting(p, o, answer, 422, "RETYPE_MISMATCH", "That doesn't match this action's " + what
                     + ". Nothing was run.");
         }
@@ -1061,7 +1087,8 @@ public class ApprovalService {
     // ── Cards ────────────────────────────────────────────────────────────────────────────────────────────
 
     /** A waiting action as the approvals page shows it: plain words, every exact value, never internals. */
-    private Map<String, Object> card(Owned o, Instant now, Map<String, String> agentNames, Wording said) {
+    private Map<String, Object> card(Owned o, Instant now, Map<String, String> agentNames, Wording said,
+                                     String personApp) {
         StoredHold h = o.hold();
         HoldEnvelope env = o.env();
         boolean question = h.kind() == HoldKind.BUDGET;
@@ -1098,7 +1125,8 @@ public class ApprovalService {
         CardWords w = words;
         TaskEnvelope task = w != null ? requestOf(o, now) : null;
         card.put("effect", effect(env));
-        card.put("roles", w != null ? roles(heldLabel(env, r), env, values, task) : null);
+        card.put("roles", w != null ? roles(heldLabel(env, r), env, values, task, cardKinds(task, env.tenant(),
+                personApp)) : null);
         card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
         card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
         card.put("warnings", warnings(env, question, said));
@@ -1159,7 +1187,7 @@ public class ApprovalService {
      * has changed since.
      */
     static Map<String, Object> roles(StoredLabel held, HoldEnvelope env, Map<String, Object> values,
-                                     TaskEnvelope task) {
+                                     TaskEnvelope task, DoorKinds kinds) {
         String effect = effect(env);
         if (held == null || values == null || effect == null || env.flags().labelBroken()
                 || env.capability() == null) {
@@ -1181,7 +1209,7 @@ public class ApprovalService {
         out.put("recipient", to);
         // Whether the recipient is the person who asked: "me" always is; an address only when the request's owner
         // is known, so an unverified request claims neither.
-        out.put("toYou", to == null ? null : TaskSummary.isOwner(to, ownerEmail) ? Boolean.TRUE
+        out.put("toYou", to == null ? null : TaskSummary.isOwner(to, ownerEmail, kinds) ? Boolean.TRUE
                 : ownerEmail != null && !ownerEmail.isBlank() ? Boolean.FALSE : null);
         return out;
     }

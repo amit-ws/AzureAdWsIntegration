@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
@@ -44,6 +47,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 
@@ -51,9 +57,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Random;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -77,6 +86,8 @@ import static org.mockito.Mockito.when;
 class IntentFactsServiceTest {
 
     private static final String TENANT = "amitdev.local";
+    /** The finance demo's kinds of value, from the config pack the gateway ships (build order step 61). */
+    private static final DoorKinds FINANCE = TestKinds.finance();
     private static final String SUB = "person-sub";
     private static final String IDP = "http://localhost:8180/realms/ws-gateway";
     private static final String EMAIL = "person@example.com";
@@ -129,8 +140,10 @@ class IntentFactsServiceTest {
         fake = TestLabels.fake();
         labels.values().forEach(fake::put);
         service = new IntentFactsService(props, store, registry, fake.catalog());
-        // The finance demo's words, as a door with the finance pack in force reads them (build order step 52).
+        // The finance demo's words, as a door with the finance pack in force reads them (build order step 52), and
+        // its kinds of value (build order step 61).
         service.setWording(FinanceWording.renderer());
+        service.setKinds(TestKinds.financeEverywhere());
         taskId = UUID.randomUUID();
         exp = Instant.now().getEpochSecond() + 900;
 
@@ -1240,29 +1253,31 @@ class IntentFactsServiceTest {
     @Test
     @DisplayName("a hold's call identity: numbers by value and keys sorted; labelled values compared as the facts do")
     void holdIdentityArgs() {
-        assertThat(IntentFactsService.holdIdentityArgs(args("b", 10.0, "a", "Apple "), null, null, null))
+        assertThat(IntentFactsService.holdIdentityArgs(args("b", 10.0, "a", "Apple "), null, null, null, FINANCE))
                 .isEqualTo(new java.util.TreeMap<>(Map.of("a", "Apple ", "b", "10")));
         ToolLabel order = new ToolLabel(CapabilityType.TOOL, ORDER, ToolEffect.WRITE, "symbol", false, "side",
                 "quantity", null, false, "n");
         assertThat(IntentFactsService.holdIdentityArgs(args("symbol", " tsla", "side", "buy", "quantity", "10.50",
-                "note", "Keep"), order, null, null)).isEqualTo(Map.of("symbol", List.of("TSLA"), "side", "BUY", "quantity", "10.5",
+                "note", "Keep"), order, null, null, FINANCE)).isEqualTo(Map.of("symbol", List.of("TSLA"), "side", "BUY", "quantity", "10.5",
                 "note", "Keep"));
         assertThat(IntentFactsService.holdIdentityArgs(args("symbol", "TSLA", "side", "BUY", "quantity", 10.5,
-                "note", "Keep"), order, null, null)).isEqualTo(IntentFactsService.holdIdentityArgs(args("symbol", " tsla",
-                "side", "buy", "quantity", "10.50", "note", "Keep"), order, null, null));
-        assertThat(IntentFactsService.holdIdentityArgs(args("quantity", "1e9"), order, null, null))
-                .as("not a plain number: kept as text").isEqualTo(Map.of("quantity", "1e9"));
+                "note", "Keep"), order, null, null, FINANCE)).isEqualTo(IntentFactsService.holdIdentityArgs(args("symbol", " tsla",
+                "side", "buy", "quantity", "10.50", "note", "Keep"), order, null, null, FINANCE));
+        assertThat(IntentFactsService.holdIdentityArgs(args("quantity", "1e9"), order, null, null, FINANCE))
+                .as("not a number of shares: kept as written, marked so it is no value's key")
+                .isEqualTo(Map.of("quantity", IntentFactsService.NOT_OF_KIND + "1e9"));
 
         ToolLabel news = new ToolLabel(CapabilityType.TOOL, NEWS, ToolEffect.READ, "tickers", true, null, null, null,
                 true, "n");
-        assertThat(IntentFactsService.holdIdentityArgs(args("tickers", "tsla, F,TSLA"), news, null, null))
+        assertThat(IntentFactsService.holdIdentityArgs(args("tickers", "tsla, F,TSLA"), news, null, null, FINANCE))
                 .isEqualTo(Map.of("tickers", List.of("F", "TSLA")));
         ToolLabel send = new ToolLabel(CapabilityType.TOOL, SEND, ToolEffect.SEND, null, false, null, null, "to",
                 false, "n");
-        assertThat(IntentFactsService.holdIdentityArgs(args("to", " Me@Example.com "), send, null, null))
+        assertThat(IntentFactsService.holdIdentityArgs(args("to", " Me@Example.com "), send, null, null, FINANCE))
                 .isEqualTo(Map.of("to", "me@example.com"));
-        assertThat(IntentFactsService.holdIdentityArgs(args("to", "Mе@example.com"), send, null, null))
-                .as("a look-alike (Cyrillic e) stays exact").isEqualTo(Map.of("to", "Mе@example.com"));
+        assertThat(IntentFactsService.holdIdentityArgs(args("to", "Mе@example.com"), send, null, null, FINANCE))
+                .as("a look-alike (Cyrillic e) is no email address: kept exactly as written, marked")
+                .isEqualTo(Map.of("to", IntentFactsService.NOT_OF_KIND + "Mе@example.com"));
     }
 
     @Test
@@ -1271,9 +1286,9 @@ class IntentFactsServiceTest {
         ToolLabel send = new ToolLabel(CapabilityType.TOOL, SEND, ToolEffect.SEND, null, false, null, null, "to",
                 false, "n");
         assertThat(IntentFactsService.holdIdentityArgs(args("to", "me", "body", "x", "_", 1), send,
-                java.util.Set.of("to", "body"), "Person@Example.com"))
+                java.util.Set.of("to", "body"), "Person@Example.com", FINANCE))
                 .isEqualTo(Map.of("to", "person@example.com", "body", "x"));
-        assertThat(IntentFactsService.holdIdentityArgs(args("n", 1e7, "m", 0.0005), null, null, null))
+        assertThat(IntentFactsService.holdIdentityArgs(args("n", 1e7, "m", 0.0005), null, null, null, FINANCE))
                 .isEqualTo(Map.of("n", "10000000", "m", "0.0005"));
         assertThat(IntentFactsService.schemaInputNames("{\"properties\":{\"a\":{},\"b\":{}}}"))
                 .containsExactly("a", "b");
@@ -1509,27 +1524,27 @@ class IntentFactsServiceTest {
         TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
                 new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-1", "w",
                 research("TSLA"), exp - 900, exp);
-        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "10", env)).isTrue();
-        assertThat(IntentFactsService.retypeMatches("WRITE", 10, " 10 ", env)).isTrue();
-        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "10.0", env)).isTrue();
-        assertThat(IntentFactsService.retypeMatches("WRITE", 10.5, "10.50", env)).isTrue();
-        assertThat(IntentFactsService.retypeMatches("WRITE", "10", "10", env)).isTrue();
-        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "11", env)).isFalse();
-        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "1e1", env)).isFalse();
-        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "1,0", env)).isFalse();
-        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "", env)).isFalse();
-        assertThat(IntentFactsService.retypeMatches("WRITE", 10, null, env)).isFalse();
-        assertThat(IntentFactsService.retypeMatches("WRITE", List.of(10), "10", env)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "10", env, FINANCE)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, " 10 ", env, FINANCE)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "10.0", env, FINANCE)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10.5, "10.50", env, FINANCE)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("WRITE", "10", "10", env, FINANCE)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "11", env, FINANCE)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "1e1", env, FINANCE)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "1,0", env, FINANCE)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, "", env, FINANCE)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", 10, null, env, FINANCE)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("WRITE", List.of(10), "10", env, FINANCE)).isFalse();
 
-        assertThat(IntentFactsService.retypeMatches("SEND", "pat@example.com", "PAT@example.com", env)).isTrue();
-        assertThat(IntentFactsService.retypeMatches("SEND", "pat@example.com", "pat@exampl.com", env)).isFalse();
-        assertThat(IntentFactsService.retypeMatches("SEND", "pat@gmail.com", "pat@gma\u0131l.com", env)).isFalse();
-        assertThat(IntentFactsService.retypeMatches("SEND", EMAIL, "me", env)).isTrue();
-        assertThat(IntentFactsService.retypeMatches("SEND", "me", "ME", env)).isTrue();
-        assertThat(IntentFactsService.retypeMatches("SEND", "me", EMAIL, env)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("SEND", "pat@example.com", "PAT@example.com", env, FINANCE)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("SEND", "pat@example.com", "pat@exampl.com", env, FINANCE)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("SEND", "pat@gmail.com", "pat@gma\u0131l.com", env, FINANCE)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("SEND", EMAIL, "me", env, FINANCE)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("SEND", "me", "ME", env, FINANCE)).isTrue();
+        assertThat(IntentFactsService.retypeMatches("SEND", "me", EMAIL, env, FINANCE)).isTrue();
 
-        assertThat(IntentFactsService.retypeMatches("READ", "TSLA", "TSLA", env)).isFalse();
-        assertThat(IntentFactsService.retypeMatches("UNKNOWN", 10, "10", env)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("READ", "TSLA", "TSLA", env, FINANCE)).isFalse();
+        assertThat(IntentFactsService.retypeMatches("UNKNOWN", 10, "10", env, FINANCE)).isFalse();
     }
 
     // ── The request ran a step with checks off (M0b step 6) ─────────────────────────────────────────────
@@ -2158,5 +2173,178 @@ class IntentFactsServiceTest {
 
         givenTask(research("TSLA"));
         assertThat(facts(tool(QUOTE, args("symbol", "F")))).as("the same facts as the real first step").isEqualTo(off);
+    }
+
+    // ── Kinds of value from the door's config pack (build order step 61) ───────────────────────────────
+
+    @Test
+    @DisplayName("step 61: a door with no kinds in force compares values only as written; an open read reaches no "
+            + "value, and 'me' isn't read as the person")
+    void noKindsAtTheDoor() {
+        service.setKinds(ValueKinds.always(DoorKinds.NONE));
+        givenTask(research("TSLA"));
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(QUOTE, args("symbol", " TSLA ")))).as("trimmed")
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(QUOTE, args("symbol", "tsla")))).as("no capitals without a kind")
+                .containsEntry(IntentFacts.OFF_TASK, true);
+
+        taskId = UUID.randomUUID();
+        givenTask(research());
+        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).as("an open read reaches no value of a kind")
+                .containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(state().targetsInUse()).isZero();
+
+        taskId = UUID.randomUUID();
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "TSLA"));
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10.0))))
+                .as("a number 10.0 is the number 10").containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", "10.0"))))
+                .as("the text 10.0 isn't written as 10").containsEntry(IntentFacts.OFF_TASK, true);
+
+        taskId = UUID.randomUUID();
+        givenTask(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"));
+        assertThat(facts(tool(SEND, args("to", EMAIL)))).as("'me' is the person only by the door's kinds")
+                .containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(SEND, args("to", "me")))).as("written the same")
+                .containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("step 61: another business's kinds: a flight compares the way a travel desk writes it, an open read "
+            + "counts each flight once, and seats compare as whole numbers")
+    void travelDeskKinds() {
+        service.setKinds(ValueKinds.always(TestKinds.travelDesk()));
+        givenTask(research("AI 202"));
+        for (String same : List.of("AI-202", "ai202", "A I 2 0 2", "AI 202")) {
+            assertThat(facts(tool(QUOTE, args("symbol", same)))).as(same).containsEntry(IntentFacts.OFF_TASK, false);
+        }
+        assertThat(facts(tool(QUOTE, args("symbol", "AI203")))).containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(QUOTE, args("symbol", "AI_202")))).as("not a flight")
+                .containsEntry(IntentFacts.OFF_TASK, true);
+
+        taskId = UUID.randomUUID();
+        givenTask(research());
+        assertThat(sent(tool(QUOTE, args("symbol", "LH 4011")), "advisor")).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(sent(tool(QUOTE, args("symbol", "lh-4011")), "advisor")).as("the same flight")
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(state().targetsInUse()).isEqualTo(1);
+        assertThat(facts(tool(QUOTE, args("symbol", "BKG0042")))).as("a booking reference isn't a flight")
+                .containsEntry(IntentFacts.OFF_TASK, true);
+
+        taskId = UUID.randomUUID();
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "2", false, null, CaptureMethod.MODEL, "AI 202"));
+        assertThat(facts(tool(ORDER, args("symbol", "AI-202", "side", "BUY", "quantity", "02"))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(ORDER, args("symbol", "AI-202", "side", "BUY", "quantity", 2.0))))
+                .as("a number 2.0 is the number 2").containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(ORDER, args("symbol", "AI-202", "side", "BUY", "quantity", "2.5"))))
+                .as("not a whole number of seats").containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(ORDER, args("symbol", "AI-202", "side", "BUY", "quantity", 3))))
+                .containsEntry(IntentFacts.OFF_TASK, true);
+
+        taskId = UUID.randomUUID();
+        givenTask(spec(TaskMode.READ, false, null, null, true, "myself", CaptureMethod.MODEL, "AI 202"));
+        assertThat(facts(tool(SEND, args("to", "person@EXAMPLE.com")))).containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    // ── One engine, three config packs and none (build order step 61) ──────────────────────────────────
+
+    static Stream<Arguments> doorKinds() {
+        return Stream.of(Arguments.of("finance", TestKinds.finance()),
+                Arguments.of("support desk", TestKinds.supportDesk()),
+                Arguments.of("travel desk", TestKinds.travelDesk()),
+                Arguments.of("no config pack", DoorKinds.NONE));
+    }
+
+    /** Values of every pack's kind for what a request is about, written several ways, and values of none. */
+    private static final List<String> VALUES = List.of("TSLA", "tsla", " TSLA ", "MSFT", "7203.T", "7203.t",
+            "0700.HK", "BRK.B", "Tesla", "T-0042", "t-0042", "T-42", "T-00420", "AI 202", "ai-202", "AI202",
+            "A I 2 0 2", "AI203", "AI_202", "BKG0042", "bkg042", "LH 4011", "lh4011", "x", "", " ", "\u0000",
+            "TSLA;MSFT", "me", "10");
+
+    private static String writtenAnotherWay(Random random, String v) {
+        return switch (random.nextInt(6)) {
+            case 0 -> v.toLowerCase(Locale.ROOT);
+            case 1 -> v.toUpperCase(Locale.ROOT);
+            case 2 -> " " + v + " ";
+            case 3 -> v.replace(' ', '-');
+            case 4 -> v.replace('-', ' ');
+            default -> v;
+        };
+    }
+
+    /** Whether a value a step names is one the request named: the same key under the part's kind, and only that. */
+    private static boolean named(DoorKinds kinds, List<String> named, String value) {
+        String key = kinds.key(DoorKinds.TARGET, value);
+        return key != null && named.stream().anyMatch(n -> key.equals(kinds.key(DoorKinds.TARGET, n)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("doorKinds")
+    @DisplayName("step 61, seeded: whatever the config pack, a step of a request that names values is on task only "
+            + "when every value it names has the key of a named one; a value of no kind never is, and with no kinds "
+            + "only the same text is")
+    void namedValuesMatchByKeyOnly(String pack, DoorKinds kinds) {
+        service.setKinds(ValueKinds.always(kinds));
+        Random random = new Random(61L * 31 + pack.length());
+        int onTask = 0;
+        for (int i = 0; i < 300; i++) {
+            List<String> named = new ArrayList<>();
+            for (int j = random.nextInt(3); j >= 0; j--) {
+                String v = kinds.shown(DoorKinds.TARGET, VALUES.get(random.nextInt(VALUES.size())));
+                if (v != null && !v.isBlank()) {
+                    named.add(v);
+                }
+            }
+            if (named.isEmpty()) {
+                continue;
+            }
+            taskId = UUID.randomUUID();
+            givenTask(research(named.toArray(String[]::new)));
+            List<String> called = new ArrayList<>();
+            for (int j = random.nextInt(3); j >= 0; j--) {
+                called.add(writtenAnotherWay(random, VALUES.get(random.nextInt(VALUES.size()))));
+            }
+            boolean list = called.size() > 1;
+            // A tool's input is read trimmed (control characters at its ends too): nothing left names no value.
+            List<String> values = called.stream().map(String::trim).filter(v -> !v.isEmpty()).toList();
+            boolean expected = values.stream().allMatch(v -> named(kinds, named, v));
+            Map<String, Object> f = facts(list ? tool(NEWS, args("tickers", String.join(",", called)))
+                    : tool(QUOTE, args("symbol", called.get(0))));
+            assertThat(f).as("%s: %s, named %s", pack, called, named).containsEntry(IntentFacts.OFF_TASK, !expected);
+            onTask += expected ? 1 : 0;
+        }
+        assertThat(onTask).as("both outcomes are tried").isBetween(10, 290);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("doorKinds")
+    @DisplayName("step 61, seeded: whatever the config pack, an open request reads only values of the kind, up to "
+            + "the limit, each counted once by its key; with no kinds it reads none")
+    void openReadsOnlyValuesOfTheKind(String pack, DoorKinds kinds) {
+        service.setKinds(ValueKinds.always(kinds));
+        Random random = new Random(6161L * 31 + pack.length());
+        for (int i = 0; i < 60; i++) {
+            taskId = UUID.randomUUID();
+            givenTask(research());
+            java.util.Set<String> held = new java.util.HashSet<>();
+            for (int step = 0; step < 6; step++) {
+                String v = writtenAnotherWay(random, VALUES.get(random.nextInt(VALUES.size())));
+                String key = kinds.key(DoorKinds.TARGET, v.trim());
+                boolean room = key != null && (held.contains(key) || held.size() < 3);
+                boolean expected = v.trim().isEmpty() || (kinds.any() && room);
+                // A step on task is sent and comes back; one off task is refused, so it is never sent.
+                Map<String, Object> f = expected ? sent(tool(QUOTE, args("symbol", v)), "advisor")
+                        : facts(tool(QUOTE, args("symbol", v)));
+                assertThat(f).as("%s: %s after %s", pack, v, held).containsEntry(IntentFacts.OFF_TASK, !expected);
+                if (expected && key != null) {
+                    held.add(key);
+                }
+            }
+            assertThat(state().targetsInUse()).isEqualTo(held.size());
+        }
     }
 }

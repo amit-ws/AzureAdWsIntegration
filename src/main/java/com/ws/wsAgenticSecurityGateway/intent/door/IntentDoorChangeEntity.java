@@ -63,6 +63,10 @@ public class IntentDoorChangeEntity implements Persistable<UUID> {
     @Column(name = "approvals_channel", length = 128)
     private String approvalsChannel;
 
+    /** The door's time zone after the change; null means UTC (build order step 61). */
+    @Column(name = "time_zone", length = 64)
+    private String timeZone;
+
     /** The setting after the change: FOLLOW, OFF, WATCH or ON. */
     @Column(name = "to_setting", nullable = false, length = 8)
     private String toSetting;

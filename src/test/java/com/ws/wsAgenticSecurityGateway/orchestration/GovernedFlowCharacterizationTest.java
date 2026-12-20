@@ -1,4 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
@@ -384,6 +385,7 @@ class GovernedFlowCharacterizationTest {
         com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService intentFacts =
                 new com.ws.wsAgenticSecurityGateway.intent.service.IntentFactsService(props, store, registry,
                         intentLabels);
+        intentFacts.setKinds(TestKinds.financeEverywhere());
         intentFacts.setWording(FinanceWording.renderer()); // the finance demo's words (build order step 52)
         hopOrchestrator.setIntentFactsService(intentFacts);
 
@@ -668,8 +670,11 @@ class GovernedFlowCharacterizationTest {
                 .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
         com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store =
                 new com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore(intentProps);
-        hopOrchestrator.setHoldService(new com.ws.wsAgenticSecurityGateway.intent.service.HoldService(intentProps,
-                store, keys(intentProps), intentRegistry, intentLabels, auditService));
+        com.ws.wsAgenticSecurityGateway.intent.service.HoldService holdService =
+                new com.ws.wsAgenticSecurityGateway.intent.service.HoldService(intentProps, store, keys(intentProps),
+                        intentRegistry, intentLabels, auditService);
+        holdService.setKinds(TestKinds.financeEverywhere());
+        hopOrchestrator.setHoldService(holdService);
         return store;
     }
 

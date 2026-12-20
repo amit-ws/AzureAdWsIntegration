@@ -31,7 +31,7 @@ class PackSaysTest {
     void kinds() {
         assertThat(FINANCE.name()).isEqualTo("finance");
         assertThat(says(FINANCE, "KIND", "company")).containsExactly(
-                "Written to match the pattern ^[A-Z][A-Z0-9]{0,9}([.-][A-Z0-9]{1,4}){0,2}$.",
+                "Written to match the pattern ^(?:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,4}){0,2}|[0-9]{1,6}\\.[A-Z]{1,4})$.",
                 "Read in capitals.",
                 "A name the person writes may be read as its code.",
                 "Called companies when there are several.");

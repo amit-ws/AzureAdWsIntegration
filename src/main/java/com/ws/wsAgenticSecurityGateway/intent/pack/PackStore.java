@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
@@ -90,6 +92,8 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     public static final String FAILS_CHECKS = "fails-checks";
     /** It moves money with no amount, and the approval that asks the person every time isn't in force. */
     public static final String APPROVAL_NOT_IN_FORCE = "approval-not-in-force";
+    /** A form that reads a part as a kind of value that isn't in force (build order step 61). */
+    public static final String KIND_NOT_IN_FORCE = "kind-not-in-force";
 
     static final String SYSTEM = "system";
     static final String DEV_ACTOR = "Automatic development setup";
@@ -109,6 +113,12 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     static final String WAITS_FOR = "Approve \"%s\" first. %s";
     static final String WAITS_TEXT = "It decides only while \"%s\" is in force, so the person is asked every time; "
             + "that approval isn't in force now.";
+    static final String KIND_WAIT_REASON = "A request form reads a part of a request only while its kind of value is "
+            + "in force.";
+    /** The sections whose items others wait for: approved first when approving several. */
+    static final Set<String> FIRST_SECTIONS = Set.of(PackSection.APPROVAL.name(), PackSection.KIND.name());
+    static final String KIND_WAITS_TEXT = "It reads a part of a request as \"%s\", which isn't in force now, so this "
+            + "door doesn't read that kind of request.";
     static final String FAILS_TEXT = "It fails the gateway's checks: %s";
     // Editing a text's wording (build order step 54).
     static final String NOT_WORDING = "Only a text's wording can be edited here; the rest of a config pack comes from "
@@ -138,7 +148,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         return n >= 10 && n <= 500;
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    static final ObjectMapper MAPPER = new ObjectMapper();
     private static final java.util.regex.Pattern CONTROL = java.util.regex.Pattern.compile("[\\p{Cntrl}]");
     private static final TypeReference<List<PackFile.Need>> NEEDS = new TypeReference<>() {
     };
@@ -177,15 +187,25 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
      *                    can approve again)
      * @param flagged     plain words for an item in force whose label's tool changed only in wording, or null
      * @param checks      what the gateway's checks found about it: refusals and flags
-     * @param waitsFor    the title of the approval item it decides only with, while that item isn't in force, or null
+     * @param waitsFor    the title of the first item it decides only with (its approval item, or a kind of value it
+     *                    reads) while that item isn't in force, or null
      * @param waitsForKey that item's key, or null
+     * @param waitsForSection that item's section, or null
+     * @param dependsOn   every item it decides only with, as "SECTION/key": approving several approves them first
      */
     public record ItemView(IntentPackItemEntity row, PackSection section, State state, String cause, String causeText,
                            boolean canApprove, String flagged, List<NeedView> needs, List<PackValidator.Finding> checks,
-                           String waitsFor, String waitsForKey) {
+                           String waitsFor, String waitsForKey, PackSection waitsForSection, List<String> dependsOn) {
 
         public ItemView {
             checks = checks == null ? List.of() : List.copyOf(checks);
+            dependsOn = dependsOn == null ? List.of() : List.copyOf(dependsOn);
+        }
+
+        ItemView(IntentPackItemEntity row, PackSection section, State state, String cause, String causeText,
+                 boolean canApprove, String flagged, List<NeedView> needs, List<PackValidator.Finding> checks) {
+            this(row, section, state, cause, causeText, canApprove, flagged, needs, checks, null, null, null,
+                    List.of());
         }
 
         /** The first refusal of the gateway's checks about it, or null. */
@@ -267,6 +287,10 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private record WordingFor(List<IntentPackItemEntity> rows, Wording wording) {
     }
 
+    /** A door's kinds of value, worked out from one copy of the tenant's items (build order step 61). */
+    private record KindsFor(List<IntentPackItemEntity> rows, DoorKinds kinds) {
+    }
+
     private final IntentPackItemRepository items;
     private final IntentPackEventRepository events;
     private final PackFiles files;
@@ -279,6 +303,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private final BiFunction<String, PackFile.Need, PackToolFacts.Declared> declared;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
     private final Map<String, WordingFor> worded = new ConcurrentHashMap<>();
+    private final Map<String, KindsFor> kinded = new ConcurrentHashMap<>();
     private final Map<String, List<PackValidator.Finding>> checkedAlone = Collections.synchronizedMap(
             new LinkedHashMap<>(16, 0.75f, true) {
                 @Override
@@ -420,6 +445,119 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         }
     }
 
+    /**
+     * The kinds of value a door's pack has in force (build order step 61): its KIND items an admin approved, and the
+     * kind each part of a request is read as by its request forms in force. The door's time zone is the caller's to
+     * add. Worked out once for each copy of the tenant's items, so a step pays a map look-up. Never throws: when the
+     * items can't be read and none were read before, the door has no kinds.
+     */
+    public DoorKinds kinds(String tenant, String door) {
+        if (tenant == null || tenant.isBlank() || door == null || door.isBlank()) {
+            return DoorKinds.NONE;
+        }
+        try {
+            List<IntentPackItemEntity> rows = rows(tenant);
+            String at = tenant + '\u0000' + door;
+            KindsFor held = kinded.get(at);
+            if (held != null && held.rows() == rows) {
+                return held.kinds();
+            }
+            DoorKinds k = kindsOf(view(tenant, door, rows));
+            if (kinded.size() >= KEPT_WORDING) {
+                kinded.clear();
+            }
+            kinded.put(at, new KindsFor(rows, k));
+            return k;
+        } catch (Exception e) {
+            warnRead(tenant, e);
+            return DoorKinds.NONE;
+        }
+    }
+
+    /**
+     * A door's kinds in force, and the kind each part of a request is read as by its forms in force (a form is in
+     * force only while every kind it names is). A kind whose body can't be read is left out, and so are the parts
+     * that name it.
+     */
+    static DoorKinds kindsOf(DoorPack p) {
+        Map<String, ValueKind> byKey = new LinkedHashMap<>();
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.KIND || i.state() != State.IN_FORCE) {
+                continue;
+            }
+            try {
+                byKey.put(i.row().getItemKey(), PackKinds.kind(i.row().getItemKey(), i.row().getTitle(),
+                        MAPPER.readTree(i.row().getBody())));
+            } catch (Exception e) {
+                // Left out: the parts that name it have no kind.
+            }
+        }
+        List<JsonNode> forms = new ArrayList<>();
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.FORM || i.state() != State.IN_FORCE) {
+                continue;
+            }
+            try {
+                forms.add(MAPPER.readTree(i.row().getBody()));
+            } catch (Exception e) {
+                // A form that can't be read names no kinds.
+            }
+        }
+        return PackKinds.doorKinds(byKey, forms, p.pack());
+    }
+
+    /**
+     * One of a door's kinds of value to try values with (build order step 61), in any state but removed: an admin tries
+     * a kind before approving it. Empty when the door has no such kind, or its body can't be read as one.
+     */
+    public Optional<ValueKind> kindToTry(String tenant, String door, String key) {
+        if (tenant == null || door == null || key == null) {
+            return Optional.empty();
+        }
+        for (IntentPackItemEntity r : items.findByDoor(tenant, door)) {
+            if (IntentPackItemEntity.RETIRED.equals(r.getStatus()) || !PackSection.KIND.name().equals(r.getSection())
+                    || !key.equals(r.getItemKey())) {
+                continue;
+            }
+            try {
+                return Optional.of(PackKinds.kind(r.getItemKey(), r.getTitle(), MAPPER.readTree(r.getBody())));
+            } catch (Exception e) {
+                return Optional.empty();
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The parts of a request each kind of value is read as, by kind key: "what it's about" and the like, with the
+     * request form that reads it (drafts too, so an admin sees what a kind is for before approving it).
+     */
+    static Map<String, List<String>> partsReadAs(DoorPack p) {
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.FORM) {
+                continue;
+            }
+            try {
+                for (JsonNode slot : MAPPER.readTree(i.row().getBody()).path("slots")) {
+                    String kind = slot.path("kind").asText(null);
+                    PackCatalog.Role role = PackCatalog.ROLES.get(slot.path("role").asText(""));
+                    if (kind != null && role != null) {
+                        out.computeIfAbsent(kind, k -> new ArrayList<>())
+                                .add(capital(role.plain()) + ", in \"" + i.row().getTitle() + "\"");
+                    }
+                }
+            } catch (Exception e) {
+                // A form that can't be read names no kinds.
+            }
+        }
+        return out;
+    }
+
+    private static String capital(String s) {
+        return s == null || s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+
     /** A door's WORDING items in force, as words. An item whose text can't be read is left out (its default shows). */
     static Wording wordingOf(DoorPack p) {
         Map<WordingKey, Wording.Text> texts = new java.util.EnumMap<>(WordingKey.class);
@@ -533,54 +671,85 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         boolean labelsDecide = blocked == null;
         if (!IntentPackItemEntity.APPROVED.equals(r.getStatus())) {
             return new ItemView(r, section, State.DRAFT, null, null, labelsDecide, null, List.copyOf(needViews),
-                    List.of(), null, null);
+                    List.of());
         }
         Check c = check(boundOf(r), deciding);
         if (c.cause() == null) {
             return new ItemView(r, section, State.IN_FORCE, null, null, false, c.flagged(), List.copyOf(needViews),
-                    List.of(), null, null);
+                    List.of());
         }
         return new ItemView(r, section, State.SUSPENDED, c.cause(), c.text(), labelsDecide, null,
-                List.copyOf(needViews), List.of(), null, null);
+                List.copyOf(needViews), List.of());
+    }
+
+    /** An item another item decides only with: its approval item, or a kind of value it reads (build order step 61). */
+    record Dependency(PackSection section, String key, String title) {
+
+        static Dependency of(PackFile.Item i) {
+            return new Dependency(i.section(), i.key(), i.title());
+        }
+
+        String ref() {
+            return section.name() + "/" + key;
+        }
     }
 
     /**
      * Where an item stands with the gateway's checks too: a refusal stops an approved item and keeps a draft from
-     * being approved, and an item that waits for an approval item decides only while that item is in force.
+     * being approved, and an item that waits for others (a money action's approval item, a form's kinds of value)
+     * decides only while every one of them is in force.
      *
      * @param about     the findings about it
-     * @param asks      the approval item it decides only with, or null
-     * @param asksView  where that item stands, or null when the door doesn't have it
+     * @param waitsOn   the items it decides only with, in order
+     * @param viewsOf   where each of the door's items stands so far, by "SECTION/key"
      */
     ItemView itemView(IntentPackItemEntity r, LabelStore.TenantLabels deciding, List<PackValidator.Finding> about,
-                      PackFile.Item asks, ItemView asksView) {
+                      List<Dependency> waitsOn, Map<String, ItemView> viewsOf) {
         ItemView base = itemView(r, deciding);
         PackValidator.Finding refusal = about.stream().filter(PackValidator.Finding::refuses).findFirst()
                 .orElse(null);
-        boolean waits = asks != null && (asksView == null || asksView.state() != State.IN_FORCE);
-        String waitsFor = waits ? asks.title() : null;
-        String waitsKey = waits ? asks.key() : null;
+        Dependency missing = null;
+        List<String> refs = new ArrayList<>();
+        for (Dependency d : waitsOn) {
+            refs.add(d.ref());
+            ItemView v = viewsOf.get(d.ref());
+            if (missing == null && (v == null || v.state() != State.IN_FORCE)) {
+                missing = d;
+            }
+        }
+        boolean waits = missing != null;
+        String waitsFor = waits ? missing.title() : null;
+        String waitsKey = waits ? missing.key() : null;
+        PackSection waitsSection = waits ? missing.section() : null;
         boolean blocked = refusal != null || waits;
         if (base.state() == State.DRAFT || base.state() == State.SUSPENDED) {
             return new ItemView(r, base.section(), base.state(), base.cause(), base.causeText(),
-                    base.canApprove() && !blocked, null, base.needs(), about, waitsFor, waitsKey);
+                    base.canApprove() && !blocked, null, base.needs(), about, waitsFor, waitsKey, waitsSection, refs);
         }
         if (refusal != null) {
             return new ItemView(r, base.section(), State.SUSPENDED, FAILS_CHECKS,
-                    String.format(FAILS_TEXT, refusal.text()), false, null, base.needs(), about, waitsFor, waitsKey);
+                    String.format(FAILS_TEXT, refusal.text()), false, null, base.needs(), about, waitsFor, waitsKey,
+                    waitsSection, refs);
         }
         if (waits) {
-            return new ItemView(r, base.section(), State.SUSPENDED, APPROVAL_NOT_IN_FORCE,
-                    String.format(WAITS_TEXT, asks.title()), false, null, base.needs(), about, waitsFor, waitsKey);
+            boolean approval = missing.section() == PackSection.APPROVAL;
+            return new ItemView(r, base.section(), State.SUSPENDED, approval ? APPROVAL_NOT_IN_FORCE
+                    : KIND_NOT_IN_FORCE, String.format(approval ? WAITS_TEXT : KIND_WAITS_TEXT, missing.title()), false,
+                    null, base.needs(), about, waitsFor, waitsKey, waitsSection, refs);
         }
         return new ItemView(r, base.section(), State.IN_FORCE, null, null, false, base.flagged(), base.needs(), about,
-                null, null);
+                null, null, null, refs);
+    }
+
+    /** Whether an item stopped only because something it decides with isn't in force (it decides again by itself). */
+    static boolean waitingCause(String cause) {
+        return APPROVAL_NOT_IN_FORCE.equals(cause) || KIND_NOT_IN_FORCE.equals(cause);
     }
 
     /**
      * Each of a door's items as an admin sees it, in the order given (the door's items that aren't removed). The
-     * approval items come first, since a form or action that moves money with no amount decides only while its
-     * approval item is in force.
+     * approval items and kinds of value come first, since a form or action that moves money with no amount decides
+     * only while its approval item is in force, and a form reads its parts only while the kinds it names are.
      */
     List<ItemView> views(String tenant, List<IntentPackItemEntity> mine, LabelStore.TenantLabels deciding) {
         List<PackFile.Item> asItems = new ArrayList<>(mine.size());
@@ -589,7 +758,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         }
         List<PackValidator.Finding> findings = checks(tenant, asItems, deciding);
         ItemView[] out = new ItemView[mine.size()];
-        Map<String, ItemView> approvals = new HashMap<>();
+        Map<String, ItemView> first = new HashMap<>();
         for (int pass = 0; pass < 2; pass++) {
             for (int k = 0; k < mine.size(); k++) {
                 PackFile.Item it = asItems.get(k);
@@ -599,16 +768,27 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                 }
                 List<PackValidator.Finding> about = findings.stream().filter(f -> f.about(it.section(), it.key()))
                         .toList();
-                PackFile.Item asks = dependent ? PackValidator.askingApproval(asItems, it, findings) : null;
-                ItemView v = itemView(mine.get(k), deciding, about, asks, asks == null ? null
-                        : approvals.get(asks.key()));
-                if (it.section() == PackSection.APPROVAL) {
-                    approvals.put(it.key(), v);
+                List<Dependency> waitsOn = dependent ? dependencies(asItems, it, findings) : List.of();
+                ItemView v = itemView(mine.get(k), deciding, about, waitsOn, first);
+                if (!dependent) {
+                    first.put(it.section().name() + "/" + it.key(), v);
                 }
                 out[k] = v;
             }
         }
         return List.of(out);
+    }
+
+    /** The items a form or action decides only with: its approval item, then the kinds of value it reads. */
+    static List<Dependency> dependencies(List<PackFile.Item> items, PackFile.Item it,
+                                         List<PackValidator.Finding> findings) {
+        List<Dependency> out = new ArrayList<>();
+        PackFile.Item asks = PackValidator.askingApproval(items, it, findings);
+        if (asks != null) {
+            out.add(Dependency.of(asks));
+        }
+        PackValidator.kindsNamed(items, it).forEach(k -> out.add(Dependency.of(k)));
+        return out;
     }
 
     /** One item of a door as an admin sees it, with the door's other items around it. */
@@ -748,9 +928,23 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     }
 
     /** Why an item waits for its approval item, for a refusal: the gateway's flag about it. */
-    private static String waitReason(ItemView v) {
+    /** Why an item waits for another: a money action with no amount asks every time; a form reads its kinds. */
+    private static String waitReason(ItemView v, String ref) {
+        if (ref != null && ref.startsWith(PackSection.KIND.name() + "/")) {
+            return KIND_WAIT_REASON;
+        }
         return v.checks().stream().filter(f -> PackValidator.NO_AMOUNT.equals(f.code()))
                 .map(PackValidator.Finding::text).findFirst().orElse("");
+    }
+
+    /** The title of one of a door's items, by "SECTION/key"; the key itself when the door doesn't have it. */
+    private static String titleOf(List<IntentPackItemEntity> mine, String ref) {
+        for (IntentPackItemEntity r : mine) {
+            if (ref.equals(r.getSection() + "/" + r.getItemKey())) {
+                return r.getTitle();
+            }
+        }
+        return ref.substring(ref.indexOf('/') + 1);
     }
 
     private NeedView needView(PackFile.Need n, LabelStore.TenantLabels deciding) {
@@ -913,7 +1107,8 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                 return new Refused(labelsMissing);
             }
             if (v.waitsFor() != null) {
-                return new Refused(String.format(WAITS_FOR, v.waitsFor(), waitReason(v)).strip());
+                return new Refused(String.format(WAITS_FOR, v.waitsFor(), waitReason(v, v.waitsForSection() == null
+                        ? null : v.waitsForSection().name() + "/" + v.waitsForKey())).strip());
             }
             String refused = approveOne(r, deciding, at, adminSub, adminName, why);
             if (refused != null) {
@@ -949,16 +1144,17 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             }
             List<ItemView> views = views(tenant, mine, deciding);
             Map<UUID, ItemView> viewOf = new HashMap<>();
-            Set<String> approvalsInForce = new HashSet<>();
+            Set<String> inForce = new HashSet<>();
             for (int k = 0; k < mine.size(); k++) {
                 ItemView v = views.get(k);
                 viewOf.put(mine.get(k).getId(), v);
-                if (v.section() == PackSection.APPROVAL && v.state() == State.IN_FORCE) {
-                    approvalsInForce.add(v.row().getItemKey());
+                if (v.state() == State.IN_FORCE) {
+                    inForce.add(v.section().name() + "/" + v.row().getItemKey());
                 }
             }
+            // What others wait for goes first: approval items and kinds of value, then the rest.
             List<IntentPackItemEntity> ordered = new ArrayList<>(mine);
-            ordered.sort(Comparator.comparing(r -> PackSection.APPROVAL.name().equals(r.getSection()) ? 0 : 1));
+            ordered.sort(Comparator.comparing(r -> FIRST_SECTIONS.contains(r.getSection()) ? 0 : 1));
             for (IntentPackItemEntity r : ordered) {
                 if (!seen.containsKey(r.getId())) {
                     continue;
@@ -992,13 +1188,15 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     skipped.put(r.getTitle(), labelsMissing);
                     continue;
                 }
-                boolean waits = v.waitsForKey() != null && !approvalsInForce.contains(v.waitsForKey());
-                if (waits) {
-                    skipped.put(r.getTitle(), String.format(WAITS_FOR, v.waitsFor(), waitReason(v)).strip());
+                String stillWaiting = v.dependsOn().stream().filter(ref -> !inForce.contains(ref)).findFirst()
+                        .orElse(null);
+                if (stillWaiting != null) {
+                    String title = titleOf(mine, stillWaiting);
+                    skipped.put(r.getTitle(), String.format(WAITS_FOR, title, waitReason(v, stillWaiting)).strip());
                     continue;
                 }
-                if (APPROVAL_NOT_IN_FORCE.equals(v.cause())) {
-                    continue; // approved already: it decides again by itself now that its approval item is in force
+                if (waitingCause(v.cause())) {
+                    continue; // approved already: it decides again by itself now that what it waits for is in force
                 }
                 String refused = approveOne(r, deciding, at, adminSub, adminName, why);
                 if (refused != null) {
@@ -1006,8 +1204,8 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     continue;
                 }
                 changed.add(r);
-                if (PackSection.APPROVAL.name().equals(r.getSection())) {
-                    approvalsInForce.add(r.getItemKey());
+                if (FIRST_SECTIONS.contains(r.getSection())) {
+                    inForce.add(r.getSection() + "/" + r.getItemKey());
                 }
             }
             if (changed.isEmpty()) {
@@ -1556,6 +1754,9 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         }
         if (APPROVAL_NOT_IN_FORCE.equals(was)) {
             return "The approval item it decides with is in force again.";
+        }
+        if (KIND_NOT_IN_FORCE.equals(was)) {
+            return "The kinds of value it reads are in force again.";
         }
         return "Every label it relies on decides as when it was approved.";
     }

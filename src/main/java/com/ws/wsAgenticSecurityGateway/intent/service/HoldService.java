@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
@@ -502,6 +504,21 @@ public class HoldService {
      * labelled values (company, side, amount, recipient, where "me" is the task's owner) compared the way the facts
      * compare them. Undeclared inputs are left out, so padding a call can't make it a different one.
      */
+    /** The kinds of value of the door each request came through (build order step 61): none until it is set. */
+    private volatile ValueKinds kinds = ValueKinds.NONE;
+
+    /** Where the kinds of value come from: the config pack of the door each request came through. */
+    @Autowired(required = false)
+    public void setKinds(ValueKinds kinds) {
+        this.kinds = kinds != null ? kinds : ValueKinds.NONE;
+    }
+
+    /** The kinds of value of the door a request came through, as they are in force now. */
+    private DoorKinds kindsOf(TaskEnvelope task) {
+        return task == null ? DoorKinds.NONE
+                : kinds.forApp(task.tenant(), task.owner() != null ? task.owner().azp() : null);
+    }
+
     private String callMac(Hop hop, UUID taskId, String inputSchema, TaskEnvelope task) {
         ToolLabel label = labels.labelForHop(hop, task != null ? task.tenant() : null).orElse(null);
         String ownerEmail = task != null && task.owner() != null ? task.owner().email() : null;
@@ -513,7 +530,7 @@ public class HoldService {
         identity.put("server", hop.serverName());
         identity.put("original", hop.originalName());
         identity.put("args", IntentFactsService.holdIdentityArgs(hop.arguments(), label,
-                IntentFactsService.schemaInputNames(inputSchema), ownerEmail));
+                IntentFactsService.schemaInputNames(inputSchema), ownerEmail, kindsOf(task)));
         return keys.callId(taskId, CanonicalJson.bytes(identity)); // with the task's own key, for its whole life
     }
 

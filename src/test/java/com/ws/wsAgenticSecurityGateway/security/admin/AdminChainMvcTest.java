@@ -388,6 +388,14 @@ class AdminChainMvcTest {
             return seen(request);
         }
 
+        // Trying two values with a door's kind of value (step 61): reads the door's config pack, changes nothing.
+
+        @PostMapping("/api/admin/intent/doors/{doorId}/pack/kinds/{key}/match")
+        Map<String, Object> kindMatch(@PathVariable String doorId, @PathVariable String key,
+                                      HttpServletRequest request) {
+            return seen(request);
+        }
+
         @GetMapping("/api/admin/nhis")
         Map<String, Object> identities(HttpServletRequest request) {
             return seen(request);
@@ -927,6 +935,9 @@ class AdminChainMvcTest {
         mvc.perform(bearer(post("/api/admin/intent/runs/check-file"), stale).contentType("application/json")
                 .content("{}")).andExpect(status().isOk()).andExpect(jsonPath("$.ok").value(false))
                 .andExpect(jsonPath("$.file").value("NOT_A_REPORT"));
+        // step 61: trying two values with a door's kind of value reads the pack and changes nothing
+        mvc.perform(bearer(post("/api/admin/intent/doors/d-1/pack/kinds/company/match"), stale))
+                .andExpect(status().isOk());
         for (var check : java.util.List.of(post("/api/admin/mcp-servers/broker/check"),
                 post("/api/admin/a2a/agents/news/check"))) {
             mvc.perform(check.header("X-WS-Tenant", TestTokens.TENANT)).andExpect(status().isUnauthorized())
@@ -945,7 +956,11 @@ class AdminChainMvcTest {
                 post("/api/admin/intent/setup/marks"), post("/api/admin/intent/setup/marks/m-1/remove/"),
                 put("/api/admin/intent/setup/marks/m-1/remove"), post("/api/admin/intent/setup/marks/remove"),
                 post("/api/admin/intent/setup/marks/m-1/x/remove"), post("/api/admin/intent/runs/check-file/"),
-                put("/api/admin/intent/runs/check-file"), post("/api/admin/intent/runs/check-file/x"))) {
+                put("/api/admin/intent/runs/check-file"), post("/api/admin/intent/runs/check-file/x"),
+                put("/api/admin/intent/doors/d-1/pack/kinds/company/match"),
+                post("/api/admin/intent/doors/d-1/pack/kinds/company/match/x"),
+                post("/api/admin/intent/doors/d-1/pack/kinds/match"),
+                post("/api/admin/intent/doors/d-1/pack/kinds/company"))) {
             mvc.perform(bearer(change, stale)).andExpect(status().isUnauthorized())
                     .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
         }

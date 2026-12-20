@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "pack": "travel-desk",
+  "packVersion": 1,
+  "about": "A made-up travel desk, for tests only: people look up flights they name, change the seats on a flight for at most the fare they state, and send an itinerary. It has a kind of value of every format, so the kinds are shown to work without the finance pack.",
+  "items": [
+    {
+      "section": "KIND",
+      "key": "flight",
+      "title": "A flight",
+      "body": {
+        "plural": "flights",
+        "shape": "^[A-Z]{2}[0-9]{1,4}$",
+        "capitals": true,
+        "separators": " -",
+        "words": ["flight", "flights"]
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "booking",
+      "title": "A booking reference",
+      "body": {
+        "plural": "booking references",
+        "shape": "^BKG[0-9]{3,8}$",
+        "capitals": true,
+        "zeroPadding": true,
+        "words": ["booking", "bookings", "reference"]
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "fare",
+      "title": "A fare",
+      "body": {
+        "plural": "fares",
+        "format": "money",
+        "currency": "EUR",
+        "digitsBeforePointMost": 6,
+        "words": ["fare", "fares", "price"]
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "seats",
+      "title": "A number of seats",
+      "body": {
+        "plural": "numbers of seats",
+        "format": "integer",
+        "digitsBeforePointMost": 2,
+        "words": ["seat", "seats"]
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "bag-weight",
+      "title": "A bag weight",
+      "body": {
+        "plural": "bag weights",
+        "format": "number",
+        "digitsBeforePointMost": 3,
+        "words": ["kg", "kilos", "kilograms"]
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "travel-date",
+      "title": "A travel date",
+      "body": {
+        "plural": "travel dates",
+        "format": "date"
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "departure-time",
+      "title": "A departure time",
+      "body": {
+        "plural": "departure times",
+        "format": "time"
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "departs-at",
+      "title": "A departure date and time",
+      "body": {
+        "plural": "departure dates and times",
+        "format": "date-time"
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "cabin",
+      "title": "A cabin",
+      "body": {
+        "plural": "cabins",
+        "format": "choice",
+        "choices": {
+          "ECONOMY": ["coach"],
+          "PREMIUM": ["premium economy"],
+          "BUSINESS": [],
+          "FIRST": ["first class"]
+        }
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "traveller-email",
+      "title": "A traveller's email address",
+      "body": {
+        "plural": "travellers' email addresses",
+        "format": "email",
+        "selfWords": ["me", "myself"]
+      }
+    },
+    {
+      "section": "ACTION",
+      "key": "look-up",
+      "title": "Look up flights",
+      "body": {"effect": "READ"}
+    },
+    {
+      "section": "ACTION",
+      "key": "change-seats",
+      "title": "Change the seats",
+      "body": {"effect": "CHANGE", "money": true},
+      "needs": [{"protocol": "MCP", "owner": "travel", "key": "change_seats", "pinFormat": "mcp.tool/1", "pin": "SyntheticChangeSeatsPin0000000000000000001"}]
+    },
+    {
+      "section": "ACTION",
+      "key": "send-itinerary",
+      "title": "Send an itinerary",
+      "body": {"effect": "SEND", "words": ["send", "email", "forward"]},
+      "needs": [{"protocol": "MCP", "owner": "travel", "key": "send_itinerary", "pinFormat": "mcp.tool/1", "pin": "SyntheticSendItineraryPin00000000000000001"}]
+    },
+    {
+      "section": "FORM",
+      "key": "flights",
+      "title": "Flights to look up",
+      "body": {"part": "read", "action": "look-up", "slots": [{"role": "target", "kind": "flight", "rule": "is", "most": 5}], "openWords": ["alternatives", "similar"]}
+    },
+    {
+      "section": "FORM",
+      "key": "seat-change",
+      "title": "A seat change",
+      "body": {"part": "change", "action": "change-seats", "slots": [{"role": "target", "kind": "flight", "rule": "is"}, {"role": "quantity", "kind": "seats", "rule": "exactly"}, {"role": "amount", "kind": "fare", "rule": "at most"}]},
+      "needs": [{"protocol": "MCP", "owner": "travel", "key": "change_seats", "pinFormat": "mcp.tool/1", "pin": "SyntheticChangeSeatsPin0000000000000000001"}]
+    },
+    {
+      "section": "FORM",
+      "key": "itinerary-sent",
+      "title": "An itinerary sent",
+      "body": {"part": "send", "action": "send-itinerary", "slots": [{"role": "recipient", "kind": "traveller-email", "rule": "as typed"}]},
+      "needs": [{"protocol": "MCP", "owner": "travel", "key": "send_itinerary", "pinFormat": "mcp.tool/1", "pin": "SyntheticSendItineraryPin00000000000000001"}]
+    },
+    {
+      "section": "LIMIT",
+      "key": "named-most",
+      "title": "Flights one request may name",
+      "body": {"value": 5, "unit": "flights"}
+    },
+    {
+      "section": "APPROVAL",
+      "key": "seat-change",
+      "title": "Seat changes ask the person",
+      "body": {"action": "change-seats", "asks": "every time", "waitMinutes": 10},
+      "needs": [{"protocol": "MCP", "owner": "travel", "key": "change_seats", "pinFormat": "mcp.tool/1", "pin": "SyntheticChangeSeatsPin0000000000000000001"}]
+    }
+  ]
+}

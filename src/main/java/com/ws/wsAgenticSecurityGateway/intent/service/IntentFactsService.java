@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
 import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
@@ -10,7 +13,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
-import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureDefaults;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
@@ -52,7 +54,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -104,7 +105,6 @@ public class IntentFactsService {
     static final String NOT_SET_UP_REASON = IntentFacts.Values.NOT_SET_UP_REASON;
     /** The most targets an open request may look up that the person didn't name, until a card can add more. */
     static final int OPEN_LIMIT_MAX = 3;
-    private static final Set<String> SELF = Set.of("me", "myself");
     private static final Pattern PLAIN_NUMBER = Pattern.compile("[+-]?\\d{1,30}(\\.\\d{1,30})?");
     private static final ObjectMapper SCHEMA_READER = new ObjectMapper();
 
@@ -112,7 +112,6 @@ public class IntentFactsService {
     private final TaskStore taskStore;
     private final TaskStateRegistry states;
     private final ToolLabelCatalog labels;
-    private final Pattern targetShape;
     /** The value scan for steps through a tool nobody has reviewed (M1). */
     private final ValueScan valueScan;
     private final ObjectMapper json = new ObjectMapper();
@@ -123,6 +122,11 @@ public class IntentFactsService {
     private volatile LabelPreviews previews;
     /** The words of the door each request came through (build order step 52): neutral until it is set. */
     private volatile WordingRenderer wording = WordingRenderer.NEUTRAL;
+    /**
+     * The kinds of value of the door each request came through (build order step 61): until it is set, no door has
+     * any, so values compare only when written the same and nothing is read as a value of a kind.
+     */
+    private volatile ValueKinds kinds = ValueKinds.NONE;
 
     public IntentFactsService(IntentProperties properties, TaskStore taskStore, TaskStateRegistry states,
                               ToolLabelCatalog labels) {
@@ -130,7 +134,6 @@ public class IntentFactsService {
         this.taskStore = taskStore;
         this.states = states;
         this.labels = labels;
-        this.targetShape = compile(properties.getCapture() != null ? properties.getCapture().getTargetPattern() : null);
         this.valueScan = new ValueScan(properties.getMaxHeldArgsBytes());
     }
 
@@ -171,6 +174,29 @@ public class IntentFactsService {
     @Autowired(required = false)
     public void setWording(WordingRenderer wording) {
         this.wording = wording != null ? wording : WordingRenderer.NEUTRAL;
+    }
+
+    /**
+     * Where the kinds of value come from (build order step 61): the config pack of the door each request came through,
+     * in that door's time zone. Without it values compare only when written the same.
+     */
+    @Autowired(required = false)
+    public void setKinds(ValueKinds kinds) {
+        this.kinds = kinds != null ? kinds : ValueKinds.NONE;
+    }
+
+    /**
+     * The kinds of value of the door a request came through, the app the person typed in (the console by default),
+     * as they are in force now (build order step 61).
+     */
+    public DoorKinds kindsFor(String tenant, TaskEnvelope envelope) {
+        TaskEnvelope.Owner owner = envelope != null ? envelope.owner() : null;
+        return kinds.forApp(tenant, owner != null ? owner.azp() : null);
+    }
+
+    /** The kinds of value of a door as they are in force now (build order step 61); none for no door. */
+    public DoorKinds kindsForDoor(String tenant, String door) {
+        return door == null || door.isBlank() ? DoorKinds.NONE : kinds.forDoor(tenant, door);
     }
 
     /** The words of the door a request came through, the app the person typed in (the console by default). */
@@ -486,10 +512,8 @@ public class IntentFactsService {
      * person named (at least one), up to the ceiling, times one plus the person's Continues. An open or fallback task
      * gets no more than a closed one (M1).
      */
-    public long allowanceFor(TaskSpec spec, TaskState state) {
-        Set<String> named = upper(spec.targets() == null ? List.of()
-                : spec.targets().stream().map(TaskTarget::value).toList());
-        return allowance(named.size(), state != null ? state.allowanceGrants() : 0);
+    public long allowanceFor(TaskSpec spec, TaskState state, DoorKinds kinds) {
+        return allowance(namedCount(spec, kinds), state != null ? state.allowanceGrants() : 0);
     }
 
     /**
@@ -534,11 +558,6 @@ public class IntentFactsService {
         }
     }
 
-    /** Whether a value has the shape of a company code, so it may be shown on a screen (piece 13). */
-    public boolean isTickerShaped(String value) {
-        return value != null && targetShape.matcher(value).matches();
-    }
-
     // ── Working out the facts ────────────────────────────────────────────────────────────────────────────
 
     private Map<String, Object> compute(Hop hop, ActChain chain, String tenant, String inputSchema,
@@ -570,6 +589,8 @@ public class IntentFactsService {
         // The reasons are worded for the door the request came through (build order step 52).
         Wording words = wordsFor(tenant, envelope);
         hop.setIntentWording(words);
+        // Values compare as the door's kinds say, as they are in force now (build order step 61).
+        DoorKinds kinds = kindsFor(tenant, envelope);
 
         // What this step is
         CapabilityType type = hop.capabilityType();
@@ -582,11 +603,10 @@ public class IntentFactsService {
         // The task
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
         boolean open = spec.open() || fallback;
-        Set<String> named = upper(spec.targets() == null ? List.of()
-                : spec.targets().stream().map(TaskTarget::value).toList());
+        Map<String, String> named = named(spec, kinds);
 
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
-                open, fallback, named, () -> gatewayOnly(hop, tenant), words);
+                open, fallback, named, () -> gatewayOnly(hop, tenant), words, kinds);
 
         // Reserve: room for unnamed companies (open task), the repeat count, one step. Given back if anything fails.
         TaskState state = states.get(ref.id(), Instant.ofEpochSecond(envelope.exp()));
@@ -630,13 +650,13 @@ public class IntentFactsService {
                 reading.marksOutsideContent(), hop.publicName(), envelope);
 
         try {
-            long allowance = allowance(named.size(), state.allowanceGrants());
+            long allowance = allowance(namedCount(spec, kinds), state.allowanceGrants());
             Map<String, Object> facts = validFacts(hop, ref.id(), spec, state, reading, openRefused, loopCount, step,
                     allowance, open, fallback, words);
             hop.setIntentReservation(reservation);
             if (preview != null) {
                 hop.setPreviewFacts(previewFacts(preview, hop, chain, tenant, inputSchema, ref.id(), spec, envelope,
-                        state, reading, loopCount, step, allowance, open, fallback, named, words));
+                        state, reading, loopCount, step, allowance, open, fallback, named, words, kinds));
             }
             return facts;
         } catch (RuntimeException e) {
@@ -658,12 +678,12 @@ public class IntentFactsService {
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
                       boolean readByKind, TaskSpec spec, TaskEnvelope envelope, boolean open, boolean fallback,
-                      Set<String> named, BooleanSupplier marked, Wording words) {
+                      Map<String, String> named, BooleanSupplier marked, Wording words, DoorKinds kinds) {
         CapabilityType type = hop.capabilityType();
         boolean broken = label != null && labelBroken(label, inputSchema);
         boolean unlabelled = !readByKind && (label == null || broken);
         ToolEffect effect = readByKind ? ToolEffect.READ : label != null ? label.effect() : null;
-        Set<String> called = label != null ? upper(label.targets(hop.arguments())) : Set.of();
+        Map<String, String> called = label != null ? called(label.targets(hop.arguments()), kinds) : Map.of();
 
         // A tool nobody reviewed (no label, or one naming inputs the tool doesn't have) may change or send anything: it
         // counts as both (M1). EFFECT still reports what a label says. A step for another agent that is unreviewed, or
@@ -680,7 +700,7 @@ public class IntentFactsService {
 
         // A broken label's value checks can't be trusted, and a handover is refused whatever its values: skip both.
         OffTask off = label != null && effect != null && !broken && !handover
-                ? offTask(effect, label, hop.arguments(), called, named, spec, envelope, open, fallback, words)
+                ? offTask(effect, label, hop.arguments(), called, named, spec, envelope, open, fallback, words, kinds)
                 : OffTask.ON;
 
         // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing.
@@ -688,7 +708,7 @@ public class IntentFactsService {
         return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
                 sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ,
                 changes && spec.mode() == TaskMode.WRITE, sends, scan, unknownTool && scan.flagged(),
-                loopKey(hop, chain, label, inputSchema, envelope),
+                loopKey(hop, chain, label, inputSchema, envelope, kinds),
                 readByKind || unlabelled || label.outsideContent());
     }
 
@@ -744,11 +764,13 @@ public class IntentFactsService {
     private PreviewFacts previewFacts(LabelPreviews.Applied preview, Hop hop, ActChain chain, String tenant,
                                       String inputSchema, UUID taskId, TaskSpec spec, TaskEnvelope envelope,
                                       TaskState state, Reading real, int loopCount, int step, long allowance,
-                                      boolean open, boolean fallback, Set<String> named, Wording words) {
+                                      boolean open, boolean fallback, Map<String, String> named, Wording words,
+                                      DoorKinds kinds) {
         try {
             TrustMarks m = marks;
             Reading s = reading(hop, chain, inputSchema, preview.label(), false, false, spec, envelope, open, fallback,
-                    named, () -> m != null && m.gatewayOnly(tenant, preview.protocol(), preview.owner()), words);
+                    named, () -> m != null && m.gatewayOnly(tenant, preview.protocol(), preview.owner()), words,
+                    kinds);
             boolean openRefused = !s.off().off() && !s.off().toHold().isEmpty()
                     && !state.wouldFitTargets(s.off().toHold(), properties.getOpenTargetLimit());
             int loops = s.loopKey().equals(real.loopKey()) ? loopCount : state.sentCount(s.loopKey()) + 1;
@@ -781,16 +803,16 @@ public class IntentFactsService {
         boolean toolChanged = !readByKind && label.isEmpty() && labels.changedForHop(hop, tenant).isPresent();
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
         boolean open = spec.open() || fallback;
-        Set<String> named = upper(spec.targets() == null ? List.of()
-                : spec.targets().stream().map(TaskTarget::value).toList());
+        DoorKinds kinds = kindsFor(tenant, envelope);
+        Map<String, String> named = named(spec, kinds);
         Wording words = wordsFor(tenant, envelope);
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
-                open, fallback, named, () -> gatewayOnly(hop, tenant), words);
+                open, fallback, named, () -> gatewayOnly(hop, tenant), words, kinds);
         TaskState state = new TaskState(true, Instant.ofEpochSecond(envelope.exp()));
         boolean openRefused = !reading.off().off() && !reading.off().toHold().isEmpty()
                 && !state.wouldFitTargets(reading.off().toHold(), properties.getOpenTargetLimit());
         return validFacts(hop, uuidOf(envelope.id()), spec, state, reading, openRefused, 1, 1,
-                allowance(named.size(), 0), open, fallback, words);
+                allowance(namedCount(spec, kinds), 0), open, fallback, words);
     }
 
     /** Off task and why, and the unnamed values an open read must hold room for. */
@@ -802,21 +824,22 @@ public class IntentFactsService {
         }
     }
 
-    private OffTask offTask(ToolEffect effect, ToolLabel label, Map<String, Object> args, Set<String> called,
-                            Set<String> named, TaskSpec spec, TaskEnvelope envelope, boolean open, boolean fallback,
-                            Wording words) {
-        Set<String> unnamed = new LinkedHashSet<>(called);
-        unnamed.removeAll(named);
+    private OffTask offTask(ToolEffect effect, ToolLabel label, Map<String, Object> args, Map<String, String> called,
+                            Map<String, String> named, TaskSpec spec, TaskEnvelope envelope, boolean open,
+                            boolean fallback, Wording words, DoorKinds kinds) {
+        Map<String, String> unnamed = new LinkedHashMap<>(called);
+        unnamed.keySet().removeAll(named.keySet());
         switch (effect) {
             case READ -> {
                 if (unnamed.isEmpty()) {
                     return OffTask.ON;
                 }
-                if (!open || !unnamed.stream().allMatch(v -> targetShape.matcher(v).matches())) {
-                    // An open request holds room for one target per value, so each must look like one (M1)
+                if (!open || unnamed.containsValue(null)) {
+                    // An open request holds room for one value per value it reads, so each must be a value of the
+                    // door's kind for what a request is about (M1, build order step 61)
                     return OffTask.off(unnamedReason(effect, unnamed, named, words));
                 }
-                return new OffTask(false, null, unnamed);
+                return new OffTask(false, null, Set.copyOf(unnamed.keySet()));
             }
             case WRITE -> {
                 if (fallback) {
@@ -846,9 +869,9 @@ public class IntentFactsService {
                                 fills("asked", spec.quantity().value())));
                     }
                     Optional<String> quantity = label.quantity(args);
-                    if (!sameNumber(quantity.orElse(null), spec.quantity().value())) {
+                    if (!kinds.same(DoorKinds.QUANTITY, quantity.orElse(null), spec.quantity().value())) {
                         return OffTask.off(words.reason(ReasonCode.QUANTITY_DIFFERS,
-                                fills("found", numberText(quantity), "asked", spec.quantity().value())));
+                                fills("found", quantityText(quantity, kinds), "asked", spec.quantity().value())));
                     }
                 }
                 return OffTask.ON;
@@ -857,9 +880,9 @@ public class IntentFactsService {
                 if (notOnePlainValue(args, label.recipientArg())) {
                     return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_ONE));
                 }
-                String asked = resolveRecipient(spec.recipient(), envelope);
-                String to = resolveRecipient(label.recipient(args).orElse(null), envelope);
-                if (!sameRecipient(asked, to)) {
+                String asked = resolveRecipient(spec.recipient(), envelope, kinds);
+                String to = resolveRecipient(label.recipient(args).orElse(null), envelope, kinds);
+                if (!kinds.same(DoorKinds.RECIPIENT, asked, to)) {
                     return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_NAMED));
                 }
                 if (!unnamed.isEmpty()) {
@@ -1109,7 +1132,8 @@ public class IntentFactsService {
     }
 
     /** What the assistant tried with a value the person didn't name: a look-up, a change or a send. */
-    private Reason unnamedReason(ToolEffect effect, Collection<String> unnamed, Set<String> named, Wording words) {
+    private Reason unnamedReason(ToolEffect effect, Map<String, String> unnamed, Map<String, String> named,
+                                 Wording words) {
         ReasonCode code = switch (effect) {
             case WRITE -> ReasonCode.CHANGE_NOT_NAMED;
             case SEND -> ReasonCode.SEND_NOT_NAMED;
@@ -1119,13 +1143,15 @@ public class IntentFactsService {
                 "named", named.isEmpty() ? words.text(WordingKey.NAMED_NONE) : listed(named, words)));
     }
 
-    /** Up to three target-shaped values; anything else is described, never shown. */
-    private String listed(Collection<String> values, Wording words) {
+    /**
+     * Up to three values of the door's kind for what a request is about, as that kind shows them; anything else is
+     * described, never shown.
+     */
+    private String listed(Map<String, String> values, Wording words) {
         List<String> shown = new ArrayList<>();
         boolean more = false;
-        for (Iterator<String> it = values.iterator(); it.hasNext(); ) {
-            String v = it.next();
-            if (shown.size() == MAX_LISTED || !targetShape.matcher(v).matches()) {
+        for (String v : values.values()) {
+            if (shown.size() == MAX_LISTED || v == null) {
                 more = true;
                 continue;
             }
@@ -1143,29 +1169,80 @@ public class IntentFactsService {
                 .orElse(words.text(WordingKey.DIRECTION_OTHER));
     }
 
-    private static String numberText(Optional<String> quantity) {
-        BigDecimal n = number(quantity.orElse(null));
-        return n == null ? "a different quantity" : n.stripTrailingZeros().toPlainString();
+    /** A quantity a step carries, as the door's quantity kind shows it; described when it isn't one. */
+    private static String quantityText(Optional<String> quantity, DoorKinds kinds) {
+        return quantity.flatMap(q -> kinds.read(DoorKinds.QUANTITY, q)).map(ValueKind.Read::shown)
+                .orElse("a different quantity");
     }
 
     // ── Values ──────────────────────────────────────────────────────────────────────────────────────────────
 
-    private static Set<String> upper(Collection<String> values) {
-        Set<String> out = new LinkedHashSet<>();
-        for (String v : values) {
-            String t = v == null ? "" : v.trim().toUpperCase(Locale.ROOT);
-            if (!t.isEmpty()) {
-                out.add(t);
+    /**
+     * The values a request names, each once by its key in the door's kind for what a request is about, with how the
+     * kind shows it (build order step 61). A value that isn't one of the kind is left out: it matches nothing. With no
+     * kind, values are keyed as written (and shown as nothing).
+     */
+    static Map<String, String> named(TaskSpec spec, DoorKinds kinds) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (spec.targets() == null) {
+            return out;
+        }
+        for (TaskTarget t : spec.targets()) {
+            String raw = t != null ? t.value() : null;
+            String key = raw == null || raw.isBlank() ? null : kinds.key(DoorKinds.TARGET, raw);
+            if (key != null) {
+                out.putIfAbsent(key, kinds.read(DoorKinds.TARGET, raw).map(ValueKind.Read::shown).orElse(null));
             }
         }
         return out;
     }
 
-    private static boolean sameNumber(String a, String b) {
-        BigDecimal x = number(a);
-        BigDecimal y = number(b);
-        return x != null && y != null && x.compareTo(y) == 0;
+    /**
+     * How many different values a request names, for its step allowance: by key, a value that isn't one of the kind
+     * counted as written. The same count whether or not each value is one of the kind.
+     */
+    static int namedCount(TaskSpec spec, DoorKinds kinds) {
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
+        Set<String> seen = new LinkedHashSet<>();
+        if (spec.targets() != null) {
+            for (TaskTarget t : spec.targets()) {
+                String raw = t != null ? t.value() : null;
+                if (raw == null || raw.isBlank()) {
+                    continue;
+                }
+                String key = k.key(DoorKinds.TARGET, raw);
+                seen.add(key != null ? "k" + key : "w" + raw.strip());
+            }
+        }
+        return seen.size();
     }
+
+    /**
+     * The values a step carries for what a request is about, each once by its key, with how the kind shows it. A value
+     * that isn't one of the kind is kept under a mark of its own that matches no key, and shown as nothing: it is never
+     * a value the person named (build order step 61).
+     */
+    static Map<String, String> called(Collection<String> values, DoorKinds kinds) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String raw : values) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String key = kinds.key(DoorKinds.TARGET, raw);
+            if (key == null) {
+                out.putIfAbsent(NOT_OF_KIND + raw.strip(), null);
+            } else {
+                out.putIfAbsent(key, kinds.read(DoorKinds.TARGET, raw).map(ValueKind.Read::shown).orElse(null));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Marks a value that isn't one of its kind (build order step 61): no kind's key starts with it (a value with a
+     * control character is no value of any kind), and no key of a part with no kind does.
+     */
+    static final String NOT_OF_KIND = "\u0001";
 
     /**
      * A plain decimal number (up to 30 digits before and after the point), or null. Exponent forms such as "1e9" are
@@ -1187,34 +1264,20 @@ public class IntentFactsService {
     }
 
     /**
-     * Two recipients are the same only as plain ASCII, ignoring ASCII case. Any other character (for example a dotless
-     * "ı", which Java's case-insensitive compare would treat as "i") means a different, look-alike address.
+     * One of the words the door's recipient kind has for the person themself ("me") is the task's owner; any other
+     * value is taken as written. Null when unknown. Two recipients are then the same as the recipient kind compares
+     * them: an email address in plain characters, ignoring case, so a look-alike address (a dotless "ı" for an "i")
+     * is a different one (build order step 61).
      */
-    private static boolean sameRecipient(String a, String b) {
-        return a != null && b != null && isPlainAscii(a) && isPlainAscii(b)
-                && a.toLowerCase(Locale.ROOT).equals(b.toLowerCase(Locale.ROOT));
-    }
-
-    private static boolean isPlainAscii(String s) {
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c < 0x21 || c > 0x7E) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /** "me" (or "myself") is the task's owner; any other value is taken as written. Null when unknown. */
-    private static String resolveRecipient(Object slotOrText, TaskEnvelope envelope) {
+    private static String resolveRecipient(Object slotOrText, TaskEnvelope envelope, DoorKinds kinds) {
         String text = slotOrText instanceof TaskSlot slot ? slot.value()
                 : slotOrText instanceof String s ? s : null;
         if (text == null || text.isBlank()) {
             return null;
         }
         String t = text.trim();
-        if (SELF.contains(t.toLowerCase(Locale.ROOT))) {
-            String email = envelope.owner() != null ? envelope.owner().email() : null;
+        if (kinds.isSelf(DoorKinds.RECIPIENT, t)) {
+            String email = envelope != null && envelope.owner() != null ? envelope.owner().email() : null;
             return email == null || email.isBlank() ? null : email.trim();
         }
         return t;
@@ -1242,7 +1305,8 @@ public class IntentFactsService {
      * (dropping them all would make every call to it the same one). A resource is its address; a skill or prompt
      * call its arguments, numbers compared by value.
      */
-    private static String loopKey(Hop hop, ActChain chain, ToolLabel label, String inputSchema, TaskEnvelope task) {
+    private static String loopKey(Hop hop, ActChain chain, ToolLabel label, String inputSchema, TaskEnvelope task,
+                                  DoorKinds kinds) {
         Object args;
         if (hop.capabilityType() == CapabilityType.RESOURCE) {
             args = Map.of("uri", hop.resourceUri() != null ? hop.resourceUri() : "");
@@ -1250,7 +1314,7 @@ public class IntentFactsService {
             Set<String> declared = schemaInputNames(inputSchema);
             String ownerEmail = task != null && task.owner() != null ? task.owner().email() : null;
             args = holdIdentityArgs(hop.arguments(), label, declared == null || declared.isEmpty() ? null : declared,
-                    ownerEmail);
+                    ownerEmail, kinds);
         } else {
             args = hop.arguments() != null ? hop.arguments() : Map.of();
         }
@@ -1267,7 +1331,8 @@ public class IntentFactsService {
      */
     @SuppressWarnings("unchecked")
     static Map<String, Object> holdIdentityArgs(Map<String, Object> args, ToolLabel label, Set<String> declaredInputs,
-                                                String ownerEmail) {
+                                                String ownerEmail, DoorKinds kinds) {
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
         Map<String, Object> source = args != null ? args : Map.of();
         Map<String, Object> out = (Map<String, Object>) normalise(source);
         if (declaredInputs != null) {
@@ -1277,7 +1342,7 @@ public class IntentFactsService {
             return out;
         }
         if (label.targetArg() != null && out.containsKey(label.targetArg())) {
-            List<String> targets = new ArrayList<>(upper(label.targets(source)));
+            List<String> targets = new ArrayList<>(new LinkedHashSet<>(identities(label.targets(source), k)));
             targets.sort(null);
             out.put(label.targetArg(), targets);
         }
@@ -1285,41 +1350,56 @@ public class IntentFactsService {
             label.action(source).ifPresent(side -> out.put(label.sideArg(), side.toUpperCase(Locale.ROOT)));
         }
         if (label.quantityArg() != null && out.containsKey(label.quantityArg())) {
-            label.quantity(source).ifPresent(q -> {
-                BigDecimal n = number(q);
-                out.put(label.quantityArg(), n != null ? n.stripTrailingZeros().toPlainString() : q);
-            });
+            label.quantity(source).ifPresent(q -> out.put(label.quantityArg(), identity(k, DoorKinds.QUANTITY, q)));
         }
         if (label.recipientArg() != null && out.containsKey(label.recipientArg())) {
             label.recipient(source).ifPresent(to -> {
-                String resolved = SELF.contains(to.toLowerCase(Locale.ROOT)) && ownerEmail != null
-                        && !ownerEmail.isBlank() ? ownerEmail.trim() : to;
-                out.put(label.recipientArg(), isPlainAscii(resolved) ? resolved.toLowerCase(Locale.ROOT) : resolved);
+                String resolved = k.isSelf(DoorKinds.RECIPIENT, to) && ownerEmail != null && !ownerEmail.isBlank()
+                        ? ownerEmail.trim() : to;
+                out.put(label.recipientArg(), identity(k, DoorKinds.RECIPIENT, resolved));
             });
         }
         return out;
     }
 
+    /** Values as a hold's identity compares them: by their kind's key, else as written under a mark of their own. */
+    private static List<String> identities(Collection<String> values, DoorKinds kinds) {
+        List<String> out = new ArrayList<>();
+        for (String v : values) {
+            if (v != null && !v.isBlank()) {
+                out.add(identity(kinds, DoorKinds.TARGET, v));
+            }
+        }
+        return out;
+    }
+
+    private static String identity(DoorKinds kinds, String role, String raw) {
+        return kinds.read(role, raw).map(ValueKind.Read::key).orElse(NOT_OF_KIND + raw.strip());
+    }
+
     /**
      * Whether what the person re-typed on a flagged card matches the held call (piece 9), compared the way the facts
-     * compare it: an order's amount as a plain number (no exponents or separators), a send's recipient as plain ASCII
-     * ignoring case, where "me" is the task's owner. Anything else never matches.
+     * compare it, by the kinds of value of the door the request came through (build order step 61): an order's
+     * quantity by the quantity kind, a send's recipient by the recipient kind, where its words for the person ("me")
+     * are the task's owner. Anything else never matches.
      *
      * @param effect    the held step's effect (WRITE or SEND)
      * @param heldValue the held call's exact value of the re-typed input
      * @param typed     what the person typed
      * @param task      the held call's task (for "me")
+     * @param kinds     the kinds of value of the door the request came through
      */
-    static boolean retypeMatches(String effect, Object heldValue, String typed, TaskEnvelope task) {
+    static boolean retypeMatches(String effect, Object heldValue, String typed, TaskEnvelope task, DoorKinds kinds) {
         String held = heldValue instanceof Number n ? plainNumber(n) : heldValue instanceof String s ? s : null;
-        if (held == null || typed == null || typed.isBlank()) {
+        if (held == null || typed == null || typed.isBlank() || kinds == null) {
             return false;
         }
         if (ToolEffect.WRITE.name().equals(effect)) {
-            return sameNumber(held, typed);
+            return kinds.same(DoorKinds.QUANTITY, held, typed);
         }
         if (ToolEffect.SEND.name().equals(effect) && task != null) {
-            return sameRecipient(resolveRecipient(held, task), resolveRecipient(typed, task));
+            return kinds.same(DoorKinds.RECIPIENT, resolveRecipient(held, task, kinds),
+                    resolveRecipient(typed, task, kinds));
         }
         return false;
     }
@@ -1398,11 +1478,4 @@ public class IntentFactsService {
         }
     }
 
-    private static Pattern compile(String pattern) {
-        try {
-            return Pattern.compile(pattern != null ? pattern : IntentCaptureDefaults.TARGET_PATTERN);
-        } catch (RuntimeException e) {
-            return Pattern.compile(IntentCaptureDefaults.TARGET_PATTERN);
-        }
-    }
 }

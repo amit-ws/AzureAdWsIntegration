@@ -95,7 +95,9 @@ public final class AdminRoutes {
             new AntPathRequestMatcher("/api/admin/mcp-servers/*/check", "POST"),
             new AntPathRequestMatcher("/api/admin/a2a/agents/*/check", "POST"),
             // Build order step 57: checking a saved run report file reads it and changes nothing.
-            new AntPathRequestMatcher("/api/admin/intent/runs/check-file", "POST"));
+            new AntPathRequestMatcher("/api/admin/intent/runs/check-file", "POST"),
+            // Build order step 61: trying two values with a door's kind of value reads the pack and changes nothing.
+            new AntPathRequestMatcher("/api/admin/intent/doors/*/pack/kinds/*/match", "POST"));
 
     /**
      * Calls that only take authority away (build order steps 13 and 39): ending a request, withdrawing one waiting card,

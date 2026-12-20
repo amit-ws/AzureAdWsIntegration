@@ -28,6 +28,17 @@ class PackValidatorTest {
 
     /** Each broken pack's one refusal: its rule and its message. */
     static final Map<String, String[]> REFUSED = Map.ofEntries(
+            entry("broken-kind-separators", new String[]{PackValidator.KIND_SEPARATORS,
+                    "\"A ticket\": its separators are left out before its shape is read, but its shape uses one of them "
+                            + "(for example in \"T-0000\"), so such values could never be read. Take that character "
+                            + "out of its separators or out of its shape."}),
+            entry("broken-role-kinds-differ", new String[]{PackValidator.ROLE_KINDS_DIFFER,
+                    "\"Tickets to read\" and \"A case to close\" read what it's about (target) as different kinds of "
+                            + "value (\"A ticket\" and \"A case\"). A request keeps one list of values for each part, "
+                            + "so every form must read a part as the same kind."}),
+            entry("broken-sized-role", new String[]{PackValidator.ROLE_KIND,
+                    "\"Copies of a ticket\" reads a quantity (quantity) as \"A batch\", but a quantity is compared by "
+                            + "its size, so its kind must be a number, a whole number or an amount of money."}),
             entry("broken-unknown-text", new String[]{PackValidator.UNKNOWN_TEXT,
                     "\"A greeting\" isn't a text the gateway shows, so nobody would ever read it."}),
             entry("broken-text-fill", new String[]{PackValidator.TEXT_FILL,
@@ -204,6 +215,44 @@ class PackValidatorTest {
         assertThat(refusals(found)).isEmpty();
         assertThat(found).singleElement().satisfies(f -> assertThat(f.text()).isEqualTo("\"Refund\" moves money and "
                 + "the gateway doesn't check the amount its request names yet, so it asks the person every time."));
+    }
+
+    /** A travel desk where the seat change changes things and the itinerary is sent. */
+    static PackValidator.Tool travel(PackFile.Need n) {
+        return new PackValidator.Tool(n.owner() + "_" + n.key(), Set.of("change_seats".equals(n.key()) ? "CHANGE"
+                : "SEND"), false, false, false);
+    }
+
+    @Test
+    @DisplayName("The made-up travel desk passes (build order step 61): a kind of every format, told apart by their "
+            + "words where their shapes would match the same text")
+    void travelDeskPasses() {
+        List<PackFile.Item> items = PackFile.read(PackFileTest.travelDesk()).items();
+        List<PackValidator.Finding> found = PackValidator.check(items, GATEWAY, PackValidatorTest::travel);
+        assertThat(refusals(found)).isEmpty();
+        assertThat(found).singleElement().satisfies(f -> assertThat(f.text()).isEqualTo("\"Change the seats\" moves "
+                + "money and the gateway doesn't check the amount its request names yet, so it asks the person every "
+                + "time."));
+
+        // Without their words, the number of seats, the bag weight and the fare can be read from the same text.
+        List<PackValidator.Finding> wordless = refusals(PackValidator.check(edited(PackFileTest.travelDesk(), r -> {
+            for (String k : new String[]{"seats", "bag-weight", "fare"}) {
+                ((ObjectNode) itemOf(r, "KIND", k).get("body")).remove("words");
+            }
+        }), GATEWAY, PackValidatorTest::travel));
+        assertThat(wordless).extracting(PackValidator.Finding::code).containsOnly(PackValidator.KINDS_OVERLAP)
+                .hasSize(3);
+        assertThat(wordless).extracting(PackValidator.Finding::text).anySatisfy(t -> assertThat(t).startsWith(
+                "\"A fare\" and \"A number of seats\" can both be read from the same text (for example \""));
+        // Words shared by two kinds don't tell them apart.
+        assertThat(refusals(PackValidator.check(edited(PackFileTest.travelDesk(), r -> ((ArrayNode) itemOf(r, "KIND",
+                "bag-weight").get("body").get("words")).add("seats")), GATEWAY, PackValidatorTest::travel)))
+                .extracting(PackValidator.Finding::code).containsExactly(PackValidator.KINDS_OVERLAP);
+        // A flight code written with its separators still can't be read as a booking reference, nor the other way.
+        assertThat(refusals(PackValidator.check(edited(PackFileTest.travelDesk(), r -> {
+            ((ObjectNode) itemOf(r, "KIND", "flight").get("body")).remove("words");
+            ((ObjectNode) itemOf(r, "KIND", "booking").get("body")).remove("words");
+        }), GATEWAY, PackValidatorTest::travel))).isEmpty();
     }
 
     @Test

@@ -146,19 +146,11 @@ final class PackCatalog {
     /** An action's effect. */
     static final String EFFECT = "effect";
 
-    /**
-     * What one of the gateway's own formats accepts, as a shape, so kinds of a format can be told apart from others:
-     * a number is digits with an optional decimal part (at most the digits a kind allows before the point), an email
-     * address is a local part, an "@" and a domain.
-     */
-    static String formatShape(String format, Integer digitsBeforePointMost) {
-        if ("number".equals(format)) {
-            int d = digitsBeforePointMost == null ? 30 : Math.max(1, Math.min(30, digitsBeforePointMost));
-            return "^[0-9]{1," + d + "}(\\.[0-9]{1,30})?$";
-        }
-        if ("email".equals(format)) {
-            return "^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63}){1,4}$";
-        }
-        return null;
-    }
+    /** The parts of a request compared by size (build order step 61): their kind must be a number or an amount. */
+    static final Set<String> SIZED_ROLES = Set.of("quantity", "amount");
+    /** The formats a part compared by size may have. */
+    static final Set<com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind.Format> SIZED_FORMATS = Set.of(
+            com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind.Format.NUMBER,
+            com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind.Format.INTEGER,
+            com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind.Format.MONEY);
 }

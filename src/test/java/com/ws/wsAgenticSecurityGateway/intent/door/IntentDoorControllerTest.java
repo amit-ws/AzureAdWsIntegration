@@ -23,6 +23,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -134,7 +135,8 @@ class IntentDoorControllerTest {
         when(doors.add(eq(TENANT), any(), eq("sub-1"), eq("gw-admin"), eq("req-1")))
                 .thenReturn(new DoorRegistry.Saved(direct));
         ResponseEntity<?> r = controller.add(signedIn(), "req-1", new IntentDoorController.DoorRequest(
-                "mcp-client-stateful", "Direct tool calls", false, "agent-console", "follow", "Direct calls from CLI"));
+                "mcp-client-stateful", "Direct tool calls", false, "agent-console", "follow",
+                "Direct calls from CLI", null));
         assertThat(r.getStatusCode().value()).isEqualTo(201);
         assertThat(r.getHeaders().getETag()).isEqualTo("\"v1\"");
         assertThat(body(r)).containsEntry("id", DIRECT_ID.toString());
@@ -142,25 +144,50 @@ class IntentDoorControllerTest {
         when(doors.add(eq(TENANT), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Invalid(DoorRegistry.BAD_NAME));
         ResponseEntity<?> bad = controller.add(signedIn(), null, new IntentDoorController.DoorRequest("x", "",
-                false, null, "on", "a good reason here"));
+                false, null, "on", "a good reason here", null));
         assertThat(bad.getStatusCode().value()).isEqualTo(400);
         assertThat(body(bad)).containsEntry("error", DoorRegistry.BAD_NAME);
 
         when(doors.add(eq(TENANT), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Refused(DoorRegistry.EXISTS));
         assertThat(controller.add(signedIn(), "bad id with spaces", new IntentDoorController.DoorRequest("x", "X",
-                false, null, "on", "a good reason here")).getStatusCode().value()).isEqualTo(409);
+                false, null, "on", "a good reason here", null)).getStatusCode().value()).isEqualTo(409);
 
         when(doors.add(eq(TENANT), any(), any(), any(), any())).thenReturn(new DoorRegistry.NotLinked());
         assertThat(controller.add(signedIn(), null, new IntentDoorController.DoorRequest("x", "X", false, null,
-                "on", "a good reason here")).getStatusCode().value()).isEqualTo(403);
+                "on", "a good reason here", null)).getStatusCode().value()).isEqualTo(403);
 
         when(doors.add(eq(TENANT), any(), any(), any(), any())).thenReturn(new DoorRegistry.Unavailable());
         ResponseEntity<?> down = controller.add(signedIn(), null, new IntentDoorController.DoorRequest("x", "X",
-                false, null, "on", "a good reason here"));
+                false, null, "on", "a good reason here", null));
         assertThat(down.getStatusCode().value()).isEqualTo(503);
         assertThat(down.getHeaders().getFirst("Retry-After")).isEqualTo("5");
         assertThat(controller.add(signedIn(), null, null).getStatusCode().value()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("step 61: a door's time zone: shown on the list (UTC when it has none), passed on as the admin "
+            + "wrote it, and a name the gateway doesn't know refused in plain words")
+    void timeZone() {
+        DoorRegistry.Door india = new DoorRegistry.Door(DIRECT_ID, TENANT, "mcp-client-stateful",
+                "Direct tool calls", false, "agent-console", DoorSetting.FOLLOW, true, 2L,
+                Instant.parse("2026-12-20T04:20:00Z"), "sub-1", "gw-admin", "Calls read in India time", true,
+                "Asia/Kolkata");
+        when(doors.doors(TENANT)).thenReturn(List.of(console, india));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) body(controller.list(signedIn())).get("doors");
+        assertThat(rows.get(0)).containsEntry("timeZone", "UTC");
+        assertThat(rows.get(1)).containsEntry("timeZone", "Asia/Kolkata");
+
+        when(doors.byId(TENANT, DIRECT_ID)).thenReturn(Optional.of(india));
+        when(doors.change(eq(TENANT), eq(DIRECT_ID), eq(2L), any(), any(), any(), any()))
+                .thenReturn(new DoorRegistry.Invalid(DoorRegistry.BAD_ZONE));
+        ResponseEntity<?> bad = controller.change(signedIn(), DIRECT_ID, "\"v2\"", null,
+                new IntentDoorController.DoorRequest(null, null, null, null, null, "a good reason here", "IST"));
+        assertThat(bad.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(bad)).containsEntry("error", DoorRegistry.BAD_ZONE);
+        verify(doors).change(eq(TENANT), eq(DIRECT_ID), eq(2L), argThat(e -> "IST".equals(e.timeZone())), any(),
+                any(), any());
     }
 
     @Test
@@ -168,7 +195,7 @@ class IntentDoorControllerTest {
             + "now")
     void versions() {
         assertThat(controller.change(signedIn(), DIRECT_ID, null, null, new IntentDoorController.DoorRequest(null,
-                null, null, null, "on", "a good reason here")).getStatusCode().value()).isEqualTo(428);
+                null, null, null, "on", "a good reason here", null)).getStatusCode().value()).isEqualTo(428);
         assertThat(controller.change(signedIn(), DIRECT_ID, "W/\"v1\"", null, null).getStatusCode().value())
                 .isEqualTo(428);
         assertThat(controller.remove(signedIn(), DIRECT_ID, "*", null, null).getStatusCode().value()).isEqualTo(428);
@@ -177,7 +204,7 @@ class IntentDoorControllerTest {
         when(doors.change(eq(TENANT), eq(DIRECT_ID), eq(0L), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Conflict(direct));
         ResponseEntity<?> stale = controller.change(signedIn(), DIRECT_ID, "\"v0\"", "req-2",
-                new IntentDoorController.DoorRequest(null, null, null, null, "on", "a good reason here"));
+                new IntentDoorController.DoorRequest(null, null, null, null, "on", "a good reason here", null));
         assertThat(stale.getStatusCode().value()).isEqualTo(412);
         assertThat(stale.getHeaders().getETag()).isEqualTo("\"v1\"");
         assertThat(body(stale)).containsEntry("error", IntentDoorController.CHANGED_ELSEWHERE);
@@ -185,7 +212,7 @@ class IntentDoorControllerTest {
         when(doors.change(eq(TENANT), eq(DIRECT_ID), eq(1L), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Saved(direct));
         assertThat(controller.change(signedIn(), DIRECT_ID, "\"v1\"", null, new IntentDoorController.DoorRequest(
-                null, null, null, null, "on", "a good reason here")).getStatusCode().value()).isEqualTo(200);
+                null, null, null, null, "on", "a good reason here", null)).getStatusCode().value()).isEqualTo(200);
 
         when(doors.remove(eq(TENANT), eq(DIRECT_ID), eq(1L), anyString(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Refused(DoorRegistry.DEFAULT_REMOVE));
@@ -197,7 +224,7 @@ class IntentDoorControllerTest {
         when(doors.change(eq(TENANT), eq(CONSOLE_ID), eq(1L), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.NotFound());
         assertThat(controller.change(signedIn(), CONSOLE_ID, "\"v1\"", null, new IntentDoorController.DoorRequest(
-                null, null, null, null, "on", "a good reason here")).getStatusCode().value()).isEqualTo(404);
+                null, null, null, null, "on", "a good reason here", null)).getStatusCode().value()).isEqualTo(404);
     }
 
     @Test

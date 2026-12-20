@@ -62,6 +62,9 @@ class PackStoreTest {
     static final String REASON = "Reviewed with the business owner.";
     static final String ORDER_PIN = "RSZ4JzdyIQEgZuPyz9T3sPW0yEsMIJFqWk9mY8uAtUg";
     static final String SEND_PIN = "ilN42pc1kZz2Az7TvFPhaMtVJW0TMlS9hMMmqJGkltU";
+    /** A request form approved before its kind of value (build order step 61). */
+    static final String COMPANY_WAITS = "Approve \"A company\" first. A request form reads a part of a request only "
+            + "while its kind of value is in force.";
     static final String ORDER_WAITS = "Approve \"Orders ask the person\" first. \"Place an order\" moves money and its "
             + "request names no amount, so it asks the person every time.";
 
@@ -116,7 +119,8 @@ class PackStoreTest {
                 .toList());
         when(labels.deciding(anyString())).thenAnswer(inv -> labelsNow.get());
         labelsNow.set(TenantLabelsFixture.of(List.of(), List.of()));
-        files = new PackFiles(List.of(PackFile.read(PackFileTest.finance()), PackFile.read(PackFileTest.supportDesk())));
+        files = new PackFiles(List.of(PackFile.read(PackFileTest.finance()), PackFile.read(PackFileTest.supportDesk()),
+                PackFile.read(PackFileTest.travelDesk())));
         store = new PackStore(items, history, files, labels, audit, direct(), clock, true);
     }
 
@@ -131,13 +135,13 @@ class PackStoreTest {
         assertThat(rows.values()).allSatisfy(row -> {
             assertThat(row.getStatus()).isEqualTo(IntentPackItemEntity.DRAFT);
             assertThat(row.getVersion()).isEqualTo(1L);
-            assertThat(row.getSource()).isEqualTo("pack:finance/4");
+            assertThat(row.getSource()).isEqualTo("pack:finance/5");
             assertThat(row.getBound()).isNull();
             assertThat(row.getReason()).isEqualTo(REASON);
             assertThat(row.getChangedBy()).isEqualTo("sub-admin");
         });
         assertThat(events).hasSize(52).allSatisfy(e -> assertThat(e.getKind()).isEqualTo("INSTALLED"));
-        verify(audit, times(1)).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(4), eq("INSTALLED"),
+        verify(audit, times(1)).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(5), eq("INSTALLED"),
                 argThat(l -> l.size() == 52), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-1"));
 
         PackStore.DoorForms forms = store.forms(TENANT, CONSOLE);
@@ -157,12 +161,12 @@ class PackStoreTest {
 
         assertThat(install(CONSOLE, "support-desk")).isEqualTo(new PackStore.Refused(
                 "This door has the finance config pack. Remove it before installing another one."));
-        PackFiles v5 = new PackFiles(List.of(PackFile.read(PackFileTest.edit(PackFileTest.finance(),
-                root -> root.put("packVersion", 5)))));
-        PackStore newer = new PackStore(items, history, v5, labels, audit, direct(), clock, true);
+        PackFiles v6 = new PackFiles(List.of(PackFile.read(PackFileTest.edit(PackFileTest.finance(),
+                root -> root.put("packVersion", 6)))));
+        PackStore newer = new PackStore(items, history, v6, labels, audit, direct(), clock, true);
         assertThat(newer.install(TENANT, CONSOLE, "finance", REASON, "sub-admin", "Admin A", "req-2"))
-                .isEqualTo(new PackStore.Refused("This door has version 4 of the finance config pack. A pack can't be "
-                        + "updated in place yet: remove it, then install version 5."));
+                .isEqualTo(new PackStore.Refused("This door has version 5 of the finance config pack. A pack can't be "
+                        + "updated in place yet: remove it, then install version 6."));
         assertThat(install(CONSOLE, "playbook")).isEqualTo(new PackStore.Invalid(PackStore.NO_PACK));
         assertThat(store.install(TENANT, CONSOLE, "finance", "short", "sub-admin", "Admin A", "r"))
                 .isEqualTo(new PackStore.Invalid(PackStore.BAD_REASON));
@@ -176,6 +180,9 @@ class PackStoreTest {
     @DisplayName("An item needing a label is approved only once the label decides, and is bound to it")
     void approvalBindsToTheLabel() {
         install(CONSOLE, "finance");
+        // A form reads a part of a request only while its kind of value is in force (build order step 61).
+        assertThat(approve(row(CONSOLE, "FORM", "research"))).isEqualTo(new PackStore.Refused(COMPANY_WAITS));
+        approveKinds(CONSOLE);
         assertThat(approve(row(CONSOLE, "FORM", "research"))).isInstanceOf(PackStore.Done.class);
         assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactly("read");
 
@@ -368,7 +375,7 @@ class PackStoreTest {
                 .hasSize(4);
         assertThat(done.changed()).hasSize(48);
         assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactly("send");
-        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(4), eq("APPROVED"),
+        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(5), eq("APPROVED"),
                 argThat(l -> l.size() == 48), eq(done.skipped()), eq("sub-admin"), eq("Admin A"), eq(REASON),
                 eq("req-3"));
         assertThat(store.approveAll(TENANT, CONSOLE, Map.of(), REASON, "s", "n", "r"))
@@ -387,7 +394,7 @@ class PackStoreTest {
         assertThat(store.forms(TENANT, CONSOLE).pack()).isNull();
         assertThat(store.door(TENANT, CONSOLE).pack()).isNull();
         assertThat(store.door(TENANT, CONSOLE).items()).isEmpty();
-        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(4), eq("REMOVED"),
+        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(5), eq("REMOVED"),
                 argThat(l -> l.size() == 52), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-4"));
         assertThat(store.remove(TENANT, CONSOLE, REASON, "sub-admin", "Admin A", "r"))
                 .isEqualTo(new PackStore.Refused(PackStore.NOTHING_TO_REMOVE));
@@ -620,8 +627,14 @@ class PackStoreTest {
             assertThat(f.headline()).isEqualTo("No amount: always asks");
         });
         assertThat(view(CONSOLE, "ACTION", "order").waitsFor()).isEqualTo("Orders ask the person");
-        assertThat(view(CONSOLE, "FORM", "research").waitsFor()).isNull();
-        assertThat(view(CONSOLE, "FORM", "research").checks()).isEmpty();
+        // Every form waits for the kinds of value it reads too (build order step 61): research for "A company".
+        PackStore.ItemView research = view(CONSOLE, "FORM", "research");
+        assertThat(research.waitsFor()).isEqualTo("A company");
+        assertThat(research.waitsForSection()).isEqualTo(PackSection.KIND);
+        assertThat(research.waitsForKey()).isEqualTo("company");
+        assertThat(research.dependsOn()).containsExactly("KIND/company");
+        assertThat(form.dependsOn()).containsExactly("APPROVAL/order", "KIND/company", "KIND/shares");
+        assertThat(research.checks()).isEmpty();
 
         PackStore.Done done = (PackStore.Done) store.approveAll(TENANT, CONSOLE, seen(CONSOLE), REASON, "sub-admin",
                 "Admin A", "r");
@@ -630,6 +643,31 @@ class PackStoreTest {
         assertThat(view(CONSOLE, "FORM", "order").state()).isEqualTo(PackStore.State.IN_FORCE);
         assertThat(view(CONSOLE, "FORM", "order").waitsFor()).isNull();
         assertThat(view(CONSOLE, "FORM", "order").checks()).as("still flagged: it always asks").hasSize(1);
+    }
+
+    @Test
+    @DisplayName("step 61: approving a form with its kind of value approves the kind first, whatever order the page "
+            + "sent them in; a form sent without its kind waits for it")
+    void formsWithTheirKinds() {
+        install(CONSOLE, "finance");
+        IntentPackItemEntity research = row(CONSOLE, "FORM", "research");
+        IntentPackItemEntity company = row(CONSOLE, "KIND", "company");
+        PackStore.Done alone = (PackStore.Done) store.approveAll(TENANT, CONSOLE,
+                Map.of(research.getId(), research.getVersion()), REASON, "sub-admin", "Admin A", "r1");
+        assertThat(alone.changed()).isEmpty();
+        assertThat(alone.skipped()).containsExactly(Map.entry("Research on companies", COMPANY_WAITS));
+        assertThat(store.forms(TENANT, CONSOLE).parts()).isEmpty();
+
+        Map<UUID, Long> seen = new LinkedHashMap<>();
+        seen.put(research.getId(), research.getVersion());
+        seen.put(company.getId(), company.getVersion());
+        PackStore.Done both = (PackStore.Done) store.approveAll(TENANT, CONSOLE, seen, REASON, "sub-admin",
+                "Admin A", "r2");
+        assertThat(both.skipped()).isEmpty();
+        assertThat(both.changed()).hasSize(2);
+        assertThat(view(CONSOLE, "KIND", "company").state()).isEqualTo(PackStore.State.IN_FORCE);
+        assertThat(view(CONSOLE, "FORM", "research").state()).isEqualTo(PackStore.State.IN_FORCE);
+        assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactly("read");
     }
 
     @Test
@@ -675,7 +713,8 @@ class PackStoreTest {
                 withNoteAndPin(sendReport(LabelStatus.APPROVED), "Another note.", OTHER_SEND_PIN)), List.of()));
         assertThat(view(CONSOLE, "ACTION", "send").checks()).extracting(PackValidator.Finding::headline)
                 .containsExactly("Written for another tool version");
-        assertThat(view(CONSOLE, "FORM", "send").waitsFor()).isNull();
+        assertThat(view(CONSOLE, "FORM", "send").waitsFor()).as("its approval isn't needed now; its kind still is")
+                .isEqualTo("An email address");
     }
 
     @Test
@@ -733,7 +772,7 @@ class PackStoreTest {
                 assertThat(e.getBody()).isEqualTo("{\"text\":\"Company research on {named}\"}");
                 assertThat(e.getReason()).isEqualTo(WHY);
             });
-            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(4), eq("EDITED"),
+            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(5), eq("EDITED"),
                     eq(List.of(r.getTitle())), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(WHY), eq("req-e"));
             assertThat(approve(r)).isInstanceOf(PackStore.Done.class);
             assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).isEqualTo("Company research on ABC");
@@ -800,7 +839,7 @@ class PackStoreTest {
             assertThat(r.hasProposal()).isFalse();
             assertThat(r.getProposedBy()).isNull();
             assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).isEqualTo("Research on ABC");
-            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(4), eq("EDIT_DROPPED"),
+            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(5), eq("EDIT_DROPPED"),
                     eq(List.of(r.getTitle())), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(WHY), eq("req-d"));
             assertThat(store.dropEdit(TENANT, CONSOLE, r.getId(), r.getVersion(), WHY, "sub-admin", "Admin A", "r"))
                     .isEqualTo(new PackStore.Refused(PackStore.NO_EDIT));
@@ -1030,6 +1069,12 @@ class PackStoreTest {
         when(items.findByTenant(TENANT)).thenThrow(new IllegalStateException("connection refused"));
         store.forget(TENANT);
         assertThat(store.wording(TENANT, CONSOLE)).isSameAs(Wording.NEUTRAL);
+    }
+
+    /** Approves a door's kinds of value: its request forms read only while their kinds are in force (step 61). */
+    void approveKinds(String door) {
+        rows.values().stream().filter(r -> r.getDoorClientId().equals(door) && r.getSection().equals("KIND"))
+                .toList().forEach(r -> assertThat(approve(r)).as(r.getItemKey()).isInstanceOf(PackStore.Done.class));
     }
 
     void approveFinance() {

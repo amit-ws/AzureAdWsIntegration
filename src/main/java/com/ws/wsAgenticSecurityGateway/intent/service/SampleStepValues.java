@@ -85,7 +85,8 @@ public class SampleStepValues implements SampleRequestValues {
         try {
             PackStore p = packs;
             PackStore.DoorForms forms = p != null && door != null ? p.forms(tenant, door) : PackStore.DoorForms.NONE;
-            IntentCaptureService.CaptureResult read = capture.captureSample(words, forms);
+            IntentCaptureService.CaptureResult read = capture.captureSample(words, forms,
+                    facts.kindsForDoor(tenant, door));
             TaskSpec spec = read.spec();
             Instant now = Instant.now();
             Duration ttl = spec.mode() == TaskMode.WRITE || spec.sendAsked()

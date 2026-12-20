@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
@@ -93,6 +94,7 @@ class HoldProjectTest {
         HoldKeys keys = TestHoldKeys.of(TestCrypto.crypto(), TENANT);
         audit = mock(GatewayAuditService.class);
         service = new HoldService(props, store, keys, registry, labels, audit);
+        service.setKinds(TestKinds.financeEverywhere());
         newTask();
     }
 
@@ -319,6 +321,7 @@ class HoldProjectTest {
         GatewayAuditService quiet = mock(GatewayAuditService.class);
         HoldService s = new HoldService(props, store, TestHoldKeys.of(TestCrypto.crypto(), TENANT),
                 registry, mock(ToolLabelCatalog.class), quiet);
+        s.setKinds(TestKinds.financeEverywhere());
         s.project(orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH).make(this, IntentMode.WATCH));
         s.projectPrior(allowed(hop(IntentMode.WATCH, CapabilityType.TOOL, ORDER, order(1))));
         verifyNoInteractions(quiet);

@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
-import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureDefaults;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
@@ -10,15 +11,13 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Predicate;
-import java.util.regex.Pattern;
 
 import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.order;
 import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.research;
@@ -31,8 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class TaskSummaryTest {
 
-    private static final Predicate<String> TICKER =
-            Pattern.compile(IntentCaptureDefaults.TARGET_PATTERN).asMatchPredicate();
+    /** The finance demo's kinds of value, from the config pack the gateway ships (build order step 61). */
+    private static final DoorKinds FINANCE = TestKinds.finance();
     private static final long IAT = Instant.parse("2026-11-28T10:00:00Z").getEpochSecond();
     private static final long EXP = IAT + 900;
 
@@ -41,7 +40,7 @@ class TaskSummaryTest {
     }
 
     private static Map<String, Object> summary(TaskSpec spec, String ownerEmail) {
-        return TaskSummary.of(spec, ownerEmail, IAT, EXP, TICKER, 3, 10);
+        return TaskSummary.of(spec, ownerEmail, IAT, EXP, FINANCE, 3, 10);
     }
 
     @Test
@@ -165,14 +164,11 @@ class TaskSummaryTest {
         }
 
         @Test
-        @DisplayName("with no room the shape check isn't even asked")
+        @DisplayName("with no room nothing is listed, and every value named is counted")
         void noRoom() {
-            AtomicInteger asked = new AtomicInteger();
-            Map<String, Object> s = TaskSummary.of(research("TSLA", "F").build(), null, IAT, EXP,
-                    v -> asked.incrementAndGet() > 0, 0, 10);
+            Map<String, Object> s = TaskSummary.of(research("TSLA", "F").build(), null, IAT, EXP, FINANCE, 0, 10);
             assertThat(s.get("named")).isEqualTo(List.of());
             assertThat(s.get("moreNamed")).isEqualTo(2);
-            assertThat(asked.get()).isZero();
         }
     }
 
@@ -205,17 +201,25 @@ class TaskSummaryTest {
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"1", "10", " 7 ", "123456789"})
-        @DisplayName("a whole number from 1 to 9 digits is shown, trimmed")
-        void quantities(String quantity) {
-            assertThat(summary(order("TSLA", "BUY", quantity).build()).get("quantity")).isEqualTo(quantity.trim());
+        @CsvSource({"1,1", "10,10", "' 7 ',7", "123456789,123456789", "10.5,10.5", "10.50,10.5", "010,10"})
+        @DisplayName("a value of the door's quantity kind (the finance demo's: a number of shares, up to 9 digits "
+                + "before the point) is shown as that kind shows it (build order step 61)")
+        void quantities(String quantity, String shown) {
+            assertThat(summary(order("TSLA", "BUY", quantity).build()).get("quantity")).isEqualTo(shown);
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"0", "010", "1e3", "10.5", "-1", "1234567890", "ten", ""})
+        @ValueSource(strings = {"1e3", "-1", "+1", "1234567890", "10,5", "ten", ""})
         @DisplayName("anything else isn't shown")
         void otherQuantities(String quantity) {
             assertThat(summary(order("TSLA", "BUY", quantity).build()).get("quantity")).isNull();
+        }
+
+        @Test
+        @DisplayName("a door with no kind for a quantity shows none (build order step 61)")
+        void noQuantityKind() {
+            assertThat(TaskSummary.of(order("TSLA", "BUY", "10").build(), TaskFixtures.EMAIL, IAT, EXP,
+                    DoorKinds.NONE, 3, 10).get("quantity")).isNull();
         }
     }
 
@@ -249,13 +253,18 @@ class TaskSummaryTest {
         @DisplayName("the 'is it you' rule on its own (also an approval card's, engine plan step 16): 'me', 'myself' "
                 + "or the owner's own address, ignoring case and spaces on both; nothing else, nor nothing")
         void isOwnerRule() {
-            assertThat(TaskSummary.isOwner("  ME ", null)).isTrue();
-            assertThat(TaskSummary.isOwner(" myself", "")).isTrue();
-            assertThat(TaskSummary.isOwner(" person@example.com ", " Person@Example.COM ")).isTrue();
-            assertThat(TaskSummary.isOwner("person@example.com", null)).isFalse();
-            assertThat(TaskSummary.isOwner("boss@corp.example", "person@example.com")).isFalse();
-            assertThat(TaskSummary.isOwner("   ", "person@example.com")).isFalse();
-            assertThat(TaskSummary.isOwner(null, "person@example.com")).isFalse();
+            assertThat(TaskSummary.isOwner("  ME ", null, FINANCE)).isTrue();
+            assertThat(TaskSummary.isOwner(" myself", "", FINANCE)).isTrue();
+            assertThat(TaskSummary.isOwner(" person@example.com ", " Person@Example.COM ", FINANCE)).isTrue();
+            assertThat(TaskSummary.isOwner("person@example.com", null, FINANCE)).isFalse();
+            assertThat(TaskSummary.isOwner("boss@corp.example", "person@example.com", FINANCE)).isFalse();
+            assertThat(TaskSummary.isOwner("   ", "person@example.com", FINANCE)).isFalse();
+            assertThat(TaskSummary.isOwner(null, "person@example.com", FINANCE)).isFalse();
+            // A door with no kind for whom a request sends to (build order step 61): no words for the person, and
+            // an address is the owner's only when written exactly the same.
+            assertThat(TaskSummary.isOwner("me", "person@example.com", DoorKinds.NONE)).isFalse();
+            assertThat(TaskSummary.isOwner(" person@example.com ", "person@example.com", DoorKinds.NONE)).isTrue();
+            assertThat(TaskSummary.isOwner("Person@example.com", "person@example.com", DoorKinds.NONE)).isFalse();
         }
 
         @Test

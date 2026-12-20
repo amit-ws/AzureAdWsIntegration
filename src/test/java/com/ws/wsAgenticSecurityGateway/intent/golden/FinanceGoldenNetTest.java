@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.golden;
 
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -814,7 +815,9 @@ class FinanceGoldenNetTest {
             HoldKeys keys = new HoldKeys(crypto, taskStore); // each call keyed with its stored task's key
             RecordingHoldStore store = new RecordingHoldStore(holdRows, crypto, keys, props);
             HoldService holdService = new HoldService(props, store, keys, registry, labels, audit);
+            holdService.setKinds(TestKinds.financeEverywhere());
             IntentFactsService facts = new IntentFactsService(props, taskStore, registry, labels);
+            facts.setKinds(TestKinds.financeEverywhere());
             // The console's words: the finance pack's, as the development setup approves them (build order step 52).
             facts.setWording(FinanceWording.renderer());
             facts.setHoldService(holdService);
@@ -824,6 +827,7 @@ class FinanceGoldenNetTest {
             this.holds = store;
             approvals = new ApprovalService(store, holdService, taskStore, registry, orchestrator, audit, props,
                     labels);
+            approvals.setKinds(TestKinds.financeEverywhere());
             approvals.setWording(FinanceWording.renderer());
             stops = new RequestStopService(taskStore, registry, holdService, new PendingTurnStops(), audit, props);
             stops.setIntentModeSource(Steps.modes(mode));

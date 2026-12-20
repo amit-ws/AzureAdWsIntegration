@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.capture;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
@@ -88,7 +89,8 @@ class CaptureLiveTest {
         p.getCapture().setWarmUp(false);
         IntentCaptureService svc = new IntentCaptureService(p);
 
-        IntentCaptureService.CaptureResult first = svc.capture("warm up: what is the latest price of one share?");
+        IntentCaptureService.CaptureResult first = svc.capture("warm up: what is the latest price of one share?",
+                TestKinds.finance());
         System.out.printf("%nCOLD first capture: %s in %d ms %s%n", first.outcome(), first.latencyMs(), first.timings());
         assertThat(first.outcome()).as("is the model server running?").isEqualTo("MODEL");
 
@@ -97,7 +99,7 @@ class CaptureLiveTest {
         System.out.printf("%n%-6s %-7s %-18s %-5s %-5s %-5s %-6s  %s%n", "ms", "mode", "targets", "open", "send",
                 "side", "qty", "words");
         for (Case c : CASES) {
-            IntentCaptureService.CaptureResult r = svc.capture(c.words());
+            IntentCaptureService.CaptureResult r = svc.capture(c.words(), TestKinds.finance());
             times.add(r.latencyMs());
             TaskSpec s = r.spec();
             Set<String> got = new TreeSet<>();

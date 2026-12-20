@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.orchestration;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.service.TestHoldKeys;
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
@@ -701,6 +702,7 @@ class ApprovedRunTest {
                 .thenReturn(new TaskCheck(TaskCheck.Result.VALID, new StoredTask(taskId, env, "ACTIVE", "trace")));
         registry.register(taskId, Instant.ofEpochSecond(exp));
         IntentFactsService real = new IntentFactsService(props, store, registry, labels);
+        real.setKinds(TestKinds.financeEverywhere());
         orchestrator.setIntentFactsService(real);
         return real;
     }
@@ -744,6 +746,7 @@ class ApprovedRunTest {
         FakeHoldStore holdStore = new FakeHoldStore(props);
         HoldService realHolds = new HoldService(props, holdStore,
                 TestHoldKeys.of(TestCrypto.crypto(), TENANT), registry, labels, auditService);
+        realHolds.setKinds(TestKinds.financeEverywhere());
         Hop order = new Hop(CapabilityType.TOOL, ORDER, Map.of("symbol", "TSLA", "side", "BUY", "quantity", 10), null,
                 RequestContext.empty());
         order.setTaskRef(new TaskRef(taskId, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256("t")));

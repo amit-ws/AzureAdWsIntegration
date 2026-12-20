@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
@@ -83,6 +84,7 @@ class MyRequestsServiceTest {
     void setUp() {
         TaskStateRegistry registry = new TaskStateRegistry(props);
         IntentFactsService facts = new IntentFactsService(props, tasks, registry, mock(ToolLabelCatalog.class));
+        facts.setKinds(TestKinds.financeEverywhere());
         service = new MyRequestsService(runs, tasks, holds, records,
                 new TaskViewService(tasks, registry, holds, facts, props), props);
         when(runs.findPersonPageAtDoors(any(), any(), any(), any(), any(), any(), any(), anyInt()))

@@ -51,6 +51,10 @@ public class IntentDoorEntity {
     @Column(name = "approvals_channel", length = 128)
     private String approvalsChannel;
 
+    /** The door's time zone, an IANA name such as Europe/Paris, or UTC; null means UTC (build order step 61). */
+    @Column(name = "time_zone", length = 64)
+    private String timeZone;
+
     /** FOLLOW, OFF, WATCH or ON. */
     @Column(name = "setting", nullable = false, length = 8)
     private String setting;

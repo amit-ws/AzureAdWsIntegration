@@ -132,8 +132,8 @@ class IntentPackControllerTest {
         assertThat(b).doesNotContainKey("note");
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> shipped = (List<Map<String, Object>>) b.get("shipped");
-        assertThat(shipped).extracting(m -> m.get("name")).containsExactly("finance", "support-desk");
-        assertThat(shipped.get(0)).containsEntry("version", 4).containsEntry("items", 52)
+        assertThat(shipped).extracting(m -> m.get("name")).containsExactly("finance", "support-desk", "travel-desk");
+        assertThat(shipped.get(0)).containsEntry("version", 5).containsEntry("items", 52)
                 .containsEntry("installable", true);
         assertThat(shipped.get(0).get("checks")).as("the order is flagged, nothing refused").isEqualTo(List.of(Map.of(
                 "level", "FLAG", "headline", "No amount: always asks",
@@ -157,7 +157,7 @@ class IntentPackControllerTest {
         Map<String, Object> b = body(r);
         @SuppressWarnings("unchecked")
         Map<String, Object> pack = (Map<String, Object>) b.get("pack");
-        assertThat(pack).containsEntry("name", "finance").containsEntry("version", 4);
+        assertThat(pack).containsEntry("name", "finance").containsEntry("version", 5);
         assertThat((String) pack.get("about")).startsWith("The finance demo's config pack");
         assertThat(b.get("counts")).isEqualTo(Map.of("draft", 52L, "inForce", 0L, "suspended", 0L));
         assertThat(sections(r)).extracting(s -> s.get("title")).containsExactly("Kinds", "Actions", "Request forms",
@@ -167,13 +167,18 @@ class IntentPackControllerTest {
         assertThat(order).containsEntry("title", "An order").containsEntry("state", "DRAFT")
                 .containsEntry("stateText", "Waiting for approval").containsEntry("version", 1L)
                 .containsEntry("canApprove", false).containsEntry("changedBy", "gw-admin")
-                .containsEntry("reason", WHY).containsEntry("source", "Version 4 of the finance config pack")
+                .containsEntry("reason", WHY).containsEntry("source", "Version 5 of the finance config pack")
                 .containsEntry("waitsFor", "Orders ask the person").containsEntry("waitsForKey", "order");
         assertThat(order.get("checks")).isEqualTo(List.of(Map.of("level", "FLAG", "headline",
                 "No amount: always asks", "text", "\"Place an order\" moves money and its request names no amount, "
                         + "so it asks the person every time.")));
         assertThat(item(r, "FORM", "research").get("checks")).isEqualTo(List.of());
-        assertThat(item(r, "FORM", "research")).doesNotContainKeys("waitsFor", "waitsForKey");
+        assertThat(item(r, "FORM", "research")).as("a form waits for the kinds of value it reads (step 61)")
+                .containsEntry("waitsFor", "A company").containsEntry("waitsForKey", "company")
+                .containsEntry("waitsForSection", "KIND").containsEntry("dependsOn", List.of("KIND/company"));
+        assertThat(item(r, "FORM", "order")).containsEntry("dependsOn", List.of("APPROVAL/order", "KIND/company",
+                "KIND/shares"));
+        assertThat(item(r, "KIND", "company")).doesNotContainKey("dependsOn");
         assertThat(order.get("needs")).isEqualTo(List.of(Map.of("name", "broker_place_order",
                 "state", "its label isn't approved", "decides", false)));
         assertThat(order.get("says")).isEqualTo(List.of(
@@ -185,7 +190,8 @@ class IntentPackControllerTest {
                 "Place an order: the person is asked every time, and the step waits up to 10 minutes for their "
                         + "answer."));
         assertThat(item(r, "LIMIT", "open-room").get("says")).isEqualTo(List.of("At most 3 companies."));
-        assertThat(item(r, "FORM", "research").get("canApprove")).isEqualTo(true);
+        assertThat(item(r, "FORM", "research").get("canApprove")).isEqualTo(false);
+        assertThat(item(r, "KIND", "company").get("canApprove")).isEqualTo(true);
         assertThat(String.valueOf(b)).doesNotContain("door_client_id").doesNotContain("suspended_cause")
                 .doesNotContain("intent_pack").doesNotContain(PackStoreTest.TENANT);
 
@@ -260,6 +266,13 @@ class IntentPackControllerTest {
         assertThat(old.getHeaders().getETag()).isEqualTo("\"v1\"");
         assertThat(body(old)).containsEntry("error", IntentPackController.CHANGED_ELSEWHERE)
                 .containsEntry("currentVersion", 1L);
+
+        ResponseEntity<?> early = controller.approve(signedIn(), CONSOLE_ID, research, "\"v1\"", null, why);
+        assertThat(early.getStatusCode().value()).as("its kind of value isn't in force yet").isEqualTo(409);
+        assertThat(body(early)).containsEntry("error", PackStoreTest.COMPANY_WAITS);
+        UUID company = f.row(PackStoreTest.CONSOLE, "KIND", "company").getId();
+        assertThat(controller.approve(signedIn(), CONSOLE_ID, company, "\"v1\"", null, why).getStatusCode().value())
+                .isEqualTo(200);
 
         ResponseEntity<?> ok = controller.approve(signedIn(), CONSOLE_ID, research, "\"v1\"", "req-2", why);
         assertThat(ok.getStatusCode().value()).isEqualTo(200);
@@ -481,6 +494,77 @@ class IntentPackControllerTest {
         assertThat(controller.preview(new MockHttpServletRequest(), CONSOLE_ID, id,
                 new IntentPackController.PreviewRequest("x", null)).getStatusCode().value()).isEqualTo(401);
         assertThat(f.row(PackStoreTest.CONSOLE, "WORDING", "line-read").hasProposal()).isFalse();
+    }
+
+    static final UUID TRAVEL_ID = UUID.fromString("00000000-0000-0000-0000-0000000000f1");
+
+    @Test
+    @DisplayName("step 61: trying two values with a kind of value: a draft kind can be tried, a sentence says whether "
+            + "they match, dates and times read in the door's time zone, nothing is written, and refusals are plain")
+    void match() {
+        controller.install(signedIn(), CONSOLE_ID, null, new IntentPackController.InstallRequest("finance", WHY));
+        Map<UUID, Long> before = new java.util.HashMap<>();
+        f.rows.values().forEach(r -> before.put(r.getId(), r.getVersion()));
+
+        ResponseEntity<?> r = controller.match(signedIn(), CONSOLE_ID, "company",
+                new IntentPackController.MatchRequest("msft", " MSFT "));
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(r.getHeaders().getCacheControl()).isEqualTo("no-store");
+        assertThat(body(r)).containsEntry("kind", "A company").containsEntry("match", true)
+                .containsEntry("sentence", "They match: both read as MSFT.").doesNotContainKey("timeZone");
+        assertThat(body(r).get("first")).isEqualTo(Map.of("value", "msft", "valid", true, "readsAs", "MSFT"));
+        assertThat(sentence(CONSOLE_ID, "company", "MSFT", "AAPL"))
+                .isEqualTo("They don't match: the first reads as MSFT and the second as AAPL.");
+        assertThat(sentence(CONSOLE_ID, "company", "MSFT", "Microsoft Corp"))
+                .isEqualTo("They don't match: the second isn't a value of \"A company\".");
+        assertThat(sentence(CONSOLE_ID, "company", "a b", "c d")).isEqualTo("Neither is a value of \"A company\", so "
+                + "they don't match: a value that isn't one matches nothing.");
+        assertThat(sentence(CONSOLE_ID, "shares", "10", "10.00")).isEqualTo("They match: both read as 10.");
+        // an email address reads as the gateway compares it, whichever way the first was written
+        assertThat(sentence(CONSOLE_ID, "email-address", "Person@Example.com", "person@example.COM"))
+                .isEqualTo("They match: both read as person@example.com.");
+        assertThat(sentence(CONSOLE_ID, "email-address", "Person@Example.com", "other@example.com"))
+                .isEqualTo("They don't match: the first reads as person@example.com and the second as "
+                        + "other@example.com.");
+        assertThat(f.rows.values()).allSatisfy(row -> assertThat(row.getVersion()).isEqualTo(before.get(row.getId())));
+        assertThat(f.rows.values()).as("the kind is still a draft").filteredOn(row -> "KIND".equals(row.getSection()))
+                .allSatisfy(row -> assertThat(row.getStatus()).isNotEqualTo("APPROVED"));
+
+        DoorRegistry.Door travel = new DoorRegistry.Door(TRAVEL_ID, PackStoreTest.TENANT, "travel-app", "Travel desk",
+                true, "agent-console", DoorSetting.FOLLOW, true, 2L, Instant.parse("2026-12-20T04:30:00Z"), "sub-1",
+                "gw-admin", "Read in India time", true, "Asia/Kolkata");
+        when(doors.byId(PackStoreTest.TENANT, TRAVEL_ID)).thenReturn(Optional.of(travel));
+        controller.install(signedIn(), TRAVEL_ID, null, new IntentPackController.InstallRequest("travel-desk", WHY));
+        ResponseEntity<?> at = controller.match(signedIn(), TRAVEL_ID, "departs-at",
+                new IntentPackController.MatchRequest("2026-12-24 18:30", "2026-12-24T13:00Z"));
+        assertThat(body(at)).containsEntry("match", true).containsEntry("timeZone", "Asia/Kolkata");
+        assertThat(sentence(TRAVEL_ID, "flight", "AI 202", "ai-202")).isEqualTo("They match: both read as AI202.");
+        assertThat(sentence(TRAVEL_ID, "fare", "EUR 12.5", "12.50 eur"))
+                .isEqualTo("They match: both read as EUR 12.50.");
+
+        for (IntentPackController.MatchRequest bad : java.util.Arrays.asList(null,
+                new IntentPackController.MatchRequest(" ", "MSFT"), new IntentPackController.MatchRequest("MSFT", null),
+                new IntentPackController.MatchRequest("M".repeat(201), "MSFT"),
+                new IntentPackController.MatchRequest("MSFT\nAAPL", "MSFT"))) {
+            ResponseEntity<?> refused = controller.match(signedIn(), CONSOLE_ID, "company", bad);
+            assertThat(refused.getStatusCode().value()).isEqualTo(400);
+            assertThat(body(refused)).containsEntry("error", IntentPackController.BAD_MATCH);
+        }
+        ResponseEntity<?> noKind = controller.match(signedIn(), CONSOLE_ID, "planet",
+                new IntentPackController.MatchRequest("a", "b"));
+        assertThat(noKind.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(noKind)).containsEntry("error", IntentPackController.NO_KIND);
+        assertThat(controller.match(signedIn(), DIRECT_ID, "company", new IntentPackController.MatchRequest("a",
+                "b")).getStatusCode().value()).as("a door with no pack").isEqualTo(404);
+        assertThat(controller.match(signedIn(), UUID.randomUUID(), "company", new IntentPackController.MatchRequest(
+                "a", "b")).getStatusCode().value()).isEqualTo(404);
+        assertThat(controller.match(new MockHttpServletRequest(), CONSOLE_ID, "company",
+                new IntentPackController.MatchRequest("a", "b")).getStatusCode().value()).isEqualTo(401);
+    }
+
+    private String sentence(UUID door, String kind, String first, String second) {
+        return (String) body(controller.match(signedIn(), door, kind, new IntentPackController.MatchRequest(first,
+                second))).get("sentence");
     }
 
     @Test

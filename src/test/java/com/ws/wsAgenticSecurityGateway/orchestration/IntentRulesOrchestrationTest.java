@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.service.TestHoldKeys;
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
@@ -183,7 +184,9 @@ class IntentRulesOrchestrationTest {
             return true;
         });
         registry.register(TASK_ID, Instant.ofEpochSecond(exp));
-        hopOrchestrator.setIntentFactsService(new IntentFactsService(props, taskStore, registry, labels));
+        IntentFactsService facts = new IntentFactsService(props, taskStore, registry, labels);
+        facts.setKinds(TestKinds.financeEverywhere()); // the finance demo's kinds of value (build order step 61)
+        hopOrchestrator.setIntentFactsService(facts);
         FrontDoorTaskBinder binder = mock(FrontDoorTaskBinder.class);
         org.mockito.Mockito.doAnswer(inv -> {
             Hop h = inv.getArgument(0);
@@ -206,9 +209,10 @@ class IntentRulesOrchestrationTest {
 
     private FakeHoldStore holds() {
         FakeHoldStore store = new FakeHoldStore(props);
-        hopOrchestrator.setHoldService(new HoldService(props, store,
-                TestHoldKeys.of(TestCrypto.crypto(), TENANT), registry, labels,
-                auditService));
+        HoldService holdService = new HoldService(props, store, TestHoldKeys.of(TestCrypto.crypto(), TENANT), registry,
+                labels, auditService);
+        holdService.setKinds(TestKinds.financeEverywhere());
+        hopOrchestrator.setHoldService(holdService);
         return store;
     }
 

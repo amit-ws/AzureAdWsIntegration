@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
@@ -179,6 +180,7 @@ class PreviewLabelOrchestrationTest {
         AuthConfigService auth = mock(AuthConfigService.class);
         when(auth.getEffectiveMode()).thenReturn("oauth2");
         IntentFactsService facts = new IntentFactsService(props, taskStore, states, labels);
+        facts.setKinds(TestKinds.financeEverywhere());
         facts.setLabelPreviews(previews);
         orchestrator.setIntentFactsService(facts);
         orchestrator.setLabelPreviews(previews);

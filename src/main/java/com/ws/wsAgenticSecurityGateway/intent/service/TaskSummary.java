@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
@@ -9,20 +11,19 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
-import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
  * The captured task in safe, plain pieces for screens (intent-authZ MVP, piece 13): the person's own chat and the
  * dashboard's task card. Never the person's words, offsets into them, capture internals (model, fallback cause), the
- * owner's email or a recipient's address. Values are listed only when they have a code's shape; others are only
- * counted. A change's direction is shown only as a code (as a config pack names its directions), a quantity only when
- * it is a plain whole number.
+ * owner's email or a recipient's address. Values are listed only when they are values of the kind the door reads them
+ * as (build order step 61), in the kind's own form; others are only counted. A change's direction is shown only as a
+ * code (as a config pack names its directions), a quantity only when it is a value of the door's quantity kind.
  *
  * <p>Format 2 (build order step 54) names its pieces in the engine's own words: the request's kind ("read" or
  * "change"), the values it names and a change's direction. People read a request as one line the gateway words from
@@ -54,8 +55,6 @@ final class TaskSummary {
     /** A direction as a config pack names one: a code. */
     static final Pattern DIRECTION_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,19}");
 
-    private static final Pattern WHOLE_NUMBER = Pattern.compile("[1-9][0-9]{0,8}");
-    private static final Set<String> SELF = Set.of("me", "myself");
 
     private TaskSummary() {
     }
@@ -65,28 +64,31 @@ final class TaskSummary {
      * @param ownerEmail  the task owner's email from the verified task, to recognise "send it to me"; may be null
      * @param iat         when the task was created (epoch seconds)
      * @param exp         when it ends (epoch seconds)
-     * @param codeShaped  whether a value may be listed by name
+     * @param kinds       the kinds of value of the door the request came through: what may be listed, and how
      * @param listedMost  at most this many values are listed; the rest are counted
      * @param openLimit   how many values an open or fallback task may look up
      */
-    static Map<String, Object> of(TaskSpec spec, String ownerEmail, long iat, long exp,
-                                  Predicate<String> codeShaped, int listedMost, int openLimit) {
+    static Map<String, Object> of(TaskSpec spec, String ownerEmail, long iat, long exp, DoorKinds kinds,
+                                  int listedMost, int openLimit) {
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
         boolean open = spec.open() || fallback;
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
 
-        Set<String> all = new LinkedHashSet<>();
+        // Each value once: by its key when it is a value of the kind, else as written.
+        Map<String, Optional<ValueKind.Read>> all = new LinkedHashMap<>();
         if (spec.targets() != null) {
             for (TaskTarget t : spec.targets()) {
                 if (t != null && t.value() != null && !t.value().isBlank()) {
-                    all.add(t.value().trim().toUpperCase(Locale.ROOT));
+                    Optional<ValueKind.Read> read = k.read(DoorKinds.TARGET, t.value());
+                    all.putIfAbsent(read.map(r -> "k" + r.key()).orElse("w" + t.value().trim()), read);
                 }
             }
         }
         List<String> shown = new ArrayList<>();
         int more = 0;
-        for (String v : all) {
-            if (shown.size() < listedMost && codeShaped.test(v)) {
-                shown.add(v);
+        for (Optional<ValueKind.Read> read : all.values()) {
+            if (shown.size() < listedMost && read.isPresent()) {
+                shown.add(read.get().shown());
             } else {
                 more++;
             }
@@ -101,8 +103,8 @@ final class TaskSummary {
         out.put(OPEN_LIMIT, open ? openLimit : null);
         out.put(FALLBACK, fallback);
         out.put(DIRECTION, change ? direction(spec.side()) : null);
-        out.put(QUANTITY, change ? quantity(spec.quantity()) : null);
-        out.put(SEND, spec.sendAsked() ? Map.of(TO, recipient(spec.recipient(), ownerEmail)) : null);
+        out.put(QUANTITY, change ? quantity(spec.quantity(), k) : null);
+        out.put(SEND, spec.sendAsked() ? Map.of(TO, recipient(spec.recipient(), ownerEmail, k)) : null);
         out.put("createdAt", Instant.ofEpochSecond(iat).toString());
         out.put("expiresAt", Instant.ofEpochSecond(exp).toString());
         return out;
@@ -112,27 +114,30 @@ final class TaskSummary {
         String v = slot != null && slot.value() != null ? slot.value().trim().toUpperCase(Locale.ROOT) : null;
         return v != null && DIRECTION_CODE.matcher(v).matches() ? v : null;
     }
-    private static String quantity(TaskSlot slot) {
+    /** A quantity in its kind's own form, when it is a value of the door's quantity kind; else not shown. */
+    private static String quantity(TaskSlot slot, DoorKinds kinds) {
         String v = slot != null && slot.value() != null ? slot.value().trim() : null;
-        return v != null && WHOLE_NUMBER.matcher(v).matches() ? v : null;
+        return v == null ? null : kinds.read(DoorKinds.QUANTITY, v).map(ValueKind.Read::shown).orElse(null);
     }
 
     /** "you" (the person themselves), "named" (any other address, never shown) or "unnamed". */
-    private static String recipient(TaskSlot slot, String ownerEmail) {
+    private static String recipient(TaskSlot slot, String ownerEmail, DoorKinds kinds) {
         String v = slot != null && slot.value() != null ? slot.value().trim() : "";
         if (v.isEmpty()) {
             return "unnamed";
         }
-        return isOwner(v, ownerEmail) ? "you" : "named";
+        return isOwner(v, ownerEmail, kinds) ? "you" : "named";
     }
 
     /**
-     * Whether a recipient is the person who asked: "me" or "myself", or their own email (ignoring case and spaces).
-     * One rule for every screen, so the request box and an approval card say "you" for the same recipients.
+     * Whether a recipient is the person who asked: one of the words the door's recipient kind has for the person
+     * ("me"), or their own address, compared as the kind compares it (build order step 61). One rule for every screen,
+     * so the request box and an approval card say "you" for the same recipients.
      */
-    static boolean isOwner(String recipient, String ownerEmail) {
+    static boolean isOwner(String recipient, String ownerEmail, DoorKinds kinds) {
         String v = recipient != null ? recipient.trim() : "";
-        return !v.isEmpty() && (SELF.contains(v.toLowerCase(Locale.ROOT))
-                || (ownerEmail != null && !ownerEmail.isBlank() && v.equalsIgnoreCase(ownerEmail.trim())));
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
+        return !v.isEmpty() && (k.isSelf(DoorKinds.RECIPIENT, v)
+                || (ownerEmail != null && !ownerEmail.isBlank() && k.same(DoorKinds.RECIPIENT, v, ownerEmail)));
     }
 }

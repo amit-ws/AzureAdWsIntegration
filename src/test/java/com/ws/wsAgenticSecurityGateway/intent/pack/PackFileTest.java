@@ -14,6 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,13 +46,17 @@ class PackFileTest {
         return resource("intent/testpacks/support-desk/pack.json");
     }
 
+    static String travelDesk() {
+        return resource("intent/testpacks/travel-desk/pack.json");
+    }
+
     @Test
     @DisplayName("The finance pack loads: every section it needs, one request form per part, the labels it relies on")
     void financePackLoads() throws Exception {
         PackFile p = PackFile.read(finance());
         assertThat(p.name()).isEqualTo("finance");
-        assertThat(p.packVersion()).isEqualTo(4);
-        assertThat(p.source()).isEqualTo("pack:finance/4");
+        assertThat(p.packVersion()).isEqualTo(5);
+        assertThat(p.source()).isEqualTo("pack:finance/5");
         Map<PackSection, Integer> counts = new EnumMap<>(PackSection.class);
         p.items().forEach(i -> counts.merge(i.section(), 1, Integer::sum));
         assertThat(counts).containsEntry(PackSection.KIND, 3).containsEntry(PackSection.ACTION, 3)
@@ -113,13 +119,28 @@ class PackFileTest {
     }
 
     @Test
+    @DisplayName("A made-up travel-desk pack (tests only) has a kind of value of every format (build order step 61)")
+    void everyFormat() {
+        PackFile p = PackFile.read(travelDesk());
+        assertThat(p.name()).isEqualTo("travel-desk");
+        Set<String> formats = new TreeSet<>();
+        p.items().stream().filter(i -> i.section() == PackSection.KIND)
+                .forEach(i -> formats.add(i.body().path("format").asText("code")));
+        Set<String> every = new TreeSet<>(PackFile.FORMATS);
+        every.add("code");
+        assertThat(formats).isEqualTo(every);
+        assertThat(item(p, PackSection.KIND, "flight").body().path("separators").asText()).isEqualTo(" -");
+        assertThat(item(p, PackSection.KIND, "booking").body().path("zeroPadding").asBoolean()).isTrue();
+    }
+
+    @Test
     @DisplayName("Only the packs under intent/packs ship; the folder must carry the pack's name")
     void shippedPacks() {
         PackFiles shipped = new PackFiles();
         assertThat(shipped.all()).extracting(PackFile::name).containsExactly("finance");
         assertThat(shipped.find("support-desk")).isEmpty();
         assertThat(PackFiles.load("classpath*:intent/testpacks/*/pack.json")).extracting(PackFile::name)
-                .containsExactly("support-desk");
+                .containsExactly("support-desk", "travel-desk");
         assertThatThrownBy(() -> PackFiles.load("classpath*:intent/testpacks-misnamed/*/pack.json"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("The shipped config pack in \"helpdesk\" is named \"support-desk\": a pack's folder must "
@@ -202,8 +223,50 @@ class PackFileTest {
                 "Item KIND company: its shape isn't a valid pattern.");
         refusedEdit(r -> body(r, "KIND", "company").put("format", "number"),
                 "Item KIND company needs either a shape or a format.");
-        refusedEdit(r -> body(r, "KIND", "shares").put("format", "date"),
+        refusedEdit(r -> body(r, "KIND", "shares").put("format", "percent"),
                 "Item KIND shares: its format must be one of " + PackFile.FORMATS + ".");
+        refusedEdit(r -> body(r, "KIND", "shares").put("format", "date"),
+                "Item KIND shares: \"digitsBeforePointMost\" belongs to a number, a whole number or an amount of money.");
+        // Each format's own fields, and only those (build order step 61).
+        refusedEdit(r -> body(r, "KIND", "shares").put("separators", "-"),
+                "Item KIND shares: \"separators\" belongs to a kind with a shape, not one with a format.");
+        refusedEdit(r -> body(r, "KIND", "shares").put("zeroPadding", true),
+                "Item KIND shares: \"zeroPadding\" belongs to a kind with a shape, not one with a format.");
+        refusedEdit(r -> body(r, "KIND", "company").put("separators", "-+"),
+                "Item KIND company: \"separators\" must be 1 to 5 different characters from space, dash, dot, slash, "
+                        + "underscore and colon (\" -./_:\").");
+        refusedEdit(r -> body(r, "KIND", "company").put("separators", "--"),
+                "Item KIND company: \"separators\" must be 1 to 5 different characters from space, dash, dot, slash, "
+                        + "underscore and colon (\" -./_:\").");
+        refusedEdit(r -> body(r, "KIND", "shares").put("format", "money"),
+                "Item KIND shares is an amount of money, so it needs its \"currency\".");
+        refusedEdit(r -> body(r, "KIND", "shares").put("currency", "USD"),
+                "Item KIND shares: \"currency\" belongs to an amount of money.");
+        refusedEdit(r -> body(r, "KIND", "shares").put("format", "money").put("currency", "usd"),
+                "Item KIND shares: its currency must be a three-letter ISO 4217 code in capitals that the gateway "
+                        + "knows, with its minor unit (for example USD, EUR or JPY).");
+        refusedEdit(r -> body(r, "KIND", "shares").put("format", "money").put("currency", "XXX"),
+                "Item KIND shares: its currency must be a three-letter ISO 4217 code in capitals that the gateway "
+                        + "knows, with its minor unit (for example USD, EUR or JPY).");
+        refusedEdit(r -> body(r, "KIND", "shares").put("format", "choice").remove("digitsBeforePointMost"),
+                "Item KIND shares is a choice, so it needs its \"choices\".");
+        refusedEdit(r -> body(r, "KIND", "shares").putObject("choices").putArray("ALL"),
+                "Item KIND shares: \"choices\" belongs to a choice.");
+        refusedEdit(r -> {
+            ObjectNode b = body(r, "KIND", "shares").put("format", "choice");
+            b.remove("digitsBeforePointMost");
+            b.putObject("choices").putArray("ALL").add("every one!");
+        }, "Item KIND shares: a choice and its words must be 1 to 40 letters, digits, spaces, dashes or apostrophes, "
+                + "starting and ending with a letter or digit (\"every one!\" isn't).");
+        refusedEdit(r -> {
+            ObjectNode b = body(r, "KIND", "shares").put("format", "choice");
+            b.remove("digitsBeforePointMost");
+            ObjectNode c = b.putObject("choices");
+            c.putArray("ALL").add("every");
+            c.putArray("Every");
+        }, "Item KIND shares: \"Every\" is listed twice among its choices.");
+        refusedEdit(r -> body(r, "KIND", "shares").putArray("selfWords").add("me"),
+                "Item KIND shares: \"selfWords\" belongs to an email address.");
         refusedEdit(r -> body(r, "ACTION", "look-up").put("effect", "DELETE"),
                 "Item ACTION look-up: its effect must be one of " + PackFile.EFFECTS + ".");
         refusedEdit(r -> body(r, "FORM", "research").put("part", "delete"),

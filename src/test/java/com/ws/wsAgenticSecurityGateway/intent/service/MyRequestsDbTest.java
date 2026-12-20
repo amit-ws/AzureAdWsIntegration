@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.report.RunCursor;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunRepository;
@@ -23,6 +24,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -56,6 +58,8 @@ class MyRequestsDbTest {
     private IntentProperties properties;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private PackStore packs;
 
     private final String tenant = "mine-" + UUID.randomUUID().toString().substring(0, 8);
     private final String sub = "sub-" + UUID.randomUUID();
@@ -69,6 +73,23 @@ class MyRequestsDbTest {
                         + "VALUES (?, ?, 'CONSOLE', ?, 'person', ?, ?, ?, ?, ?)",
                 id, tenantName, owner, door, turn, at, at, mode);
         return id;
+    }
+
+    /**
+     * The door reads research requests through the finance config pack (build order steps 45 and 61): its research
+     * form and the kind of value it reads are in force, so a request names its companies as that kind shows them.
+     * Items that wait for tool labels stay drafts.
+     */
+    private void doorReadsResearch() {
+        String door = properties.getFrontDoorAzp();
+        String why = "Approved for the requests list test.";
+        assertThat(packs.install(tenant, door, "finance", why, "sub-admin", "Admin A", null))
+                .isInstanceOf(PackStore.Done.class);
+        Map<UUID, Long> seen = new HashMap<>();
+        packs.door(tenant, door).items().forEach(i -> seen.put(i.row().getId(), i.row().getVersion()));
+        assertThat(packs.approveAll(tenant, door, seen, why, "sub-admin", "Admin A", null))
+                .isInstanceOf(PackStore.Done.class);
+        assertThat(packs.forms(tenant, door).parts()).contains("read");
     }
 
     private TaskRef request(String turn, UUID runId) {
@@ -104,6 +125,7 @@ class MyRequestsDbTest {
     @Test
     void onlyThePersonsOwnRecentMessages_newestFirst_withTheirRequestCardsCountsAndOutcome() throws Exception {
         String door = properties.getFrontDoorAzp();
+        doorReadsResearch();
         UUID withRequest = run(tenant, sub, door, "turn-read", Duration.ofMinutes(2), "ON");
         TaskRef ref = request("turn-read", withRequest);
         card(ref);
@@ -128,7 +150,7 @@ class MyRequestsDbTest {
         assertThat(list).extracting(m -> m.get("turnId")).containsExactly("turn-read", "turn-off", "turn-busy");
         Map<String, Object> read = list.get(0);
         assertThat((Map<String, Object>) read.get("request")).containsEntry("kind", "read")
-                .containsEntry("named", List.of("TSLA")).containsEntry("line", "Information on TSLA")
+                .containsEntry("named", List.of("TSLA")).containsEntry("line", "Research on TSLA") // the pack's words
                 .containsEntry("status", "active")
                 .containsEntry("nextStep", "answer-waiting");
         assertThat(read.get("cards")).isEqualTo(Map.of("total", 1, "waiting", 1, "status", Map.of("waiting", 1)));

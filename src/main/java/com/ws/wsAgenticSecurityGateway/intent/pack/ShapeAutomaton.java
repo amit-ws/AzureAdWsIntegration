@@ -525,6 +525,45 @@ final class ShapeAutomaton {
         index();
     }
 
+    /**
+     * A code's written values (build order step 61): the base shape with its separators anywhere between two of its
+     * characters, never first or last, as many in a row as written. Three copies of the base states: nothing read yet,
+     * last read a character of the shape, last read a separator. A character of the shape moves to the second copy, a
+     * separator from the second or third to the third, and only the second copy ends a value. A separator is never a
+     * character of the shape: the kind's values have them taken out before the shape is read.
+     */
+    private ShapeAutomaton(ShapeAutomaton base, CharSet separators) {
+        int n = base.edges.size();
+        for (int k = 0; k < 3 * n; k++) {
+            edges.add(new int[0]);
+        }
+        int sep = set(separators);
+        for (int layer = 0; layer < 3; layer++) {
+            for (int q = 0; q < n; q++) {
+                int[] es = base.edges.get(q);
+                for (int k = 0; k < es.length; k += 2) {
+                    if (es[k] < 0) {
+                        edge(layer * n + q, -1, layer * n + es[k + 1]);
+                    } else {
+                        CharSet own = base.sets.get(es[k]).minus(separators);
+                        if (!own.isEmpty()) {
+                            edge(layer * n + q, set(own), n + es[k + 1]);
+                        }
+                    }
+                }
+                if (layer > 0) {
+                    edge(layer * n + q, sep, 2 * n + q);
+                }
+            }
+        }
+        if (edges.size() > MAX_STATES * 3) {
+            throw new Unsafe("is too large to check; keep it shorter");
+        }
+        this.start = base.start;
+        this.accept = n + base.accept;
+        index();
+    }
+
     /** The automaton of a shape. Read in capitals: ASCII letters put in capitals before the shape is applied. */
     static ShapeAutomaton of(String shape, boolean capitals) {
         ShapeAutomaton a = new ShapeAutomaton(parse(shape), capitals);
@@ -537,6 +576,82 @@ final class ShapeAutomaton {
     /** The automaton of a shape already known to be safe (the gateway's own formats). */
     static ShapeAutomaton ofTrusted(String shape) {
         return new ShapeAutomaton(parse(shape), false);
+    }
+
+    /** The automaton of one of the gateway's own formats, read in capitals when its values are. */
+    static ShapeAutomaton ofTrusted(String shape, boolean capitals) {
+        return new ShapeAutomaton(parse(shape), capitals);
+    }
+
+    /**
+     * What people write for a code (build order step 61): its shape, read in capitals when the kind is, with its
+     * separators (characters of {@code separators}) allowed between its characters.
+     */
+    static ShapeAutomaton written(String shape, boolean capitals, String separators) {
+        ShapeAutomaton base = of(shape, capitals);
+        if (separators == null || separators.isEmpty()) {
+            return base;
+        }
+        int[] raw = new int[separators.length() * 2];
+        for (int i = 0; i < separators.length(); i++) {
+            raw[2 * i] = separators.charAt(i);
+            raw[2 * i + 1] = separators.charAt(i);
+        }
+        return new ShapeAutomaton(base, CharSet.of(raw));
+    }
+
+    /**
+     * The characters every value starts with (build order step 61), up to {@code most}: a capital stands for itself
+     * and its small letter when both may come next. Empty when values start differently.
+     */
+    String commonPrefix(int most) {
+        StringBuilder sb = new StringBuilder();
+        int[] now = closures[start];
+        while (sb.length() < most) {
+            CharSet next = CharSet.EMPTY;
+            for (int q : now) {
+                if (q == accept) {
+                    return sb.toString(); // a value may end here, so what follows isn't in every value
+                }
+            }
+            List<Integer> to = new ArrayList<>();
+            for (int q : now) {
+                int[] m = moves[q];
+                for (int k = 0; k < m.length; k += 2) {
+                    next = next.union(sets.get(m[k]));
+                    to.add(m[k + 1]);
+                }
+            }
+            int c = oneLetter(next);
+            if (c < 0 || to.isEmpty()) {
+                return sb.toString();
+            }
+            sb.appendCodePoint(c);
+            boolean[] seen = new boolean[edges.size()];
+            List<Integer> closed = new ArrayList<>();
+            for (int t : to) {
+                for (int x : closures[t]) {
+                    if (!seen[x]) {
+                        seen[x] = true;
+                        closed.add(x);
+                    }
+                }
+            }
+            now = closed.stream().mapToInt(Integer::intValue).toArray();
+        }
+        return sb.toString();
+    }
+
+    /** The one character a set is (a capital for a capital and its small letter), or -1. */
+    private static int oneLetter(CharSet s) {
+        int[] r = s.ranges();
+        if (r.length == 2 && r[0] == r[1]) {
+            return r[0];
+        }
+        if (r.length == 4 && r[0] == r[1] && r[2] == r[3] && r[0] >= 'A' && r[0] <= 'Z' && r[2] == r[0] + ('a' - 'A')) {
+            return r[0];
+        }
+        return -1;
     }
 
     private int state() {

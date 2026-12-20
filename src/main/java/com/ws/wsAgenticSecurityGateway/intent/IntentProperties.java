@@ -250,9 +250,6 @@ public class IntentProperties {
         /** Cap on the model's answer length. */
         private int maxOutputTokens = 256;
 
-        /** The shape a target value must have (checked in code). */
-        private String targetPattern = IntentCaptureDefaults.TARGET_PATTERN;
-
         /** Send one capture in the background at startup, so the first real one isn't slowed by warm-up. */
         private boolean warmUp = true;
 

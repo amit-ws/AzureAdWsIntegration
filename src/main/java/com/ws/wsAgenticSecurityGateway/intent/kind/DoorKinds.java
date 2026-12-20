@@ -1,0 +1,117 @@
+package com.ws.wsAgenticSecurityGateway.intent.kind;
+
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The kinds of value a door's config pack has in force (build order step 61): the kind each part of a request is read
+ * as (from the request forms in force), every kind in force by its key, and the door's time zone. The engine compares
+ * the values a request names with the values a step carries through them, the way the business writes them.
+ *
+ * <p>A part with no kind (a door with no pack, or one whose form isn't in force) compares values only when they are
+ * written exactly the same, reads nothing as a value of a kind and has no words for the person themself: the engine
+ * never falls back to a built-in shape.
+ *
+ * @param byRole the kind each part of a request is read as
+ * @param byKey  every kind in force, by its key in the pack
+ * @param zone   the door's time zone (UTC when it has none)
+ * @param pack   the pack's name, or null
+ */
+public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> byKey, ZoneId zone, String pack) {
+
+    /** What a request names: the values a step must be about. */
+    public static final String TARGET = "target";
+    /** How many, for an order or a booking. */
+    public static final String QUANTITY = "quantity";
+    /** How much, at most. */
+    public static final String AMOUNT = "amount";
+    /** Who it goes to. */
+    public static final String RECIPIENT = "recipient";
+
+    /** No kinds: values compare only when written the same. */
+    public static final DoorKinds NONE = new DoorKinds(Map.of(), Map.of(), ZoneOffset.UTC, null);
+
+    public DoorKinds {
+        byRole = byRole == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(byRole));
+        byKey = byKey == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(byKey));
+        zone = zone == null ? ZoneOffset.UTC : zone;
+    }
+
+    /** The same kinds read in another time zone. */
+    public DoorKinds inZone(ZoneId other) {
+        ZoneId z = other == null ? ZoneOffset.UTC : other;
+        return z.equals(zone) ? this : new DoorKinds(byRole, byKey, z, pack);
+    }
+
+    /** The kind a part of a request is read as. */
+    public Optional<ValueKind> of(String role) {
+        return Optional.ofNullable(role == null ? null : byRole.get(role));
+    }
+
+    /** A kind in force, by its key. */
+    public Optional<ValueKind> kind(String key) {
+        return Optional.ofNullable(key == null ? null : byKey.get(key));
+    }
+
+    /** Whether any part has a kind. */
+    public boolean any() {
+        return !byRole.isEmpty();
+    }
+
+    /**
+     * The key a value of a part compares by: its kind's key, or, for a part with no kind, the value as written
+     * (trimmed). Null for a value that isn't one of the part's kind.
+     */
+    public String key(String role, String raw) {
+        if (raw == null) {
+            return null;
+        }
+        ValueKind k = byRole.get(role);
+        if (k == null) {
+            String t = raw.strip();
+            return t.isEmpty() ? null : NO_KIND + t;
+        }
+        return k.read(raw, zone).map(ValueKind.Read::key).orElse(null);
+    }
+
+    /** How a value of a part reads, when it is one of the part's kind; empty for a part with no kind. */
+    public Optional<ValueKind.Read> read(String role, String raw) {
+        ValueKind k = byRole.get(role);
+        return k == null ? Optional.empty() : k.read(raw, zone);
+    }
+
+    /** Whether a value is one of a part's kind: never, for a part with no kind. */
+    public boolean valid(String role, String raw) {
+        return read(role, raw).isPresent();
+    }
+
+    /**
+     * Whether two values of a part are the same: by the part's kind, or written exactly the same (trimmed) for a part
+     * with no kind. A value that isn't one of the kind matches nothing.
+     */
+    public boolean same(String role, String a, String b) {
+        String x = key(role, a);
+        return x != null && x.equals(key(role, b));
+    }
+
+    /** Whether a value is one of the words a part's kind has for the person themself ("me"). */
+    public boolean isSelf(String role, String raw) {
+        ValueKind k = byRole.get(role);
+        return k != null && k.isSelf(raw);
+    }
+
+    /** How a value of a part is shown: its kind's shown form, or the value as written (trimmed). */
+    public String shown(String role, String raw) {
+        if (raw == null) {
+            return null;
+        }
+        return read(role, raw).map(ValueKind.Read::shown).orElse(raw.strip());
+    }
+
+    /** Marks a key read with no kind, so it can never equal a kind's key. */
+    private static final String NO_KIND = "\u0000";
+}

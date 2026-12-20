@@ -8,6 +8,8 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
+import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunService;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
@@ -45,6 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.clearInvocations;
@@ -87,7 +90,7 @@ class FrontDoorTaskBinderTest {
         when(auth.getEffectiveMode()).thenReturn("oauth2");
         when(sts.handles(anyString())).thenAnswer(inv -> String.valueOf((Object) inv.getArgument(0))
                 .startsWith("https://gateway.local/sts/"));
-        when(capture.capture(anyString(), any())).thenReturn(new IntentCaptureService.CaptureResult(
+        when(capture.capture(anyString(), any(), any())).thenReturn(new IntentCaptureService.CaptureResult(
                 modelSpec(), "MODEL", 1500, List.of(), Map.of()));
         binder = new FrontDoorTaskBinder(props, store, capture, sts, auth);
 
@@ -101,6 +104,14 @@ class FrontDoorTaskBinderTest {
         ((Logger) LoggerFactory.getLogger(FrontDoorTaskBinder.class)).detachAppender(logs);
         assertThat(logs.list).as("the person's words must never be logged")
                 .noneMatch(e -> e.getFormattedMessage().contains(WORDS) || e.getFormattedMessage().contains("tesla"));
+    }
+
+    /** Real facts over the mocked task store, reading values as the finance demo's door does (build order step 61). */
+    private IntentFactsService financeFacts() {
+        IntentFactsService facts = new IntentFactsService(props, store, new TaskStateRegistry(props),
+                mock(ToolLabelCatalog.class));
+        facts.setKinds(TestKinds.financeEverywhere());
+        return facts;
     }
 
     private static TaskSpec modelSpec() {
@@ -161,7 +172,8 @@ class FrontDoorTaskBinderTest {
         when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, true));
 
         binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
-        verify(capture).capture(WORDS, com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms.NONE);
+        verify(capture).capture(WORDS, com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms.NONE,
+                DoorKinds.NONE);
 
         com.ws.wsAgenticSecurityGateway.intent.pack.PackStore packs =
                 mock(com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.class);
@@ -174,7 +186,26 @@ class FrontDoorTaskBinderTest {
         second.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "2b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed"));
         binder.bind(hop(second), humanRoot(SUB, true), "amitdev.local");
         verify(packs).forms("amitdev.local", "agent-console");
-        verify(capture).capture(WORDS, readOnly);
+        verify(capture).capture(WORDS, readOnly, DoorKinds.NONE);
+    }
+
+    @Test
+    @DisplayName("build order step 61: the words are read with the kinds of value of the person's door, as they are "
+            + "in force now; with no facts to ask, with none")
+    void readWithTheDoorsKinds() {
+        TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, true));
+        IntentFactsService facts = mock(IntentFactsService.class);
+        DoorKinds finance = TestKinds.finance();
+        when(facts.kindsForDoor("amitdev.local", "agent-console")).thenReturn(finance);
+        when(facts.kindsFor(any(), any())).thenReturn(finance);
+        binder.setIntentFactsService(facts);
+
+        binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
+
+        verify(facts).kindsForDoor("amitdev.local", "agent-console");
+        verify(capture).capture(eq(WORDS), any(), same(finance));
     }
 
     @Test
@@ -190,7 +221,7 @@ class FrontDoorTaskBinderTest {
         assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
         assertThat(h.wordsOutcome().detail()).isEqualTo("MODEL");
         assertThat(h.taskRef()).isEqualTo(ref);
-        verify(capture, times(1)).capture(eq(WORDS), any());
+        verify(capture, times(1)).capture(eq(WORDS), any(), any());
 
         ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
         verify(store).createTask(task.capture(), any());
@@ -254,8 +285,7 @@ class FrontDoorTaskBinderTest {
         com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
                 mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
         binder.setAuditService(audit);
-        binder.setIntentFactsService(new IntentFactsService(props, store, new TaskStateRegistry(props),
-                mock(ToolLabelCatalog.class)));
+        binder.setIntentFactsService(financeFacts());
 
         binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
 
@@ -277,8 +307,7 @@ class FrontDoorTaskBinderTest {
         com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
                 mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
         binder.setAuditService(audit);
-        binder.setIntentFactsService(new IntentFactsService(props, store, new TaskStateRegistry(props),
-                mock(ToolLabelCatalog.class)));
+        binder.setIntentFactsService(financeFacts());
         when(store.findForTurn(any(), any(), any(), any(), any()))
                 .thenReturn(Optional.of(new TaskRef(UUID.randomUUID(), "s")));
         binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
@@ -299,8 +328,7 @@ class FrontDoorTaskBinderTest {
         com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
                 mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
         binder.setAuditService(audit);
-        binder.setIntentFactsService(new IntentFactsService(props, store, new TaskStateRegistry(props),
-                mock(ToolLabelCatalog.class)));
+        binder.setIntentFactsService(financeFacts());
         Hop h = hop(consoleAttrs());
         binder.bind(h, humanRoot(SUB, true), "amitdev.local");
         assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
@@ -378,7 +406,7 @@ class FrontDoorTaskBinderTest {
         storedForItsOwner(id);
         binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
         verify(store).stop(eq(id), eq(TaskStore.STOP_PERSON), any());
-        verify(capture, never()).capture(anyString(), any());
+        verify(capture, never()).capture(anyString(), any(), any());
 
         org.mockito.Mockito.reset(store);
         stopPressedBeforeTheRequest();
@@ -431,7 +459,7 @@ class FrontDoorTaskBinderTest {
         WordsOutcome o = bind(secondTurn);
         assertThat(o.outcome()).isEqualTo(WordsOutcome.Outcome.REFUSED);
         assertThat(o.detail()).contains("too many new messages");
-        verify(capture, times(1)).capture(anyString(), any());
+        verify(capture, times(1)).capture(anyString(), any(), any());
     }
 
     @Test
@@ -456,7 +484,7 @@ class FrontDoorTaskBinderTest {
 
         assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
         assertThat(h.taskRef()).isEqualTo(ref);
-        verify(capture, never()).capture(anyString(), any());
+        verify(capture, never()).capture(anyString(), any(), any());
         verify(store, never()).createTask(any(), any());
     }
 
@@ -465,7 +493,7 @@ class FrontDoorTaskBinderTest {
     void fallbackStored() {
         TaskSpec fb = new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
                 new CaptureInfo(CaptureMethod.FALLBACK, "timeout", "m", "h", "p", "v"));
-        when(capture.capture(anyString(), any())).thenReturn(new IntentCaptureService.CaptureResult(fb, "timeout", 4000,
+        when(capture.capture(anyString(), any(), any())).thenReturn(new IntentCaptureService.CaptureResult(fb, "timeout", 4000,
                 List.of(), Map.of()));
         when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
         when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"), true));
@@ -779,7 +807,7 @@ class FrontDoorTaskBinderTest {
                 .thenThrow(new TaskStore.TaskConflictException("different words"));
         WordsOutcome o = bind(consoleAttrs());
         assertThat(o.outcome()).isEqualTo(WordsOutcome.Outcome.CONFLICT);
-        verify(capture, never()).capture(anyString(), any());
+        verify(capture, never()).capture(anyString(), any(), any());
     }
 
     @Test
@@ -865,8 +893,7 @@ class FrontDoorTaskBinderTest {
         com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService audit =
                 mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
         binder.setAuditService(audit);
-        binder.setIntentFactsService(new IntentFactsService(props, store, new TaskStateRegistry(props),
-                mock(ToolLabelCatalog.class)));
+        binder.setIntentFactsService(financeFacts());
 
         Hop h = hop(consoleAttrs());
         binder.bind(h, humanRoot(SUB, true), "amitdev.local");

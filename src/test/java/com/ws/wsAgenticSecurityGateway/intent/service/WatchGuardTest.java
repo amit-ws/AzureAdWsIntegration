@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -103,6 +104,7 @@ class WatchGuardTest {
         HoldKeys keys = TestHoldKeys.of(TestCrypto.crypto(), TENANT);
         audit = mock(GatewayAuditService.class);
         service = new HoldService(props, store, keys, registry, labels, audit);
+        service.setKinds(TestKinds.financeEverywhere());
         newTask();
         logs = new ListAppender<>();
         logs.start();
