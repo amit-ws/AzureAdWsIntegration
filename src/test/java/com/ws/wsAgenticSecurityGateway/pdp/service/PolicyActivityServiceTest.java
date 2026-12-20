@@ -117,7 +117,7 @@ class PolicyActivityServiceTest {
 
     @Test
     void theRollUpNamesTheGatewaysIntentRules_soTheirDecisionsAreNotCountedAsAnotherPolicys() {
-        service.setIntentRuleSet(new IntentRuleSet(new CedarPolicyEngine()));
+        service.setSystemRules(new IntentRuleSet(new CedarPolicyEngine()));
         when(pdpRepo.aggregatePolicyActivity(anyString())).thenReturn(List.of());
         when(policyService.getAllPolicies()).thenReturn(List.of());
         when(pdpRepo.policyReportCoverage(eq("acme"), anyString())).thenReturn(List.of());

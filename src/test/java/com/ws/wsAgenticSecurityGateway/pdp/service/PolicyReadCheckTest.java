@@ -228,7 +228,7 @@ class PolicyReadCheckTest {
                     .isEqualTo("context.rootType == human");
             assertThat(only(HEAD + " when { context.hour >= 9 && };").part()).isEqualTo("&&");
             assertThat(only("Here is your policy: " + HEAD + ";").message()).startsWith("This part can't be read");
-            assertThat(only(HEAD + " when { context.rootType ==\"x\" } extra;").part()).isEqualTo("extra;");
+            assertThat(only(HEAD + " when { context.rootType ==\"human\" } extra;").part()).isEqualTo("extra;");
         }
 
         @Test
@@ -247,8 +247,12 @@ class PolicyReadCheckTest {
             assertThat(only(HEAD + " when { context.hour > 99999999999999999999 };").part())
                     .isEqualTo("99999999999999999999");
             assertThat(only(HEAD + " when { context.hour == -0 };").message()).isEqualTo(PolicyReadCheck.R18);
-            assertThat(only(HEAD + " when { context.hour > \"9\" };").message()).isEqualTo(PolicyReadCheck.R18);
-            assertThat(check(HEAD + " when { context.hour > 9223372036854775807 };")).isEmpty();
+            assertThat(only(HEAD + " when { context.hour > \"9\" };").message())
+                    .isEqualTo("Write numbers without quotes: 9, not \"9\".");
+            assertThat(only(HEAD + " when { context.hour > \"nine\" };").message()).isEqualTo(PolicyReadCheck.R18);
+            assertThat(only(HEAD + " when { context.hour > \"09\" };").message()).isEqualTo(PolicyReadCheck.R18);
+            assertThat(only(HEAD + " when { context.hour > \"-0\" };").message()).isEqualTo(PolicyReadCheck.R18);
+            assertThat(check(HEAD + " when { context.year > 9223372036854775807 };")).isEmpty();
         }
 
         @Test
@@ -280,8 +284,8 @@ class PolicyReadCheckTest {
         void unknownValueWithItsSuggestion() {
             Problem p = only(HEAD + " when { context.intentSendNotAskd == true };");
             assertThat(p.part()).isEqualTo("context.intentSendNotAskd");
-            assertThat(p.message()).isEqualTo("The gateway has no value called \"context.intentSendNotAskd\", so this "
-                    + "condition would always count as false. Did you mean \"context.intentSendNotAsked\"?");
+            assertThat(p.message()).isEqualTo("The gateway has no value called \"context.intentSendNotAskd\", so no "
+                    + "step has it and this condition could never be checked. Did you mean \"context.intentSendNotAsked\"?");
             assertThat(only(HEAD + " when { context.RootType == \"human\" };").message())
                     .endsWith("Did you mean \"context.rootType\"?");
         }
@@ -289,19 +293,21 @@ class PolicyReadCheckTest {
         @Test
         void unknownValueWithoutASuggestion() {
             assertThat(only(HEAD + " when { context.riskScore > 50 };").message())
-                    .isEqualTo("The gateway has no value called \"context.riskScore\", so this condition would always "
-                            + "count as false. To use a value of your own, add it as a custom attribute first.");
+                    .isEqualTo("The gateway has no value called \"context.riskScore\", so no step has it and this "
+                            + "condition could never be checked. To use a value of your own, add it as a custom "
+                            + "attribute first.");
         }
 
         @Test
         void wrongPrefixPointsToTheRightOne() {
             Problem p = only(HEAD + " when { principal.rootType == \"human\" };");
-            assertThat(p.message()).isEqualTo("The gateway has no agent detail called \"principal.rootType\", so this "
-                    + "condition would always count as false. Agent details are name, version, approvalStatus, "
+            assertThat(p.message()).isEqualTo("The gateway has no agent detail called \"principal.rootType\", so no "
+                    + "step has it and this condition could never be checked. Agent details are name, version, approvalStatus, "
                     + "sessionId, roles, realmRoles, clientRoles and groups. Did you mean \"context.rootType\"?");
             assertThat(only(HEAD + " when { resource.nam == \"x\" };").message())
-                    .isEqualTo("The gateway has no resource detail called \"resource.nam\", so this condition would "
-                            + "always count as false. Resource details are name, serverName, originalName and type. "
+                    .isEqualTo("The gateway has no resource detail called \"resource.nam\", so no step has it and "
+                            + "this condition could never be checked. Resource details are name, serverName, "
+                            + "originalName and type. "
                             + "Did you mean \"resource.name\"?");
         }
 
@@ -321,8 +327,8 @@ class PolicyReadCheckTest {
             Names names = new Names(Set.of("riskScore"), Set.of("region"));
             assertThat(PolicyReadCheck.check(HEAD + " when { context.riskScore > 50 };", names)).isEmpty();
             Problem p = PolicyReadCheck.check(HEAD + " when { context.region == \"eu\" };", names).get(0);
-            assertThat(p.message()).isEqualTo("The custom attribute \"region\" is switched off, so this condition would "
-                    + "always count as false. Switch it on first.");
+            assertThat(p.message()).isEqualTo("The custom attribute \"region\" is switched off, so no step gets its "
+                    + "value and this condition could never be checked. Switch it on first.");
         }
 
         @Test
@@ -343,7 +349,7 @@ class PolicyReadCheckTest {
         @Test
         void longPartsCut() {
             String name = "x".repeat(120);
-            Problem p = only(HEAD + " when { context.rootType == \"a\" " + name + " };");
+            Problem p = only(HEAD + " when { context.rootType == \"human\" " + name + " };");
             assertThat(p.part()).hasSize(83).endsWith("...");
         }
 

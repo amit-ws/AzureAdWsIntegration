@@ -734,6 +734,37 @@ public class IntentFactsService {
         }
     }
 
+    /**
+     * The facts a step would get from a person's request, for a policy test run (engine plan M6): the request, already
+     * read into {@code envelope}, is checked against the step as the request's first step, under the step's label as the
+     * gateway holds it now. Nothing is stored, reserved or counted: the request's state is a fresh one of its own.
+     *
+     * @param hop         the test step (its kind, public name and inputs)
+     * @param chain       the test step's delegation chain (root first)
+     * @param tenant      the admin's tenant
+     * @param envelope    the read request; never stored
+     * @param inputSchema the capability's registered input form (JSON), or null
+     */
+    public Map<String, Object> sampleFacts(Hop hop, ActChain chain, String tenant, TaskEnvelope envelope,
+                                           String inputSchema) {
+        TaskSpec spec = envelope.task();
+        CapabilityType type = hop.capabilityType();
+        boolean readByKind = type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE;
+        Optional<ToolLabel> label = readByKind ? Optional.empty() : labels.labelForHop(hop, tenant);
+        boolean toolChanged = !readByKind && label.isEmpty() && labels.changedForHop(hop, tenant).isPresent();
+        boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
+        boolean open = spec.open() || fallback;
+        Set<String> named = upper(spec.targets() == null ? List.of()
+                : spec.targets().stream().map(TaskTarget::value).toList());
+        Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
+                open, fallback, named, () -> gatewayOnly(hop, tenant));
+        TaskState state = new TaskState(true, Instant.ofEpochSecond(envelope.exp()));
+        boolean openRefused = !reading.off().off() && !reading.off().toHold().isEmpty()
+                && !state.wouldFitTargets(reading.off().toHold(), properties.getOpenTargetLimit());
+        return validFacts(hop, uuidOf(envelope.id()), spec, state, reading, openRefused, 1, 1,
+                allowance(named.size(), 0), open, fallback);
+    }
+
     /** Off task, and the unnamed companies an open read must hold room for. */
     record OffTask(boolean off, String why, Set<String> toHold) {
         static final OffTask ON = new OffTask(false, null, Set.of());

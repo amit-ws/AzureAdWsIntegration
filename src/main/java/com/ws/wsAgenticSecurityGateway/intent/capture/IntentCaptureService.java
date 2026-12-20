@@ -142,12 +142,21 @@ public class IntentCaptureService {
      * @param forms the request forms the door's pack has in force
      */
     public CaptureResult capture(String words, PackStore.DoorForms forms) {
-        CaptureResult r = read(words, forms == null ? PackStore.DoorForms.NONE : forms);
+        CaptureResult r = read(words, forms == null ? PackStore.DoorForms.NONE : forms, true);
         ReaderHealth h = health;
         if (h != null && !ReaderCauses.NO_FORM_CAUSE.equals(r.outcome())) {
             h.outcome(r.outcome()); // a door with no form for this request says nothing about the reader's health
         }
         return r;
+    }
+
+    /**
+     * The same reading of an admin's sample request, for a policy test run (engine plan M6): read exactly as a
+     * person's message through the door's forms, but the reader's health isn't told about it, so the Request reader
+     * card shows only what people's requests found. Never throws.
+     */
+    public CaptureResult captureSample(String words, PackStore.DoorForms forms) {
+        return read(words, forms == null ? PackStore.DoorForms.NONE : forms, false);
     }
 
     /** The reader on its own, every part allowed: for the reader's own checks only, never for a person's request. */
@@ -158,7 +167,7 @@ public class IntentCaptureService {
     /** Every part a request can have: what the reader's own checks read with. */
     static final PackStore.DoorForms EVERY_PART = new PackStore.DoorForms(PackFile.PARTS, null);
 
-    private CaptureResult read(String words, PackStore.DoorForms forms) {
+    private CaptureResult read(String words, PackStore.DoorForms forms, boolean counts) {
         long t0 = System.nanoTime();
         if (words == null || words.isBlank()) {
             return fallback("no-words", t0, List.of(), Map.of());
@@ -174,7 +183,7 @@ public class IntentCaptureService {
             try (LocalModelSlot.Lease lease = s == null ? LocalModelSlot.Lease.NONE : s.reading()) {
                 answer = client.ask(systemPrompt, words, schemaJson);
             }
-            ReaderHealth h = health;
+            ReaderHealth h = counts ? health : null;
             if (h != null) {
                 if (answer.ok()) {
                     h.answered(answer.servedModel());
@@ -263,7 +272,7 @@ public class IntentCaptureService {
      * (step 19).
      */
     void warmUp() {
-        CaptureResult r = read(WARM_UP_WORDS, EVERY_PART); // the reader's own check, not a person's request
+        CaptureResult r = read(WARM_UP_WORDS, EVERY_PART, true); // the reader's own check, not a person's request
         if ("MODEL".equals(r.outcome())) {
             log.info("Capture warm-up done in {} ms {}", r.latencyMs(), timingSummary(r.timings()));
         } else {

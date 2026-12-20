@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -48,15 +49,22 @@ public final class PolicyReadCheck {
     /**
      * The names a policy may read beyond the engine's own: values worked out on each step (such as the intent values)
      * and the tenant's switched-on custom attributes. {@code switchedOff} holds the tenant's switched-off attributes,
-     * which a policy can't name while they are off.
+     * which a policy can't name while they are off. {@code types} holds the kind of each of these values (engine plan
+     * M6), so a comparison that can't work on it is refused; a name without one is read without that check.
      */
-    public record Names(Set<String> context, Set<String> switchedOff) {
+    public record Names(Set<String> context, Set<String> switchedOff, Map<String, PolicyValueType> types) {
         /** The engine's own names only. */
-        public static final Names BUILT_IN = new Names(Set.of(), Set.of());
+        public static final Names BUILT_IN = new Names(Set.of(), Set.of(), Map.of());
 
         public Names {
             context = context == null ? Set.of() : Set.copyOf(context);
             switchedOff = switchedOff == null ? Set.of() : Set.copyOf(switchedOff);
+            types = types == null ? Map.of() : Map.copyOf(types);
+        }
+
+        /** Names without their kinds. */
+        public Names(Set<String> context, Set<String> switchedOff) {
+            this(context, switchedOff, Map.of());
         }
     }
 
@@ -89,6 +97,12 @@ public final class PolicyReadCheck {
     static final String R15 = "\"||\" (or) can't be used. Write each alternative as its own policy.";
     static final String R16 = "\"!\" (not) can't be used. Write the opposite comparison instead, like != in place of ==.";
     static final String R18 = "Use whole numbers without leading zeros, like 9 or 120.";
+
+    /** A number in quotes after > or <: the quotes are the problem, so the message says so with its own value. */
+    static String quotedNumber(String value) {
+        return value != null && value.matches("0|-?[1-9][0-9]{0,17}")
+                ? "Write numbers without quotes: " + value + ", not \"" + value + "\"." : R18;
+    }
     static final String R19 = "Empty quotes can't be compared. Put a value between them.";
     static final String AGENT_DETAIL_LIST = " Agent details are name, version, approvalStatus, sessionId, roles, "
             + "realmRoles, clientRoles and groups.";
@@ -222,18 +236,19 @@ public final class PolicyReadCheck {
     }
 
     static String r22(String name, String suggestion) {
-        return "The gateway has no value called \"context." + name + "\", so this condition would always count as "
-                + "false." + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : ADD_ATTRIBUTE);
+        return "The gateway has no value called \"context." + name + "\", so no step has it and this condition could "
+                + "never be checked." + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : ADD_ATTRIBUTE);
     }
 
     static String r23(String name, String suggestion) {
-        return "The gateway has no agent detail called \"principal." + name + "\", so this condition would always count "
-                + "as false." + AGENT_DETAIL_LIST + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : "");
+        return "The gateway has no agent detail called \"principal." + name + "\", so no step has it and this condition "
+                + "could never be checked." + AGENT_DETAIL_LIST
+                + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : "");
     }
 
     static String r24(String name, String suggestion) {
-        return "The gateway has no resource detail called \"resource." + name + "\", so this condition would always "
-                + "count as false." + RESOURCE_DETAIL_LIST
+        return "The gateway has no resource detail called \"resource." + name + "\", so no step has it and this "
+                + "condition could never be checked." + RESOURCE_DETAIL_LIST
                 + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : "");
     }
 
@@ -242,9 +257,48 @@ public final class PolicyReadCheck {
                 + ".contains(\"value\") to check for one item.";
     }
 
+    static String r32(String written) {
+        return "\"" + written + "\" is a yes/no value. Compare it with == or != and true or false, without quotes.";
+    }
+
+    static String r33(String written) {
+        return "\"" + written + "\" is a number. Compare it with a number without quotes, using ==, !=, >, >=, < or <=.";
+    }
+
+    static String r34(String written, Long min, Long max) {
+        String range = min != null && max != null ? "runs from " + min + " to " + max
+                : min != null ? "is always " + min + " or more" : "is always " + max + " or less";
+        return "\"" + written + "\" " + range + ", so this condition would always count as false.";
+    }
+
+    static String r35(String written, List<String> words) {
+        return "\"" + written + "\" is one of these words: " + String.join(", ", words) + ". Compare it with == or != "
+                + "and one of them in quotes, like " + written + " == \"" + words.get(0) + "\".";
+    }
+
+    static String r36(String written, String value, List<String> words, boolean notEqual, String suggestion) {
+        return "\"" + written + "\" is never \"" + cut(value) + "\": it is one of " + String.join(", ", words)
+                + ". So this condition would always count as " + (notEqual ? "true" : "false") + "."
+                + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : "");
+    }
+
+    static String r37(String written) {
+        return "\"" + written + "\" is text. Put the value in quotes and compare it with ==, !=, like or .contains.";
+    }
+
+    static String r38(String written, String name) {
+        return "\"" + written + "\" is a list, so it can't be compared with == or !=. Use principal." + name
+                + ".contains(\"value\") to check for one item.";
+    }
+
+    static String r39(String written, String value, List<String> words) {
+        return "\"" + written + "\" is one of " + String.join(", ", words) + ", and \"" + cut(value) + "\" fits none "
+                + "of them, so this condition would always count as false.";
+    }
+
     static String r26(String name) {
-        return "The custom attribute \"" + name + "\" is switched off, so this condition would always count as false. "
-                + "Switch it on first.";
+        return "The custom attribute \"" + name + "\" is switched off, so no step gets its value and this condition could "
+                + "never be checked. Switch it on first.";
     }
 
     static String r30(int length) {
@@ -362,6 +416,10 @@ public final class PolicyReadCheck {
         final List<String> unlessParts = new ArrayList<>();
         int headStart;
         int headEnd;
+        /** How the last compared value was written: "text" (quoted), "number" or "yes/no" (true or false). */
+        String form;
+        /** Set when the value just read was refused on its own (empty, a banned character, not a whole number). */
+        boolean valueRefused;
 
         Reader(String s, Names names) {
             this.s = s;
@@ -463,8 +521,10 @@ public final class PolicyReadCheck {
             i = end + 1;
             if (v.isEmpty()) {
                 problem("\"\"", R19);
+                valueRefused = true;
             } else if (v.contains("//") || v.contains("&&") || v.contains("}") || v.contains("\\")) {
                 problems.add(new Problem(cut(v), r20(v)));
+                valueRefused = true;
             }
             return v;
         }
@@ -501,6 +561,7 @@ public final class PolicyReadCheck {
             }
             if (!shaped || !fits) {
                 problem(n.isEmpty() ? partFrom(start) : n, R18);
+                valueRefused = true;
             }
             return n;
         }
@@ -999,6 +1060,7 @@ public final class PolicyReadCheck {
             String written = source + "." + name;
             String op;
             String value;
+            valueRefused = false;
             if (peek() == '.') {
                 int dot = i;
                 i++;
@@ -1014,6 +1076,7 @@ public final class PolicyReadCheck {
                 }
                 i++;
                 op = "CONTAINS";
+                form = "text";
             } else {
                 boolean spaced = ws();
                 if (startsWith("==") || startsWith("!=")) {
@@ -1043,26 +1106,120 @@ public final class PolicyReadCheck {
                     }
                     value = quoted();
                     op = "LIKE";
+                    form = "text";
                     if (source.equals("principal") && CedarPolicyEngine.LIST_DETAILS.contains(name)) {
                         problem(written, r25(name));
                     }
                 }
             }
-            nameCheck(source, name, written);
+            if (nameCheck(source, name, written) && !valueRefused) {
+                // A value refused on its own is reported once, not again for its kind.
+                typeCheck(source, name, op, value, written, s.substring(start, i));
+            }
             into.add(new CedarPolicyEngine.ReadCondition(source.toUpperCase(Locale.ROOT), op, name, value, null));
+        }
+
+        /**
+         * The comparison against the value's kind (engine plan M6): only comparisons that can work on that kind of value,
+         * and none that could never be true (a number outside the value's range, a word it never has). A list's
+         * "like" is refused while reading it (R25).
+         */
+        void typeCheck(String source, String name, String op, String value, String written, String part) {
+            PolicyValueType type = PolicySchema.builtIn(source, name);
+            if (type == null && source.equals("context")) {
+                type = names.types().get(name);
+            }
+            if (type == null) {
+                return;
+            }
+            boolean numeric = op.equals("GT") || op.equals("GTE") || op.equals("LT") || op.equals("LTE");
+            boolean equality = op.equals("EQ") || op.equals("NEQ");
+            if (numeric && "text".equals(form)) {
+                return; // a quoted value after > or < is refused already (R18)
+            }
+            switch (type.kind()) {
+                case YES_NO -> {
+                    if (!equality || !"yes/no".equals(form)) {
+                        problem(part, r32(written));
+                    }
+                }
+                case NUMBER -> {
+                    if (!(equality || numeric) || !"number".equals(form)) {
+                        problem(part, r33(written));
+                    } else if (neverTrue(op, Long.parseLong(value), type.min(), type.max())) {
+                        problem(part, r34(written, type.min(), type.max()));
+                    }
+                }
+                case WORDS -> {
+                    if (numeric || (equality && !"text".equals(form))) {
+                        problem(part, r35(written, type.words()));
+                    } else if (equality && !type.words().contains(value)) {
+                        problem(part, r36(written, value, type.words(), op.equals("NEQ"), closest(value, type.words())));
+                    } else if (op.equals("LIKE")
+                            && type.words().stream().noneMatch(w -> CedarPolicyEngine.wildcard(w, value))) {
+                        problem(part, r39(written, value, type.words()));
+                    } else if (op.equals("CONTAINS") && type.words().stream().noneMatch(w -> w.contains(value))) {
+                        problem(part, r39(written, value, type.words()));
+                    }
+                }
+                case TEXT -> {
+                    if (numeric || (equality && !"text".equals(form))) {
+                        problem(part, r37(written));
+                    }
+                }
+                case LIST -> {
+                    if (equality || numeric) {
+                        problem(part, r38(written, name));
+                    }
+                }
+            }
+        }
+
+        /** True when a number compared this way could never be true for a value from {@code min} to {@code max}. */
+        static boolean neverTrue(String op, long v, Long min, Long max) {
+            return switch (op) {
+                case "EQ" -> (min != null && v < min) || (max != null && v > max);
+                case "GT" -> max != null && v >= max;
+                case "GTE" -> max != null && v > max;
+                case "LT" -> min != null && v <= min;
+                case "LTE" -> min != null && v < min;
+                default -> false;
+            };
+        }
+
+        /** The word written the same ignoring case, else the closest within two edits, else null. */
+        static String closest(String value, List<String> words) {
+            for (String w : words) {
+                if (w.equalsIgnoreCase(value)) {
+                    return w;
+                }
+            }
+            String best = null;
+            int bestDistance = 3;
+            for (String w : words) {
+                int d = distance(value.toLowerCase(Locale.ROOT), w.toLowerCase(Locale.ROOT));
+                if (d < bestDistance) {
+                    bestDistance = d;
+                    best = w;
+                }
+            }
+            return best;
         }
 
         String comparedValue(int start) {
             char c = peek();
             if (c == '"') {
+                form = "text";
                 return quoted();
             }
             if (c == '-' || Character.isDigit(c)) {
+                form = "number";
                 return number();
             }
             String w = word();
             if (w.equalsIgnoreCase("true") || w.equalsIgnoreCase("false")) {
                 keyword(w, w.toLowerCase(Locale.ROOT));
+                form = "yes/no";
                 return w.toLowerCase(Locale.ROOT);
             }
             throw unreadable(start);
@@ -1071,38 +1228,47 @@ public final class PolicyReadCheck {
         String numberOnly(int start) {
             char c = peek();
             if (c == '-' || Character.isDigit(c)) {
+                form = "number";
                 return number();
             }
             if (c == '"') {
                 int at = i;
                 String v = quoted();
-                problem(s.substring(at, i), R18);
+                problem(s.substring(at, i), quotedNumber(v));
+                valueRefused = true;
+                form = "text";
                 return v;
             }
             throw stop(partFrom(start), R18);
         }
 
-        void nameCheck(String source, String name, String written) {
+        /** The name must be one a policy may read here; true when it is. */
+        boolean nameCheck(String source, String name, String written) {
             switch (source) {
                 case "context" -> {
                     if (CedarPolicyEngine.CONTEXT_NAMES.contains(name) || names.context().contains(name)) {
-                        return;
+                        return true;
                     }
                     if (names.switchedOff().contains(name)) {
                         problem(written, r26(name));
-                        return;
+                        return false;
                     }
                     problem(written, r22(name, suggestion(source, name)));
+                    return false;
                 }
                 case "principal" -> {
                     if (!CedarPolicyEngine.AGENT_DETAILS.contains(name)) {
                         problem(written, r23(name, suggestion(source, name)));
+                        return false;
                     }
+                    return true;
                 }
                 default -> {
                     if (!CedarPolicyEngine.RESOURCE_DETAILS.contains(name)) {
                         problem(written, r24(name, suggestion(source, name)));
+                        return false;
                     }
+                    return true;
                 }
             }
         }

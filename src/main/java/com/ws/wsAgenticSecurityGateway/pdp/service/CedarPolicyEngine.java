@@ -1,6 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.pdp.service;
 
-import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
@@ -43,6 +42,38 @@ public class CedarPolicyEngine implements AskReasons {
 
         List<Condition> whenConditions = new ArrayList<>();
         List<Condition> unlessConditions = new ArrayList<>();
+
+        /** One of the gateway's own rules (engine plan M6), as the row it was compiled from says. */
+        boolean system;
+
+        String ref() {
+            return id != null ? id : name;
+        }
+    }
+
+    /** A condition's, or a policy's, answer for one request (engine plan M6). */
+    private enum Truth { TRUE, FALSE, MISSING }
+
+    /**
+     * A policy's or a condition's answer: it holds, it doesn't, or it can't be told because a value it reads isn't on
+     * the request ({@code value}, as a policy writes it), or isn't a number where a number is compared
+     * ({@code notNumber}).
+     */
+    private record Answer(Truth truth, String value, boolean notNumber) {
+        static final Answer TRUE = new Answer(Truth.TRUE, null, false);
+        static final Answer FALSE = new Answer(Truth.FALSE, null, false);
+
+        static Answer of(boolean holds) {
+            return holds ? TRUE : FALSE;
+        }
+    }
+
+    /** A policy that couldn't be checked for a request, and why. */
+    private record Unchecked(String ref, String value, boolean notNumber) {
+        String why() {
+            return notNumber ? "it compares " + value + " as a number, and this request's value isn't one"
+                    : "it reads " + value + ", which this request doesn't have";
+        }
     }
 
     private static class Condition {
@@ -193,6 +224,14 @@ public class CedarPolicyEngine implements AskReasons {
         List<ParsedPolicy> view(RuleView view) {
             return view == RuleView.WITHOUT_INTENT ? withoutIntent : full;
         }
+
+        /**
+         * How many stored policies the set holds, the gateway's own rules not counted. A stored policy that reads values
+         * worked out from the person's request is only in the view with intent, so the count is taken there.
+         */
+        int stored() {
+            return (int) full.stream().filter(p -> !p.system).count();
+        }
     }
 
     /**
@@ -236,8 +275,8 @@ public class CedarPolicyEngine implements AskReasons {
         ParsedSet parsed = parse(rows);
         globalPolicies = parsed;
         log.info("Cedar: loaded {} policy(ies) into the combined fallback set ({} with the intent rules)",
-                parsed.withoutIntent().size(), parsed.full().size());
-        return parsed.withoutIntent().size();
+                parsed.stored(), parsed.full().size());
+        return parsed.stored();
     }
 
     /** Load/replace one tenant's isolated policy set (blank tenant → the fallback set). Counts as {@link #reloadGlobal}. */
@@ -248,8 +287,8 @@ public class CedarPolicyEngine implements AskReasons {
         ParsedSet parsed = parse(rows);
         policiesByTenant.put(tenant, parsed);
         log.info("Cedar: loaded {} policy(ies) for tenant '{}' ({} with the intent rules)",
-                parsed.withoutIntent().size(), tenant, parsed.full().size());
-        return parsed.withoutIntent().size();
+                parsed.stored(), tenant, parsed.full().size());
+        return parsed.stored();
     }
 
     /** Parse both views. A row in both is parsed once and shared, so an unparseable one is reported once. */
@@ -275,6 +314,9 @@ public class CedarPolicyEngine implements AskReasons {
                 pp = seen.get(entity);
             } else {
                 pp = parsePolicy(entity.getPolicyText(), entity.getPolicyName());
+                if (pp != null) {
+                    pp.system = entity.isSystemRule();
+                }
                 seen.put(entity, pp);
                 if (pp == null) {
                     log.warn("Cedar: Skipped unparseable policy: {} | text='{}'",
@@ -308,7 +350,7 @@ public class CedarPolicyEngine implements AskReasons {
             try {
                 ParsedSet parsed = parse(loader.load(t));
                 log.info("Cedar: lazily loaded {} policy(ies) for tenant '{}' on first use ({} with the intent rules)",
-                        parsed.withoutIntent().size(), t, parsed.full().size());
+                        parsed.stored(), t, parsed.full().size());
                 return parsed;
             } catch (Exception e) {
                 log.error("Cedar: lazy policy load for tenant '{}' failed — treating as no policies (deny): {}",
@@ -338,14 +380,13 @@ public class CedarPolicyEngine implements AskReasons {
 
     /** True if ANY tenant slot or the fallback set has stored policies (coarse status/stats; intent rules not counted). */
     public boolean hasPolicies() {
-        return !globalPolicies.withoutIntent().isEmpty()
-                || policiesByTenant.values().stream().anyMatch(s -> !s.withoutIntent().isEmpty());
+        return globalPolicies.stored() > 0 || policiesByTenant.values().stream().anyMatch(s -> s.stored() > 0);
     }
 
     /** True if the given tenant has stored policies loaded (no lazy-load side effect — for stats; intent rules not counted). */
     public boolean hasPolicies(String tenant) {
         ParsedSet p = (tenant == null || tenant.isBlank()) ? globalPolicies : policiesByTenant.get(tenant);
-        return p != null && !p.withoutIntent().isEmpty();
+        return p != null && p.stored() > 0;
     }
 
     /** For tests: every rule of the combined fallback set (null tenant), at the current time. */
@@ -423,6 +464,11 @@ public class CedarPolicyEngine implements AskReasons {
             Set<String> matchedPermitPolicies = new LinkedHashSet<>();
             Set<String> matchedForbidPolicies = new LinkedHashSet<>();
             Set<String> matchedApprovalPolicies = new LinkedHashSet<>();
+            // Policies a value they read was missing for (engine plan M6): a forbid or an ask that couldn't be checked
+            // may still decide the answer; a permit that couldn't be checked never grants.
+            List<Unchecked> uncheckedForbids = new ArrayList<>();
+            List<Unchecked> uncheckedAsks = new ArrayList<>();
+            List<Unchecked> uncheckedPermits = new ArrayList<>();
 
             for (ParsedPolicy policy : policies) {
                 // One line per policy per decision: DEBUG, so the decision's own summary line stays readable at INFO.
@@ -435,13 +481,23 @@ public class CedarPolicyEngine implements AskReasons {
                         policy.resourceType, policy.resourceEntityId, ctx.resourceType, ctx.resourceId,
                         (java.util.Objects.equals(policy.resourceType, ctx.resourceType) || policy.resourceType == null)
                                 && (java.util.Objects.equals(policy.resourceEntityId, ctx.resourceId) || policy.resourceEntityId == null));
-                if (matches(policy, ctx)) {
-                    String policyRef = policy.id != null ? policy.id : policy.name;
-
+                Answer answer = matches(policy, ctx);
+                String policyRef = policy.ref();
+                if (answer.truth() == Truth.MISSING) {
+                    Unchecked u = new Unchecked(policyRef, answer.value(), answer.notNumber());
+                    if (!"forbid".equals(policy.effect)) {
+                        uncheckedPermits.add(u);
+                    } else if (policy.requiresApproval) {
+                        uncheckedAsks.add(u);
+                    } else {
+                        uncheckedForbids.add(u);
+                    }
+                } else if (answer.truth() == Truth.TRUE) {
                     if ("forbid".equals(policy.effect) && policy.requiresApproval) {
                         // An "ask" rule: remember it and keep scanning, so a later hard forbid still wins.
                         matchedApprovalPolicies.add(policyRef);
                     } else if ("forbid".equals(policy.effect)) {
+                        // A forbid that holds decides, whatever any policy that couldn't be checked would have said.
                         matchedForbidPolicies.add(policyRef);
                         long duration = System.currentTimeMillis() - startTime;
                         decisionLog(shadow, "Cedar: agent={}, action={}, resource={} → DENY ({}ms, forbid={}, short-circuit)",
@@ -456,30 +512,67 @@ public class CedarPolicyEngine implements AskReasons {
 
             long duration = System.currentTimeMillis() - startTime;
 
+            // Fail closed (engine plan M6): the answer with every policy that couldn't be checked left out, and the
+            // answer with each such forbid and ask applying. When they differ, the missing value decides, so the request
+            // is denied with an error naming the policy and the value; when they agree, that answer stands.
+            String leftOut = !matchedPermitPolicies.isEmpty()
+                    ? (matchedApprovalPolicies.isEmpty() ? "ALLOW" : "REQUIRE_APPROVAL") : "DENY";
+            String applying = !uncheckedForbids.isEmpty() ? "DENY" : !matchedPermitPolicies.isEmpty()
+                    ? (matchedApprovalPolicies.isEmpty() && uncheckedAsks.isEmpty() ? "ALLOW" : "REQUIRE_APPROVAL")
+                    : "DENY";
+            List<Unchecked> unchecked = new ArrayList<>(uncheckedForbids);
+            unchecked.addAll(uncheckedAsks);
+            unchecked.addAll(uncheckedPermits);
+            String uncheckedNote = uncheckedNote(unchecked);
+            if (!leftOut.equals(applying)) {
+                Unchecked first = !uncheckedForbids.isEmpty() ? uncheckedForbids.get(0) : uncheckedAsks.get(0);
+                String reason = "Policy '" + first.ref() + "' couldn't be checked: " + first.why()
+                        + ", so the request is denied (fail-closed).";
+                if (shadow) {
+                    log.debug("Cedar: agent={}, action={}, resource={} → DENY ({}ms, {}) (not enforced)",
+                            request.getAgentName(), request.getAction(), request.getResourceName(), duration, reason);
+                } else {
+                    log.warn("Cedar: agent={}, action={}, resource={} → DENY ({}ms, {})",
+                            request.getAgentName(), request.getAction(), request.getResourceName(), duration, reason);
+                }
+                return PolicyEvaluationResult.builder()
+                        .decision("DENY")
+                        .matchedPolicies(Set.of())
+                        .reason(reason)
+                        .decisionBasis("EVAL_ERROR")
+                        .evaluationDurationMs(duration)
+                        .hasErrors(true)
+                        .diagnostics(uncheckedNote)
+                        .build();
+            }
+            if (uncheckedNote != null) {
+                log.debug("Cedar: {} (the answer is the same either way)", uncheckedNote);
+            }
+
             if (!matchedPermitPolicies.isEmpty() && !matchedApprovalPolicies.isEmpty()) {
                 // Allowed by a permit, but an ask rule matched: the person must approve. With no permit the
                 // request falls through to DENY below, because an ask rule can never create a permission.
                 decisionLog(shadow, "Cedar: agent={}, action={}, resource={} → REQUIRE_APPROVAL ({}ms, permit={}, ask={})",
                         request.getAgentName(), request.getAction(),
                         request.getResourceName(), duration, matchedPermitPolicies, matchedApprovalPolicies);
-                return PolicyEvaluationResult.requireApproval(matchedApprovalPolicies, duration);
+                return withNote(PolicyEvaluationResult.requireApproval(matchedApprovalPolicies, duration), uncheckedNote);
             }
 
             if (!matchedPermitPolicies.isEmpty()) {
                 decisionLog(shadow, "Cedar: agent={}, action={}, resource={} → ALLOW ({}ms, permit={})",
                         request.getAgentName(), request.getAction(),
                         request.getResourceName(), duration, matchedPermitPolicies);
-                return PolicyEvaluationResult.allow(matchedPermitPolicies, duration);
+                return withNote(PolicyEvaluationResult.allow(matchedPermitPolicies, duration), uncheckedNote);
             }
 
             String diagnostic = null;
             for (ParsedPolicy policy : policies) {
-                String policyRef = policy.id != null ? policy.id : policy.name;
-                // The intent gate is a forbid-with-unless that matches every step; it is never the missing permit's
-                // cause, so it isn't named here.
+                String policyRef = policy.ref();
+                // The gateway's own gate is a forbid-with-unless that matches every step; it is never the missing
+                // permit's cause, so it isn't named here.
                 if ("forbid".equals(policy.effect)
                         && !policy.unlessConditions.isEmpty()
-                        && !IntentRules.isIntentRule(policyRef)
+                        && !policy.system
                         && matchesIgnoringUnless(policy, ctx)) {
                     diagnostic = String.format(
                             "Policy '%s' is a forbid-with-unless that exempted this request, "
@@ -500,14 +593,16 @@ public class CedarPolicyEngine implements AskReasons {
                     request.getAgentName(), request.getAction(),
                     request.getResourceName(), duration);
 
-            if (diagnostic != null) {
+            String notes = diagnostic == null ? uncheckedNote
+                    : uncheckedNote == null ? diagnostic : diagnostic + " " + uncheckedNote;
+            if (notes != null) {
                 return PolicyEvaluationResult.builder()
                         .decision("DENY")
                         .matchedPolicies(Set.of())
                         .reason("No matching permit policy (default deny)")
                         .decisionBasis("DEFAULT_DENY")
                         .evaluationDurationMs(duration)
-                        .diagnostics(diagnostic)
+                        .diagnostics(notes)
                         .build();
             }
             return PolicyEvaluationResult.deny(Set.of(), duration);
@@ -534,6 +629,82 @@ public class CedarPolicyEngine implements AskReasons {
                     .diagnostics(e.getMessage())
                     .build();
         }
+    }
+
+    /** The policies that couldn't be checked for a request, in one line for the diagnostics; null when none. */
+    private static String uncheckedNote(List<Unchecked> unchecked) {
+        if (unchecked.isEmpty()) {
+            return null;
+        }
+        StringBuilder b = new StringBuilder("Couldn't be checked: ");
+        for (int i = 0; i < unchecked.size(); i++) {
+            Unchecked u = unchecked.get(i);
+            b.append(i == 0 ? "" : "; ").append("policy '").append(u.ref()).append("' (").append(u.why()).append(")");
+        }
+        return b.append(".").toString();
+    }
+
+    private static PolicyEvaluationResult withNote(PolicyEvaluationResult r, String note) {
+        return note == null ? r : r.toBuilder().diagnostics(note).build();
+    }
+
+    /** How one policy answered a dry-run request (engine plan M6). */
+    public enum PolicyState { APPLIES, DOES_NOT_APPLY, COULD_NOT_CHECK }
+
+    /**
+     * One policy's answer in a dry run: the row it came from (its place in the list given), its id, whether it permits
+     * or forbids, whether it asks the person, whether it is one of the gateway's own rules, its answer, and when it
+     * couldn't be checked, the value it reads as a policy writes it and whether that value was there but wasn't a
+     * number.
+     */
+    public record PolicyAnswer(int row, String id, boolean permit, boolean asks, boolean system, PolicyState state,
+                               String value, boolean notNumber) {
+    }
+
+    /** A dry run's decision, made exactly as a live one, and every policy's own answer, in the order given. */
+    public record Explained(PolicyEvaluationResult result, List<PolicyAnswer> answers) {
+    }
+
+    /**
+     * Dry-run the request against explicit policy rows, like {@link #evaluateEntities}, and also say how each policy
+     * answered it, every one of them (not only the one that decided). Parses on the fly; touches no loaded slot. A row
+     * that can't be parsed has no answer, as it has no part in the decision.
+     */
+    public Explained explain(List<GatewayPolicyEntity> policies, PolicyEvaluationRequest request, Instant at) {
+        List<ParsedPolicy> parsed = new ArrayList<>();
+        List<Integer> rows = new ArrayList<>();
+        List<GatewayPolicyEntity> given = policies == null ? List.of() : policies;
+        for (int i = 0; i < given.size(); i++) {
+            GatewayPolicyEntity e = given.get(i);
+            ParsedPolicy pp = parsePolicy(e.getPolicyText(), e.getPolicyName());
+            if (pp == null) {
+                log.warn("Cedar: Skipped unparseable policy in a dry run: {}", e.getPolicyName());
+                continue;
+            }
+            pp.system = e.isSystemRule();
+            parsed.add(pp);
+            rows.add(i);
+        }
+        PolicyEvaluationResult result = evaluateParsed(parsed, "test", request, at, false);
+        List<PolicyAnswer> answers = new ArrayList<>(parsed.size());
+        try {
+            EvalContext ctx = buildEvalContext(request, at);
+            for (int k = 0; k < parsed.size(); k++) {
+                ParsedPolicy p = parsed.get(k);
+                Answer a = matches(p, ctx);
+                PolicyState state = switch (a.truth()) {
+                    case TRUE -> PolicyState.APPLIES;
+                    case FALSE -> PolicyState.DOES_NOT_APPLY;
+                    case MISSING -> PolicyState.COULD_NOT_CHECK;
+                };
+                answers.add(new PolicyAnswer(rows.get(k), p.ref(), !"forbid".equals(p.effect), p.requiresApproval,
+                        p.system, state, a.value(), a.notNumber()));
+            }
+        } catch (RuntimeException e) {
+            log.warn("Cedar: the dry run's per-policy answers couldn't be worked out: {}", e.toString());
+            answers.clear();
+        }
+        return new Explained(result, List.copyOf(answers));
     }
 
     /**
@@ -1001,7 +1172,8 @@ public class CedarPolicyEngine implements AskReasons {
         return (values == null || values.isEmpty()) ? "" : String.join(" ", values);
     }
 
-    private boolean matches(ParsedPolicy policy, EvalContext ctx) {
+    /** The first part of a policy: its principal, action and resource. Never depends on a value that could be missing. */
+    private static boolean headMatches(ParsedPolicy policy, EvalContext ctx) {
         if (policy.principalType != null && !policy.principalType.equalsIgnoreCase(ctx.principalType)) {
             return false;
         }
@@ -1023,38 +1195,52 @@ public class CedarPolicyEngine implements AskReasons {
         if (policy.resourceEntityId != null && !policy.resourceEntityId.equals(ctx.resourceId)) {
             return false;
         }
-        if (policy.resourceEntityIds != null && !policy.resourceEntityIds.isEmpty()
-                && policy.resourceEntityIds.stream().noneMatch(r -> r.equals(ctx.resourceId))) {
-            return false;
-        }
-
-        for (Condition cond : policy.whenConditions) {
-            if (!evaluateCondition(cond, ctx)) {
-                return false;
-            }
-        }
-
-        for (Condition cond : policy.unlessConditions) {
-            if (evaluateCondition(cond, ctx)) {
-                return false;
-            }
-        }
-
-        return true;
+        return policy.resourceEntityIds == null || policy.resourceEntityIds.isEmpty()
+                || policy.resourceEntityIds.stream().anyMatch(r -> r.equals(ctx.resourceId));
     }
 
-    private boolean matchesIgnoringUnless(ParsedPolicy policy, EvalContext ctx) {
-        if (policy.principalType != null && !policy.principalType.equalsIgnoreCase(ctx.principalType)) return false;
-        if (policy.principalEntityId != null && !policy.principalEntityId.equals(ctx.principalId)) return false;
-        if (policy.actionId != null && !policy.actionId.equalsIgnoreCase(ctx.action)) return false;
-        if (policy.actionIds != null && !policy.actionIds.isEmpty()
-                && policy.actionIds.stream().noneMatch(a -> a.equalsIgnoreCase(ctx.action))) return false;
-        if (policy.resourceType != null && !policy.resourceType.equalsIgnoreCase(ctx.resourceType)) return false;
-        if (policy.resourceEntityId != null && !policy.resourceEntityId.equals(ctx.resourceId)) return false;
-        if (policy.resourceEntityIds != null && !policy.resourceEntityIds.isEmpty()
-                && policy.resourceEntityIds.stream().noneMatch(r -> r.equals(ctx.resourceId))) return false;
+    /**
+     * Whether the policy applies to the request (engine plan M6): the head must match, every {@code when} condition
+     * hold and no {@code unless} condition hold. A condition on a value the request doesn't have is neither true nor
+     * false, so the conditions join the three-valued way: one that is false decides on its own (a false {@code when},
+     * a true {@code unless}); otherwise one that couldn't be told leaves the whole policy untold, naming the first such
+     * value.
+     */
+    private Answer matches(ParsedPolicy policy, EvalContext ctx) {
+        if (!headMatches(policy, ctx)) {
+            return Answer.FALSE;
+        }
+        Answer untold = null;
         for (Condition cond : policy.whenConditions) {
-            if (!evaluateCondition(cond, ctx)) return false;
+            Answer a = evaluateCondition(cond, ctx);
+            if (a.truth() == Truth.FALSE) {
+                return Answer.FALSE;
+            }
+            if (a.truth() == Truth.MISSING && untold == null) {
+                untold = a;
+            }
+        }
+        for (Condition cond : policy.unlessConditions) {
+            Answer a = evaluateCondition(cond, ctx);
+            if (a.truth() == Truth.TRUE) {
+                return Answer.FALSE;
+            }
+            if (a.truth() == Truth.MISSING && untold == null) {
+                untold = a;
+            }
+        }
+        return untold != null ? untold : Answer.TRUE;
+    }
+
+    /** For the default-deny note only: the head matches and every {@code when} condition holds for certain. */
+    private boolean matchesIgnoringUnless(ParsedPolicy policy, EvalContext ctx) {
+        if (!headMatches(policy, ctx)) {
+            return false;
+        }
+        for (Condition cond : policy.whenConditions) {
+            if (evaluateCondition(cond, ctx).truth() != Truth.TRUE) {
+                return false;
+            }
         }
         return true;
     }
@@ -1219,60 +1405,69 @@ public class CedarPolicyEngine implements AskReasons {
         return WHEN_BLOCK.matcher(clean).find() || UNLESS_BLOCK.matcher(clean).find();
     }
 
-    private boolean evaluateCondition(Condition cond, EvalContext ctx) {
+    /**
+     * One condition's answer. Membership and entity tests are always told. A comparison on a value the request doesn't
+     * have, or a number comparison on a value that isn't a number, can't be told (engine plan M6): before, it read as
+     * false, which let a forbid on a missing value pass.
+     */
+    private Answer evaluateCondition(Condition cond, EvalContext ctx) {
 
         if (cond.operator == Condition.Operator.IN_GROUP) {
             // principal in AgentGroup::"<name>" — true iff the caller is a member of that group.
-            return ctx.principalGroups.contains(cond.field);
+            return Answer.of(ctx.principalGroups.contains(cond.field));
         }
 
         if (cond.operator == Condition.Operator.IN_SERVER) {
             Object server = ctx.resourceAttrs.get("serverName");
-            return server != null && cond.field.equals(String.valueOf(server));
+            return Answer.of(server != null && cond.field.equals(String.valueOf(server)));
         }
 
         if (cond.operator == Condition.Operator.EQ_ENTITY) {
             if (cond.source == Condition.Source.PRINCIPAL) {
-                return cond.field.equals(ctx.principalId);
+                return Answer.of(cond.field.equals(ctx.principalId));
             }
             if (cond.source == Condition.Source.RESOURCE) {
                 boolean typeMatch = cond.entityType == null || cond.entityType.equals(ctx.resourceType);
-                return typeMatch && cond.field.equals(ctx.resourceId);
+                return Answer.of(typeMatch && cond.field.equals(ctx.resourceId));
             }
-            return false;
+            return Answer.FALSE;
         }
 
         Map<String, Object> attrs = resolveAttrMap(cond.source, ctx);
         Object val = attrs.get(cond.field);
-        if (val == null) return false;
+        if (val == null) {
+            return new Answer(Truth.MISSING, written(cond), false);
+        }
 
         return switch (cond.operator) {
-            case EQ -> String.valueOf(val).equals(cond.value);
-            case NEQ -> !String.valueOf(val).equals(cond.value);
-            case GT -> {
+            case EQ -> Answer.of(String.valueOf(val).equals(cond.value));
+            case NEQ -> Answer.of(!String.valueOf(val).equals(cond.value));
+            case GT, LT, GTE, LTE -> {
                 Long num = toLong(val);
-                yield num != null && num > Long.parseLong(cond.value);
+                if (num == null) {
+                    yield new Answer(Truth.MISSING, written(cond), true);
+                }
+                long v = Long.parseLong(cond.value);
+                yield Answer.of(switch (cond.operator) {
+                    case GT -> num > v;
+                    case LT -> num < v;
+                    case GTE -> num >= v;
+                    default -> num <= v;
+                });
             }
-            case LT -> {
-                Long num = toLong(val);
-                yield num != null && num < Long.parseLong(cond.value);
-            }
-            case GTE -> {
-                Long num = toLong(val);
-                yield num != null && num >= Long.parseLong(cond.value);
-            }
-            case LTE -> {
-                Long num = toLong(val);
-                yield num != null && num <= Long.parseLong(cond.value);
-            }
-            case LIKE -> matchesWildcard(String.valueOf(val), cond.value);
+            case LIKE -> Answer.of(wildcard(String.valueOf(val), cond.value));
             // On an agent's roles, realm roles, client roles and groups: does the list hold exactly this item. On every
             // other value it stays a text search.
-            case CONTAINS -> cond.source == Condition.Source.PRINCIPAL && LIST_DETAILS.contains(cond.field)
+            case CONTAINS -> Answer.of(cond.source == Condition.Source.PRINCIPAL && LIST_DETAILS.contains(cond.field)
                     ? ctx.principalLists.getOrDefault(cond.field, Set.of()).contains(cond.value)
-                    : String.valueOf(val).contains(cond.value);
-            default -> false;
+                    : String.valueOf(val).contains(cond.value));
+            default -> Answer.FALSE;
         };
+    }
+
+    /** A condition's value as a policy writes it, like context.hour. */
+    private static String written(Condition cond) {
+        return cond.source.name().toLowerCase(Locale.ROOT) + "." + cond.field;
     }
 
     private Map<String, Object> resolveAttrMap(Condition.Source source, EvalContext ctx) {
@@ -1295,7 +1490,8 @@ public class CedarPolicyEngine implements AskReasons {
         }
     }
 
-    private boolean matchesWildcard(String text, String pattern) {
+    /** {@code like}: the whole text matches the pattern, where * stands for any run of characters. */
+    static boolean wildcard(String text, String pattern) {
         StringBuilder regex = new StringBuilder("^");
         for (char c : pattern.toCharArray()) {
             if (c == '*') {

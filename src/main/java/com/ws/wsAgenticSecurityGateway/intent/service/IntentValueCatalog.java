@@ -41,8 +41,8 @@ public final class IntentValueCatalog {
     /** Said with the list: how the values are written, and when they are there. */
     public static final String HOW_TO = "Write a value as context.NAME, like context.intentOffTask == true or "
             + "context.intentStepsUsed > 20. The gateway works these out from the person's request for each step, so "
-            + "they are there only while intent checks are on, and test runs (which have no request) count a "
-            + "condition on them as false.";
+            + "a policy that uses them decides only while intent checks are on. To see one decide, add a person's "
+            + "request to a test run.";
 
     private static final List<Entry> ENTRIES = build();
 

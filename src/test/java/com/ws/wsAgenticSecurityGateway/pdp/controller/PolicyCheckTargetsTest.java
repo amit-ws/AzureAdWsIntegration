@@ -68,7 +68,7 @@ class PolicyCheckTargetsTest {
                 row("no-av-for-news", "@id(\"no-av-for-news\")\nforbid(principal == Agent::\"news\", action, resource) "
                         + "when { resource in Server::\"alphavantage\" };", "FORBID"));
         PolicyService service = new PolicyService(repository, engine, mock(GatewayAuditService.class), false);
-        service.setIntentRuleSet(new IntentRuleSet(engine));
+        service.setSystemRules(new IntentRuleSet(engine));
         service.setPolicyValueNames(List.of(IntentFacts::names));
         when(repository.findDistinctWsTenantName()).thenReturn(List.of(TENANT));
         when(repository.findAll()).thenReturn(saved);

@@ -13,9 +13,9 @@ import java.util.Set;
  * <p>Every name starts with {@value #PREFIX}. That prefix is reserved: before the facts are added, any incoming
  * attribute starting with it is removed, so nothing a caller can influence can stand in for a fact.
  *
- * <p>Each rule has one ready-made yes/no fact, so a rule is a plain {@code context.<fact> == true} (the engine treats a
- * missing value as "doesn't match"). The one exception is the gate, written {@code unless { context.intentTaskValid ==
- * true }}, so a missing fact also denies.
+ * <p>Each rule has one ready-made yes/no fact, so a rule is a plain {@code context.<fact> == true}. The one exception is
+ * the gate, written {@code unless { context.intentTaskValid == true }}. A missing fact is never read as false: a rule
+ * that can't be checked fails closed (engine plan M6), so every fact a rule reads is written for every step in On.
  */
 public final class IntentFacts {
 

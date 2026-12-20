@@ -49,8 +49,8 @@ class PolicyAskTest {
     @BeforeEach
     void setUp() {
         PolicyService service = new PolicyService(repository, engine, mock(GatewayAuditService.class), false);
-        service.setIntentRuleSet(new IntentRuleSet(engine));
-        service.setPolicyValueNames(List.of(IntentFacts::names));
+        service.setSystemRules(new IntentRuleSet(engine));
+        service.setPolicyValueNames(List.of(new com.ws.wsAgenticSecurityGateway.intent.service.IntentValueNames()));
         when(repository.findDistinctWsTenantName()).thenReturn(List.of(TENANT));
         when(repository.findAll()).thenReturn(List.of());
         when(repository.findAllByWsTenantName(TENANT)).thenReturn(List.of());

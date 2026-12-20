@@ -151,12 +151,10 @@ class CedarPolicyEngineIntentRulesTest {
         Map<String, Object> missing = passing();
         missing.remove(rule.fact());
         PolicyEvaluationResult m = engine.evaluate(request("advisor", action, "x", resourceType, missing));
-        if (rule.kind() == IntentRules.Kind.GATE) {
-            assertThat(m.getDecision()).as("the gate fails closed").isEqualTo("DENY");
-            assertThat(m.getMatchedPolicies()).containsExactly(IntentRules.NO_VALID_TASK);
-        } else {
-            assertThat(m.getDecision()).as("a missing flag doesn't fire").isEqualTo("ALLOW");
-        }
+        // A missing value fails closed, whatever the rule does: it isn't read as false (engine plan M6).
+        assertUnchecked(m, id, rule.fact());
+        assertThat(m.getReason()).isEqualTo("Policy '" + id + "' couldn't be checked: it reads context." + rule.fact()
+                + ", which this request doesn't have, so the request is denied (fail-closed).");
     }
 
     @Test
@@ -164,12 +162,32 @@ class CedarPolicyEngineIntentRulesTest {
     void noFactsAtAll() {
         load(PERMIT_ALL);
         PolicyEvaluationResult empty = engine.evaluate(request("advisor", "toolCall", "x", "TOOL", Map.of()));
-        assertThat(empty.isDenied()).isTrue();
-        assertThat(empty.getMatchedPolicies()).containsExactly(IntentRules.NO_VALID_TASK);
+        assertUnchecked(empty, IntentRules.NO_VALID_TASK, IntentFacts.TASK_VALID);
 
         PolicyEvaluationRequest none = request("advisor", "toolCall", "x", "TOOL", Map.of());
         none.setCustomAttributes(null);
-        assertThat(engine.evaluate(none).getMatchedPolicies()).containsExactly(IntentRules.NO_VALID_TASK);
+        assertUnchecked(engine.evaluate(none), IntentRules.NO_VALID_TASK, IntentFacts.TASK_VALID);
+
+        PolicyEvaluationResult noTask = engine.evaluate(request("advisor", "toolCall", "x", "TOOL",
+                Map.of(IntentFacts.TASK_VALID, false)));
+        assertThat(noTask.getDecision()).as("a step with no valid task: the gate decides, the rest go unread")
+                .isEqualTo("DENY");
+        assertThat(noTask.getMatchedPolicies()).containsExactly(IntentRules.NO_VALID_TASK);
+        assertThat(noTask.isHasErrors()).isFalse();
+    }
+
+    /**
+     * Denied because a policy couldn't be checked: no policy decided, the reason names one that couldn't be checked,
+     * and the notes name this one and its value.
+     */
+    private static void assertUnchecked(PolicyEvaluationResult r, String policy, String fact) {
+        assertThat(r.getDecision()).isEqualTo("DENY");
+        assertThat(r.getDecisionBasis()).isEqualTo("EVAL_ERROR");
+        assertThat(r.isHasErrors()).isTrue();
+        assertThat(r.getMatchedPolicies()).isEmpty();
+        assertThat(r.getReason()).startsWith("Policy '").endsWith(", so the request is denied (fail-closed).");
+        assertThat(r.getDiagnostics()).startsWith("Couldn't be checked: ")
+                .contains("policy '" + policy + "' (it reads context." + fact + ", which this request doesn't have)");
     }
 
     // ── The order between rules ──────────────────────────────────────────────────────────────────────
@@ -275,7 +293,7 @@ class CedarPolicyEngineIntentRulesTest {
     private void load(String... others) {
         List<GatewayPolicyEntity> set = new ArrayList<>();
         for (IntentRules.Rule r : IntentRules.ALL) {
-            set.add(policy(r.id(), r.text(), r.priority()));
+            set.add(rule(r));
         }
         for (int i = 0; i < others.length; i++) {
             set.add(policy("other-" + i, others[i], 100));
@@ -283,12 +301,19 @@ class CedarPolicyEngineIntentRulesTest {
         engine.reloadPolicies(set);
     }
 
+    /** One of the gateway's own rules, as the gateway compiles it. */
+    private static GatewayPolicyEntity rule(IntentRules.Rule r) {
+        GatewayPolicyEntity row = policy(r.id(), r.text(), r.priority());
+        row.setSystemRule(true);
+        return row;
+    }
+
     private void loadDemo() {
         List<GatewayPolicyEntity> set = new ArrayList<>();
         set.add(policy("deny-unverified-root", ROOT_GUARD, 10));
         set.add(policy("deny-unverified-actor", ACTOR_GUARD, 10));
         for (IntentRules.Rule r : IntentRules.ALL) {
-            set.add(policy(r.id(), r.text(), r.priority()));
+            set.add(rule(r));
         }
         set.add(policy("demo-advisor-to-broker", DEMO_ADVISOR_TO_BROKER, 100));
         set.add(policy("demo-news-to-broker", DEMO_NEWS_TO_BROKER, 100));

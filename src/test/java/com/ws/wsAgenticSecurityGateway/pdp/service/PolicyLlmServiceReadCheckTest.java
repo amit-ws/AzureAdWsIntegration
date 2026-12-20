@@ -30,7 +30,7 @@ class PolicyLlmServiceReadCheckTest {
     private final PolicyLlmService assistant;
 
     PolicyLlmServiceReadCheckTest() {
-        policies.setPolicyValueNames(List.of(IntentFacts::names));
+        policies.setPolicyValueNames(List.of(new com.ws.wsAgenticSecurityGateway.intent.service.IntentValueNames()));
         assistant = new PolicyLlmService(json, mock(AgentRegistryService.class), mock(CapabilityRegistryService.class),
                 policies, new CedarPolicyEngine(), mock(CustomAttributeService.class), mock(GatewayAuditService.class),
                 mock(HumanUserService.class), mock(NhiService.class));

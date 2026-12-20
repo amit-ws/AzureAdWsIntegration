@@ -2089,5 +2089,27 @@ class IntentFactsServiceTest {
         assertThat(facts(h)).containsEntry(IntentFacts.TASK_VALID, true);
         assertThat(h.takePreviewFacts()).isNull();
     }
-}
 
+    // ── A policy test run's sample request (engine plan step 47) ─────────────────────────────────────────────
+
+    @Test
+    @DisplayName("step 47: a test run's step gets the facts a person's first step would, and nothing is stored")
+    void sampleFactsStoreNothing() {
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", null), SampleStepValues.SAMPLE_TURN, "w",
+                research("TSLA"), exp - 900, exp);
+        Map<String, Object> on = service.sampleFacts(tool(QUOTE, args("symbol", "TSLA")), chain("advisor"), TENANT,
+                env, QUOTE_SCHEMA);
+        Map<String, Object> off = service.sampleFacts(tool(QUOTE, args("symbol", "F")), chain("advisor"), TENANT,
+                env, QUOTE_SCHEMA);
+        assertThat(on).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.TASK_VALID, true);
+        assertThat(off).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "the assistant tried to look up F; your request named TSLA");
+        assertThat(IntentFactContract.conformance(off, IntentFactContract.newest())).isEmpty();
+        verifyNoInteractions(store);
+        assertThat(registry.size()).as("no task state was made").isZero();
+
+        givenTask(research("TSLA"));
+        assertThat(facts(tool(QUOTE, args("symbol", "F")))).as("the same facts as the real first step").isEqualTo(off);
+    }
+}

@@ -88,17 +88,20 @@ class CedarPolicyEngineTest {
     }
 
     @Test
-    void absentActChain_fallsThroughToPermit_documentingTheGap() {
+    void absentActChain_failsClosed() {
         // The gateway always builds an act_chain before PDP (M4b), so an absent chain only occurs in open
-        // mode. The regex engine cannot express "attribute missing", so these forbids do NOT fire when the
-        // lineage is absent — the request is allowed by permit-all. Documented here; hardening (treat missing
-        // lineage as deny) is tracked as a Stage-2 limitation, not a regression.
+        // mode. A guard reading the lineage can't be checked without it, and a missing value is no longer read
+        // as false (engine plan M6): the request is refused with an error, not allowed by permit-all.
         PolicyEvaluationRequest req = baseRequest();
         req.setActChain(null);
 
         PolicyEvaluationResult result = engine.evaluate(req);
 
-        assertThat(result.isAllowed()).isTrue();
+        assertThat(result.isDenied()).isTrue();
+        assertThat(result.getDecisionBasis()).isEqualTo("EVAL_ERROR");
+        assertThat(result.isHasErrors()).isTrue();
+        assertThat(result.getMatchedPolicies()).isEmpty();
+        assertThat(result.getReason()).contains("context.rootVerified").contains("fail-closed");
     }
 
     @Test

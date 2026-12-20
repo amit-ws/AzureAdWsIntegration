@@ -250,14 +250,15 @@ public class PolicyLlmService {
 
     /**
      * The intent values a policy may use (build order step 20), from the same list the Policies page shows: each name
-     * as a policy writes it, its kind and its meaning.
+     * as a policy writes it, its kind and its meaning. A policy on them decides only while intent checks are on, and a
+     * comparison must suit the value's kind (engine plan M6).
      */
-    static String intentValuesSection() {
+    String intentValuesSection() {
         StringBuilder b = new StringBuilder("Intent values are worked out from the person's request for each step. "
-                + "They are there only while intent checks are on, and test runs count a condition on them as false. "
-                + "Use them in when/unless blocks:\n");
-        for (com.ws.wsAgenticSecurityGateway.intent.service.IntentValueCatalog.Entry e
-                : com.ws.wsAgenticSecurityGateway.intent.service.IntentValueCatalog.entries()) {
+                + "A policy that uses them decides only while intent checks are on. Compare each one the way its kind "
+                + "allows: a yes/no value with == true or == false, a number with a number, a value with fixed words with "
+                + "one of those words in quotes. Use them in when/unless blocks:\n");
+        for (PolicyValueNames.Info e : policyService.requestValues()) {
             b.append("- `context.").append(e.name()).append("` (").append(e.kind()).append(")");
             if (!e.words().isEmpty() && !"yes/no".equals(e.kind())) {
                 b.append(", one of ").append(String.join(", ", e.words()));

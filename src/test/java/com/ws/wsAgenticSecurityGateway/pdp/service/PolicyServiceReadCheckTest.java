@@ -64,7 +64,7 @@ class PolicyServiceReadCheckTest {
         logs = new ListAppender<>();
         logs.start();
         ((Logger) LoggerFactory.getLogger(PolicyService.class)).addAppender(logs);
-        service.setIntentRuleSet(new IntentRuleSet(engine));
+        service.setSystemRules(new IntentRuleSet(engine));
         service.setPolicyValueNames(List.of(IntentFacts::names));
         when(repository.save(any(GatewayPolicyEntity.class))).thenAnswer(inv -> inv.getArgument(0));
         when(repository.findByPolicyNameAndWsTenantName(anyString(), anyString())).thenReturn(Optional.empty());
@@ -156,8 +156,8 @@ class PolicyServiceReadCheckTest {
                 TENANT)).isEmpty();
         assertThat(PolicyReadCheck.firstMessage(service.readCheck(
                 "permit(principal, action, resource) when { context.region == \"eu\" };", TENANT)))
-                .isEqualTo("The custom attribute \"region\" is switched off, so this condition would always count as "
-                        + "false. Switch it on first.");
+                .isEqualTo("The custom attribute \"region\" is switched off, so no step gets its value and this "
+                        + "condition could never be checked. Switch it on first.");
         assertThat(service.namesRequestValues("permit(principal, action, resource) when { context.intentOn == true };"))
                 .isTrue();
         assertThat(service.namesRequestValues(GOOD_PERMIT)).isFalse();
@@ -172,6 +172,29 @@ class PolicyServiceReadCheckTest {
         assertThat(r.success()).isFalse();
         assertThat(r.error()).isEqualTo(PolicyReadCheck.R2);
         assertThat(good.getPolicyText()).isEqualTo(GOOD_PERMIT);
+    }
+
+    @Test
+    @DisplayName("an edit refused for another policy's @id changes nothing: not its name, words, text or id")
+    void refusedEditChangesNothing() {
+        GatewayPolicyEntity mine = row("advisor-quote", GOOD_PERMIT, true);
+        mine.setDescription("as it was");
+        GatewayPolicyEntity theirs = row("their-policy",
+                "@id(\"taken-id\") forbid(principal, action, resource) when { context.hour > 22 };", true);
+        stored(mine, theirs);
+        when(repository.findByCedarPolicyIdAndWsTenantName("taken-id", TENANT)).thenReturn(Optional.of(theirs));
+        String before = mine.toString();
+
+        PolicyDto edit = dto("renamed", "@id(\"taken-id\")\npermit(principal == Agent::\"advisor\", "
+                + "action == Action::\"toolCall\", resource == Tool::\"alphavantage_GLOBAL_QUOTE\");");
+        edit.setDescription("new words");
+        edit.setPriority(5);
+        PolicyService.PolicyCreationResult r = service.updatePolicy(mine.getId(), edit);
+        assertThat(r.success()).isFalse();
+        assertThat(r.error()).isEqualTo("Policy id 'taken-id' is already used by policy 'their-policy'. Give this "
+                + "policy a unique @id.");
+        assertThat(mine.toString()).as("the stored policy as it was").isEqualTo(before);
+        verify(repository, never()).save(any(GatewayPolicyEntity.class));
     }
 
     @Test

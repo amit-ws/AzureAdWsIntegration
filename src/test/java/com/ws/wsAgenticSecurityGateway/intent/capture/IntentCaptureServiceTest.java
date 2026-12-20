@@ -246,6 +246,33 @@ class IntentCaptureServiceTest {
     }
 
     @Test
+    @DisplayName("step 47: a test run's sample request is read the same way, and the reader's health isn't told")
+    void sampleLeavesHealthAlone() throws IOException {
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        ReaderHealth health = new ReaderHealth(p);
+        svc.setReaderHealth(health);
+        ReaderHealth.Snapshot before = health.snapshot();
+
+        nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
+                + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        IntentCaptureService.CaptureResult read = svc.captureSample("share me tesla stock news",
+                IntentCaptureService.EVERY_PART);
+        assertThat(read.outcome()).isEqualTo("MODEL");
+        assertThat(read.spec().targets()).extracting(TaskTarget::value).containsExactly("TSLA");
+
+        servedModel = "some-other-model";
+        assertThat(svc.captureSample("hmm, what about that thing", IntentCaptureService.EVERY_PART).outcome())
+                .isEqualTo("model-mismatch");
+        assertThat(health.snapshot()).as("nothing a sample read found reached the health card").isEqualTo(before);
+        assertThat(modelCalls.get()).as("both were really read").isEqualTo(2);
+
+        assertThat(svc.captureSample("share me tesla stock news", null).outcome())
+                .as("no forms: the safe defaults, without asking the reader").isEqualTo(ReaderCauses.NO_FORM_CAUSE);
+        assertThat(modelCalls.get()).isEqualTo(2);
+    }
+
+    @Test
     @DisplayName("step 19: a read that can't reach the reader marks it down at once")
     void downReadMarksDown() {
         IntentProperties p = enabledProps("http://127.0.0.1:1");

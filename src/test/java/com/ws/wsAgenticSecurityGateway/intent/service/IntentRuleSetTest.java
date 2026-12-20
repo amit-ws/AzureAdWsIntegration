@@ -137,7 +137,7 @@ class IntentRuleSetTest {
         assertThat(problems(change(IntentRules.OFF_TASK, r -> new IntentRules.Rule(r.id(), r.priority(), r.kind(),
                 "intentOfTask", r.description(), r.agentReason()))))
                 .anyMatch(p -> p.startsWith(IntentRules.OFF_TASK + ": The gateway has no value called "
-                        + "\"context.intentOfTask\", so this condition would always count as false."));
+                        + "\"context.intentOfTask\", so no step has it and this condition could never be checked."));
     }
 
     @Test
@@ -163,7 +163,8 @@ class IntentRuleSetTest {
         assertThat(problems).hasSize(13) // each rule alone, and no facts at all
                 .anyMatch(p -> p.contains("expected DENY by intent-off-task, got ALLOW"))
                 .anyMatch(p -> p.contains("expected REQUIRE_APPROVAL by intent-call-budget"))
-                .anyMatch(p -> p.startsWith("with no intent facts at all: expected DENY by intent-no-valid-task"));
+                .anyMatch(p -> p.startsWith("with no intent facts at all: expected a refusal because they couldn't "
+                        + "be checked, got ALLOW"));
     }
 
     @Test

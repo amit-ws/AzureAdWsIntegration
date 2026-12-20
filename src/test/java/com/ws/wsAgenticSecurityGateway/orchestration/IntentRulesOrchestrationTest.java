@@ -192,7 +192,7 @@ class IntentRulesOrchestrationTest {
         when(auditService.resolveTenant(any())).thenReturn(TENANT);
 
         PolicyService policies = new PolicyService(repository, engine, auditService, false);
-        policies.setIntentRuleSet(new IntentRuleSet(engine));
+        policies.setSystemRules(new IntentRuleSet(engine));
         List<GatewayPolicyEntity> stored = List.of(GatewayPolicyEntity.builder().policyName("allow-all")
                 .cedarPolicyId("allow-all").policyText("permit(principal, action, resource);").effect("PERMIT")
                 .enabled(true).priority(100).wsTenantName(TENANT).build());

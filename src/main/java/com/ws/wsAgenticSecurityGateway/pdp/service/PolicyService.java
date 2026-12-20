@@ -2,7 +2,6 @@ package com.ws.wsAgenticSecurityGateway.pdp.service;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
-import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyDto;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
@@ -44,8 +43,11 @@ public class PolicyService {
     private final GatewayAuditService auditService;
     private final boolean seedDefaultLineage;
 
-    /** The gateway's own intent rules (piece 12). Required: set by Spring; tests that build this class may leave it. */
-    private volatile IntentRuleSet intentRules;
+    /**
+     * The gateway's own rules (piece 12; engine plan M6 reads them through this interface). Required: set by Spring;
+     * tests that build this class may leave it.
+     */
+    private volatile SystemRules systemRules;
 
     /** E1, switching on a policy that fails the read check. */
     static final String E1 = "This policy has parts the gateway can't read, so it can't be switched on until they're fixed.";
@@ -79,8 +81,13 @@ public class PolicyService {
     }
 
     @Autowired
-    public void setIntentRuleSet(IntentRuleSet intentRules) {
-        this.intentRules = intentRules;
+    public void setSystemRules(SystemRules systemRules) {
+        this.systemRules = systemRules;
+    }
+
+    /** The gateway's own rules, or null when none were set (tests). */
+    public SystemRules systemRules() {
+        return systemRules;
     }
 
     /** The tenant's own attribute names for the read check. Optional: without it, the gateway's own names only. */
@@ -95,20 +102,48 @@ public class PolicyService {
         this.valueNames = valueNames == null ? List.of() : List.copyOf(valueNames);
     }
 
-    /** The names a policy of {@code tenant} may read besides the built-in ones, and its switched-off attributes. */
+    /**
+     * The names a policy of {@code tenant} may read besides the built-in ones, with their kinds (engine plan M6), and its
+     * switched-off attributes.
+     */
     PolicyReadCheck.Names namesFor(String tenant) {
         Set<String> context = new HashSet<>();
+        Map<String, PolicyValueType> types = new HashMap<>();
         for (PolicyValueNames v : valueNames) {
             context.addAll(v.names());
+            types.putAll(v.types());
         }
         Set<String> off = Set.of();
         CustomAttributeService attributes = customAttributes;
         if (attributes != null && tenant != null && !tenant.isBlank()) {
             PolicyReadCheck.Names own = attributes.namesForTenant(tenant);
             context.addAll(own.context());
+            types.putAll(own.types());
             off = own.switchedOff();
         }
-        return new PolicyReadCheck.Names(context, off);
+        return new PolicyReadCheck.Names(context, off, types);
+    }
+
+    /**
+     * The values worked out from the person's request that policies may read, as admins read them (the Policies page's
+     * list and the policy assistant), in the order their sources give them.
+     */
+    public List<PolicyValueNames.Info> requestValues() {
+        List<PolicyValueNames.Info> out = new ArrayList<>();
+        for (PolicyValueNames v : valueNames) {
+            out.addAll(v.describe());
+        }
+        return out;
+    }
+
+    /** How the request values are written and when they are there, in plain words; null when there are none. */
+    public String requestValuesHowTo() {
+        for (PolicyValueNames v : valueNames) {
+            if (v.howTo() != null) {
+                return v.howTo();
+            }
+        }
+        return null;
     }
 
     /** The read check of a text written for {@code tenant}. */
@@ -227,13 +262,15 @@ public class PolicyService {
     }
 
     /**
-     * What the engine compiles for one tenant ({@code null}: the fallback set), in two views. {@code withoutIntent}:
-     * the stored rows, minus any that claim an intent rule's name or id, in priority order. {@code full}: the same rows
-     * plus the gateway's own intent rules, in priority order (the intent rules first among equal priorities), so the
-     * stored rows keep their order in both. Every compile path goes through here.
+     * What the engine compiles for one tenant ({@code null}: the fallback set), in two views. {@code full}: the stored
+     * rows, minus any that claim one of the gateway's own rules' names or ids, plus those rules, in priority order (the
+     * gateway's rules first among equal priorities), so the stored rows keep their order. {@code withoutIntent}: the
+     * same stored rows without the ones that read values worked out from the person's request (engine plan M6): those
+     * values are there only while intent checks are on, and a missing value no longer reads as false, so such a policy
+     * decides only in the view with intent. Every compile path goes through here.
      */
     private CedarPolicyEngine.EngineRows forEngine(List<GatewayPolicyEntity> stored, String tenant) {
-        IntentRuleSet r = intentRules;
+        SystemRules r = systemRules;
         List<GatewayPolicyEntity> own = r != null ? r.compiledRows(tenant) : List.of();
         if (r != null && own.size() != r.size()) {
             // Never compile the view with intent without all its rules: the facts would decide nothing.
@@ -241,7 +278,7 @@ public class PolicyService {
         }
         List<GatewayPolicyEntity> kept = new ArrayList<>(stored.size());
         for (GatewayPolicyEntity p : stored) {
-            if (IntentRuleSet.claimsIntentId(p)) {
+            if (claimsSystemId(p)) {
                 log.warn("Policy '{}' (tenant '{}') uses a name or id reserved for the gateway's own intent rules, "
                         + "so it isn't applied", p.getPolicyName(), p.getWsTenantName());
             } else {
@@ -254,16 +291,31 @@ public class PolicyService {
         List<GatewayPolicyEntity> full = new ArrayList<>(own);
         full.addAll(kept);
         full.sort(byPriority); // stable
-        kept.sort(byPriority); // stable: the stored rows' order in full
-        return new CedarPolicyEngine.EngineRows(full, kept);
+        List<GatewayPolicyEntity> withoutIntent = new ArrayList<>(withoutRequestValues(kept));
+        withoutIntent.sort(byPriority); // stable: the stored rows' order in full
+        return new CedarPolicyEngine.EngineRows(full, withoutIntent);
+    }
+
+    /** True when a stored row claims one of the gateway's own rules' names or ids (never applied). */
+    private boolean claimsSystemId(GatewayPolicyEntity p) {
+        SystemRules r = systemRules;
+        return r != null && r.claims(p);
+    }
+
+    /** The rows that don't read a value worked out from the person's request. */
+    private List<GatewayPolicyEntity> withoutRequestValues(List<GatewayPolicyEntity> rows) {
+        return rows.stream().filter(p -> !namesRequestValues(p.getPolicyText())).toList();
     }
 
     /**
-     * The stored rows a dry run decides by: without any that claim an intent rule's name or id (no intent facts to
-     * decide by), and, as live, without a failing row the engine reads as a permit (D25).
+     * The stored rows a dry run decides by, as live: without any that claim one of the gateway's own rules' names or
+     * ids, without a failing row the engine reads as a permit (D25), and, unless the run has a person's request, without
+     * the rows that read values worked out from it (they decide only with intent checks on).
      */
-    private List<GatewayPolicyEntity> withoutIntentClaims(List<GatewayPolicyEntity> stored) {
-        return applicable(stored.stream().filter(p -> !IntentRuleSet.claimsIntentId(p)).toList(), rowChecks());
+    private List<GatewayPolicyEntity> dryRunRows(List<GatewayPolicyEntity> stored, boolean withRequest) {
+        List<GatewayPolicyEntity> kept = applicable(stored.stream().filter(p -> !claimsSystemId(p)).toList(),
+                rowChecks());
+        return withRequest ? kept : withoutRequestValues(kept);
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -410,28 +462,113 @@ public class PolicyService {
     }
 
     /**
+     * The tenant's switched-on custom values for a test step (engine plan M6), resolved as a live step resolves them:
+     * fixed values, the agent's own fields, and request headers from {@code headers} (with the step's source address
+     * standing in for the connection), each falling back to its default. A name the gateway keeps for its own values
+     * is never among them. Empty without a tenant or when they can't be read.
+     */
+    public Map<String, Object> customValuesFor(String tenant, Map<String, String> headers, String sourceIp,
+                                               String agentName) {
+        CustomAttributeService a = customAttributes;
+        if (a == null || tenant == null || tenant.isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, Object> transport = new HashMap<>();
+            if (sourceIp != null) {
+                transport.put("sourceIp", sourceIp);
+            }
+            Map<String, Object> values = new LinkedHashMap<>(a.resolveAttributes(tenant,
+                    headers == null ? Map.of() : headers, transport, agentName));
+            values.keySet().removeIf(this::keptForRequestValues);
+            return values;
+        } catch (RuntimeException e) {
+            log.warn("Policy test: the tenant's custom values couldn't be read ({})", e.getClass().getSimpleName());
+            return Map.of();
+        }
+    }
+
+    /** Whether a source of request values keeps this name (a custom value can never stand in for one). */
+    private boolean keptForRequestValues(String name) {
+        for (PolicyValueNames v : valueNames) {
+            if (v.reserves(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The name a dry run gives the unsaved draft, when its text has no {@code @id}. */
+    public static final String DRAFT_NAME = "__draft__";
+
+    /**
      * Author-time dry-run: evaluate {@code req} against the current tenant's enabled policies, optionally plus
-     * an unsaved {@code draftPolicyText}, without persisting anything. Powers the "Test a policy" panel. The gateway's
-     * own intent rules aren't part of it: they decide each live step from the person's request, which a test step
-     * doesn't have.
+     * an unsaved {@code draftPolicyText}, without persisting anything. Without a person's request, as Off decides: the
+     * gateway's own intent rules and the policies that read request values aren't part of it.
      */
     public PolicyEvaluationResult testDecision(PolicyEvaluationRequest req, String draftPolicyText) {
+        return dryRun(req, draftPolicyText, false).result();
+    }
+
+    /**
+     * A dry run's outcome (engine plan M6): the decision, every policy's own answer, and the draft's own answer (null
+     * when there was no draft, or it was left out because it reads values worked out from a person's request and the
+     * run had none).
+     */
+    public record DryRun(PolicyEvaluationResult result, List<CedarPolicyEngine.PolicyAnswer> answers,
+                         CedarPolicyEngine.PolicyAnswer draft, boolean draftLeftOut) {
+    }
+
+    /**
+     * A dry run with every policy's own answer (engine plan M6). {@code withRequest}: the request carries the values a
+     * person's request gives a step, so it is decided as On decides, with the gateway's own rules and the policies that
+     * read those values; otherwise as Off decides. The unsaved draft goes first, so its effect shows over the saved set
+     * (a draft that reads request values is left out of a run without them, as it would be in Off).
+     */
+    public DryRun dryRun(PolicyEvaluationRequest req, String draftPolicyText, boolean withRequest) {
         String tenant = TenantContext.get();
-        List<GatewayPolicyEntity> policies = new ArrayList<>(withoutIntentClaims(
-                repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant)));
-        if (draftPolicyText != null && !draftPolicyText.isBlank()) {
+        List<GatewayPolicyEntity> policies = new ArrayList<>(dryRunRows(
+                repository.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant), withRequest));
+        boolean hasDraft = draftPolicyText != null && !draftPolicyText.isBlank();
+        boolean leftOut = hasDraft && !withRequest && namesRequestValues(draftPolicyText);
+        GatewayPolicyEntity draft = null;
+        if (hasDraft && !leftOut) {
             // Insert the unsaved draft at the front (lowest priority number = evaluated first) so the author
             // sees its effect layered over the saved set.
-            policies.add(0, GatewayPolicyEntity.builder()
-                    .policyName("__draft__")
+            draft = GatewayPolicyEntity.builder()
+                    .policyName(DRAFT_NAME)
                     .policyText(draftPolicyText)
                     .effect(effectOf(draftPolicyText))
                     .enabled(true)
                     .priority(0)
                     .wsTenantName(tenant)
-                    .build());
+                    .build();
+            policies.add(0, draft);
         }
-        return cedarEngine.evaluateEntities(policies, req, Instant.now());
+        if (withRequest) {
+            SystemRules r = systemRules;
+            List<GatewayPolicyEntity> all = new ArrayList<>(r != null ? r.compiledRows(tenant) : List.of());
+            all.addAll(policies);
+            all.sort(Comparator.comparingInt(p -> p.getPriority() == null ? 100 : p.getPriority())); // stable
+            policies = all;
+        }
+        CedarPolicyEngine.Explained explained = cedarEngine.explain(policies, req, Instant.now());
+        CedarPolicyEngine.PolicyAnswer draftAnswer = null;
+        if (draft != null) {
+            int at = indexOf(policies, draft);
+            draftAnswer = explained.answers().stream().filter(a -> a.row() == at).findFirst().orElse(null);
+        }
+        return new DryRun(explained.result(), explained.answers(), draftAnswer, leftOut);
+    }
+
+    /** The place of this very row in the list (by identity: two rows may hold the same values). */
+    private static int indexOf(List<GatewayPolicyEntity> rows, GatewayPolicyEntity row) {
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i) == row) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /** True when a policy is a system-seeded guardrail (read-only — must not be edited/deleted by tenants). */
@@ -480,8 +617,8 @@ public class PolicyService {
      */
     public PolicyEvaluationResult testBaseline(PolicyEvaluationRequest req, String excludeCedarId) {
         String tenant = TenantContext.get();
-        List<GatewayPolicyEntity> policies = withoutIntentClaims(repository
-                .findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant)).stream()
+        List<GatewayPolicyEntity> policies = dryRunRows(repository
+                .findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(tenant), false).stream()
                 .filter(p -> excludeCedarId == null || !excludeCedarId.equals(p.getCedarPolicyId()))
                 .toList();
         return cedarEngine.evaluateEntities(policies, req, Instant.now());
@@ -608,18 +745,21 @@ public class PolicyService {
                         (wasOn ? E2 : E1) + " " + PolicyReadCheck.firstMessage(problems), problems);
             }
         }
+        // Keep the canonical id (@id) unique: an edited text whose id a DIFFERENT policy uses is refused before the
+        // stored policy changes, since the stored row is saved when the transaction ends (engine plan step 47).
+        String newCedarId = dto.getPolicyText() != null ? extractCedarId(dto.getPolicyText()) : null;
+        if (newCedarId != null && !newCedarId.isBlank()) {
+            Optional<GatewayPolicyEntity> clash =
+                    repository.findByCedarPolicyIdAndWsTenantName(newCedarId, TenantContext.get());
+            if (clash.isPresent() && !clash.get().getId().equals(id)) {
+                return PolicyCreationResult.error("Policy id '" + newCedarId + "' is already used by policy '"
+                        + clash.get().getPolicyName() + "'. Give this policy a unique @id.");
+            }
+        }
         if (dto.getPolicyName() != null) entity.setPolicyName(dto.getPolicyName());
         if (dto.getDescription() != null) entity.setDescription(dto.getDescription());
         if (dto.getPolicyText() != null) {
-            // Keep the canonical id (@id) unique — reject if the edited text collides with a DIFFERENT policy.
-            String newCedarId = extractCedarId(dto.getPolicyText());
             if (newCedarId != null && !newCedarId.isBlank()) {
-                Optional<GatewayPolicyEntity> clash =
-                        repository.findByCedarPolicyIdAndWsTenantName(newCedarId, TenantContext.get());
-                if (clash.isPresent() && !clash.get().getId().equals(id)) {
-                    return PolicyCreationResult.error("Policy id '" + newCedarId + "' is already used by policy '"
-                            + clash.get().getPolicyName() + "'. Give this policy a unique @id.");
-                }
                 entity.setCedarPolicyId(newCedarId);
             }
             entity.setPolicyText(dto.getPolicyText());
@@ -750,15 +890,22 @@ public class PolicyService {
     }
 
     /**
-     * Names and ids starting with "intent-" belong to the gateway's own intent rules (intent-authZ): a rule reported
-     * with such an id is trusted as one of them (for example as the call-budget rule), so an administrator's rule may
-     * not take one, by its name, its {@code @id} or its policy id, ignoring case. Null when the names are fine.
+     * Names and ids the gateway's own rules use (intent-authZ) are kept for them: a rule reported with such an id is
+     * trusted as one of them (for example as the call-budget rule), so an administrator's rule may not take one, by its
+     * name, its {@code @id} or its policy id, ignoring case. Null when the names are fine.
      */
-    static String reservedNameError(String... names) {
+    String reservedNameError(String... names) {
+        return reservedNameError(systemRules, names);
+    }
+
+    /** {@link #reservedNameError(String...)} against the given rules (none: every name is fine). */
+    static String reservedNameError(SystemRules rules, String... names) {
+        if (rules == null) {
+            return null;
+        }
         for (String name : names) {
-            if (name != null && com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.isIntentRule(
-                    name.trim().toLowerCase(java.util.Locale.ROOT))) {
-                return "Names and ids starting with '" + com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.PREFIX
+            if (name != null && rules.isSystemRule(name.trim().toLowerCase(java.util.Locale.ROOT))) {
+                return "Names and ids starting with '" + rules.reservedPrefix()
                         + "' are reserved for the gateway's own rules. Choose another name.";
             }
         }

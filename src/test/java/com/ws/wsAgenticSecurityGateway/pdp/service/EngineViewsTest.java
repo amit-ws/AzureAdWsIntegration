@@ -70,28 +70,34 @@ class EngineViewsTest {
     // ── Views ────────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("one tenant, two views: with intent the gate blocks a step with no facts; without intent the "
-            + "stored permit decides it, as with intent off before")
+    @DisplayName("one tenant, two views: with intent the gate blocks a step with no valid task, and a step with no "
+            + "intent values at all is refused because they couldn't be checked; without intent the stored permit "
+            + "decides it, as with intent off before")
     void viewsDecideApart() {
         engine.reloadTenant(TENANT, withIntentRules(TENANT, permit("allow-all")));
 
-        assertDecided(engine.evaluate(TENANT, request(null), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+        assertDecided(engine.evaluate(TENANT, request(NO_TASK), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+        PolicyEvaluationResult unchecked = engine.evaluate(TENANT, request(null), FULL, Instant.now());
+        assertThat(unchecked.getDecision()).isEqualTo("DENY");
+        assertThat(unchecked.getDecisionBasis()).isEqualTo("EVAL_ERROR");
+        assertThat(unchecked.isHasErrors()).isTrue();
+        assertThat(unchecked.getMatchedPolicies()).isEmpty();
         assertDecided(engine.evaluate(TENANT, request(passing()), FULL, Instant.now()), "ALLOW", "allow-all");
         assertDecided(engine.evaluate(TENANT, request(null), WITHOUT_INTENT, Instant.now()), "ALLOW", "allow-all");
         assertDecided(engine.evaluate(TENANT, request(with(IntentFacts.OFF_TASK)), WITHOUT_INTENT, Instant.now()),
                 "ALLOW", "allow-all");
-        assertDecided(engine.evaluate(TENANT, request(null), null, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+        assertDecided(engine.evaluate(TENANT, request(NO_TASK), null, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
     }
 
     @Test
     @DisplayName("the fallback set and a lazily loaded tenant have both views too")
     void fallbackAndLazyHaveBothViews() {
         engine.reloadGlobal(withIntentRules(null, permit("allow-all")));
-        assertDecided(engine.evaluate(null, request(null), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+        assertDecided(engine.evaluate(null, request(NO_TASK), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
         assertDecided(engine.evaluate(null, request(null), WITHOUT_INTENT, Instant.now()), "ALLOW", "allow-all");
 
         engine.setTenantLoader(t -> withIntentRules(t, permit("allow-all")));
-        assertDecided(engine.evaluate("new.tenant", request(null), FULL, Instant.now()), "DENY",
+        assertDecided(engine.evaluate("new.tenant", request(NO_TASK), FULL, Instant.now()), "DENY",
                 IntentRules.NO_VALID_TASK);
         assertDecided(engine.evaluate("new.tenant", request(null), WITHOUT_INTENT, Instant.now()), "ALLOW",
                 "allow-all");
@@ -299,6 +305,9 @@ class EngineViewsTest {
         facts.put(failing, true);
         return facts;
     }
+
+    /** The values of a step with no valid task, as the gateway writes them for one. */
+    private static final Map<String, Object> NO_TASK = Map.of(IntentFacts.TASK_VALID, false);
 
     private static PolicyEvaluationRequest request(Map<String, Object> facts) {
         return PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall").resourceName("quote")

@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
 import com.ws.wsAgenticSecurityGateway.pdp.repository.GatewayCustomAttributeRepository;
 import com.ws.wsAgenticSecurityGateway.pdp.repository.GatewayPolicyRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -48,6 +49,14 @@ public class CustomAttributeService {
 
     /** Reserved rows already logged (L2), so each is logged once. */
     private final Set<UUID> reservedLogged = ConcurrentHashMap.newKeySet();
+
+    /** The sources of values worked out from the person's request, whose names an attribute can't take. */
+    private volatile List<PolicyValueNames> valueNames = List.of();
+
+    @Autowired(required = false)
+    public void setPolicyValueNames(List<PolicyValueNames> valueNames) {
+        this.valueNames = valueNames == null ? List.of() : List.copyOf(valueNames);
+    }
 
     public CustomAttributeService(GatewayCustomAttributeRepository repository,
                                    AgentRegistryService agentRegistryService,
@@ -123,12 +132,10 @@ public class CustomAttributeService {
 
         GatewayCustomAttributeEntity attr = existing.get();
 
-        if (updates.getDisplayName() != null) attr.setDisplayName(updates.getDisplayName());
-        if (updates.getDescription() != null) attr.setDescription(updates.getDescription());
-        if (updates.getDefaultValue() != null) attr.setDefaultValue(updates.getDefaultValue());
-
+        // Every check runs on the proposed values before the stored row changes: the stored row is saved when the
+        // transaction ends, so a refused change already written to it would be kept (engine plan step 47).
+        String dt = updates.getDataType() == null ? attr.getDataType() : updates.getDataType().toUpperCase();
         if (updates.getDataType() != null) {
-            String dt = updates.getDataType().toUpperCase();
             if (!VALID_DATA_TYPES.contains(dt)) {
                 return AttributeResult.error("Invalid dataType: " + dt + ". Must be one of: " + VALID_DATA_TYPES);
             }
@@ -145,25 +152,29 @@ public class CustomAttributeService {
                                     + "so its type can't change. Change or delete them first.");
                 }
             }
-            attr.setDataType(dt);
         }
 
-        if (updates.getValueSource() != null) {
-            String vs = updates.getValueSource().toUpperCase();
-            if (!VALID_VALUE_SOURCES.contains(vs)) {
-                return AttributeResult.error("Invalid valueSource: " + vs + ". Must be one of: " + VALID_VALUE_SOURCES);
-            }
-            attr.setValueSource(vs);
+        String vs = updates.getValueSource() == null ? attr.getValueSource() : updates.getValueSource().toUpperCase();
+        if (updates.getValueSource() != null && !VALID_VALUE_SOURCES.contains(vs)) {
+            return AttributeResult.error("Invalid valueSource: " + vs + ". Must be one of: " + VALID_VALUE_SOURCES);
         }
 
-        if (updates.getSourceKey() != null) {
-            attr.setSourceKey(updates.getSourceKey());
-        }
-
-        String error = validateSourceKey(attr);
+        GatewayCustomAttributeEntity proposed = GatewayCustomAttributeEntity.builder()
+                .attributeName(attr.getAttributeName()).dataType(dt).valueSource(vs)
+                .sourceKey(updates.getSourceKey() != null ? updates.getSourceKey() : attr.getSourceKey())
+                .defaultValue(updates.getDefaultValue() != null ? updates.getDefaultValue() : attr.getDefaultValue())
+                .build();
+        String error = validateSourceKey(proposed);
         if (error != null) {
             return AttributeResult.error(error);
         }
+
+        if (updates.getDisplayName() != null) attr.setDisplayName(updates.getDisplayName());
+        if (updates.getDescription() != null) attr.setDescription(updates.getDescription());
+        attr.setDataType(dt);
+        attr.setValueSource(vs);
+        attr.setSourceKey(proposed.getSourceKey());
+        attr.setDefaultValue(proposed.getDefaultValue());
 
         GatewayCustomAttributeEntity saved = repository.save(attr);
         invalidateCache();
@@ -202,7 +213,7 @@ public class CustomAttributeService {
 
     /**
      * Switches the caller's tenant's attribute on or off. Switching off is refused while a switched-on policy of the
-     * tenant names it (C3), since it would then always count as false there. Switching on always works.
+     * tenant names it (C3), since that policy could then never be checked there. Switching on always works.
      */
     @Transactional
     public Change toggleEnabled(UUID id) {
@@ -253,13 +264,29 @@ public class CustomAttributeService {
         }
         Set<String> on = new HashSet<>();
         Set<String> off = new HashSet<>();
+        Map<String, PolicyValueType> types = new HashMap<>();
         for (GatewayCustomAttributeEntity a : repository.findAllByWsTenantName(tenant)) {
             if (a.getAttributeName() == null || isReserved(a.getAttributeName())) {
                 continue;
             }
-            (Boolean.TRUE.equals(a.getEnabled()) ? on : off).add(a.getAttributeName());
+            if (Boolean.TRUE.equals(a.getEnabled())) {
+                on.add(a.getAttributeName());
+                types.put(a.getAttributeName(), typeOf(a.getDataType()));
+            } else {
+                off.add(a.getAttributeName());
+            }
         }
-        return new PolicyReadCheck.Names(on, off);
+        return new PolicyReadCheck.Names(on, off, types);
+    }
+
+    /** An attribute's kind for the save check (engine plan M6), from its data type: text unless it says otherwise. */
+    static PolicyValueType typeOf(String dataType) {
+        String dt = dataType == null ? "" : dataType.toUpperCase(Locale.ROOT);
+        return switch (dt) {
+            case "INTEGER" -> PolicyValueType.NUMBER;
+            case "BOOLEAN" -> PolicyValueType.YES_NO;
+            default -> PolicyValueType.TEXT;
+        };
     }
 
     public Map<String, Object> getStats() {
@@ -288,6 +315,11 @@ public class CustomAttributeService {
     /**
      * The step tenant's switched-on custom values for one step. Another tenant's attributes never apply, and a row
      * with a reserved name is skipped (the gateway's own value always wins). No tenant: none.
+     *
+     * <p>A value the step doesn't have is left out, never made up (engine plan step 47, M6): no header and no default
+     * (a blank default is none), a blank header, or a value that doesn't fit the attribute's kind (a yes/no that isn't
+     * true or false, a whole number that isn't one). A policy reading it then couldn't be checked, so the step fails
+     * closed, rather than the value reading as false or as empty text.
      */
     public Map<String, Object> resolveAttributes(String tenant,
                                                    Map<String, String> httpHeaders,
@@ -305,9 +337,13 @@ public class CustomAttributeService {
                 continue;
             }
             try {
-                Object value = resolveValue(attr, httpHeaders, transportContext, agentName);
+                Object value = coerce(resolveValue(attr, httpHeaders, transportContext, agentName),
+                        attr.getDataType());
                 if (value != null) {
-                    resolved.put(attr.getAttributeName(), coerce(value, attr.getDataType()));
+                    resolved.put(attr.getAttributeName(), value);
+                } else {
+                    log.debug("Custom attribute '{}' has no value for this step, so it is left out",
+                            attr.getAttributeName());
                 }
             } catch (Exception e) {
                 log.debug("Failed to resolve custom attribute '{}': {}",
@@ -362,8 +398,11 @@ public class CustomAttributeService {
             }
         }
 
-        if (value == null && attr.getDefaultValue() != null) {
-            value = attr.getDefaultValue();
+        if (value instanceof String text && text.isBlank()) {
+            value = null; // a blank header carries no value
+        }
+        if (value == null && attr.getDefaultValue() != null && !attr.getDefaultValue().isBlank()) {
+            value = attr.getDefaultValue(); // a blank default is no default
         }
 
         return value;
@@ -398,20 +437,25 @@ public class CustomAttributeService {
         }
     }
 
-    private Object coerce(Object value, String dataType) {
+    /**
+     * The value as the attribute's kind, or null when it isn't one: a whole number for INTEGER, true or false (any
+     * case) for BOOLEAN, text otherwise. A value that doesn't fit is no value, so it can't read as false or as text.
+     */
+    static Object coerce(Object value, String dataType) {
         if (value == null) return null;
-        String str = String.valueOf(value);
-        return switch (dataType) {
+        String str = String.valueOf(value).strip();
+        if (str.isEmpty()) return null;
+        return switch (dataType == null ? "STRING" : dataType) {
             case "INTEGER" -> {
                 try {
                     yield Long.parseLong(str);
                 } catch (NumberFormatException e) {
-                    log.debug("Could not coerce '{}' to INTEGER, keeping as string", str);
-                    yield str;
+                    yield null;
                 }
             }
-            case "BOOLEAN" -> Boolean.parseBoolean(str);
-            default -> str;
+            case "BOOLEAN" -> "true".equalsIgnoreCase(str) ? Boolean.TRUE
+                    : "false".equalsIgnoreCase(str) ? Boolean.FALSE : null;
+            default -> String.valueOf(value);
         };
     }
 
@@ -436,18 +480,29 @@ public class CustomAttributeService {
 
     /**
      * A name the gateway keeps for its own values: one of the built-in context names in any case, so look-alikes
-     * don't confuse, or a name starting with "intent" (any case). Null when the name is allowed, else C1.
+     * don't confuse, or one a source of request values keeps (every name starting with "intent", in any case). Null
+     * when the name is allowed, else C1.
      */
-    static String reservedNameError(String name) {
-        return isReserved(name) ? RESERVED : null;
+    String reservedNameError(String name) {
+        return reservedNameError(name, valueNames);
     }
 
-    static boolean isReserved(String name) {
+    static String reservedNameError(String name, List<PolicyValueNames> sources) {
+        return isReserved(name, sources) ? RESERVED : null;
+    }
+
+    boolean isReserved(String name) {
+        return isReserved(name, valueNames);
+    }
+
+    static boolean isReserved(String name, List<PolicyValueNames> sources) {
         if (name == null) {
             return false;
         }
-        if (com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts.isReserved(name)) {
-            return true;
+        for (PolicyValueNames source : sources) {
+            if (source.reserves(name)) {
+                return true;
+            }
         }
         for (String builtIn : CedarPolicyEngine.CONTEXT_NAMES) {
             if (builtIn.equalsIgnoreCase(name)) {
@@ -503,7 +558,25 @@ public class CustomAttributeService {
                 }
             }
         }
-        return null;
+        return valueFitsType(attr);
+    }
+
+    /**
+     * A value the attribute gives must fit its type, or the gateway could never use it and every step reading it would
+     * fail closed (engine plan step 47): a whole number for a whole number, true or false for a yes or no. The same
+     * words as the dashboard's form. An empty value is none, which a header or an agent field may have.
+     */
+    private static String valueFitsType(GatewayCustomAttributeEntity attr) {
+        String value = attr.getDefaultValue();
+        if (value == null || value.isBlank() || attr.getDataType() == null) {
+            return null;
+        }
+        String type = attr.getDataType().toUpperCase(Locale.ROOT);
+        if (coerce(value, type) != null) {
+            return null;
+        }
+        return "INTEGER".equals(type) ? "A whole number needs a whole number as its value."
+                : "A yes or no value is written true or false.";
     }
 
     public record AttributeResult(boolean success, GatewayCustomAttributeEntity attribute, String error) {

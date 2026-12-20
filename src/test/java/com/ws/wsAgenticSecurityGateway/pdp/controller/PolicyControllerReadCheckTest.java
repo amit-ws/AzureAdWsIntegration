@@ -61,7 +61,7 @@ class PolicyControllerReadCheckTest {
         good = row("advisor-quote", GOOD, true);
         bad = row("hour-typo", BAD, false);
         PolicyService service = new PolicyService(repository, engine, mock(GatewayAuditService.class), false);
-        service.setIntentRuleSet(new IntentRuleSet(engine));
+        service.setSystemRules(new IntentRuleSet(engine));
         service.setPolicyValueNames(List.of(IntentFacts::names));
         List<GatewayPolicyEntity> all = List.of(good, bad);
         when(repository.findDistinctWsTenantName()).thenReturn(List.of(TENANT));
@@ -93,8 +93,8 @@ class PolicyControllerReadCheckTest {
                 .build();
     }
 
-    private static final String TYPO = "The gateway has no value called \"context.hourr\", so this condition would "
-            + "always count as false. Did you mean \"context.hour\"?";
+    private static final String TYPO = "The gateway has no value called \"context.hourr\", so no step has it and this "
+            + "condition could never be checked. Did you mean \"context.hour\"?";
 
     @SuppressWarnings("unchecked")
     private static void refusedWithTypo(ResponseEntity<Map<String, Object>> r, String error) {

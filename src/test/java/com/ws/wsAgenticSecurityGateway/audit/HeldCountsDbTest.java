@@ -155,7 +155,7 @@ class HeldCountsDbTest {
     void thePolicyReport_countsHeldAndApprovedRuns_andSaysWhatDecidedEachDecision() {
         TenantContext.set(tenant);
         PolicyActivityService report = new PolicyActivityService(ledger, policyService);
-        report.setIntentRuleSet(rules);
+        report.setSystemRules(rules);
 
         PolicyActivityReport r = report.getPolicyActivity();
 

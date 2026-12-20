@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
 import com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyReadCheck;
+import com.ws.wsAgenticSecurityGateway.pdp.service.SystemRules;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -30,17 +32,20 @@ import java.util.UUID;
  *
  * <p>The policy service compiles every policy set (each tenant's and the fallback set) in two views: one with these
  * rules and one without. The engine decides a step in On by the first and a step in Off by the second, so a step in
- * Off is decided exactly as before the feature. (That matters most for the gate, which blocks every step
- * that has no intent facts.) The rules are built from code every time and never stored, so a database edit, an older
+ * Off is decided exactly as before the feature. (That matters most because a step with no intent facts would be refused:
+ * its rules couldn't be checked.) The rules are built from code every time and never stored, so a database edit, an older
  * build or a test run against the shared database can't switch them off or leave one behind. The open policy lists
  * never show them, in any state.
  *
  * <p>At start-up every rule is checked against the real engine, whatever state the gateway starts in, and it doesn't
  * start if one wouldn't decide as written: a rule the engine silently misreads could block or allow everything.
+ *
+ * <p>The policy package reads the rules only through {@link SystemRules} (engine plan M6), so it imports nothing from
+ * intent.
  */
 @Component
 @Slf4j
-public class IntentRuleSet {
+public class IntentRuleSet implements SystemRules {
 
     /** The permit the start-up check pairs the rules with (never compiled anywhere else). */
     static final String CHECK_PERMIT = "self-check-allow";
@@ -48,8 +53,9 @@ public class IntentRuleSet {
     /** Every fact name the facts service can set (the {@link IntentFacts} constants), so a misspelt one is caught. */
     private static final Set<String> FACT_NAMES = IntentFacts.names();
 
-    /** The names the rule texts may read: the intent facts besides the built-in values. */
-    private static final PolicyReadCheck.Names READ_NAMES = new PolicyReadCheck.Names(IntentFacts.names(), Set.of());
+    /** The names the rule texts may read, with their kinds: the intent facts besides the built-in values. */
+    private static final PolicyReadCheck.Names READ_NAMES = new PolicyReadCheck.Names(IntentFacts.names(), Set.of(),
+            IntentValueNames.types(IntentValueCatalog.entries()));
 
     private final CedarPolicyEngine engine;
     private final List<IntentRules.Rule> rules;
@@ -66,8 +72,27 @@ public class IntentRuleSet {
     }
 
     /** How many rules there are (the policy service checks every compiled set has them all). */
+    @Override
     public int size() {
         return rules.size();
+    }
+
+    @Override
+    public boolean isSystemRule(String ref) {
+        return IntentRules.isIntentRule(ref);
+    }
+
+    @Override
+    public String reservedPrefix() {
+        return IntentRules.PREFIX;
+    }
+
+    /** One of the rules in plain words: its title (its id when it has none) and whether it asks or blocks. */
+    @Override
+    public Optional<Info> info(String ref) {
+        return rules.stream().filter(r -> r.id().equals(ref)).findFirst()
+                .map(r -> new Info(r.id(), r.title() == null || r.title().isBlank() ? r.id() : r.title(),
+                        r.kind() == IntentRules.Kind.ASK));
     }
 
     /**
@@ -76,6 +101,7 @@ public class IntentRuleSet {
      * row has a fixed id made from the tenant and the rule (not a stored row: looking it up, editing, switching or
      * deleting it finds nothing).
      */
+    @Override
     public List<GatewayPolicyEntity> compiledRows(String tenant) {
         List<GatewayPolicyEntity> out = new ArrayList<>(rules.size());
         for (IntentRules.Rule r : rules) {
@@ -130,6 +156,7 @@ public class IntentRuleSet {
                 .tags("intent-authz")
                 .principalKind("ANY")
                 .createdBy("system")
+                .systemRule(true)
                 .build();
     }
 
@@ -139,16 +166,11 @@ public class IntentRuleSet {
      * gateway's own rules come only from code, and an administrator's rule may not pass for one.
      */
     public static boolean claimsIntentId(GatewayPolicyEntity p) {
-        if (p == null) {
-            return false;
-        }
-        return reserved(p.getPolicyName()) || reserved(p.getCedarPolicyId())
-                || reserved(CedarPolicyEngine.reportedId(p.getPolicyText(), p.getPolicyName()));
+        return ID_CHECK.claims(p);
     }
 
-    private static boolean reserved(String id) {
-        return id != null && IntentRules.isIntentRule(id.trim().toLowerCase(Locale.ROOT));
-    }
+    /** Reads ids only (it holds no rules and no engine), for {@link #claimsIntentId}. */
+    private static final SystemRules ID_CHECK = new IntentRuleSet(null, List.of());
 
     // ── Start-up check ───────────────────────────────────────────────────────────────────────────────
 
@@ -167,8 +189,8 @@ public class IntentRuleSet {
     /**
      * What is wrong with the rules, or nothing. First the texts (ids, effect words, syntax), then the decisions,
      * on the real engine with every rule and one permit loaded together: every check passing must allow; each rule's
-     * own fact alone must block or ask by exactly that rule; and a step with no facts at all must be blocked by the
-     * gate.
+     * own fact alone must block or ask by exactly that rule; and a step with no facts at all must be refused because
+     * the rules couldn't be checked (engine plan M6: a missing value fails closed, it no longer reads as false).
      */
     List<String> problems() {
         List<String> problems = new ArrayList<>();
@@ -237,9 +259,12 @@ public class IntentRuleSet {
             expect(set, facts, r.kind() == IntentRules.Kind.ASK ? "REQUIRE_APPROVAL" : "DENY", r.id(),
                     "with only its own check failing", problems);
         }
-        String gate = rules.stream().filter(r -> r.kind() == IntentRules.Kind.GATE).findFirst()
-                .map(IntentRules.Rule::id).orElse("?");
-        expect(set, null, "DENY", gate, "with no intent facts at all", problems);
+        PolicyEvaluationResult none = decide(set, null);
+        if (!"DENY".equals(none.getDecision()) || !"EVAL_ERROR".equals(none.getDecisionBasis())
+                || !none.isHasErrors() || !none.getMatchedPolicies().isEmpty()) {
+            problems.add("with no intent facts at all: expected a refusal because they couldn't be checked, got "
+                    + none.getDecision() + " (" + none.getDecisionBasis() + ") by " + none.getMatchedPolicies());
+        }
         return problems;
     }
 
@@ -252,13 +277,17 @@ public class IntentRuleSet {
         return facts;
     }
 
-    private void expect(List<GatewayPolicyEntity> set, Map<String, Object> facts, String decision, String by,
-                        String when, List<String> problems) {
+    private PolicyEvaluationResult decide(List<GatewayPolicyEntity> set, Map<String, Object> facts) {
         PolicyEvaluationRequest request = PolicyEvaluationRequest.builder()
                 .agentName("intent-rules-check").action("call").resourceType("Tool").resourceName("intent-rules-check")
                 .customAttributes(facts)
                 .build();
-        PolicyEvaluationResult result = engine.evaluateEntities(set, request, Instant.now());
+        return engine.evaluateEntities(set, request, Instant.now());
+    }
+
+    private void expect(List<GatewayPolicyEntity> set, Map<String, Object> facts, String decision, String by,
+                        String when, List<String> problems) {
+        PolicyEvaluationResult result = decide(set, facts);
         if (!decision.equals(result.getDecision()) || !Objects.equals(Set.of(by), result.getMatchedPolicies())) {
             problems.add(when + ": expected " + decision + " by " + by + ", got " + result.getDecision() + " by "
                     + result.getMatchedPolicies());

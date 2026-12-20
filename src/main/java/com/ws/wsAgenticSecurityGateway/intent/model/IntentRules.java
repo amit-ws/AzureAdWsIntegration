@@ -15,9 +15,9 @@ import java.util.Set;
  *
  * <p>Each text uses the only syntax this policy engine really reads (see intent-authz-mvp-poc.md "Engine quirks"):
  * a bare head, so every decision point is covered, and one {@code context.<fact> == true}. The gate is the only
- * {@code unless}: it blocks unless the task checked out, so a step with no facts at all is blocked too (here a
- * missing value is false). No id may contain "permit" or "forbid": the engine takes the effect from the first of
- * those words anywhere in the text.
+ * {@code unless}: it blocks unless the task checked out. A step with no facts at all is refused too, because the rules
+ * can't be checked (a missing value fails closed). No id may contain "permit" or "forbid": the engine takes the effect
+ * from the first of those words anywhere in the text.
  *
  * <p>Holds key on these ids: an intent rule's "ask" is told apart from an administrator's own approval rule by the
  * {@link #PREFIX}, which administrators' rules may not use.

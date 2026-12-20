@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.pdp.service;
 
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.pdp.entity.GatewayPolicyEntity;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -41,7 +42,10 @@ class CedarPolicyEngineIntentFactsTest {
                 "@id(\"off-task\")\nforbid(principal, action, resource) when { context.intentOffTask == true };")));
         assertThat(engine.evaluate(request(Map.of("intentOffTask", true))).isDenied()).isTrue();
         assertThat(engine.evaluate(request(Map.of("intentOffTask", false))).isAllowed()).isTrue();
-        assertThat(engine.evaluate(request(Map.of())).isAllowed()).isTrue();
+        PolicyEvaluationResult missing = engine.evaluate(request(Map.of()));
+        assertThat(missing.getDecision()).as("a missing value fails closed, it isn't read as false").isEqualTo("DENY");
+        assertThat(missing.getDecisionBasis()).isEqualTo("EVAL_ERROR");
+        assertThat(missing.getMatchedPolicies()).isEmpty();
     }
 
     @Test
@@ -80,7 +84,12 @@ class CedarPolicyEngineIntentFactsTest {
         assertThat(engine.evaluate(req).isAllowed()).as("the gateway's own value wins").isTrue();
 
         PolicyEvaluationRequest unset = request(Map.of("rootVerified", false, "hour", 3L));
-        assertThat(engine.evaluate(unset).isAllowed())
-                .as("not even when the gateway left it unset on this step").isTrue();
+        PolicyEvaluationResult notOverridden = engine.evaluate(unset);
+        // Not even when the gateway left it unset on this step: the step's own value is missing, so the policy
+        // couldn't be checked and the step is refused; the custom value never stood in for it.
+        assertThat(notOverridden.getDecision()).isEqualTo("DENY");
+        assertThat(notOverridden.getDecisionBasis()).isEqualTo("EVAL_ERROR");
+        assertThat(notOverridden.getMatchedPolicies()).as("not denied by the policy reading the custom value")
+                .isEmpty();
     }
 }

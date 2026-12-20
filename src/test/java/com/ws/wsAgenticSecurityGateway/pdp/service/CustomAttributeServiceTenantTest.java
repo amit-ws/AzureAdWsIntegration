@@ -51,6 +51,8 @@ class CustomAttributeServiceTenantTest {
 
     @BeforeEach
     void setUp() {
+        // The gateway's own request values, as Spring gives them: a custom value may not take one of their names.
+        service.setPolicyValueNames(List.of(new com.ws.wsAgenticSecurityGateway.intent.service.IntentValueNames()));
         logs = new ListAppender<>();
         logs.start();
         ((Logger) LoggerFactory.getLogger(CustomAttributeService.class)).addAppender(logs);

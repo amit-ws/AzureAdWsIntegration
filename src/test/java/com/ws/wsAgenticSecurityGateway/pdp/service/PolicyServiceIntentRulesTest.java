@@ -61,7 +61,7 @@ class PolicyServiceIntentRulesTest {
     }
 
     private void start(GatewayPolicyEntity... stored) {
-        service.setIntentRuleSet(new IntentRuleSet(engine));
+        service.setSystemRules(new IntentRuleSet(engine));
         List<GatewayPolicyEntity> rows = List.of(stored);
         when(repository.findDistinctWsTenantName()).thenReturn(List.of(TENANT));
         when(repository.findByPolicyNameAndWsTenantName(anyString(), anyString()))
@@ -84,7 +84,7 @@ class PolicyServiceIntentRulesTest {
         assertDecision(engine.evaluate(TENANT, quote(with(IntentFacts.OFF_TASK)), FULL, Instant.now()), "DENY", IntentRules.OFF_TASK);
         assertDecision(engine.evaluate(TENANT, order(with(IntentFacts.CHANGE_IN_RESEARCH)), FULL, Instant.now()), "REQUIRE_APPROVAL",
                 IntentRules.CHANGE_IN_RESEARCH);
-        assertDecision(engine.evaluate(TENANT, quote(Map.of()), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+        assertDecision(engine.evaluate(TENANT, quote(NO_TASK), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
         // The view without intent, compiled from the same read: the stored rows alone, as before the feature.
         assertDecision(engine.evaluate(TENANT, quote(null), WITHOUT_INTENT, Instant.now()), "ALLOW", "fin-advisor-to-av");
         assertDecision(engine.evaluate(TENANT, order(null), WITHOUT_INTENT, Instant.now()), "ALLOW",
@@ -95,7 +95,7 @@ class PolicyServiceIntentRulesTest {
     @DisplayName("the fallback set (no tenant) has the rules too")
     void fallbackSet() {
         start(stored("fin-advisor-to-av", PERMIT_QUOTE));
-        assertDecision(engine.evaluate(null, quote(Map.of()), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+        assertDecision(engine.evaluate(null, quote(NO_TASK), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
         assertDecision(engine.evaluate(null, quote(passing()), FULL, Instant.now()), "ALLOW", "fin-advisor-to-av");
     }
 
@@ -103,7 +103,7 @@ class PolicyServiceIntentRulesTest {
     @DisplayName("a tenant first seen at request time (lazy load) and a tenant reload both get the rules")
     void lazyAndReload() {
         start(stored("fin-advisor-to-av", PERMIT_QUOTE));
-        assertDecision(engine.evaluate("new.tenant", quote(Map.of()), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+        assertDecision(engine.evaluate("new.tenant", quote(NO_TASK), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
 
         TenantContext.set(TENANT);
         service.reloadEngine();
@@ -118,7 +118,7 @@ class PolicyServiceIntentRulesTest {
         for (String tenant : new String[]{TENANT, null, "new.tenant"}) {
             assertDecision(engine.evaluate(tenant, quote(null), WITHOUT_INTENT, Instant.now()), "ALLOW",
                     "fin-advisor-to-av");
-            assertDecision(engine.evaluate(tenant, quote(null), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
+            assertDecision(engine.evaluate(tenant, quote(NO_TASK), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
             assertDecision(engine.evaluate(tenant, quote(passing()), FULL, Instant.now()), "ALLOW", "fin-advisor-to-av");
         }
         verify(repository, never()).save(any(GatewayPolicyEntity.class));
@@ -149,7 +149,7 @@ class PolicyServiceIntentRulesTest {
     void missingRulesRefused() {
         IntentRuleSet broken = spy(new IntentRuleSet(engine));
         doReturn(List.of()).when(broken).compiledRows(any());
-        service.setIntentRuleSet(broken);
+        service.setSystemRules(broken);
         when(repository.findByEnabledTrueOrderByPriorityAsc()).thenReturn(List.of());
         assertThatThrownBy(service::reloadEngine).isInstanceOf(IllegalStateException.class);
     }
@@ -286,6 +286,9 @@ class PolicyServiceIntentRulesTest {
         facts.put(flag, true);
         return facts;
     }
+
+    /** The values of a step with no valid task, as the gateway writes them for one. */
+    private static final Map<String, Object> NO_TASK = Map.of(IntentFacts.TASK_VALID, false);
 
     private static PolicyEvaluationRequest quote(Map<String, Object> facts) {
         return request("advisor", "alphavantage_GLOBAL_QUOTE", facts);

@@ -148,17 +148,27 @@ class CedarPolicyEngineStagingRulesTest {
         set.addAll(List.of(DEMO_ADVISOR_TO_BROKER, FIN_ADVISOR_TO_AV, FIN_ADVISOR_TO_SPECIALISTS));
         load(set);
 
-        Map<String, Object> onTask = Map.of("intentOn", true, "intentTaskValid", true, "intentEffect", "READ");
+        // Every value the gateway writes for a step of a valid request: the gate's passing, every other rule's not.
+        Map<String, Object> onTask = new HashMap<>();
+        for (com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.Rule r
+                : com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.ALL) {
+            onTask.put(r.fact(), r.kind() == com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.Kind.GATE);
+        }
+        onTask.put("intentOn", true);
+        onTask.put("intentEffect", "READ");
         assertThat(outcome(toolStep("market-data", MARKET_DATA, onTask))).isEqualTo("ALLOW by p11-marketdata-sample-data");
         Map<String, Object> peer = new HashMap<>(onTask);
         peer.put("intentOffTask", true);
         assertThat(outcome(toolStep("market-data", MARKET_DATA, peer))).as("an off-task sample read")
                 .isEqualTo("DENY by intent-off-task");
-        Map<String, Object> send = Map.of("intentOn", true, "intentTaskValid", true, "intentEffect", "SEND",
-                "intentAnySend", true);
+        Map<String, Object> send = new HashMap<>(onTask);
+        send.put("intentEffect", "SEND");
+        send.put("intentAnySend", true);
         assertThat(outcome(toolStep("news", SEND, send))).isEqualTo("REQUIRE_APPROVAL by intent-any-send");
-        assertThat(outcome(toolStep("news", MARKET_DATA, null))).as("no facts: the gate")
-                .isEqualTo("DENY by intent-no-valid-task");
+        assertThat(outcome(toolStep("news", MARKET_DATA, Map.of("intentOn", true, "intentTaskValid", false))))
+                .as("no valid task: the gate").isEqualTo("DENY by intent-no-valid-task");
+        assertThat(outcome(toolStep("news", MARKET_DATA, null))).as("no facts: refused, as they couldn't be checked")
+                .isEqualTo("DENY by EVAL_ERROR");
 
         load(new ArrayList<>(PERMITS)); // intent off: the gateway compiles no intent rule
         assertThat(outcome(toolStep("news", MARKET_DATA, null))).isEqualTo("ALLOW by p11-news-sample-data");
@@ -177,7 +187,8 @@ class CedarPolicyEngineStagingRulesTest {
             assertThat(engine.validatePolicy(text)).as(id).isNull();
             assertThat(PolicyReadCheck.check(text, PolicyReadCheck.Names.BUILT_IN)).as(id).isEmpty();
             assertThat(id).startsWith("p11-").doesNotContainIgnoringCase("permit").doesNotContainIgnoringCase("forbid");
-            assertThat(PolicyService.reservedNameError(id)).as(id).isNull();
+            assertThat(PolicyService.reservedNameError(
+                    new com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet(engine), id)).as(id).isNull();
             assertThat(text).as(id).doesNotContain("||").doesNotContain("@outcome").doesNotContain("intent");
         }
     }

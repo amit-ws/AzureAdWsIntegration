@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
@@ -61,7 +62,7 @@ class RuleListsTest {
                 .effect("PERMIT").enabled(true).priority(100).source("MANUAL").principalKind("AGENT")
                 .principalId("advisor").build();
         service = new PolicyService(repository, engine, mock(GatewayAuditService.class), true);
-        service.setIntentRuleSet(new IntentRuleSet(engine));
+        service.setSystemRules(new IntentRuleSet(engine));
         when(repository.findDistinctWsTenantName()).thenReturn(List.of(TENANT));
         when(repository.findByPolicyNameAndWsTenantName(anyString(), anyString()))
                 .thenReturn(Optional.of(new GatewayPolicyEntity())); // the guardrails are already there
@@ -93,6 +94,7 @@ class RuleListsTest {
                 .resourceName("alphavantage_GLOBAL_QUOTE").resourceType("TOOL").build();
         quote.setActChain(List.of(Map.of("type", "human", "id", "sarah", "verified", true),
                 Map.of("type", "agent", "id", "advisor", "verified", true)));
+        quote.setCustomAttributes(Map.of(IntentFacts.TASK_VALID, false)); // a step with no valid task
         PolicyEvaluationResult r = engine.evaluate(TENANT, quote, CedarPolicyEngine.RuleView.FULL, Instant.now());
         assertThat(r.getDecision()).isEqualTo("DENY");
         assertThat(r.getMatchedPolicies()).containsExactly(IntentRules.NO_VALID_TASK);
@@ -119,7 +121,6 @@ class RuleListsTest {
     @DisplayName("both dry runs carry the same note, which names no state")
     void dryRunNote() {
         PolicyService dry = spy(service);
-        doReturn(PolicyEvaluationResult.allow(Set.of("fin-advisor-to-av"), 0L)).when(dry).testDecision(any(), any());
         doReturn(PolicyEvaluationResult.allow(Set.of("fin-advisor-to-av"), 0L)).when(dry).testBaseline(any(), any());
         PolicyController c = new PolicyController(dry, mock(PolicyLlmService.class), engine,
                 mock(GatewayAuditService.class), mock(AgentRegistryService.class),
@@ -130,7 +131,7 @@ class RuleListsTest {
         assertThat(test).isEqualTo(PolicyController.INTENT_RULES_NOTE);
         assertThat(check).isEqualTo(PolicyController.INTENT_RULES_NOTE);
         assertThat(PolicyController.INTENT_RULES_NOTE)
-                .isEqualTo("Intent rules aren't part of a test run: they need a person's request.")
+                .isEqualTo("Add a person's request to a test run to see the intent rules.")
                 .doesNotContainPattern("(?i)\\b(on|off|active|enabled|watch)\\b");
     }
     @Test

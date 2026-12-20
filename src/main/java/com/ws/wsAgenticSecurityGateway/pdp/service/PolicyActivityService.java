@@ -2,7 +2,6 @@ package com.ws.wsAgenticSecurityGateway.pdp.service;
 
 import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
-import com.ws.wsAgenticSecurityGateway.intent.service.IntentRuleSet;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyActivityReport;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyActivityReport.PolicyActivity;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyActivityReport.Summary;
@@ -33,8 +32,8 @@ public class PolicyActivityService {
     private final PdpAuditLogRepository pdpRepo;
     private final PolicyService policyService;
 
-    /** The gateway's own intent rules: they decide but are never stored, so the roll-up names them apart. */
-    private IntentRuleSet intentRules;
+    /** The gateway's own rules: they decide but are never stored, so the roll-up names them apart. */
+    private SystemRules systemRules;
 
     public PolicyActivityService(PdpAuditLogRepository pdpRepo, PolicyService policyService) {
         this.pdpRepo = pdpRepo;
@@ -42,8 +41,8 @@ public class PolicyActivityService {
     }
 
     @Autowired(required = false)
-    public void setIntentRuleSet(IntentRuleSet intentRules) {
-        this.intentRules = intentRules;
+    public void setSystemRules(SystemRules systemRules) {
+        this.systemRules = systemRules;
     }
 
     /** Per-policy activity + tenant coverage for the caller's tenant. */
@@ -99,7 +98,7 @@ public class PolicyActivityService {
     }
 
     private long[] coverage(String tenant) {
-        String rules = intentRules == null ? "" : String.join(",", intentRules.compiledRows(tenant).stream()
+        String rules = systemRules == null ? "" : String.join(",", systemRules.compiledRows(tenant).stream()
                 .map(GatewayPolicyEntity::getCedarPolicyId).toList());
         List<Object[]> rows = pdpRepo.policyReportCoverage(tenant, rules);
         long[] out = new long[9];

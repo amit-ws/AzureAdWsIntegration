@@ -849,7 +849,7 @@ class FinanceGoldenNetTest {
             when(policies.findByEnabledTrueOrderByPriorityAsc()).thenReturn(stored);
             when(policies.findByEnabledTrueAndWsTenantNameOrderByPriorityAsc(anyString())).thenReturn(stored);
             PolicyService service = new PolicyService(policies, engine, audit, false);
-            service.setIntentRuleSet(new IntentRuleSet(engine));
+            service.setSystemRules(new IntentRuleSet(engine));
             service.onStartup();
         }
 

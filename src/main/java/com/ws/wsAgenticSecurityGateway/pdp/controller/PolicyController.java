@@ -18,6 +18,10 @@ import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyService;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyService.PolicyCreationResult;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyService.ToggleResult;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyReadCheck;
+import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyValueNames;
+import com.ws.wsAgenticSecurityGateway.pdp.service.SampleRequestValues;
+import com.ws.wsAgenticSecurityGateway.pdp.service.SystemRules;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyActivityService;
 import lombok.extern.slf4j.Slf4j;
@@ -39,6 +43,14 @@ public class PolicyController {
     private final AgentRegistryService agentRegistryService;
     private final CapabilityRegistryService capabilityRegistry;
     private final PolicyActivityService policyActivityService;
+
+    /** Works out a sample person's request for a test run (engine plan M6); without it, test runs have none. */
+    private volatile SampleRequestValues sampleValues;
+
+    @Autowired(required = false)
+    public void setSampleRequestValues(SampleRequestValues sampleValues) {
+        this.sampleValues = sampleValues;
+    }
 
     public PolicyController(PolicyService policyService,
                             PolicyLlmService llmService,
@@ -175,9 +187,8 @@ public class PolicyController {
     @GetMapping("/intent-values")
     public ResponseEntity<Map<String, Object>> intentValues() {
         Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("values", com.ws.wsAgenticSecurityGateway.intent.service.IntentValueCatalog.entries().stream()
-                .map(com.ws.wsAgenticSecurityGateway.intent.service.IntentValueCatalog.Entry::toMap).toList());
-        resp.put("howTo", com.ws.wsAgenticSecurityGateway.intent.service.IntentValueCatalog.HOW_TO);
+        resp.put("values", policyService.requestValues().stream().map(PolicyValueNames.Info::toMap).toList());
+        resp.put("howTo", policyService.requestValuesHowTo());
         resp.put("askHowTo", ASK_HOW_TO);
         return ResponseEntity.ok(resp);
     }
@@ -224,10 +235,19 @@ public class PolicyController {
         return ResponseEntity.ok(resp);
     }
 
+    /** The longest person's request a test run reads, in characters (a person's message is at most 4096 bytes). */
+    static final int MAX_SAMPLE_REQUEST = 2000;
+
     /**
      * Author-time "test a policy": dry-run a sample request (built from the admin's REAL agents/tools) against
      * the tenant's saved policies, optionally plus an unsaved {@code draftPolicyText}, and return the decision
      * without persisting anything. Lets an author see ALLOW/DENY + which policy matched before saving.
+     *
+     * <p>Engine plan M6: the step carries the tenant's custom values, resolved as a live step resolves them (with any
+     * sample {@code headers} and {@code sourceIp}), and its sample {@code arguments}. With a {@code personRequest}
+     * (and the app it comes through, {@code door}), the request is read as that app reads a person's message and the
+     * step is decided as On decides, with the gateway's intent rules: the answer says which of them apply, what was
+     * read, and the app's own intent setting. Nothing is stored or counted.
      */
     @PostMapping("/test")
     public ResponseEntity<Map<String, Object>> testPolicy(@RequestBody Map<String, Object> body) {
@@ -238,6 +258,22 @@ public class PolicyController {
                 return refused(PolicyReadCheck.firstMessage(problems), problems);
             }
         }
+        String personRequest = str(body.get("personRequest"));
+        personRequest = personRequest == null || personRequest.isBlank() ? null : personRequest.strip();
+        if (personRequest != null && personRequest.length() > MAX_SAMPLE_REQUEST) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Keep the person's request to "
+                    + MAX_SAMPLE_REQUEST + " characters; this one has " + personRequest.length() + "."));
+        }
+        if (body.get("arguments") != null && !(body.get("arguments") instanceof Map<?, ?>)) {
+            return ResponseEntity.badRequest().body(Map.of("error",
+                    "The step's inputs must be written as names and values, like {\"name\": \"value\"}."));
+        }
+        if (body.get("headers") != null && !(body.get("headers") instanceof Map<?, ?>)) {
+            return ResponseEntity.badRequest().body(Map.of("error",
+                    "The headers must be written as names and values, like {\"X-Region\": \"eu\"}."));
+        }
+        String door = str(body.get("door"));
+        door = door == null || door.isBlank() ? null : door.strip();
 
         // Derive the request the policy is ABOUT straight from its text (agent/action/resource it names), so
         // the author doesn't re-enter what the policy already says. Any explicit body field overrides the
@@ -249,6 +285,7 @@ public class PolicyController {
         String resourceType = firstNonBlank(str(body.get("resourceType")), refs.get("capabilityType"), "Tool");
         String resourceName = firstNonBlank(str(body.get("resourceName")), refs.get("capabilityName"));
         String serverName   = firstNonBlank(str(body.get("serverName")),   refs.get("serverName"));
+        String sourceIp     = str(body.get("sourceIp"));
 
         PolicyEvaluationRequest req = PolicyEvaluationRequest.builder()
                 .agentName(agentName)
@@ -260,6 +297,9 @@ public class PolicyController {
                 .serverName(serverName)
                 .agentRoles(strList(body.get("roles")))
                 .agentGroups(strList(body.get("groups")))
+                .arguments(objectMap(body.get("arguments")))
+                .sourceIp(sourceIp == null || sourceIp.isBlank() ? null : sourceIp.strip())
+                .correlationId(TEST_RUN_ID)
                 .build();
 
         // Minimal delegation lineage from the verified flags, so the baseline guardrails can be exercised.
@@ -273,15 +313,44 @@ public class PolicyController {
         actor.put("verified", !Boolean.FALSE.equals(body.get("actorVerified")));
         req.setActChain(List.of(root, actor));
 
-        PolicyEvaluationResult result = policyService.testDecision(req, draft);
+        String tenant = TenantContext.get();
+        Map<String, Object> values = new LinkedHashMap<>(policyService.customValuesFor(tenant,
+                stringMap(body.get("headers")), req.getSourceIp(), agentName));
+        SampleRequestValues.Sample sample = null;
+        if (personRequest != null) {
+            SampleRequestValues s = sampleValues;
+            sample = s != null ? s.sample(tenant, personRequest, door, req) : null;
+            if (sample != null) {
+                values.putAll(sample.values());
+            }
+        }
+        req.setCustomAttributes(values);
+        boolean withRequest = sample != null && !sample.values().isEmpty();
+
+        PolicyService.DryRun run = policyService.dryRun(req, draft, withRequest);
+        PolicyEvaluationResult result = run.result();
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("decision", result.getDecision());
         resp.put("matchedPolicies", result.getMatchedPolicies());
         resp.put("reason", result.getReason());
         resp.put("diagnostics", result.getDiagnostics());
-        resp.put("note", INTENT_RULES_NOTE);
-        if (draft != null && policyService.namesRequestValues(draft)) {
+        resp.put("couldNotCheck", couldNotCheck(run.answers()));
+        if (withRequest) {
+            resp.put("intentRules", intentRuleAnswers(run.answers()));
+            resp.put("requestSummary", sample.summary());
+            resp.put("requestValues", requestValuesOf(sample.values()));
+            resp.put("appState", sample.appState());
+            resp.put("intentApplies", sample.applies());
+            if (sample.note() != null) {
+                resp.put("note", sample.note());
+            }
+        } else if (personRequest != null) {
+            resp.put("note", sample != null && sample.note() != null ? sample.note() : REQUEST_NOT_READ_NOTE);
+        } else {
+            resp.put("note", INTENT_RULES_NOTE);
+        }
+        if (run.draftLeftOut()) {
             resp.put("valuesNote", VALUES_NOTE);
         }
         // Echo back exactly what request we evaluated, so the UI can show "tested: agent X → tool Z".
@@ -291,8 +360,95 @@ public class PolicyController {
         evaluated.put("resourceType", resourceType);
         evaluated.put("resourceName", resourceName);
         evaluated.put("serverName", serverName);
+        evaluated.put("door", door);
+        evaluated.put("withPersonRequest", withRequest);
         resp.put("evaluatedRequest", evaluated);
         return ResponseEntity.ok(resp);
+    }
+
+    /** The correlation id a test step carries, so a policy reading it sees a value. */
+    static final String TEST_RUN_ID = "policy-test-run";
+
+    /** The gateway's own rules in a dry run, in order: each one's title, whether it blocks or asks, and its answer. */
+    private List<Map<String, Object>> intentRuleAnswers(List<CedarPolicyEngine.PolicyAnswer> answers) {
+        SystemRules rules = policyService.systemRules();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (CedarPolicyEngine.PolicyAnswer a : answers) {
+            if (!a.system()) {
+                continue;
+            }
+            Optional<SystemRules.Info> info = rules != null ? rules.info(a.id()) : Optional.empty();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", a.id());
+            m.put("title", info.map(SystemRules.Info::title).orElse(a.id()));
+            m.put("does", a.asks() ? "Asks the person" : "Blocks");
+            m.put("answer", answerWords(a.state()));
+            out.add(m);
+        }
+        return out;
+    }
+
+    /**
+     * The stored policies (and the draft) a dry run couldn't check: each one's name ("this policy" for the draft), the
+     * value it reads, and why, in plain words. The gateway's own rules are listed with their answers instead.
+     */
+    private static List<Map<String, Object>> couldNotCheck(List<CedarPolicyEngine.PolicyAnswer> answers) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (CedarPolicyEngine.PolicyAnswer a : answers) {
+            if (a.system() || a.state() != CedarPolicyEngine.PolicyState.COULD_NOT_CHECK) {
+                continue;
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("policy", PolicyService.DRAFT_NAME.equals(a.id()) ? "this policy" : a.id());
+            m.put("value", a.value());
+            m.put("why", a.notNumber() ? "It compares " + a.value() + " as a number, and the value isn't one."
+                    : "It reads " + a.value() + ", which this test step has no value for.");
+            out.add(m);
+        }
+        return out;
+    }
+
+    private static String answerWords(CedarPolicyEngine.PolicyState state) {
+        return switch (state) {
+            case APPLIES -> "Applies";
+            case DOES_NOT_APPLY -> "Doesn't apply";
+            case COULD_NOT_CHECK -> "Couldn't be checked";
+        };
+    }
+
+    /** The values a person's request gave the step, as a policy writes them, in the order they were worked out. */
+    private static List<Map<String, Object>> requestValuesOf(Map<String, Object> values) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        values.forEach((name, value) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("writeAs", "context." + name);
+            m.put("value", value);
+            out.add(m);
+        });
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> objectMap(Object o) {
+        if (!(o instanceof Map<?, ?> m)) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        m.forEach((k, v) -> out.put(String.valueOf(k), v));
+        return out;
+    }
+
+    private static Map<String, String> stringMap(Object o) {
+        if (!(o instanceof Map<?, ?> m)) {
+            return Map.of();
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        m.forEach((k, v) -> {
+            if (k != null && v != null) {
+                out.put(String.valueOf(k), String.valueOf(v));
+            }
+        });
+        return out;
     }
 
     private static String firstNonBlank(String... vals) {
@@ -380,6 +536,8 @@ public class PolicyController {
         Map<String, Object> actor = new LinkedHashMap<>();
         actor.put("type", "agent"); actor.put("id", orDefault(agent, "check-agent")); actor.put("verified", true);
         List<Map<String, Object>> checked = new ArrayList<>();
+        Map<String, Object> customValues = policyService.customValuesFor(TenantContext.get(), Map.of(), null, agent);
+        String untested = policyService.namesRequestValues(text) ? UNTESTED_REQUEST_NOTE : null;
         for (CedarPolicyEngine.PolicyResource target : targets) {
             for (String action : actions.isEmpty() ? List.of(liveAction(target.kind())) : actions) {
                 PolicyEvaluationRequest req = PolicyEvaluationRequest.builder()
@@ -388,9 +546,16 @@ public class PolicyController {
                         .resourceType("ANY".equals(target.kind()) ? "TOOL" : target.kind())
                         .resourceName(target.id())
                         .serverName(serverOf(target.id(), server))
+                        .correlationId(TEST_RUN_ID)
+                        .customAttributes(customValues)
                         .build();
                 req.setActChain(List.of(root, actor));
-                PolicyEvaluationResult result = policyService.testDecision(req, text);
+                PolicyService.DryRun run = policyService.dryRun(req, text, false);
+                PolicyEvaluationResult result = run.result();
+                if (untested == null && run.draft() != null
+                        && run.draft().state() == CedarPolicyEngine.PolicyState.COULD_NOT_CHECK) {
+                    untested = untestedValueNote(run.draft().value());
+                }
                 Map<String, Object> one = new LinkedHashMap<>();
                 one.put("kind", target.kind().toLowerCase(Locale.ROOT));
                 one.put("name", target.id());
@@ -407,6 +572,11 @@ public class PolicyController {
         }
         resp.putAll(overall(effect, checked));
         resp.put("targets", checked);
+        if (untested != null) {
+            // Engine plan M6: the check couldn't try the policy itself, so it says so rather than guess an effect.
+            resp.put("untested", true);
+            resp.put("untestedNote", untested);
+        }
         resp.put("note", INTENT_RULES_NOTE);
         return ResponseEntity.ok(resp);
     }
@@ -482,13 +652,30 @@ public class PolicyController {
 
     private static final java.util.regex.Pattern CEDAR_ID = java.util.regex.Pattern.compile("@id\\(\"([^\"]+)\"\\)");
 
-    /** Shown with every dry run, in every state: a test can't include the intent rules. */
-    static final String INTENT_RULES_NOTE = "Intent rules aren't part of a test run: they need a person's request.";
+    /** Shown with a dry run that has no person's request, in every state: the intent rules need one. */
+    static final String INTENT_RULES_NOTE = "Add a person's request to a test run to see the intent rules.";
+
+    /** Shown when a test run had a person's request the gateway couldn't work out. */
+    static final String REQUEST_NOT_READ_NOTE = "The person's request couldn't be worked out for this test run, so the "
+            + "intent rules aren't shown.";
 
     /** Shown when a tested or checked text names values worked out from the person's request, in every state. */
-    static final String VALUES_NOTE = "This policy uses values the gateway works out from the person's request. Test "
-            + "runs have no request, so a condition on them counts as false here. In live use they're there only while "
-            + "intent checks are on; in Watch only, the decision that counts is made without them.";
+    static final String VALUES_NOTE = "This policy uses values the gateway works out from the person's request, so it "
+            + "decides only while intent checks are on; in Watch only, it is recorded but doesn't decide. To see it "
+            + "decide, add a person's request to a test run.";
+
+    /**
+     * Shown by the check when it can't tell whether the policy takes effect, because it reads request values. The
+     * values note shown with it already says how to see it decide, so this one doesn't repeat it.
+     */
+    static final String UNTESTED_REQUEST_NOTE = "This check can't tell whether it takes effect: it uses values worked "
+            + "out from a person's request, and a check has no request.";
+
+    /** Shown by the check when the policy reads a value the check has none for. */
+    static String untestedValueNote(String value) {
+        return "This check couldn't try it: it reads " + value + ", which the check has no value for. Run a test "
+                + "giving that value to see it decide.";
+    }
 
     private static String extractCedarId(String text) {
         if (text == null) return null;
@@ -594,6 +781,8 @@ public class PolicyController {
         // Build order step 20: an ask policy (a forbid marked for approval) and the reason the person reads.
         map.put("asks", CedarPolicyEngine.asksThePerson(entity.getPolicyText()));
         map.put("personReason", CedarPolicyEngine.personReason(entity.getPolicyText()));
+        // Engine plan M6: a policy reading values worked out from a person's request decides only with intent on.
+        map.put("withIntentOnly", policyService.namesRequestValues(entity.getPolicyText()));
         map.put("enabled", entity.getEnabled());
         map.put("priority", entity.getPriority());
         map.put("tags", entity.getTags());

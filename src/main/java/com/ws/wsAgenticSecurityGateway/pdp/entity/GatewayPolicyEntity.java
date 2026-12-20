@@ -93,4 +93,12 @@ public class GatewayPolicyEntity {
     @UpdateTimestamp
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
+
+    /**
+     * Set only on the gateway's own rules as they are compiled (engine plan M6): never stored, never sent. The engine
+     * reads it so it can tell its own rules apart without knowing where they come from.
+     */
+    @Transient
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean systemRule;
 }
