@@ -267,7 +267,7 @@ class TaskSealRoundTripTest {
             when(verifier.verifyHeaderValue("Bearer news-own-credential")).thenReturn(
                     new com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier.VerifiedAgent(
                             "news", List.of(), List.of()));
-            door.setDoorChecks(new StatelessDoorChecks(verifier, registry, audit));
+            door.setDoorChecks(new DoorChecks(verifier, registry, audit, null));
         }
         door.bootstrap(statelessStep(presented), "stateless-1");
         door.cleanup("stateless-1");

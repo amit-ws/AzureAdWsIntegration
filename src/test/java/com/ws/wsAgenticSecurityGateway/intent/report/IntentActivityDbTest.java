@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.report;
 
 import com.ws.ThrowawayDatabaseTest;
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeService;
@@ -309,5 +310,50 @@ class IntentActivityDbTest {
         assertThat(counts.get(0)[0]).isEqualTo(runId.toString());
         assertThat(Arrays.asList(counts.get(0)).subList(1, 6)).extracting(n -> ((Number) n).longValue())
                 .containsExactly(3L, 1L, 2L, 1L, 1L);
+    }
+
+    /**
+     * Build order step 48: the run list counts each step a door refused for who was asking once. A refused call or
+     * handover counts, and so does a tool session's opening refused for the pass, the person or the service identity;
+     * a blocked or removed agent's opening goes through, flagged, and the call on it is the refused step, so its record
+     * isn't counted too. A list, a session's own refusal, a tenant refusal and another tenant's records aren't counted.
+     */
+    @Test
+    void theRunListCountsEachStepRefusedAtTheDoorOnce() {
+        UUID runId = UUID.randomUUID();
+        LocalDateTime at = LocalDateTime.ofInstant(NOW, INDIA);
+        String sql = "INSERT INTO ws_agentic_security.gateway_audit_log (id, ws_tenant_name, protocol, event_type, module, "
+                + "status, severity, run_id, protocol_method, error_code, timestamp, schema_version) "
+                + "VALUES (?, ?, 'MCP', ?, 'PDP', 'SUCCESS', 'INFO', ?, ?, ?, ?, '1.0')";
+        Object[][] counted = {
+                {"HUMAN_CONNECTION_REJECTED", "tools/call", GatewayErrorCode.HUMAN_BLOCKED},
+                {"AGENT_CONNECTION_REJECTED", "message/send", GatewayErrorCode.TOKEN_REVOKED},
+                {"AGENT_CONNECTION_REJECTED", "tools/call", GatewayErrorCode.AGENT_BLOCKED},
+                {"NHI_CONNECTION_REJECTED", "prompts/get", GatewayErrorCode.NHI_PENDING_APPROVAL},
+                {"AGENT_CONNECTION_REJECTED", "initialize", GatewayErrorCode.TOKEN_REVOKED},
+                {"HUMAN_CONNECTION_REJECTED", "initialize", GatewayErrorCode.HUMAN_PENDING_APPROVAL},
+                {"NHI_CONNECTION_REJECTED", "initialize", GatewayErrorCode.NHI_BLOCKED}};
+        Object[][] notCounted = {
+                {"AGENT_CONNECTION_REJECTED", "initialize", GatewayErrorCode.AGENT_BLOCKED},
+                {"AGENT_CONNECTION_REJECTED", "initialize", GatewayErrorCode.AGENT_DEPROVISIONED},
+                {"HUMAN_CONNECTION_REJECTED", "tools/list", GatewayErrorCode.HUMAN_BLOCKED},
+                {"AGENT_CONNECTION_REJECTED", "tools/call", GatewayErrorCode.REQUEST_TIMEOUT},
+                {"AGENT_CONNECTION_REJECTED", "tools/call", GatewayErrorCode.TENANT_MISMATCH},
+                {"PDP_DECISION_RENDERED", "tools/call", GatewayErrorCode.HUMAN_BLOCKED}};
+        for (Object[][] rows : new Object[][][]{counted, notCounted}) {
+            for (Object[] r : rows) {
+                jdbc.update(sql, UUID.randomUUID(), tenant, r[0], runId, r[1], ((GatewayErrorCode) r[2]).getCode(),
+                        Timestamp.valueOf(at));
+            }
+        }
+        jdbc.update(sql, UUID.randomUUID(), tenant + "-other", "HUMAN_CONNECTION_REJECTED", runId, "tools/call",
+                GatewayErrorCode.HUMAN_BLOCKED.getCode(), Timestamp.valueOf(at));
+
+        List<Object[]> counts = gatewayLog.countRunSteps(tenant, List.of(runId));
+
+        assertThat(counts).hasSize(1);
+        assertThat(((Number) counts.get(0)[6]).longValue()).isEqualTo(counted.length);
+        assertThat(Arrays.asList(counts.get(0)).subList(1, 6)).extracting(n -> ((Number) n).longValue())
+                .containsOnly(0L);
     }
 }

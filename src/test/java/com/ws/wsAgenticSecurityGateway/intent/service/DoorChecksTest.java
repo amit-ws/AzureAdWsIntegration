@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -27,16 +28,20 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * The stateless MCP door's checks while intent is on (intent-authZ MVP, piece 14): the sender of a bound token, and the
- * person's status. (The tenant comes from the sign-in on every door since M0b step 4: TenantResolverTest.) Each refusal is the door's blocked-at-the-door answer in plain
+ * The side doors' checks (intent-authZ MVP, piece 14; build order step 48 for the agent door): the pass, the sender of a
+ * bound token, the person's status and the service identity's. (The tenant comes from the sign-in on every door since M0b step 4: TenantResolverTest.) Each refusal is the door's blocked-at-the-door answer in plain
  * words, with the same record as on {@code /mcp}.
  */
-class StatelessDoorChecksTest {
+class DoorChecksTest {
 
     private final AgentAssertionVerifier verifier = mock(AgentAssertionVerifier.class);
     private final AgentRegistryService registry = mock(AgentRegistryService.class);
     private final GatewayAuditService audit = mock(GatewayAuditService.class);
-    private final StatelessDoorChecks checks = new StatelessDoorChecks(verifier, registry, audit);
+    private final StsRevocationService revocations = mock(StsRevocationService.class);
+    private final DoorChecks checks = new DoorChecks(verifier, registry, audit, revocations);
+    private final GatewayAuditService.AuditIdentityContext sender = new GatewayAuditService.AuditIdentityContext(
+            "HUMAN_DELEGATED", "amit", null, "OAUTH2", "sub-9", "agent-console", List.of(), null, "10.0.0.7",
+            "amitdev.local");
 
     private static Map<String, Object> claims(Object... kv) {
         Map<String, Object> m = new HashMap<>();
@@ -89,7 +94,7 @@ class StatelessDoorChecksTest {
         for (Object headers : new Object[]{Map.of(), null, "not a map"}) {
             assertThatThrownBy(() -> checks.requireBoundPresenter(bound("news"), headers, "stateless-2", "news"))
                     .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
-                    .hasMessage(StatelessDoorChecks.NOT_THE_BOUND_AGENT);
+                    .hasMessage(DoorChecks.NOT_THE_BOUND_AGENT);
         }
         verify(audit, org.mockito.Mockito.times(3)).auditAgentConnectionRejected(eq("stateless-2"), isNull(),
                 eq("news"), isNull(), eq("stateless/mcp"), eq("HTTP-STATELESS"),
@@ -105,7 +110,7 @@ class StatelessDoorChecksTest {
         assertThatThrownBy(() -> checks.requireBoundPresenter(bound("news"),
                 Map.of("X-Agent-Assertion", "Bearer theirs"), "stateless-3", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
-                .hasMessage(StatelessDoorChecks.NOT_THE_BOUND_AGENT);
+                .hasMessage(DoorChecks.NOT_THE_BOUND_AGENT);
         verify(audit).auditAgentConnectionRejected(eq("stateless-3"), isNull(), eq("news"), isNull(),
                 eq("stateless/mcp"), eq("HTTP-STATELESS"),
                 eq("Sender-constraint violation: token bound to 'news', presenter proved 'market-data'"),
@@ -141,9 +146,9 @@ class StatelessDoorChecksTest {
         when(registry.getHumanStatus("sub-1")).thenReturn("BLOCKED");
         assertThatThrownBy(() -> checks.requireActivePerson("sub-1", "amit", "stateless-5", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
-                .hasMessage(StatelessDoorChecks.PERSON_BLOCKED);
+                .hasMessage(DoorChecks.PERSON_BLOCKED);
         verify(audit).auditHumanConnectionRejected("stateless-5", null, "amit", "sub-1", "news", "stateless/mcp",
-                "Human user 'amit' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null);
+                "Human user 'amit' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null, "MCP");
     }
 
     @Test
@@ -152,9 +157,9 @@ class StatelessDoorChecksTest {
         when(registry.getHumanStatus("sub-2")).thenReturn("PENDING");
         assertThatThrownBy(() -> checks.requireActivePerson("sub-2", "amit", "stateless-6", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
-                .hasMessage(StatelessDoorChecks.PERSON_PENDING);
+                .hasMessage(DoorChecks.PERSON_PENDING);
         verify(audit).auditHumanConnectionRejected("stateless-6", null, "amit", "sub-2", "news", "stateless/mcp",
-                "Human user 'amit' is PENDING admin approval", GatewayErrorCode.HUMAN_PENDING_APPROVAL, null);
+                "Human user 'amit' is PENDING admin approval", GatewayErrorCode.HUMAN_PENDING_APPROVAL, null, "MCP");
     }
 
     @Test
@@ -171,7 +176,7 @@ class StatelessDoorChecksTest {
         assertThatThrownBy(() -> checks.requireActivePerson("sub-3", null, "stateless-7", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class);
         verify(audit).auditHumanConnectionRejected("stateless-7", null, "sub-3", "sub-3", "news", "stateless/mcp",
-                "Human user 'sub-3' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null);
+                "Human user 'sub-3' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null, "MCP");
     }
 
     // ── Person, for a list (M1, as on /mcp) ──────────────────────────────────────────────────────────────────
@@ -182,9 +187,9 @@ class StatelessDoorChecksTest {
         when(registry.getHumanStatus("sub-5")).thenReturn("BLOCKED");
         assertThatThrownBy(() -> checks.requireUnblockedPerson("sub-5", "amit", "stateless-8", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
-                .hasMessage(StatelessDoorChecks.PERSON_BLOCKED);
+                .hasMessage(DoorChecks.PERSON_BLOCKED);
         verify(audit).auditHumanConnectionRejected("stateless-8", null, "amit", "sub-5", "news", "stateless/mcp",
-                "Human user 'amit' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null);
+                "Human user 'amit' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null, "MCP");
     }
 
     @Test
@@ -195,7 +200,7 @@ class StatelessDoorChecksTest {
         verifyNoInteractions(audit);
         assertThatThrownBy(() -> checks.requireActivePerson("sub-6", "amit", "s", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
-                .hasMessage(StatelessDoorChecks.PERSON_PENDING);
+                .hasMessage(DoorChecks.PERSON_PENDING);
     }
 
     @Test
@@ -228,10 +233,10 @@ class StatelessDoorChecksTest {
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class).hasMessage(SERVICE_BLOCKED);
         verify(audit).auditNhiConnectionRejected("stateless-1", null, "market-data", "market-data", "sa-1",
                 "market-data", "stateless/mcp", "Service identity 'market-data' is BLOCKED",
-                GatewayErrorCode.NHI_BLOCKED, null);
+                GatewayErrorCode.NHI_BLOCKED, null, "MCP");
         verify(audit).auditNhiConnectionRejected("stateless-2", null, "market-data", "market-data", "sa-1",
                 "market-data", "stateless/mcp", "Service identity 'market-data' is BLOCKED",
-                GatewayErrorCode.NHI_BLOCKED, null);
+                GatewayErrorCode.NHI_BLOCKED, null, "MCP");
 
         assertThatThrownBy(() -> checks.requireActiveServiceIdentity("sa-2", "market-data", "stateless-3"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
@@ -239,7 +244,7 @@ class StatelessDoorChecksTest {
                         + "this identity before it can execute operations through this gateway.");
         verify(audit).auditNhiConnectionRejected("stateless-3", null, "market-data", "market-data", "sa-2",
                 "market-data", "stateless/mcp", "Service identity 'market-data' is PENDING admin approval",
-                GatewayErrorCode.NHI_PENDING_APPROVAL, null);
+                GatewayErrorCode.NHI_PENDING_APPROVAL, null, "MCP");
         assertThatCode(() -> checks.requireUnblockedServiceIdentity("sa-2", "market-data", "stateless-4"))
                 .doesNotThrowAnyException();
     }
@@ -261,6 +266,93 @@ class StatelessDoorChecksTest {
         verify(registry, never()).getNhiStatus(isNull());
     }
 
+    // ── Pass, and the agent door (build order step 48) ────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("pass: one an administrator revoked is refused with the revoked-pass code and the session door's "
+            + "record, under the door that refused it")
+    void revokedPass_refused_withRecord() {
+        when(revocations.isRevoked("jti-1")).thenReturn(true);
+        assertThatThrownBy(() -> checks.requirePass("jti-1", DoorChecks.AGENT, "7", "market-data", sender))
+                .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessage(DoorChecks.PASS_REVOKED)
+                .extracting(e -> ((AgentRegistryService.AgentBlockedException) e).code())
+                .isEqualTo(GatewayErrorCode.TOKEN_REVOKED);
+        verify(audit).auditAgentConnectionRejected(null, "7", "market-data", null, "message/send", "A2A",
+                "An administrator revoked this pass", GatewayErrorCode.TOKEN_REVOKED, sender);
+    }
+
+    @Test
+    @DisplayName("pass: one not revoked, or no pass id, passes without a record; no revocation list means no check")
+    void pass_notRevoked_passes() {
+        when(revocations.isRevoked("jti-2")).thenReturn(false);
+        assertThatCode(() -> checks.requirePass("jti-2", DoorChecks.AGENT, "7", "news", sender))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> checks.requirePass(null, DoorChecks.AGENT, "7", "news", sender))
+                .doesNotThrowAnyException();
+        verify(revocations, never()).isRevoked(isNull());
+        assertThatCode(() -> new DoorChecks(verifier, registry, audit, null).requirePass("jti-1", DoorChecks.AGENT,
+                "7", "news", sender)).doesNotThrowAnyException();
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    @DisplayName("agent door: a blocked person, or one waiting for approval, is refused with their own codes, and the "
+            + "record names the agent door, the request and its sender")
+    void agentDoor_person_refusedWithCodesAndRecords() {
+        when(registry.getHumanStatus("sub-9")).thenReturn("BLOCKED");
+        when(registry.getHumanStatus("sub-10")).thenReturn("PENDING");
+        assertThatThrownBy(() -> checks.requireActivePerson("sub-9", "amit", DoorChecks.AGENT, "7", "agent-console",
+                sender)).isInstanceOf(AgentRegistryService.AgentBlockedException.class)
+                .hasMessage(DoorChecks.PERSON_BLOCKED)
+                .extracting(e -> ((AgentRegistryService.AgentBlockedException) e).code())
+                .isEqualTo(GatewayErrorCode.HUMAN_BLOCKED);
+        verify(audit).auditHumanConnectionRejected(null, "7", "amit", "sub-9", "agent-console", "message/send",
+                "Human user 'amit' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, sender, "A2A");
+        assertThatThrownBy(() -> checks.requireActivePerson("sub-10", null, DoorChecks.AGENT, "8", "advisor",
+                sender)).hasMessage(DoorChecks.PERSON_PENDING)
+                .extracting(e -> ((AgentRegistryService.AgentBlockedException) e).code())
+                .isEqualTo(GatewayErrorCode.HUMAN_PENDING_APPROVAL);
+        verify(audit).auditHumanConnectionRejected(null, "8", "sub-10", "sub-10", "advisor", "message/send",
+                "Human user 'sub-10' is PENDING admin approval", GatewayErrorCode.HUMAN_PENDING_APPROVAL, sender,
+                "A2A");
+    }
+
+    @Test
+    @DisplayName("agent door: a blocked service identity, or one waiting for approval, is refused with its own code "
+            + "and a record naming the calling agent")
+    void agentDoor_serviceIdentity_refusedWithCodesAndRecords() {
+        when(registry.getNhiStatus("sa-1")).thenReturn("BLOCKED");
+        when(registry.getNhiStatus("sa-2")).thenReturn("PENDING");
+        assertThatThrownBy(() -> checks.requireActiveServiceIdentity("sa-1", "market-data", DoorChecks.AGENT, "7",
+                "advisor", sender)).hasMessage(SERVICE_BLOCKED)
+                .extracting(e -> ((AgentRegistryService.AgentBlockedException) e).code())
+                .isEqualTo(GatewayErrorCode.NHI_BLOCKED);
+        verify(audit).auditNhiConnectionRejected(null, "7", "market-data", "market-data", "sa-1", "advisor",
+                "message/send", "Service identity 'market-data' is BLOCKED", GatewayErrorCode.NHI_BLOCKED, sender, "A2A");
+        assertThatThrownBy(() -> checks.requireActiveServiceIdentity("sa-2", "market-data", DoorChecks.AGENT, "8",
+                "advisor", sender)).extracting(e -> ((AgentRegistryService.AgentBlockedException) e).code())
+                .isEqualTo(GatewayErrorCode.NHI_PENDING_APPROVAL);
+    }
+
+    @Test
+    @DisplayName("every refusal carries its own code, so a door answers with it: the stateless door's are unchanged")
+    void statelessRefusals_carryTheirCodes() {
+        when(registry.getHumanStatus("sub-1")).thenReturn("BLOCKED");
+        when(registry.getNhiStatus("sa-1")).thenReturn("BLOCKED");
+        assertThatThrownBy(() -> checks.requireBoundPresenter(bound("news"), Map.of(), "s", "news"))
+                .extracting(e -> ((AgentRegistryService.AgentBlockedException) e).code())
+                .isEqualTo(GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION);
+        assertThatThrownBy(() -> checks.requireActivePerson("sub-1", "amit", "s", "news"))
+                .extracting(e -> ((AgentRegistryService.AgentBlockedException) e).code())
+                .isEqualTo(GatewayErrorCode.HUMAN_BLOCKED);
+        assertThatThrownBy(() -> checks.requireUnblockedServiceIdentity("sa-1", "market-data", "s"))
+                .extracting(e -> ((AgentRegistryService.AgentBlockedException) e).code())
+                .isEqualTo(GatewayErrorCode.NHI_BLOCKED);
+        verify(audit).auditHumanConnectionRejected("s", null, "amit", "sub-1", "news", "stateless/mcp",
+                "Human user 'amit' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null, "MCP");
+    }
+
     // ── General ────────────────────────────────────────────────────────────────────────────────────────────────
 
     @Test
@@ -269,21 +361,21 @@ class StatelessDoorChecksTest {
         doThrow(new IllegalStateException("db down")).when(audit).auditAgentConnectionRejected(any(), any(), any(),
                 any(), any(), any(), any(), any());
         doThrow(new IllegalStateException("db down")).when(audit).auditHumanConnectionRejected(any(), any(), any(),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any());
         when(registry.getHumanStatus("sub-4")).thenReturn("BLOCKED");
         assertThatThrownBy(() -> checks.requireBoundPresenter(bound("news"), Map.of(), "s", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
-                .hasMessage(StatelessDoorChecks.NOT_THE_BOUND_AGENT);
+                .hasMessage(DoorChecks.NOT_THE_BOUND_AGENT);
         assertThatThrownBy(() -> checks.requireActivePerson("sub-4", "amit", "s", "news"))
                 .isInstanceOf(AgentRegistryService.AgentBlockedException.class)
-                .hasMessage(StatelessDoorChecks.PERSON_BLOCKED);
+                .hasMessage(DoorChecks.PERSON_BLOCKED);
     }
 
     @Test
     @DisplayName("the refusal texts are plain words: no internal names, headers or codes")
     void texts_arePlain() {
-        for (String text : new String[]{StatelessDoorChecks.NOT_THE_BOUND_AGENT, StatelessDoorChecks.PERSON_BLOCKED,
-                StatelessDoorChecks.PERSON_PENDING}) {
+        for (String text : new String[]{DoorChecks.NOT_THE_BOUND_AGENT, DoorChecks.PERSON_BLOCKED,
+                DoorChecks.PERSON_PENDING, DoorChecks.PASS_REVOKED}) {
             assertThat(text.toLowerCase()).doesNotContain("intent").doesNotContain("pdp").doesNotContain("policy")
                     .doesNotContain("cnf").doesNotContain("x-").doesNotContain("assertion").doesNotContain("jwt")
                     .doesNotContain("workload");

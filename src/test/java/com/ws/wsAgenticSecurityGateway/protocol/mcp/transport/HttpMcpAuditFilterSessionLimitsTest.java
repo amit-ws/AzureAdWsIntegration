@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.event.BlockedSessionEvent;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
@@ -229,6 +230,32 @@ class HttpMcpAuditFilterSessionLimitsTest {
         verify(registry).disconnectSession("s-2");
         verify(audit).auditServerSessionClosedByGateway(eq("s-2"), eq(AGENT), contains("dropped"));
         assertThat(filter.forgetSessionsTheLibraryDropped()).as("safe to run again").isZero();
+    }
+
+    @Test
+    @DisplayName("a session ended by a block leaves the library at once and is then forgotten with no second record: "
+            + "its end was recorded with the block, and the client is told it has ended (Step 48)")
+    void aBlockedSessionIsForgottenQuietly() throws Exception {
+        DoorSessions.opened(filter, "s-1", "amitdev.local", KC, OWNER, AGENT, AGENT);
+        Set<String> dropped = ConcurrentHashMap.newKeySet();
+        filter.libraryHoldsWith(id -> !dropped.contains(id));
+        filter.endLibrarySessionsWith(id -> {
+            endedInLibrary.add(id);
+            return dropped.add(id);
+        });
+
+        filter.onBlockedSessionEvent(new BlockedSessionEvent("s-1", "HUMAN", "alice"));
+        assertThat(endedInLibrary).containsExactly("s-1");
+        filter.forgetSessionsTheLibraryDropped();
+        assertThat(known("s-1")).as("missing once: answered with the block's reason a moment longer").isTrue();
+        assertThat(filter.forgetSessionsTheLibraryDropped()).isEqualTo(1);
+
+        assertThat(known("s-1")).isFalse();
+        verify(audit, never()).auditServerSessionClosedByGateway(anyString(), any(), any());
+        verify(registry, never()).disconnectSession(anyString());
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(on("POST", PING, "s-1", OWNER, AGENT), response, new MockFilterChain());
+        assertThat(response.getStatus()).as("told it has ended, so the client opens a new session").isEqualTo(404);
     }
 
     @Test

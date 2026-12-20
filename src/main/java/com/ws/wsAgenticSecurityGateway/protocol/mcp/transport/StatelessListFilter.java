@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
-import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorChecks;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
@@ -57,13 +57,13 @@ public class StatelessListFilter implements Filter {
     private final TenantResolver tenantResolver;
     private final StsRevocationService revocations;
     /** The door's sender and person rules; read when a list arrives. Without them a list shows nothing. */
-    private final Supplier<StatelessDoorChecks> doorChecks;
+    private final Supplier<DoorChecks> doorChecks;
     /** Reads each request as the MCP library behind the door reads it (M1; see {@link McpRequestReading}). */
     private final ObjectMapper libraryMapper;
 
     public StatelessListFilter(ListReplies listReplies, ObjectMapper objectMapper, AgentRegistryService agents,
                                GatewayAuditService audit, TenantResolver tenantResolver,
-                               StsRevocationService revocations, Supplier<StatelessDoorChecks> doorChecks) {
+                               StsRevocationService revocations, Supplier<DoorChecks> doorChecks) {
         this.listReplies = listReplies;
         this.agents = agents;
         this.audit = audit;
@@ -152,7 +152,7 @@ public class StatelessListFilter implements Filter {
             HttpMcpAuditFilter.rejectBlocked(response, call.requestIdRaw(), GatewayErrorCode.TOKEN_REVOKED, REVOKED);
             return null;
         }
-        StatelessDoorChecks checks = doorChecks.get();
+        DoorChecks checks = doorChecks.get();
         if (checks == null) {
             return new Showing(null, "The door's checks aren't available");
         }

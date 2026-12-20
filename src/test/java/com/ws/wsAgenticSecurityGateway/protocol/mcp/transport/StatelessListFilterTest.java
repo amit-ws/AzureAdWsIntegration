@@ -7,7 +7,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
-import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorChecks;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.IssuerTenants;
@@ -78,7 +78,7 @@ class StatelessListFilterTest {
     private final AgentAssertionVerifier verifier = mock(AgentAssertionVerifier.class);
     private final UUID agentId = UUID.randomUUID();
     private final AtomicInteger served = new AtomicInteger();
-    private StatelessDoorChecks doorChecks;
+    private DoorChecks doorChecks;
     private StatelessListFilter filter;
 
     @BeforeEach
@@ -95,7 +95,7 @@ class StatelessListFilterTest {
         when(profiles.getAllowedCapabilities(agentId, "RESOURCE")).thenReturn(Set.of("r1"));
         when(verifier.verifyHeaderValue("market-data-credential"))
                 .thenReturn(new AgentAssertionVerifier.VerifiedAgent(AGENT, List.of(), List.of()));
-        doorChecks = new StatelessDoorChecks(verifier, registry, audit);
+        doorChecks = new DoorChecks(verifier, registry, audit, null);
         filter = new StatelessListFilter(new ListReplies(json, profiles, ListReplies.NOT_THIS_DOORS_ADDRESS), json,
                 registry, audit, tenants, revocations, () -> doorChecks);
         MDC.remove("wsTenant");
@@ -391,7 +391,7 @@ class StatelessListFilterTest {
                 "The person this request acts for has been blocked by an administrator.");
         verify(audit).auditHumanConnectionRejected(startsWith("stateless-"), isNull(), eq("amit"), eq("person-1"),
                 eq(AGENT), eq("stateless/mcp"), eq("Human user 'amit' is BLOCKED"), eq(GatewayErrorCode.HUMAN_BLOCKED),
-                isNull());
+                isNull(), eq("MCP"));
 
         when(registry.getHumanStatus("person-2")).thenReturn("PENDING");
         MockHttpServletRequest pending = list(AGENT);
@@ -414,7 +414,7 @@ class StatelessListFilterTest {
                 + "administrator. Contact your gateway administrator to request access restoration.");
         verify(audit).auditNhiConnectionRejected(startsWith("stateless-"), isNull(), eq(AGENT), eq(AGENT), eq("sa-1"),
                 eq(AGENT), eq("stateless/mcp"), eq("Service identity 'market-data' is BLOCKED"),
-                eq(GatewayErrorCode.NHI_BLOCKED), isNull());
+                eq(GatewayErrorCode.NHI_BLOCKED), isNull(), eq("MCP"));
         verify(profiles, never()).getAllowedCapabilities(any(), any());
 
         when(registry.getNhiStatus("sa-2")).thenReturn("PENDING");

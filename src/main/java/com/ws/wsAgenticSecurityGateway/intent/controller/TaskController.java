@@ -133,6 +133,10 @@ public class TaskController {
         if (r.status() == 401) {
             body.put("signInAgain", true);
         }
+        if (r.account() != null) {
+            // Which way the person's account isn't active, for their app to word (Step 48).
+            body.put("account", r.account());
+        }
         ResponseEntity.BodyBuilder b = ResponseEntity.status(r.status());
         if (r.wwwAuthenticate() != null) {
             b.header(HttpHeaders.WWW_AUTHENTICATE, r.wwwAuthenticate());

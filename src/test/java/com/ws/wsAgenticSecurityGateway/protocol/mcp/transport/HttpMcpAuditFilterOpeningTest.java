@@ -244,16 +244,19 @@ class HttpMcpAuditFilterOpeningTest {
         when(registry.getHumanStatus(INTRUDER)).thenReturn("BLOCKED");
         MockHttpServletRequest opening = initialize(INTRUDER, AGENT);
         opening.addHeader("Mcp-Session-Id", SESSION);
+        opening.setAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID, "mallory-app");
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         filter.doFilter(opening, response, opening("s-mallory"));
 
         assertThat(body(response).path("error").path("code").asInt())
                 .isEqualTo(GatewayErrorCode.HUMAN_BLOCKED.getCode());
-        assertThat(response.getContentAsString()).doesNotContain(AGENT);
+        assertThat(response.getContentAsString()).doesNotContain(AGENT).doesNotContain("mallory-app");
         assertThat(served.get()).isZero();
         // Recorded as the sender's own refusal (Step 51): its code, and the sign-in that sent it, not the session's.
-        verify(audit).auditHumanConnectionRejected(isNull(), eq("1"), any(), eq(INTRUDER), eq("unknown"),
+        // It names the app the sender's own sign-in proves, as its session would have been registered under, not
+        // "unknown" (Step 48), and never the named session's agent.
+        verify(audit).auditHumanConnectionRejected(isNull(), eq("1"), any(), eq(INTRUDER), eq("mallory-app"),
                 eq("initialize"), anyString(), eq(GatewayErrorCode.HUMAN_BLOCKED),
                 org.mockito.ArgumentMatchers.argThat(sender -> sender != null
                         && INTRUDER.equals(sender.authIdentity())));

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
@@ -491,6 +492,81 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("build order step 48: a step refused at a door for who was asking is listed in plain words, by its "
+            + "code: the person blocked or waiting for approval, a revoked pass, a pass shown by another agent")
+    void doorRefusalsListed() throws IOException {
+        given(run("ON"), stored("on-lookup-sent"),
+                refusal(AuditEventType.HUMAN_CONNECTION_REJECTED, GatewayErrorCode.HUMAN_BLOCKED, "05:21:00"),
+                refusal(AuditEventType.HUMAN_CONNECTION_REJECTED, GatewayErrorCode.HUMAN_PENDING_APPROVAL, "05:21:01"),
+                refusal(AuditEventType.AGENT_CONNECTION_REJECTED, GatewayErrorCode.TOKEN_REVOKED, "05:21:02"),
+                refusal(AuditEventType.AGENT_CONNECTION_REJECTED, GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION,
+                        "05:21:03"),
+                refusal(AuditEventType.AGENT_CONNECTION_REJECTED, GatewayErrorCode.AGENT_BLOCKED, "05:21:04"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> events = (List<Map<String, Object>>) service.report(run("ON")).get("events");
+        assertThat(events).extracting(e -> e.get("text")).containsExactly(
+                "A step was refused at the door: the person is blocked by an administrator",
+                "A step was refused at the door: the person is waiting for an administrator's approval",
+                "A step was refused at the door: an administrator revoked its pass",
+                "A step was refused at the door: its pass was shown by an agent it wasn't issued to",
+                "A step was refused at the door: the agent is blocked by an administrator");
+        assertThat(events).extracting(e -> String.valueOf(e.get("text")))
+                .allSatisfy(t -> assertThat(t).doesNotContain("-330").doesNotContain("HUMAN_")
+                        .doesNotContain("token").doesNotContain("\u2014"));
+    }
+
+    @Test
+    @DisplayName("build order step 48: a refused call that runs something, or a tool session's opening refused for the "
+            + "person, the service identity or the pass, is a step, counted as refused at the door; an agent's refused "
+            + "list, or a blocked agent's flagged opening, is its connection, listed but not counted")
+    void doorRefusalsByMethod() throws IOException {
+        given(run("ON"), stored("on-lookup-sent"),
+                refusal(AuditEventType.AGENT_CONNECTION_REJECTED, GatewayErrorCode.TOKEN_REVOKED, "05:21:00",
+                        "initialize"),
+                refusal(AuditEventType.AGENT_CONNECTION_REJECTED, GatewayErrorCode.TOKEN_REVOKED, "05:21:01",
+                        "message/send"),
+                refusal(AuditEventType.HUMAN_CONNECTION_REJECTED, GatewayErrorCode.HUMAN_BLOCKED, "05:21:02",
+                        "tools/list"),
+                refusal(AuditEventType.NHI_CONNECTION_REJECTED, GatewayErrorCode.NHI_BLOCKED, "05:21:03",
+                        "tools/call"),
+                refusal(AuditEventType.AGENT_CONNECTION_REJECTED, GatewayErrorCode.AGENT_DEPROVISIONED, "05:21:04",
+                        "resources/read"),
+                refusal(AuditEventType.AGENT_CONNECTION_REJECTED, GatewayErrorCode.SENDER_CONSTRAINT_VIOLATION,
+                        "05:21:05", "message/send"),
+                refusal(AuditEventType.NHI_CONNECTION_REJECTED, GatewayErrorCode.NHI_PENDING_APPROVAL, "05:21:06",
+                        "prompts/get"),
+                refusal(AuditEventType.AGENT_CONNECTION_REJECTED, GatewayErrorCode.AGENT_BLOCKED, "05:21:07",
+                        "initialize"));
+        Map<String, Object> report = service.report(run("ON"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> events = (List<Map<String, Object>>) report.get("events");
+        assertThat(events).extracting(e -> e.get("text")).containsExactly(
+                "A step was refused at the door: an administrator revoked its pass",
+                "A step was refused at the door: an administrator revoked its pass",
+                "An agent's connection was refused at the door: the person is blocked by an administrator",
+                "A step was refused at the door: the agent's service identity is blocked by an administrator",
+                "A step was refused at the door: the agent was removed by an administrator",
+                "A step was refused at the door: its pass was shown by an agent it wasn't issued to",
+                "A step was refused at the door: the agent's service identity is waiting for an administrator's "
+                        + "approval",
+                "An agent's connection was refused at the door: the agent is blocked by an administrator");
+        // The revoked opening and handover, the blocked service identity's call, the removed agent's read and the waiting
+        // service identity's prompt; a pass shown by another agent isn't about who is asking, a list isn't a step, and
+        // a blocked agent's opening goes through flagged, so the call on it is what's counted.
+        assertThat((Map<String, Object>) report.get("counts")).containsEntry("refusedAtDoor", 5L);
+    }
+
+    private static GatewayAuditLog refusal(AuditEventType type, GatewayErrorCode code, String time) {
+        return refusal(type, code, time, null);
+    }
+
+    private static GatewayAuditLog refusal(AuditEventType type, GatewayErrorCode code, String time, String method) {
+        return GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT).eventType(type)
+                .module(AuditModule.AGENT_REGISTRY).runId(RUN).errorCode(code.getCode()).protocolMethod(method)
+                .timestamp(LocalDateTime.parse("2026-12-13T" + time)).build();
+    }
+
+    @Test
     @DisplayName("the run list: newest first, a cursor to the next page when there is one, counts and the request per "
             + "run")
     @SuppressWarnings("unchecked")
@@ -504,7 +580,7 @@ class RunReportServiceTest {
         c.setStartedAt(LocalDateTime.parse("2026-12-12T23:30:00"));
         when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b, c));
         when(gateway.countRunSteps(eq(TENANT), any())).thenReturn(List.<Object[]>of(
-                new Object[]{RUN.toString(), 5L, 1L, 2L, 0L, 0L}));
+                new Object[]{RUN.toString(), 5L, 1L, 2L, 0L, 0L, 3L}));
         when(gateway.findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_CREATED),
                 any())).thenReturn(List.of(taskCreated("{\"kind\":\"research\",\"companies\":[\"TSLA\",\"MSFT\"],"
                 + "\"moreCompanies\":2,\"open\":false}")));
@@ -516,7 +592,7 @@ class RunReportServiceTest {
                 .isEqualTo("{\"kind\":\"research\",\"companies\":[\"TSLA\",\"MSFT\"],\"moreCompanies\":2,"
                         + "\"open\":false}");
         assertThat((Map<String, Object>) rows.get(0).get("counts")).containsEntry("steps", 5L)
-                .containsEntry("stopped", 1L).containsEntry("asked", 2L);
+                .containsEntry("stopped", 1L).containsEntry("asked", 2L).containsEntry("refusedAtDoor", 3L);
         assertThat(((Map<?, ?>) rows.get(1).get("request")).get("text")).isEqualTo("Not read: intent checks were off");
         assertThat(rows.get(1).get("stateAtStartLabel")).isEqualTo("Off");
         RunCursor.Position next = RunCursor.decode((String) page.get("next")).orElseThrow();

@@ -21,8 +21,10 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -275,5 +277,31 @@ class GatewayAuditServiceRefusalSenderTest {
         assertThat(row.getHumanUserId()).isNull();
         assertThat(row.getNhiId()).isNull();
         assertThat(row.getAuthIdentity()).isEqualTo("bob-sub");
+    }
+
+    @Test
+    @DisplayName("a refusal at the agent-to-agent door is recorded as A2A; one at a tool door stays MCP (Step 48)")
+    void eachDoorsOwnProtocol() {
+        audit.auditAgentConnectionRejected(null, "1", "advisor", null, "message/send", "A2A",
+                "An administrator revoked this pass", GatewayErrorCode.TOKEN_REVOKED);
+        audit.auditAgentConnectionRejected(null, "2", "market-data", null, "tools/call", "HTTP",
+                "An administrator revoked this token", GatewayErrorCode.TOKEN_REVOKED);
+        audit.auditAgentConnectionRejected(null, "3", "market-data", null, "stateless/mcp", "HTTP-STATELESS",
+                "An administrator revoked this token", GatewayErrorCode.TOKEN_REVOKED);
+        audit.auditHumanConnectionRejected(null, "4", "amit", "sub-9", "advisor", "message/send",
+                "Human user 'amit' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null, GatewayAuditService.PROTOCOL_A2A);
+        audit.auditHumanConnectionRejected(null, "5", "amit", "sub-9", "news", "tools/call",
+                "Human user 'amit' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED, null);
+        audit.auditNhiConnectionRejected(null, "6", "market-data", "market-data", "sa-1", "advisor", "message/send",
+                "Service identity 'market-data' is BLOCKED", GatewayErrorCode.NHI_BLOCKED, null,
+                GatewayAuditService.PROTOCOL_A2A);
+        audit.auditNhiConnectionRejected(null, "7", "market-data", "market-data", "sa-1", "news", "tools/call",
+                "Service identity 'market-data' is BLOCKED", GatewayErrorCode.NHI_BLOCKED, null);
+
+        ArgumentCaptor<GatewayAuditLog> rows = ArgumentCaptor.forClass(GatewayAuditLog.class);
+        verify(repository, times(7)).save(rows.capture());
+        assertThat(rows.getAllValues()).extracting(GatewayAuditLog::getRequestId, GatewayAuditLog::getProtocol)
+                .containsExactly(tuple("1", "A2A"), tuple("2", "MCP"), tuple("3", "MCP"), tuple("4", "A2A"),
+                        tuple("5", "MCP"), tuple("6", "A2A"), tuple("7", "MCP"));
     }
 }

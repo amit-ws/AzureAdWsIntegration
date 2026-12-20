@@ -338,12 +338,24 @@ class ApprovalGuardTest {
     @Test
     @DisplayName("the person must be known and ACTIVE, with a usable id, and the token not revoked")
     void personStatusAndRevocation() throws Exception {
-        for (String status : new String[]{null, "PENDING", "BLOCKED"}) {
-            when(registry.getHumanStatus(SUB)).thenReturn(status);
-            refused(check(consoleClaims(), false), 403, "NOT_ACTIVE");
+        // Said as it is, for whichever of the person's reads asked (Step 48), with which way for their app to word.
+        String[][] ways = {
+                {null, "inactive", "Your account isn't active on the gateway. Contact your administrator."},
+                {"PENDING", "waiting", "Your account is waiting for an administrator's approval."},
+                {"BLOCKED", "blocked",
+                        "Your account is blocked by an administrator. Contact your administrator to have access restored."},
+                {"SUSPENDED", "inactive", "Your account isn't active on the gateway. Contact your administrator."}};
+        for (String[] way : ways) {
+            when(registry.getHumanStatus(SUB)).thenReturn(way[0]);
+            ApprovalGuard.Result r = check(consoleClaims(), false);
+            refused(r, 403, "NOT_ACTIVE");
+            assertThat(r.refusal().account()).as(way[0]).isEqualTo(way[1]);
+            assertThat(r.refusal().message()).as(way[0]).isEqualTo(way[2]);
+            assertThat(r.refusal().wwwAuthenticate()).isNull();
         }
         when(registry.getHumanStatus(SUB)).thenReturn("ACTIVE");
 
+        assertThat(with(c -> c.put("sub", " "), false).refusal().account()).as("only a not-active account").isNull();
         refused(with(c -> c.put("sub", " "), false), 403, "NOT_A_PERSON");
         refused(with(c -> c.put("sub", "x".repeat(257)), false), 403, "NOT_A_PERSON");
 

@@ -1,12 +1,14 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
-import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorChecks;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionLifecycleProperties;
 import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
@@ -27,6 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class HttpTransportConfigTest {
 
@@ -138,6 +141,33 @@ class HttpTransportConfigTest {
         HttpServletStreamableServerTransportProvider quiet = config.mcpStreamableTransport(new ObjectMapper(),
                 new McpGatewayContextExtractor(ClientAddress.loopbackOnly()), noKeepAlive());
         assertThat(scheduler.get(quiet)).isNull();
+    }
+
+    /**
+     * The tool door files a call it refused for who was asking on the person's own request (engine plan section 19,
+     * Step 48): the door isn't a bean, so the configuration must hand it the filer, or the person's screens would never
+     * show such a refusal with every other test passing.
+     */
+    @Test
+    @DisplayName("the tool door is handed the filer that shows its refusals on the person's request")
+    @SuppressWarnings("unchecked")
+    void theToolDoorIsHandedTheRefusedStepFiler() throws Exception {
+        HttpTransportConfig config = new HttpTransportConfig(new ProtocolRouteRegistry());
+        DoorRefusalSteps steps = mock(DoorRefusalSteps.class);
+        ObjectProvider<DoorRefusalSteps> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(steps);
+        HttpServletStreamableServerTransportProvider transport = config.mcpStreamableTransport(new ObjectMapper(),
+                new McpGatewayContextExtractor(ClientAddress.loopbackOnly()), noKeepAlive());
+
+        FilterRegistrationBean<HttpMcpAuditFilter> door = config.mcpAuditFilterRegistration(
+                mock(AgentRegistryService.class), mock(AgentCapabilityFilterService.class),
+                mock(GatewayAuditService.class), new ObjectMapper(), mock(TokenClassificationService.class),
+                mock(StsRevocationService.class), mock(TenantResolver.class), mock(AgentAssertionVerifier.class),
+                ClientAddress.loopbackOnly(), transport, new SessionLifecycleProperties(), provider);
+
+        Field filer = HttpMcpAuditFilter.class.getDeclaredField("doorSteps");
+        filer.setAccessible(true);
+        assertThat(filer.get(door.getFilter())).isSameAs(steps);
     }
 
     private static SessionLifecycleProperties noKeepAlive() {

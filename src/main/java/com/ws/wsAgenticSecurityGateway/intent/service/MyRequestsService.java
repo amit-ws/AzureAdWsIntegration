@@ -166,7 +166,11 @@ public class MyRequestsService {
         return d.shownAt(p.tenant(), app);
     }
 
-    /** Per run: steps checked, refused, and asked about (an approved card's own run of its step isn't asked again). */
+    /**
+     * Per run: steps checked, refused, and asked about (an approved card's own run of its step isn't asked again). A
+     * step a door refused for who was asking was checked there and refused (build order step 48), as the person's step
+     * list shows it.
+     */
     private Map<UUID, long[]> stepCounts(String tenant, List<IntentRunEntity> shown) {
         Map<UUID, long[]> out = new HashMap<>();
         if (shown.isEmpty()) {
@@ -177,6 +181,9 @@ public class MyRequestsService {
             for (int i = 0; i < 3; i++) {
                 c[i] = row[i + 1] instanceof Number n ? n.longValue() : 0L;
             }
+            long atTheDoor = row.length > 6 && row[6] instanceof Number n ? n.longValue() : 0L;
+            c[0] += atTheDoor;
+            c[1] += atTheDoor;
             out.put(UUID.fromString(String.valueOf(row[0])), c);
         }
         return out;

@@ -435,15 +435,23 @@ public interface GatewayAuditLogRepository
 
     /** Per run of one tenant: steps, decisions to stop or ask, and what Watch only would have stopped or asked.
      *  An approved card's run (request id "hold:...") is recorded as answered by that approval; its ask was counted
-     *  when the step was held, so it isn't counted again (build order step 17).
-     *  Columns: run id, steps, stopped, asked, would stop, would ask. */
+     *  when the step was held, so it isn't counted again (build order step 17). Last, the steps a door refused for
+     *  who was asking (build order step 48): calls that run something (DoorRefusalSteps.STEP_METHODS) refused with a
+     *  code the person's step list words (StepWords.refusedAtDoor), and tool-session openings refused for the person,
+     *  the service identity or the pass (DoorRefusalSteps.OPENING_REFUSALS); DoorRefusalStepsTest holds them equal.
+     *  Columns: run id, steps, stopped, asked, would stop, would ask, refused at the door. */
     @Query(value = "SELECT CAST(run_id AS varchar), "
             + "COUNT(*) FILTER (WHERE event_type = 'PDP_EVALUATION_REQUESTED'), "
             + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND pdp_decision = 'DENY'), "
             + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND pdp_decision = 'REQUIRE_APPROVAL' "
             + "AND COALESCE(request_id, '') NOT LIKE 'hold:%'), "
             + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND would_decision = 'DENY'), "
-            + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND would_decision = 'REQUIRE_APPROVAL') "
+            + "COUNT(*) FILTER (WHERE event_type = 'PDP_DECISION_RENDERED' AND would_decision = 'REQUIRE_APPROVAL'), "
+            + "COUNT(*) FILTER (WHERE event_type IN ('HUMAN_CONNECTION_REJECTED', 'NHI_CONNECTION_REJECTED', "
+            + "'AGENT_CONNECTION_REJECTED') AND ((protocol_method IN ('tools/call', 'prompts/get', 'resources/read', "
+            + "'resources/templates/read', 'message/send') AND error_code IN (-33009, -33013, -33015, -33010, -33014, "
+            + "-33007, -33011, -33012)) OR (protocol_method = 'initialize' AND error_code IN (-33009, -33013, -33010, "
+            + "-33014, -33015)))) "
             + "FROM ws_agentic_security.gateway_audit_log WHERE ws_tenant_name = :tenant AND run_id IN (:runs) "
             + "GROUP BY run_id", nativeQuery = true)
     List<Object[]> countRunSteps(@Param("tenant") String tenant, @Param("runs") Collection<UUID> runs);

@@ -14,6 +14,9 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilt
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService.AgentBlockedException;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorChecks;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
@@ -94,6 +97,8 @@ public class HttpMcpAuditFilter implements Filter {
      * transport configuration hands it over.
      */
     private volatile Predicate<String> endInLibrary = sessionId -> false;
+    /** Files a call refused here for who was asking on the person's request (Step 48); none until it is handed one. */
+    private volatile DoorRefusalSteps doorSteps;
     /**
      * Whether the MCP library behind the door still holds a session (Step 50, see {@link LibrarySessions}); until the
      * transport configuration hands it over, every session counts as held.
@@ -317,7 +322,15 @@ public class HttpMcpAuditFilter implements Filter {
         // reads that header for it). So nothing about the named session is checked, told or recorded for it (M1 review:
         // the named session's checks ran, the answer told its state, and the refusal was recorded as its owner's).
         if (refused(wrappedRequest, opening ? null : sessionId, requestId, protocolMethod, runsSomething, false,
-                (code, message) -> refuseMessage(httpResponse, reading, code, message))) {
+                (code, message) -> {
+                    // A refused opening is a step: this check refuses one only for the pass, the person or the service
+                    // identity (the agent's own checks need its session), the opening refusals that are a step
+                    // (DoorRefusalSteps.OPENING_REFUSALS).
+                    if (runsSomething || opening) {
+                        fileRefusedStep(wrappedRequest, protocolMethod, requestJson, code);
+                    }
+                    refuseMessage(httpResponse, reading, code, message);
+                })) {
             return;
         }
         if (sessionId != null && !opening && reading.kind() != McpRequestReading.Kind.ANSWER) {
@@ -360,9 +373,10 @@ public class HttpMcpAuditFilter implements Filter {
                         "initialize",
                         "Human user '" + displayUsername + "' is BLOCKED: " + blockReason,
                         GatewayErrorCode.HUMAN_BLOCKED, senderOf(wrappedRequest));
-                rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.HUMAN_BLOCKED,
-                        "Your account '" + displayUsername + "' has been blocked by an administrator. Reason: "
-                                + blockReason + ". Contact your gateway administrator to request access restoration.");
+                // The same words as every door's (Step 48): never the account's identifier or the administrator's note,
+                // which stay in the record. An opening inside the person's request shows there as not run.
+                fileRefusedStep(wrappedRequest, protocolMethod, requestJson, GatewayErrorCode.HUMAN_BLOCKED);
+                rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.HUMAN_BLOCKED, DoorChecks.PERSON_BLOCKED);
                 return;
             }
 
@@ -375,6 +389,7 @@ public class HttpMcpAuditFilter implements Filter {
                         agentName, "initialize",
                         "Service identity (sub=" + jwtSubject + ") is BLOCKED: " + blockReason,
                         GatewayErrorCode.NHI_BLOCKED, senderOf(wrappedRequest));
+                fileRefusedStep(wrappedRequest, protocolMethod, requestJson, GatewayErrorCode.NHI_BLOCKED);
                 rejectBlocked(httpResponse, requestIdRaw, GatewayErrorCode.NHI_BLOCKED,
                         "Service identity '" + (nhiClientId != null ? nhiClientId : jwtSubject)
                                 + "' has been blocked by an administrator. Reason: " + blockReason
@@ -1004,11 +1019,10 @@ public class HttpMcpAuditFilter implements Filter {
         String inboundJti = (String) request.getAttribute(GatewayOAuth2Filter.ATTR_JTI);
         if (revocationService.isRevoked(inboundJti)) {
             log.warn("Request rejected — revoked token (session={}, method={})", sessionId, method);
-            auditService.auditAgentConnectionRejected(sessionId, requestId, resolveAgentName(sessionId),
+            auditService.auditAgentConnectionRejected(sessionId, requestId, agentNameFor(request, sessionId),
                     null, method, "HTTP", "An administrator revoked this token", GatewayErrorCode.TOKEN_REVOKED,
                     whoSent(request, sessionId));
-            refusal.send(GatewayErrorCode.TOKEN_REVOKED,
-                    "This delegation has been revoked by an administrator. Reconnect with a fresh token or session.");
+            refusal.send(GatewayErrorCode.TOKEN_REVOKED, DoorChecks.PASS_REVOKED);
             return true;
         }
 
@@ -1024,7 +1038,7 @@ public class HttpMcpAuditFilter implements Filter {
         if (boundWorkloadId != null && !boundWorkloadId.equals(presenterId)) {
             log.warn("Request rejected — sender-constraint: OBO bound to '{}' but presenter proved '{}' (session={}, method={})",
                     boundWorkloadId, presenterId, sessionId, method);
-            auditService.auditAgentConnectionRejected(sessionId, requestId, resolveAgentName(sessionId),
+            auditService.auditAgentConnectionRejected(sessionId, requestId, agentNameFor(request, sessionId),
                     null, method, "HTTP",
                     "Sender-constraint violation: token bound to '" + boundWorkloadId
                             + "', presenter proved '" + (presenterId != null ? presenterId : "none") + "'",
@@ -1076,8 +1090,7 @@ public class HttpMcpAuditFilter implements Filter {
             auditService.auditAgentConnectionRejected(sessionId, requestId, resolveAgentName(sessionId),
                     null, method, "HTTP", "An administrator revoked this session", GatewayErrorCode.TOKEN_REVOKED,
                     whoSent(request, sessionId));
-            refusal.send(GatewayErrorCode.TOKEN_REVOKED,
-                    "This delegation has been revoked by an administrator. Reconnect with a fresh token or session.");
+            refusal.send(GatewayErrorCode.TOKEN_REVOKED, DoorChecks.PASS_REVOKED);
             return true;
         }
         // A session the gateway hasn't registered (its registration failed, or it's a test client's) has no agent,
@@ -1110,13 +1123,10 @@ public class HttpMcpAuditFilter implements Filter {
                 log.warn("Request rejected — human '{}' BLOCKED, session={}, method={}",
                         displayUsername, sessionId, method);
                 auditService.auditHumanConnectionRejected(sessionId, requestId,
-                        displayUsername, reqJwtSubject, resolveAgentName(sessionId), method,
+                        displayUsername, reqJwtSubject, agentNameFor(request, sessionId), method,
                         "Human user '" + displayUsername + "' is BLOCKED", GatewayErrorCode.HUMAN_BLOCKED,
                         whoSent(request, sessionId));
-                refusal.send(GatewayErrorCode.HUMAN_BLOCKED,
-                        "Your account '" + displayUsername
-                                + "' has been blocked by an administrator."
-                                + " Contact your gateway administrator to request access restoration.");
+                refusal.send(GatewayErrorCode.HUMAN_BLOCKED, DoorChecks.PERSON_BLOCKED);
                 return true;
             }
             if (runsSomething && "PENDING".equals(humanStatus)) {
@@ -1125,13 +1135,10 @@ public class HttpMcpAuditFilter implements Filter {
                 log.warn("Execution rejected — human '{}' PENDING approval, session={}, method={}",
                         displayUsername, sessionId, method);
                 auditService.auditHumanConnectionRejected(sessionId, requestId,
-                        displayUsername, reqJwtSubject, resolveAgentName(sessionId), method,
+                        displayUsername, reqJwtSubject, agentNameFor(request, sessionId), method,
                         "Human user '" + displayUsername + "' is PENDING admin approval",
                         GatewayErrorCode.HUMAN_PENDING_APPROVAL, whoSent(request, sessionId));
-                refusal.send(GatewayErrorCode.HUMAN_PENDING_APPROVAL,
-                        "Your account '" + displayUsername
-                                + "' is pending admin approval. An administrator must approve your identity"
-                                + " before you can execute operations through this gateway.");
+                refusal.send(GatewayErrorCode.HUMAN_PENDING_APPROVAL, DoorChecks.PERSON_PENDING);
                 return true;
             }
 
@@ -1142,7 +1149,7 @@ public class HttpMcpAuditFilter implements Filter {
                 log.warn("Request rejected — NHI '{}' BLOCKED, session={}, method={}",
                         displayName, sessionId, method);
                 auditService.auditNhiConnectionRejected(sessionId, requestId,
-                        displayName, nhiClientId, reqJwtSubject, resolveAgentName(sessionId), method,
+                        displayName, nhiClientId, reqJwtSubject, agentNameFor(request, sessionId), method,
                         "Service identity '" + displayName + "' is BLOCKED", GatewayErrorCode.NHI_BLOCKED,
                         whoSent(request, sessionId));
                 refusal.send(GatewayErrorCode.NHI_BLOCKED,
@@ -1157,7 +1164,7 @@ public class HttpMcpAuditFilter implements Filter {
                 log.warn("Execution rejected — NHI '{}' PENDING approval, session={}, method={}",
                         displayName, sessionId, method);
                 auditService.auditNhiConnectionRejected(sessionId, requestId,
-                        displayName, nhiClientId, reqJwtSubject, resolveAgentName(sessionId), method,
+                        displayName, nhiClientId, reqJwtSubject, agentNameFor(request, sessionId), method,
                         "Service identity '" + displayName + "' is PENDING admin approval",
                         GatewayErrorCode.NHI_PENDING_APPROVAL, whoSent(request, sessionId));
                 refusal.send(GatewayErrorCode.NHI_PENDING_APPROVAL,
@@ -1360,8 +1367,7 @@ public class HttpMcpAuditFilter implements Filter {
     private static String blockedSessionAnswer(GatewayErrorCode why, String agentName) {
         String agent = agentName != null ? agentName : "unknown";
         return switch (why) {
-            case HUMAN_BLOCKED -> "Your account has been blocked by an administrator."
-                    + " Contact your gateway administrator to request access restoration.";
+            case HUMAN_BLOCKED -> DoorChecks.PERSON_BLOCKED;
             case NHI_BLOCKED -> "This service identity has been blocked by an administrator."
                     + " Contact your gateway administrator to request access restoration.";
             case AGENT_DEPROVISIONED -> "Agent '" + agent + "' has been deprovisioned by an administrator and can no"
@@ -1435,9 +1441,18 @@ public class HttpMcpAuditFilter implements Filter {
         }
     }
 
-    @org.springframework.context.event.EventListener
+    /**
+     * A session whose person, service identity or agent an administrator blocked, or whose agent was removed. It
+     * reaches the door through {@link HttpSessionEndListener} (Step 48): the door isn't a bean, so a listener mark here
+     * was never read, and blocked sessions were refused only by the checks each request runs.
+     */
     public void onBlockedSessionEvent(BlockedSessionEvent event) {
         addBlockedSession(event.sessionId(), event.code());
+        // The library lets the session go too (Step 48), as for any session the gateway ends: its event stream closes
+        // and the keep-alive stops. The library had kept pinging it every half minute, and each of the client's
+        // answers was refused and recorded for as long as the client stayed open. The door goes on refusing anything
+        // sent on the session, answered and recorded with the block's own code.
+        endLibraryCopy(event.sessionId());
         log.info("Session flagged for blocked {} '{}': {}",
                 event.identityType(), event.identityName(), event.sessionId());
     }
@@ -1632,10 +1647,47 @@ public class HttpMcpAuditFilter implements Filter {
         auditService.evictSessionIdentityLater(sessionId);
         // The library behind the door lets it go too: its event stream closes and nothing more is sent to it, the
         // keep-alive included (Step 49). A call still running on it answers on its own connection.
+        endLibraryCopy(sessionId);
+    }
+
+    /** Ends the MCP library's copy of a session the gateway let go (Step 49, see LibrarySessions); never throws. */
+    private void endLibraryCopy(String sessionId) {
         try {
             endInLibrary.test(sessionId);
         } catch (RuntimeException e) {
             log.warn("Couldn't end the MCP library's copy of session {}: {}", sessionId, e.getMessage());
+        }
+    }
+
+    /** Hands the door the way to file a call it refused inside a person's request on that request (Step 48). */
+    void fileRefusedStepsWith(DoorRefusalSteps steps) {
+        this.doorSteps = steps;
+    }
+
+    /**
+     * A call that runs something, or a session's opening, refused here for who was asking, filed on the person's request
+     * its pass names as a step that wasn't run (Step 48, see DoorRefusalSteps: only a pass the gateway issued, for the
+     * call's tenant, and only for the person, the request's access or the service identity, never a session's own
+     * refusals). A tool or a prompt is named by its public name; a read by its kind alone; an opening as a tool with no
+     * name, since no tool is named yet. Never throws.
+     */
+    private void fileRefusedStep(HttpServletRequest request, String method, JsonNode json, GatewayErrorCode code) {
+        DoorRefusalSteps steps = doorSteps;
+        if (steps == null) {
+            return;
+        }
+        try {
+            Map<?, ?> claims = request.getAttribute(GatewayOAuth2Filter.ATTR_RAW_CLAIMS) instanceof Map<?, ?> m
+                    ? m : null;
+            String issuer = request.getAttribute(GatewayOAuth2Filter.ATTR_ISSUER) instanceof String s ? s : null;
+            boolean opening = "initialize".equals(method);
+            CapabilityType type = opening || "tools/call".equals(method) ? CapabilityType.TOOL
+                    : "prompts/get".equals(method) ? CapabilityType.PROMPT : CapabilityType.RESOURCE;
+            String name = !opening && type != CapabilityType.RESOURCE && json != null
+                    ? json.path("params").path("name").textValue() : null;
+            steps.refused(claims, issuer, tenantResolver.resolve(request), type, name, code);
+        } catch (RuntimeException e) {
+            log.warn("Couldn't file a refused call on the person's request ({})", e.getClass().getSimpleName());
         }
     }
 
@@ -1680,12 +1732,29 @@ public class HttpMcpAuditFilter implements Filter {
                 missingFromLibrary.remove(sessionId);
             } else if (!missingFromLibrary.add(sessionId)) {
                 missingFromLibrary.remove(sessionId);
-                closeByGateway(sessionId, resolveAgentName(sessionId), "The MCP library behind the gateway had dropped"
-                        + " the session (its event stream couldn't be reached), so the gateway ended its record of it");
+                if (blockedSessions.containsKey(sessionId)) {
+                    // Ended when it was blocked (Step 48): that end is already recorded with the block, and the library
+                    // let it go then. The door forgets it now, with no second record, so anything more sent on it is
+                    // told it has ended and the client opens a new session, whose opening checks who is asking again.
+                    forgetSession(sessionId);
+                } else {
+                    closeByGateway(sessionId, resolveAgentName(sessionId), "The MCP library behind the gateway had "
+                            + "dropped the session (its event stream couldn't be reached), so the gateway ended its "
+                            + "record of it");
+                }
                 ended++;
             }
         }
         return ended;
+    }
+
+    /**
+     * The agent a refusal of who is asking names: the session's, or for a request that opens a session (it has none
+     * yet), the one its sign-in proves, which the session would have been registered under (Step 48: such refusals
+     * were recorded for "unknown").
+     */
+    private String agentNameFor(HttpServletRequest request, String sessionId) {
+        return sessionId != null ? resolveAgentName(sessionId) : resolveVerifiedAgentName(request, "unknown");
     }
 
     private String resolveAgentName(String sessionId) {

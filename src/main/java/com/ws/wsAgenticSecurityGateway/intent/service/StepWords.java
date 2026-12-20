@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
@@ -49,6 +50,16 @@ public final class StepWords {
     static final String TOO_LARGE = "it was too large to hold for your approval";
     static final String NOT_CHECKED = "it couldn't be checked against your earlier answers";
     static final String NOT_HELD = "it needed your approval but couldn't be held for it";
+    // A call a door refused for who was asking, inside the person's request (Step 48, see DoorRefusalSteps).
+    static final String DOOR_PERSON_BLOCKED = "your account was blocked by an administrator";
+    static final String DOOR_PERSON_WAITING = "your account was waiting for an administrator's approval";
+    static final String DOOR_ACCESS_REVOKED = "an administrator revoked this request's access";
+    static final String DOOR_SERVICE_BLOCKED = "the calling agent's service identity was blocked by an administrator";
+    static final String DOOR_SERVICE_WAITING =
+            "the calling agent's service identity was waiting for an administrator's approval";
+    static final String DOOR_AGENT_BLOCKED = "the calling agent was blocked by an administrator";
+    static final String DOOR_AGENT_WAITING = "the calling agent was waiting for an administrator's approval";
+    static final String DOOR_AGENT_REMOVED = "the calling agent was removed by an administrator";
 
     /** A name shown on screen: what registries normally hold. Anything else is shown as "a tool" or "an agent". */
     private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z0-9._-]{1,64}");
@@ -177,6 +188,28 @@ public final class StepWords {
             case TOO_LARGE -> notRun(TOO_LARGE, null);
             case NOT_CHECKED -> notRun(NOT_CHECKED, null);
             case NO_TASK, DENY_FACT, NOT_HELD, OFF -> notRun(NOT_HELD, null);
+        };
+    }
+
+    /**
+     * Why a door refused a call for who was asking (Step 48): the person blocked or waiting for approval, the request's
+     * access revoked, the calling agent's service identity blocked or waiting, or the calling agent blocked, waiting or
+     * removed. Null for any other code (a session's own refusals among them): nothing is filed.
+     */
+    static String refusedAtDoor(GatewayErrorCode code) {
+        if (code == null) {
+            return null;
+        }
+        return switch (code) {
+            case HUMAN_BLOCKED -> DOOR_PERSON_BLOCKED;
+            case HUMAN_PENDING_APPROVAL -> DOOR_PERSON_WAITING;
+            case TOKEN_REVOKED -> DOOR_ACCESS_REVOKED;
+            case NHI_BLOCKED -> DOOR_SERVICE_BLOCKED;
+            case NHI_PENDING_APPROVAL -> DOOR_SERVICE_WAITING;
+            case AGENT_BLOCKED -> DOOR_AGENT_BLOCKED;
+            case AGENT_PENDING_APPROVAL -> DOOR_AGENT_WAITING;
+            case AGENT_DEPROVISIONED -> DOOR_AGENT_REMOVED;
+            default -> null;
         };
     }
 

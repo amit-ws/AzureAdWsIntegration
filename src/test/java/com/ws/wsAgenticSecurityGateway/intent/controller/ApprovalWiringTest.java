@@ -156,6 +156,37 @@ class ApprovalWiringTest {
     }
 
     @Test
+    @DisplayName("a person whose account isn't active is told so on every read, with which way for their app to word: "
+            + "not a sign-in problem (Step 48)")
+    void accountNotActive() throws Exception {
+        PersonTrailService trail = mock(PersonTrailService.class);
+        com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService view =
+                mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class);
+        MockMvc tasks = MockMvcBuilders.standaloneSetup(new TaskController(guard, view, trail,
+                mock(RequestStopService.class), mock(MyRequestsService.class))).build();
+        ApprovalGuard.Refusal blocked = new ApprovalGuard.Refusal(403, "NOT_ACTIVE",
+                "Your account is blocked by an administrator.", null, person, ApprovalGuard.ACCOUNT_BLOCKED);
+        when(guard.check(any(), anyBoolean(), any())).thenReturn(new ApprovalGuard.Result(null, blocked));
+
+        tasks.perform(get("/api/tasks/trace/" + "a".repeat(32))).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("Your account is blocked by an administrator."))
+                .andExpect(jsonPath("$.account").value("blocked"))
+                .andExpect(jsonPath("$.signInAgain").doesNotExist());
+        tasks.perform(get("/api/tasks/turn/abc")).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.account").value("blocked"));
+        mvc.perform(get("/api/approvals")).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("Your account is blocked by an administrator."))
+                .andExpect(jsonPath("$.account").value("blocked"));
+        verify(trail, never()).forTrace(any(), any());
+        verify(view, never()).forTurn(any(), any(), any());
+
+        when(guard.check(any(), anyBoolean(), any())).thenReturn(new ApprovalGuard.Result(null,
+                new ApprovalGuard.Refusal(403, "NOT_A_PERSON", "Not a person's sign-in.", null, null)));
+        tasks.perform(get("/api/tasks/trace/" + "a".repeat(32))).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.account").doesNotExist());
+    }
+
+    @Test
     @DisplayName("the approvals controller, guard and service load in every state, so a switch needs no restart")
     void apiLoadsInEveryState() {
         runner.run(ctx -> assertThat(ctx).as("unset").hasNotFailed().hasSingleBean(ApprovalController.class)

@@ -118,9 +118,23 @@ public class ApprovalGuard {
      * @param message         plain words for the caller
      * @param wwwAuthenticate the WWW-Authenticate header for a 401, else null
      * @param seen            who the verified token names, when it verified (for the records), else null
+     * @param account         for a person whose account isn't active, which way in one plain word the person's app
+     *                        words itself ({@link #ACCOUNT_BLOCKED}, {@link #ACCOUNT_WAITING} or
+     *                        {@link #ACCOUNT_INACTIVE}), else null (engine plan section 19, Step 48)
      */
-    public record Refusal(int status, String why, String message, String wwwAuthenticate, Person seen) {
+    public record Refusal(int status, String why, String message, String wwwAuthenticate, Person seen,
+                          String account) {
+        public Refusal(int status, String why, String message, String wwwAuthenticate, Person seen) {
+            this(status, why, message, wwwAuthenticate, seen, null);
+        }
     }
+
+    /** A person an administrator blocked. */
+    public static final String ACCOUNT_BLOCKED = "blocked";
+    /** A person waiting for an administrator's approval. */
+    public static final String ACCOUNT_WAITING = "waiting";
+    /** A person the gateway doesn't have as active for any other reason (not on record yet, say). */
+    public static final String ACCOUNT_INACTIVE = "inactive";
 
     /** Either the person or why not. */
     public record Result(Person person, Refusal refusal) {
@@ -222,9 +236,9 @@ public class ApprovalGuard {
         if (seen == null) {
             return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, null, "no usable person id");
         }
-        if (!"ACTIVE".equals(registry.getHumanStatus(sub))) {
-            return refuse(403, "NOT_ACTIVE", "Your account isn't active on the gateway, so you can't answer approvals.",
-                    null, seen, "the person isn't ACTIVE");
+        String status = registry.getHumanStatus(sub);
+        if (!"ACTIVE".equals(status)) {
+            return notActive(status, seen);
         }
         if (revocation.isRevoked(jwt.getId())) {
             return refuse(401, "REVOKED", "Your sign-in was revoked. Please sign in again.",
@@ -321,6 +335,28 @@ public class ApprovalGuard {
 
     private static String text(Object value) {
         return value != null ? String.valueOf(value) : null;
+    }
+
+    /**
+     * A person whose account isn't active, said as it is (Step 48). The guard covers all of the person's own reads and
+     * answers (their approvals, their requests, a request's check and its trail), so the words name the account, not
+     * one of them: a blocked person was told "you can't answer approvals" while reading their trail.
+     */
+    private static Result notActive(String status, Person seen) {
+        String account;
+        String message;
+        if ("BLOCKED".equals(status)) {
+            account = ACCOUNT_BLOCKED;
+            message = "Your account is blocked by an administrator. Contact your administrator to have access restored.";
+        } else if ("PENDING".equals(status)) {
+            account = ACCOUNT_WAITING;
+            message = "Your account is waiting for an administrator's approval.";
+        } else {
+            account = ACCOUNT_INACTIVE;
+            message = "Your account isn't active on the gateway. Contact your administrator.";
+        }
+        log.warn("Approvals: refused (NOT_ACTIVE): the person's account is {}", account);
+        return new Result(null, new Refusal(403, "NOT_ACTIVE", message, null, seen, account));
     }
 
     private static Result refuse(int status, String why, String message, String header, Person seen, String detail) {

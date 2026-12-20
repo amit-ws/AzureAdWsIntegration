@@ -130,8 +130,8 @@ class StatelessIdentityServiceTest {
     private StatelessIdentityService withChecks() {
         StatelessIdentityService door =
                 new StatelessIdentityService(agentRegistry, auditService, tenantResolver, revocationService);
-        door.setDoorChecks(new com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks(
-                verifier, agentRegistry, auditService));
+        door.setDoorChecks(new com.ws.wsAgenticSecurityGateway.intent.service.DoorChecks(
+                verifier, agentRegistry, auditService, null));
         return door;
     }
 
@@ -284,7 +284,7 @@ class StatelessIdentityServiceTest {
         verify(auditService, never()).registerSessionIdentity(any(), any());
         verify(auditService).auditHumanConnectionRejected("stateless-8", null, "amit", "person-sub", "news",
                 "stateless/mcp", "Human user 'amit' is PENDING admin approval",
-                GatewayErrorCode.HUMAN_PENDING_APPROVAL, null);
+                GatewayErrorCode.HUMAN_PENDING_APPROVAL, null, "MCP");
         org.slf4j.MDC.remove("wsTenant");
     }
 

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
@@ -72,7 +73,8 @@ public class RunReportService {
             AuditEventType.INTENT_HOLD_ANSWER_REFUSED, AuditEventType.INTENT_HOLD_RUN,
             AuditEventType.INTENT_HOLD_EXPIRED, AuditEventType.INTENT_HOLD_WITHDRAWN,
             AuditEventType.INTENT_SIDE_DOOR_REFUSED, AuditEventType.INTENT_SIDE_DOOR_WATCHED,
-            AuditEventType.NHI_CONNECTION_REJECTED, AuditEventType.INTENT_RUN_REPORT_VIEWED,
+            AuditEventType.NHI_CONNECTION_REJECTED, AuditEventType.HUMAN_CONNECTION_REJECTED,
+            AuditEventType.AGENT_CONNECTION_REJECTED, AuditEventType.INTENT_RUN_REPORT_VIEWED,
             AuditEventType.INTENT_RUN_REPORT_SAVED);
 
     private final IntentRunRepository runs;
@@ -230,8 +232,8 @@ public class RunReportService {
         Map<UUID, GatewayAuditLog> stops = new HashMap<>();
         if (!ids.isEmpty()) {
             for (Object[] row : gatewayRows.countRunSteps(tenant, ids)) {
-                long[] c = new long[5];
-                for (int i = 0; i < 5; i++) {
+                long[] c = new long[6];
+                for (int i = 0; i < 6 && i + 1 < row.length; i++) {
                     c[i] = row[i + 1] instanceof Number n ? n.longValue() : 0L;
                 }
                 counts.put(UUID.fromString(String.valueOf(row[0])), c);
@@ -252,13 +254,14 @@ public class RunReportService {
             m.put("request", requestView(run, requests.get(run.getId())));
             GatewayAuditLog stop = stops.get(run.getId());
             m.put("stop", stop != null ? RunTexts.stop(stop.getRequestPayload()) : null);
-            long[] c = counts.getOrDefault(run.getId(), new long[5]);
+            long[] c = counts.getOrDefault(run.getId(), new long[6]);
             Map<String, Object> n = new LinkedHashMap<>();
             n.put("steps", c[0]);
             n.put("stopped", c[1]);
             n.put("asked", c[2]);
             n.put("wouldStop", c[3]);
             n.put("wouldAsk", c[4]);
+            n.put("refusedAtDoor", c[5]);
             m.put("counts", n);
             rows.add(m);
         }
@@ -381,7 +384,11 @@ public class RunReportService {
         }
         out.put("warning", gaps.gapsBetween(tenant, from, to).isEmpty() ? null : RunTexts.GAP_WARNING);
         out.put("notes", notes);
-        out.put("counts", counts(steps));
+        Map<String, Object> totals = counts(steps);
+        // Steps a door refused for who was asking (build order step 48): listed with the events, counted here.
+        totals.put("refusedAtDoor", gateway.values().stream().filter(r -> DoorRefusalSteps.isRefusedStep(
+                r.getEventType(), r.getProtocolMethod(), r.getErrorCode())).count());
+        out.put("counts", totals);
 
         Set<String> processed = processed(tenant, steps);
         Map<String, List<Map<String, Object>>> previewed = previewed(tenant, steps);
@@ -691,7 +698,7 @@ public class RunReportService {
             boolean admin = r.getEventType() == AuditEventType.INTENT_RUN_REPORT_VIEWED
                     || r.getEventType() == AuditEventType.INTENT_RUN_REPORT_SAVED;
             String text = RunTexts.event(r.getEventType(), r.getRequestPayload(),
-                    admin ? RunSteps.name(r.getUserIdentity()) : null);
+                    admin ? RunSteps.name(r.getUserIdentity()) : null, r.getErrorCode(), r.getProtocolMethod());
             if (text != null) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("at", r.getTimestamp() != null ? instant(r.getTimestamp()).toString() : null);

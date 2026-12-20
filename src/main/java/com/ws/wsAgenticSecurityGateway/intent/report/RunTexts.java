@@ -2,8 +2,10 @@ package com.ws.wsAgenticSecurityGateway.intent.report;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
 import com.ws.wsAgenticSecurityGateway.intent.service.StopCause;
 
 import java.util.ArrayList;
@@ -241,6 +243,15 @@ final class RunTexts {
 
     /** A request-level record of the run, in a line; null for kinds a report doesn't list. */
     static String event(AuditEventType type, JsonNode payload, String who) {
+        return event(type, payload, who, null, null);
+    }
+
+    /**
+     * A request-level record of the run, in a line, worded by the record's code where the kind has several causes (a
+     * door's refusal: build order step 48, also by its method: a call that runs something is a step, an opening or a
+     * list is an agent's connection); null for kinds a report doesn't list.
+     */
+    static String event(AuditEventType type, JsonNode payload, String who, Integer code, String method) {
         String answer = payload != null ? payload.path("answer").asText("") : "";
         return switch (type) {
             case INTENT_TASK_CREATED -> "The request was read";
@@ -263,11 +274,41 @@ final class RunTexts {
                     : "A waiting question was withdrawn: the request ran a step while the checks were off";
             case INTENT_SIDE_DOOR_REFUSED -> "A direct call from the dashboard was refused";
             case INTENT_SIDE_DOOR_WATCHED -> "A direct call from the dashboard would have been refused (Watch only)";
-            case NHI_CONNECTION_REJECTED -> "An agent's connection was refused at the door";
+            case NHI_CONNECTION_REJECTED, HUMAN_CONNECTION_REJECTED, AGENT_CONNECTION_REJECTED ->
+                    refusedAtDoor(type, code, method);
             case INTENT_RUN_REPORT_VIEWED -> (who != null ? who : "An admin") + " viewed this report";
             case INTENT_RUN_REPORT_SAVED -> (who != null ? who : "An admin") + " saved this report as a file";
             default -> null;
         };
+    }
+
+    /**
+     * A door's refusal in a run (build order step 48): a call that runs something (or a record that names no method) is
+     * a step; an opening, a list or anything else is an agent's connection. Then why, by the record's code; a person's
+     * or a service identity's record without a known code is the blocked one, as those records are written.
+     */
+    private static String refusedAtDoor(AuditEventType type, Integer code, String method) {
+        boolean step = method == null || DoorRefusalSteps.isStep(method, code);
+        String what = step ? "A step was refused at the door" : "An agent's connection was refused at the door";
+        GatewayErrorCode c = code != null ? GatewayErrorCode.byCode(code) : null;
+        if (type == AuditEventType.HUMAN_CONNECTION_REJECTED && c != GatewayErrorCode.HUMAN_PENDING_APPROVAL) {
+            c = GatewayErrorCode.HUMAN_BLOCKED;
+        } else if (type == AuditEventType.NHI_CONNECTION_REJECTED && c != GatewayErrorCode.NHI_PENDING_APPROVAL) {
+            c = GatewayErrorCode.NHI_BLOCKED;
+        }
+        String why = c == null ? null : switch (c) {
+            case HUMAN_BLOCKED -> "the person is blocked by an administrator";
+            case HUMAN_PENDING_APPROVAL -> "the person is waiting for an administrator's approval";
+            case TOKEN_REVOKED -> "an administrator revoked its pass";
+            case SENDER_CONSTRAINT_VIOLATION -> "its pass was shown by an agent it wasn't issued to";
+            case NHI_BLOCKED -> "the agent's service identity is blocked by an administrator";
+            case NHI_PENDING_APPROVAL -> "the agent's service identity is waiting for an administrator's approval";
+            case AGENT_BLOCKED -> "the agent is blocked by an administrator";
+            case AGENT_PENDING_APPROVAL -> "the agent is waiting for an administrator's approval";
+            case AGENT_DEPROVISIONED -> "the agent was removed by an administrator";
+            default -> null;
+        };
+        return why != null ? what + ": " + why : what;
     }
 
     /** How long, in words: milliseconds below a second, seconds with one decimal above. */

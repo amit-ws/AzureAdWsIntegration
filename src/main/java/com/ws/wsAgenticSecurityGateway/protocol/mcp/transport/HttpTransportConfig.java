@@ -13,7 +13,8 @@ import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
 import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
-import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorChecks;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
 import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport;
 import io.modelcontextprotocol.server.transport.HttpServletStreamableServerTransportProvider;
 import lombok.extern.slf4j.Slf4j;
@@ -160,7 +161,8 @@ public class HttpTransportConfig {
             AgentAssertionVerifier assertionVerifier,
             ClientAddress clientAddress,
             HttpServletStreamableServerTransportProvider mcpStreamableTransport,
-            SessionLifecycleProperties sessionLifecycle) {
+            SessionLifecycleProperties sessionLifecycle,
+            ObjectProvider<DoorRefusalSteps> doorSteps) {
 
         FilterRegistrationBean<HttpMcpAuditFilter> registration = new FilterRegistrationBean<>();
         HttpMcpAuditFilter door = new HttpMcpAuditFilter(
@@ -174,6 +176,8 @@ public class HttpTransportConfig {
         door.libraryHoldsWith(library::has);
         // One sign-in can't pile up sessions (Step 50).
         door.capSessionsPerSignIn(sessionLifecycle.getMaxPerSignIn());
+        // A call refused for who was asking inside a person's request shows on that request as not run (Step 48).
+        door.fileRefusedStepsWith(doorSteps.getIfAvailable());
         registration.setFilter(door);
         registration.addUrlPatterns("/mcp/*");
         registration.setOrder(3); // after the token (1) and the run tag (2, M0b)
@@ -196,7 +200,7 @@ public class HttpTransportConfig {
             ObjectMapper objectMapper,
             TenantResolver tenantResolver,
             StsRevocationService revocationService,
-            ObjectProvider<StatelessDoorChecks> doorChecks) {
+            ObjectProvider<DoorChecks> doorChecks) {
 
         FilterRegistrationBean<StatelessListFilter> registration = new FilterRegistrationBean<>();
         registration.setFilter(new StatelessListFilter(new ListReplies(objectMapper, capabilityFilterService,

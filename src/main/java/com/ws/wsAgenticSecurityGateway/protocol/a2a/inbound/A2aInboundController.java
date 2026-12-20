@@ -11,6 +11,9 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorChecks;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.wire.A2aRoleWire;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
@@ -18,11 +21,14 @@ import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
 import com.ws.wsAgenticSecurityGateway.security.GatewayOAuth2Filter;
 import com.ws.wsAgenticSecurityGateway.security.workload.WorkloadIdentity;
 import com.ws.wsAgenticSecurityGateway.security.workload.WorkloadIdentitySource;
+import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.a2aproject.sdk.jsonrpc.common.json.JsonUtil;
 import org.a2aproject.sdk.spec.MessageSendParams;
 import org.a2aproject.sdk.spec.Task;
+import org.slf4j.MDC;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -57,6 +63,8 @@ public class A2aInboundController {
     private final ObjectMapper objectMapper;
     private final GatewayAuditService auditService;
     private final ClientAddress clientAddress;
+    private final DoorChecks doorChecks;
+    private final DoorRefusalSteps doorSteps;
 
     public A2aInboundController(HopOrchestrator hopOrchestrator,
                                A2aAgentCardService agentCardService,
@@ -65,7 +73,9 @@ public class A2aInboundController {
                                AgentAssertionVerifier assertionVerifier,
                                ObjectMapper objectMapper,
                                GatewayAuditService auditService,
-                               ClientAddress clientAddress) {
+                               ClientAddress clientAddress,
+                               DoorChecks doorChecks,
+                               DoorRefusalSteps doorSteps) {
         this.hopOrchestrator = hopOrchestrator;
         this.agentCardService = agentCardService;
         this.workloadIdentitySource = workloadIdentitySource;
@@ -74,6 +84,8 @@ public class A2aInboundController {
         this.objectMapper = objectMapper;
         this.auditService = auditService;
         this.clientAddress = clientAddress;
+        this.doorChecks = doorChecks;
+        this.doorSteps = doorSteps;
     }
 
     /** Agent discovery (public, served at the spec's well-known root): the gateway's self-describing Agent Card. */
@@ -136,6 +148,14 @@ public class A2aInboundController {
                 }
                 return jsonRpcError(idNode, tenantDecision.code().getCode(), tenantDecision.message());
             }
+            // The same checks as the tool door (build order step 48, NIST SP 800-207: every request, at every door):
+            // a pass an administrator revoked, a person who is blocked or waiting for approval, and a service
+            // identity in either state are refused here, with records, before any agent is reached.
+            String refused = whoIsAsking(request, idNode, presenterId, tenantDecision.tenant(),
+                    METHOD_MESSAGE_SEND.equals(method) ? handoverSkill(envelope) : null);
+            if (refused != null) {
+                return refused;
+            }
             if (presenter != null) {
                 // The delegated OBO carries no roles/groups; the calling agent's OWN verified assertion supplies
                 // them so role/group policies evaluate the caller. Set before the RequestContext is built below.
@@ -183,6 +203,90 @@ public class A2aInboundController {
         } finally {
             TenantContext.clear();
         }
+    }
+
+    /**
+     * The door's checks on who is asking: the pass, the person it acts for, the service identity it comes from. Returns
+     * the JSON-RPC refusal to answer with, or {@code null} to go on. The refusal records carry the sender, the trace
+     * the request belongs to (its pass's, else the one the caller named) and its run, when its pass names one.
+     */
+    private String whoIsAsking(HttpServletRequest request, JsonNode idNode, String presenterId, String tenant,
+                               Handover handover) {
+        if (doorChecks == null) {
+            return null;
+        }
+        Map<?, ?> claims = request.getAttribute(GatewayOAuth2Filter.ATTR_RAW_CLAIMS) instanceof Map<?, ?> m
+                ? m : Map.of();
+        String subject = text(request.getAttribute(GatewayOAuth2Filter.ATTR_SUBJECT));
+        String clientId = text(request.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID));
+        String agent = presenterId != null ? presenterId : clientId;
+        String requestId = idNode != null ? idNode.asText() : null;
+        GatewayAuditService.AuditIdentityContext sender =
+                GatewayOAuth2Filter.senderOf(request, clientAddress.of(request), tenant);
+        String outerTrace = MDC.get("traceId");
+        String trace = text(claims.get("trace_id"));
+        if (trace == null) {
+            trace = text(request.getHeader("X-Trace-Id"));
+        }
+        if (trace != null) {
+            MDC.put("traceId", trace);
+        }
+        try {
+            doorChecks.requirePass(text(request.getAttribute(GatewayOAuth2Filter.ATTR_JTI)), DoorChecks.AGENT,
+                    requestId, agent, sender);
+            doorChecks.requireActivePerson(subject, personName(request, claims), DoorChecks.AGENT, requestId, agent,
+                    sender);
+            doorChecks.requireActiveServiceIdentity(subject, clientId, DoorChecks.AGENT, requestId, agent, sender);
+            return null;
+        } catch (AgentRegistryService.AgentBlockedException e) {
+            if (handover != null && doorSteps != null) {
+                // A handover inside the person's request: their screens show it as not run, and why (Step 48). A
+                // message naming no skill is for the one skill the gateway offers, as below.
+                String skill = handover.skill() != null ? handover.skill() : agentCardService.singleSkillOrNull();
+                doorSteps.refused(claims, text(request.getAttribute(GatewayOAuth2Filter.ATTR_ISSUER)), tenant,
+                        CapabilityType.SKILL, skill, e.code());
+            }
+            return jsonRpcError(idNode, e.code().getCode(), e.getMessage());
+        } finally {
+            if (outerTrace != null) {
+                MDC.put("traceId", outerTrace);
+            } else {
+                MDC.remove("traceId");
+            }
+        }
+    }
+
+    /** A handover the door was asked for: the skill it names, or null when it names none. */
+    private record Handover(String skill) {
+    }
+
+    /** The skill a handover names, where the message names it (as A2aMessageMapper reads it), else none. */
+    private static Handover handoverSkill(JsonNode envelope) {
+        JsonNode params = envelope != null ? envelope.path("params") : null;
+        String skill = params != null ? text(params.path("message").path("metadata").path(A2aMessageMapper.SKILL_ID_KEY)
+                .textValue()) : null;
+        if (skill == null && params != null) {
+            skill = text(params.path("metadata").path(A2aMessageMapper.SKILL_ID_KEY).textValue());
+        }
+        return new Handover(skill);
+    }
+
+    /** The person's name for the record: the sign-in's, else the one the pass's chain carries for its person. */
+    private static String personName(HttpServletRequest request, Map<?, ?> claims) {
+        String name = text(request.getAttribute(GatewayOAuth2Filter.ATTR_PREFERRED_USERNAME));
+        if (name != null) {
+            return name;
+        }
+        try {
+            Principal root = ActChain.fromClaim(claims.get("act_chain")).root();
+            return root != null ? text(root.username()) : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static String text(Object value) {
+        return value instanceof String s && !s.isBlank() ? s : null;
     }
 
     /** The workload id a presented OBO is sender-bound to (its {@code cnf.workload_id}), or null if none. */

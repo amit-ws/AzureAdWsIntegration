@@ -227,6 +227,20 @@ class MyRequestsServiceTest {
     }
 
     @Test
+    @DisplayName("build order step 48: a step a door refused for who was asking was checked there and refused, as the "
+            + "person's step list shows it, so the request reads 'refused', not 'allowed'")
+    void doorRefusalsCountAsRefusedSteps() {
+        IntentRunEntity r = run("turn-revoked", 1, "ON", null);
+        openTask("turn-revoked");
+        counts.add(new Object[]{r.getId().toString(), 1L, 0L, 0L, 0L, 0L, 1L});
+
+        Map<String, Object> item = items(reply(null)).get(0);
+
+        assertThat(item.get("steps")).isEqualTo(Map.of("checked", 2L, "refused", 1L, "asked", 0L));
+        assertThat(item.get("outcome")).isEqualTo("refused");
+    }
+
+    @Test
     @DisplayName("a run whose request can't be verified as the person's (missing, another task, changed bytes) is left "
             + "out, never shown as unread")
     void unverifiableRequestLeftOut() {

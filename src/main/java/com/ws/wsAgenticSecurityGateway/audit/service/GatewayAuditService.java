@@ -164,6 +164,10 @@ public class GatewayAuditService {
                 this.gaps = gaps;
         }
 
+        /** The protocols a record can be under: the tool doors' and the agent-to-agent door's (Step 48). */
+        public static final String PROTOCOL_MCP = "MCP";
+        public static final String PROTOCOL_A2A = "A2A";
+
         /** The log-context keys a step puts its run and intent state under (HopOrchestrator; RunTagFilter). */
         static final String MDC_INTENT_MODE = "wsIntentMode";
         static final String MDC_MODE_VERSION = "wsModeVersion";
@@ -1883,6 +1887,7 @@ public class GatewayAuditService {
                                 .sessionId(sessionId)
                                 .requestId(requestId)
                                 .agentName(agentName)
+                                .protocol(protocolOf(transport))
                                 .protocolMethod(method != null ? method : "initialize")
                                 .correlationId(generateCorrelationId())
                                 .errorCode(code != null ? code.getCode() : null)
@@ -1894,6 +1899,11 @@ public class GatewayAuditService {
                                 .build();
                 fromSender(record, sender);
                 persist(record);
+        }
+
+        /** The protocol a door's refusal is recorded under (Step 48): the agent-to-agent door's, else the tool doors'. */
+        static String protocolOf(String transport) {
+                return PROTOCOL_A2A.equals(transport) ? PROTOCOL_A2A : PROTOCOL_MCP;
         }
 
         /**
@@ -2155,6 +2165,19 @@ public class GatewayAuditService {
                         String preferredUsername, String idpSubject,
                         String agentName, String method, String reason, GatewayErrorCode code,
                         AuditIdentityContext sender) {
+                auditHumanConnectionRejected(sessionId, requestId, preferredUsername, idpSubject, agentName, method,
+                                reason, code, sender, PROTOCOL_MCP);
+        }
+
+        /**
+         * As above, at the door of the given protocol (Step 48): a refusal at the agent-to-agent door is recorded as
+         * A2A, not as the tool door's MCP.
+         */
+        @Async("auditExecutor")
+        public void auditHumanConnectionRejected(String sessionId, String requestId,
+                        String preferredUsername, String idpSubject,
+                        String agentName, String method, String reason, GatewayErrorCode code,
+                        AuditIdentityContext sender, String protocol) {
                 GatewayAuditLog record = GatewayAuditLog.builder()
                                 .eventType(AuditEventType.HUMAN_CONNECTION_REJECTED)
                                 .module(AuditModule.AGENT_REGISTRY)
@@ -2163,6 +2186,7 @@ public class GatewayAuditService {
                                 .sessionId(sessionId)
                                 .requestId(requestId)
                                 .agentName(agentName)
+                                .protocol(protocol != null ? protocol : PROTOCOL_MCP)
                                 .protocolMethod(method != null ? method : "unknown")
                                 .errorCode((code != null ? code : GatewayErrorCode.HUMAN_BLOCKED).getCode())
                                 .errorMessage(reason)
@@ -2185,6 +2209,16 @@ public class GatewayAuditService {
                         String serviceName, String clientId, String idpSubject,
                         String agentName, String method, String reason, GatewayErrorCode code,
                         AuditIdentityContext sender) {
+                auditNhiConnectionRejected(sessionId, requestId, serviceName, clientId, idpSubject, agentName, method,
+                                reason, code, sender, PROTOCOL_MCP);
+        }
+
+        /** As above, at the door of the given protocol (Step 48), as for the person's refusal. */
+        @Async("auditExecutor")
+        public void auditNhiConnectionRejected(String sessionId, String requestId,
+                        String serviceName, String clientId, String idpSubject,
+                        String agentName, String method, String reason, GatewayErrorCode code,
+                        AuditIdentityContext sender, String protocol) {
                 GatewayAuditLog record = GatewayAuditLog.builder()
                                 .eventType(AuditEventType.NHI_CONNECTION_REJECTED)
                                 .module(AuditModule.AGENT_REGISTRY)
@@ -2193,6 +2227,7 @@ public class GatewayAuditService {
                                 .sessionId(sessionId)
                                 .requestId(requestId)
                                 .agentName(agentName)
+                                .protocol(protocol != null ? protocol : PROTOCOL_MCP)
                                 .protocolMethod(method != null ? method : "unknown")
                                 .errorCode((code != null ? code : GatewayErrorCode.NHI_BLOCKED).getCode())
                                 .errorMessage(reason)

@@ -4,7 +4,7 @@ import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayHumanUserEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
-import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorChecks;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsRevocationService;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
@@ -72,10 +72,10 @@ public class StatelessIdentityService {
      * The door's checks, in every state since M0b (intent-authZ MVP piece 14): a gateway-issued token's sender, and
      * the person's status. {@code null} only in a test that builds this class itself: the door then skips them.
      */
-    private volatile StatelessDoorChecks doorChecks;
+    private volatile DoorChecks doorChecks;
 
     @Autowired(required = false)
-    public void setDoorChecks(StatelessDoorChecks doorChecks) {
+    public void setDoorChecks(DoorChecks doorChecks) {
         this.doorChecks = doorChecks;
     }
 
@@ -89,7 +89,7 @@ public class StatelessIdentityService {
      * agent is blocked or deprovisioned (governance at the door).
      */
     public void bootstrap(McpTransportContext ctx, String sessionId) {
-        StatelessDoorChecks checks = doorChecks; // null only in a test that builds this class itself
+        DoorChecks checks = doorChecks; // null only in a test that builds this class itself
         String jwtSubject = str(ctx.get("jwtSubject"));
         String clientId = str(ctx.get("agentClientId"));
         String tokenType = str(ctx.get("tokenType"));

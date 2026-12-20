@@ -8,7 +8,7 @@ import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeSource;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
-import com.ws.wsAgenticSecurityGateway.intent.service.StatelessDoorChecks;
+import com.ws.wsAgenticSecurityGateway.intent.service.DoorChecks;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.StatelessIdentityService;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
 import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
@@ -64,7 +64,7 @@ class SideDoorWiringTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(PlaygroundSideDoorGuard.class, SideDoorRefusals.class, ClientAddress.class,
-                    StatelessDoorChecks.class, StatelessIdentityService.class, TenantResolver.class)
+                    DoorChecks.class, StatelessIdentityService.class, TenantResolver.class)
             .withBean(GatewayAuditService.class, () -> mock(GatewayAuditService.class))
             .withBean(StsJwtDecoder.class, () -> sts)
             .withBean(AgentAssertionVerifier.class, () -> verifier)
@@ -79,10 +79,10 @@ class SideDoorWiringTest {
         for (String value : new String[]{"true", "false", "off", "on"}) {
             runner.withPropertyValues("ws.gateway.intent.enabled=" + value).run(ctx -> assertThat(ctx).as(value)
                     .hasNotFailed().hasSingleBean(PlaygroundSideDoorGuard.class)
-                    .hasSingleBean(StatelessDoorChecks.class));
+                    .hasSingleBean(DoorChecks.class));
         }
         runner.run(ctx -> assertThat(ctx).as("unset").hasNotFailed().hasSingleBean(PlaygroundSideDoorGuard.class)
-                .hasSingleBean(StatelessDoorChecks.class));
+                .hasSingleBean(DoorChecks.class));
     }
 
     /** What the stateless door sees for an agent's step with a token the gateway issued, bound to "news". */
@@ -202,7 +202,7 @@ class SideDoorWiringTest {
                 + "door has its checks")
         void sideDoorBeansLoaded_andTheStatelessDoorHasItsChecks() {
             assertThat(context.getBeanNamesForType(PlaygroundSideDoorGuard.class)).hasSize(1);
-            assertThat(context.getBeanNamesForType(StatelessDoorChecks.class)).hasSize(1);
+            assertThat(context.getBeanNamesForType(DoorChecks.class)).hasSize(1);
             assertThat(ReflectionTestUtils.getField(context.getBean(StatelessIdentityService.class), "doorChecks"))
                     .isNotNull();
         }
