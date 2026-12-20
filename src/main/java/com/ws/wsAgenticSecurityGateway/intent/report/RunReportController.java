@@ -16,6 +16,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -64,16 +65,18 @@ public class RunReportController {
 
     private final RunReportService reports;
     private final GatewayAuditService audit;
+    private final SignedReportFiles files;
     private final Clock clock;
 
     @Autowired
-    public RunReportController(RunReportService reports, GatewayAuditService audit) {
-        this(reports, audit, Clock.systemUTC());
+    public RunReportController(RunReportService reports, GatewayAuditService audit, SignedReportFiles files) {
+        this(reports, audit, files, Clock.systemUTC());
     }
 
-    RunReportController(RunReportService reports, GatewayAuditService audit, Clock clock) {
+    RunReportController(RunReportService reports, GatewayAuditService audit, SignedReportFiles files, Clock clock) {
         this.reports = reports;
         this.audit = audit;
+        this.files = files;
         this.clock = clock;
     }
 
@@ -181,12 +184,78 @@ public class RunReportController {
         file.put("saved", saved);
         report.remove("format");
         file.putAll(report);
+        // Build order step 57: signed with the tenant's report-signing key, with the point the record chain had
+        // reached, so the file can be checked later (here, or by anyone with the tenant's public keys).
+        SignedReportFiles.Saved signed;
+        try {
+            signed = files.sign(admin.tenant(), file, admin.recordedName());
+        } catch (RuntimeException e) {
+            log.warn("Intent run report: couldn't sign the file of run {} ({}), so nothing was sent", run.get().getId(),
+                    e.getClass().getSimpleName());
+            return error(HttpStatus.SERVICE_UNAVAILABLE, RunTexts.SAVE_NOT_SIGNED);
+        }
+        if (signed.madeKey()) {
+            audit.auditSigningKeyRotated(admin.tenant(), signed.keyId(), null, admin.sub(), admin.recordedName(),
+                    "The tenant's first report-signing key, made when a report was first saved",
+                    requestId(requestId));
+        }
         String name = "run-report-" + run.get().getId().toString().substring(0, 8) + ".json";
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .contentType(MediaType.APPLICATION_JSON)
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(name).build().toString())
-                .body(file);
+                .body(signed.bytes());
+    }
+
+    /**
+     * Build order step 57: checks a saved run report file (the file itself is the body): whether it is exactly as the
+     * gateway saved it, and whether the records it was made from are still on record, unchanged. Changes nothing but
+     * the record of the check. Files of up to 16 MB.
+     */
+    @PostMapping("/check-file")
+    public ResponseEntity<?> checkFile(HttpServletRequest request,
+                                       @RequestHeader(value = "X-Request-Id", required = false) String requestId) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, RunTexts.NOT_SIGNED_IN);
+        }
+        byte[] body;
+        try {
+            if (request.getContentLengthLong() > SignedReportFiles.MAX_FILE_BYTES) {
+                return error(HttpStatus.PAYLOAD_TOO_LARGE, RunTexts.FILE_TOO_LARGE);
+            }
+            body = request.getInputStream().readNBytes(SignedReportFiles.MAX_FILE_BYTES + 1);
+        } catch (java.io.IOException e) {
+            return error(HttpStatus.BAD_REQUEST, RunTexts.FILE_NOT_READ);
+        }
+        if (body.length > SignedReportFiles.MAX_FILE_BYTES) {
+            return error(HttpStatus.PAYLOAD_TOO_LARGE, RunTexts.FILE_TOO_LARGE);
+        }
+        if (body.length == 0) {
+            return error(HttpStatus.BAD_REQUEST, RunTexts.FILE_NOT_READ);
+        }
+        SignedReportFiles.Check check = files.check(admin.tenant(), body);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", check.ok());
+        out.put("file", check.file().name());
+        out.put("records", check.records().name());
+        out.put("words", check.words());
+        out.put("keyId", check.keyId());
+        out.put("run", check.run() != null ? check.run().toString() : null);
+        out.put("savedAt", check.savedAt());
+        out.put("savedBy", check.savedBy());
+        out.put("entry", check.entry());
+        UUID run = check.run() != null && reports.find(admin.tenant(), check.run()).isPresent() ? check.run() : null;
+        Map<String, Object> found = new LinkedHashMap<>(out);
+        found.remove("words");
+        audit.auditRunReportChecked(admin.tenant(), run, admin.sub(), admin.recordedName(), requestId(requestId),
+                found, check.ok());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(out);
+    }
+
+    private static String requestId(String requestId) {
+        return requestId != null && REQUEST_ID.matcher(requestId.strip()).matches()
+                ? requestId.strip() : UUID.randomUUID().toString();
     }
 
     /** Writes the view or save record now; false when it couldn't be written. */

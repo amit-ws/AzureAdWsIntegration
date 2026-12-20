@@ -87,7 +87,14 @@ class TaskStoreTest {
                         && r.getFrontDoorAzp().equals(inv.getArgument(2))
                         && ((java.util.Collection<?>) inv.getArgument(3)).contains(r.getTurnId()))
                 .toList());
-        when(repository.markStopped(any(), any(), any())).thenAnswer(inv -> {
+        when(repository.findStopFacts(any())).thenAnswer(inv -> java.util.Optional.ofNullable(rows.get((UUID) inv.getArgument(0)))
+                .map(e -> (com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository.StopFacts)
+                        new com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository.StopFacts() {
+                            public String getWsTenantName() { return e.getWsTenantName(); }
+                            public String getTaskS256() { return e.getTaskS256(); }
+                            public String getStatus() { return e.getStatus(); }
+                        }));
+        when(repository.markStopped(any(), any(), any(), any(), any())).thenAnswer(inv -> {
             IntentTaskEntity e = rows.get((UUID) inv.getArgument(0));
             if (e == null || !"ACTIVE".equals(e.getStatus())) {
                 return 0;
@@ -95,6 +102,8 @@ class TaskStoreTest {
             e.setStatus("STOPPED");
             e.setStatusReason(inv.getArgument(1));
             e.setStatusChangedAt(inv.getArgument(2));
+            e.setStatusSeal(inv.getArgument(3));
+            e.setStatusKeyId(inv.getArgument(4));
             return 1;
         });
 
@@ -105,6 +114,12 @@ class TaskStoreTest {
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
+
+    /** Seals a row's status as the gateway does when it changes it (build order step 57). */
+    private void sealAsTheGateway(IntentTaskEntity row) {
+        row.setStatusSeal(TaskStatusSeal.seal(crypto, row.getStatusKeyId(), row.getId(), row.getTaskS256(),
+                row.getStatus(), row.getStatusReason(), row.getStatusChangedAt()));
+    }
 
     private static CaptureInfo model() {
         return new CaptureInfo(CaptureMethod.MODEL, null, "test-model", "file-hash", "p1", "v1");
@@ -398,12 +413,17 @@ class TaskStoreTest {
         }
 
         @Test
-        @DisplayName("bytes edited AND the stored fingerprint rewritten to match → still caught (the token holds the original)")
+        @DisplayName("bytes edited AND the stored fingerprint rewritten to match → still caught: the status seal binds "
+                + "the fingerprint (step 57), and the token holds the original")
         void editedWithRewrittenFingerprint() {
             TaskRef ref = store.create(newTask("turn-1"), NOW);
             IntentTaskEntity row = rows.get(ref.id());
             row.setTaskJson(row.getTaskJson().replace("\"AAA\"", "\"ZZZ\""));
             row.setTaskS256(CanonicalJson.s256(row.getTaskJson().getBytes(StandardCharsets.UTF_8)));
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.EDITED);
+            // Even with a seal made for the new fingerprint (only the gateway's key could), the token still holds the
+            // original, so the step can't use it.
+            sealAsTheGateway(row);
             assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.TOKEN_MISMATCH);
         }
 
@@ -469,9 +489,51 @@ class TaskStoreTest {
         void unknownStatusStops() {
             TaskRef ref = store.create(newTask("turn-1"), NOW);
             rows.get(ref.id()).setStatus("WHATEVER");
+            sealAsTheGateway(rows.get(ref.id()));
             assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.STOPPED);
             rows.get(ref.id()).setStatus("REVOKED");
+            sealAsTheGateway(rows.get(ref.id()));
             assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.REVOKED);
+        }
+
+        @Test
+        @DisplayName("step 57: a task is sealed with its status when it is made; a stop seals the new status")
+        void statusSealedFromTheStart() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            assertThat(row.getStatusSeal()).hasSize(43);
+            assertThat(row.getStatusKeyId()).isEqualTo(row.getKeyId());
+            assertThat(TaskStatusSeal.matches(crypto, row)).isTrue();
+            assertThat(store.stop(ref.id(), TaskStore.STOP_PERSON, NOW)).isTrue();
+            assertThat(row.getStatus()).isEqualTo("STOPPED");
+            assertThat(TaskStatusSeal.matches(crypto, row)).isTrue();
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.STOPPED);
+            assertThat(store.stop(ref.id(), TaskStore.STOP_PERSON, NOW)).isFalse(); // stopped once only
+        }
+
+        @Test
+        @DisplayName("step 57: a stopped task set open again by hand (status, why or when) is refused as changed, and "
+                + "so is a task whose seal was taken away")
+        void statusChangedByHandIsRefused() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            assertThat(store.stop(ref.id(), TaskStore.STOP_ADMIN, NOW)).isTrue();
+            row.setStatus("ACTIVE");
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.EDITED);
+            // Every part of the status is sealed: put the status back and change only why, or only when.
+            row.setStatus("STOPPED");
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.STOPPED);
+            row.setStatusReason("something else");
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.EDITED);
+            row.setStatusReason(TaskStore.STOP_ADMIN);
+            row.setStatusChangedAt(row.getStatusChangedAt().plusSeconds(1));
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.EDITED);
+            TaskRef other = store.create(newTask("turn-2"), NOW);
+            rows.get(other.id()).setStatusSeal(null);
+            assertThat(check(other).result()).isEqualTo(TaskCheck.Result.EDITED);
+            TaskRef third = store.create(newTask("turn-3"), NOW);
+            rows.get(third.id()).setStatusKeyId("dk-20990101-unknown0");
+            assertThat(check(third).result()).isEqualTo(TaskCheck.Result.EDITED);
         }
 
         @Test

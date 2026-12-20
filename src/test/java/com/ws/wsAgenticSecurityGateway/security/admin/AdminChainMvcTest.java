@@ -174,6 +174,19 @@ class AdminChainMvcTest {
             return mock(com.ws.wsAgenticSecurityGateway.intent.report.RunReportService.class);
         }
 
+        /** Build order step 57: saved files are signed; here with a stand-in key and no record chain yet. */
+        @Bean
+        com.ws.wsAgenticSecurityGateway.intent.report.SignedReportFiles signedReportFiles() {
+            var keys = mock(com.ws.wsAgenticSecurityGateway.audit.evidence.EvidenceKeyService.class);
+            when(keys.sign(any(), any(), any())).thenReturn(
+                    new com.ws.wsAgenticSecurityGateway.audit.evidence.EvidenceKeyService.Signed(
+                            new com.ws.wsAgenticSecurityGateway.audit.evidence.EvidenceKeyService.Signature("ES256",
+                                    "ek-test", "e30..c2ln"), false));
+            var chain = mock(com.ws.wsAgenticSecurityGateway.audit.service.RecordChain.class);
+            when(chain.lastLink(any())).thenReturn(java.util.Optional.empty());
+            return new com.ws.wsAgenticSecurityGateway.intent.report.SignedReportFiles(keys, chain);
+        }
+
         @Bean
         IntentRuleSet intentRuleSet() {
             IntentRuleSet rules = mock(IntentRuleSet.class);
@@ -910,6 +923,10 @@ class AdminChainMvcTest {
         // step 40: Check again reads now what the nightly check and the retries read anyway, approving nothing
         mvc.perform(bearer(post("/api/admin/mcp-servers/broker/check"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/a2a/agents/news/check"), stale)).andExpect(status().isOk());
+        // step 57: checking a saved run report file only reads the file
+        mvc.perform(bearer(post("/api/admin/intent/runs/check-file"), stale).contentType("application/json")
+                .content("{}")).andExpect(status().isOk()).andExpect(jsonPath("$.ok").value(false))
+                .andExpect(jsonPath("$.file").value("NOT_A_REPORT"));
         for (var check : java.util.List.of(post("/api/admin/mcp-servers/broker/check"),
                 post("/api/admin/a2a/agents/news/check"))) {
             mvc.perform(check.header("X-WS-Tenant", TestTokens.TENANT)).andExpect(status().isUnauthorized())
@@ -927,7 +944,8 @@ class AdminChainMvcTest {
                 post("/api/admin/intent/approvals/c-1/withdraw/x"), post("/api/admin/intent/runs/end"),
                 post("/api/admin/intent/setup/marks"), post("/api/admin/intent/setup/marks/m-1/remove/"),
                 put("/api/admin/intent/setup/marks/m-1/remove"), post("/api/admin/intent/setup/marks/remove"),
-                post("/api/admin/intent/setup/marks/m-1/x/remove"))) {
+                post("/api/admin/intent/setup/marks/m-1/x/remove"), post("/api/admin/intent/runs/check-file/"),
+                put("/api/admin/intent/runs/check-file"), post("/api/admin/intent/runs/check-file/x"))) {
             mvc.perform(bearer(change, stale)).andExpect(status().isUnauthorized())
                     .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
         }
@@ -1235,7 +1253,9 @@ class AdminChainMvcTest {
                 .andExpect(jsonPath("$.saved.tenant").value(TestTokens.TENANT))
                 .andExpect(jsonPath("$.saved.savedBy").value("gw-admin"))
                 .andExpect(jsonPath("$.saved.savedAt").isString())
-                .andExpect(jsonPath("$.canEnd").doesNotExist()); // step 13: a page hint, never in the saved record
+                .andExpect(jsonPath("$.canEnd").doesNotExist()) // step 13: a page hint, never in the saved record
+                .andExpect(jsonPath("$.signature.alg").value("ES256")) // step 57: signed
+                .andExpect(jsonPath("$.signature.kid").value("ek-test"));
         org.mockito.InOrder order = inOrder(bean(GatewayAuditService.class), reports());
         order.verify(bean(GatewayAuditService.class)).recordRunReportAccess(
                 eq(com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType.INTENT_RUN_REPORT_SAVED),

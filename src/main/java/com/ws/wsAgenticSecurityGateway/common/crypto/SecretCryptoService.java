@@ -58,6 +58,14 @@ public class SecretCryptoService {
         return keys.purposeKey(keyId, purpose);
     }
 
+    /**
+     * The tenant a data key belongs to (build order step 57: a seal made with another tenant's key isn't this tenant's).
+     * Throws {@link KeyUnavailableException} when the gateway doesn't have that key.
+     */
+    public String tenantOfKey(String keyId) {
+        return keys.tenantOf(keyId);
+    }
+
     public boolean isEncryptedValue(String value) {
         return value != null && (value.startsWith(V2) || value.startsWith(V1));
     }

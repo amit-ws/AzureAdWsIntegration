@@ -47,6 +47,8 @@ public enum AuditEventType {
 
     /** A tenant's data key was rotated (build order step 55): a new key seals what's new; the old one still opens. */
     GATEWAY_KEY_ROTATED,
+    /** A tenant's report-signing key was made or rotated (build order step 57): it signs saved run report files. */
+    REPORT_SIGNING_KEY_ROTATED,
 
     PDP_EVALUATION_REQUESTED,
     PDP_DECISION_RENDERED,
@@ -173,5 +175,10 @@ public enum AuditEventType {
     // Intent engine M0b: an admin opened a run's report, or saved it as a file; written before the report is sent, so
     // every look at a person's request is on record
     INTENT_RUN_REPORT_VIEWED,
-    INTENT_RUN_REPORT_SAVED
+    INTENT_RUN_REPORT_SAVED,
+
+    // Build order step 57: an admin checked the tenant's chain of decision and approval records, or a saved run report
+    // file; each is chained itself
+    INTENT_RECORDS_CHECKED,
+    INTENT_RUN_REPORT_CHECKED
 }

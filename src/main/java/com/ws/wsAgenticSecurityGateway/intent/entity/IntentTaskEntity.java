@@ -111,6 +111,17 @@ public class IntentTaskEntity {
     @Column(name = "status_changed_at")
     private LocalDateTime statusChangedAt;
 
+    /**
+     * Build order step 57: a keyed check over the task's id, fingerprint, status, status reason and when it changed,
+     * written with every status, so a status changed outside the gateway shows at the task's next use.
+     */
+    @Column(name = "status_seal", length = 43)
+    private String statusSeal;
+
+    /** The data key whose purpose key made {@link #statusSeal} (build order step 55). */
+    @Column(name = "status_key_id", length = 40)
+    private String statusKeyId;
+
     /** The trace id the task was created under, for linking screens only; never a key. */
     @Column(name = "trace_id_hint", length = 128)
     private String traceIdHint;

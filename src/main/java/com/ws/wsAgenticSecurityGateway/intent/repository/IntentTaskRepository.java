@@ -23,12 +23,40 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
     List<IntentTaskEntity> findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnIdIn(
             String wsTenantName, String ownerSub, String frontDoorAzp, Collection<String> turnIds);
 
-    /** Stops an active task. Returns 1 if it was active and is now stopped, 0 otherwise. */
+    /**
+     * Stops an active task, with the seal of its new status (build order step 57). Returns 1 if it was active and is now
+     * stopped, 0 otherwise.
+     */
     @Modifying
     @Transactional
     @Query("UPDATE IntentTaskEntity t SET t.status = 'STOPPED', t.statusReason = :reason, "
-            + "t.statusChangedAt = :at, t.version = t.version + 1 WHERE t.id = :id AND t.status = 'ACTIVE'")
-    int markStopped(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at);
+            + "t.statusChangedAt = :at, t.statusSeal = :seal, t.statusKeyId = :keyId, t.version = t.version + 1 "
+            + "WHERE t.id = :id AND t.status = 'ACTIVE'")
+    int markStopped(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at,
+                    @Param("seal") String seal, @Param("keyId") String keyId);
+
+    /** Build order step 57: what a task's status seal is made from, read without loading the task. */
+    interface StopFacts {
+        String getWsTenantName();
+
+        String getTaskS256();
+
+        String getStatus();
+    }
+
+    @Query("SELECT t.wsTenantName AS wsTenantName, t.taskS256 AS taskS256, t.status AS status "
+            + "FROM IntentTaskEntity t WHERE t.id = :id")
+    Optional<StopFacts> findStopFacts(@Param("id") UUID id);
+
+    /** Build order step 57: whether any task's status is sealed yet (once one is, every task's must be). */
+    boolean existsByStatusSealIsNotNull();
+
+    /** Build order step 57: seals the status of a task from before status seals. Returns 1 if it was sealed now. */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentTaskEntity t SET t.statusSeal = :seal, t.statusKeyId = :keyId "
+            + "WHERE t.id = :id AND t.statusSeal IS NULL")
+    int sealStatus(@Param("id") UUID id, @Param("seal") String seal, @Param("keyId") String keyId);
 
     /** An On step used a task a Watch only step captured (M0b). Returns 1 if it was marked, 0 otherwise. */
     @Modifying

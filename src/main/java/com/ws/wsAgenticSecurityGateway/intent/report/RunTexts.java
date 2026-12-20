@@ -33,6 +33,14 @@ final class RunTexts {
             "This report can't be shown right now because the view couldn't be recorded.";
     static final String SAVE_NOT_RECORDED =
             "This report can't be saved right now because the save couldn't be recorded.";
+
+    /** Build order step 57: the save was recorded but the file couldn't be signed, so nothing was sent. */
+    static final String SAVE_NOT_SIGNED =
+            "This report can't be saved right now because the file couldn't be signed. Try again in a moment.";
+
+    /** Build order step 57: what checking a saved file says when the file can't be taken in. */
+    static final String FILE_TOO_LARGE = "That file is too large to be a saved run report (16 MB at most).";
+    static final String FILE_NOT_READ = "Send the saved run report file to check.";
     static final String OFF_HEADING = "Intent off: request not read";
     static final String NOT_ENFORCED = "Not enforced";
     static final String GAP_WARNING = "Some records from this time may be missing, so this report may be incomplete.";
@@ -346,6 +354,10 @@ final class RunTexts {
                     refusedAtDoor(type, code, method);
             case INTENT_RUN_REPORT_VIEWED -> (who != null ? who : "An admin") + " viewed this report";
             case INTENT_RUN_REPORT_SAVED -> (who != null ? who : "An admin") + " saved this report as a file";
+            // Build order step 57: a saved file of this report was checked.
+            case INTENT_RUN_REPORT_CHECKED -> (who != null ? who : "An admin") + " checked a saved file of this report: "
+                    + (payload != null && payload.path("ok").asBoolean(false) ? "it is as the gateway saved it"
+                    : "it doesn't check out");
             default -> null;
         };
     }

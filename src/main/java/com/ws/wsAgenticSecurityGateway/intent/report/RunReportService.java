@@ -78,7 +78,7 @@ public class RunReportService {
             AuditEventType.INTENT_SIDE_DOOR_REFUSED, AuditEventType.INTENT_SIDE_DOOR_WATCHED,
             AuditEventType.NHI_CONNECTION_REJECTED, AuditEventType.HUMAN_CONNECTION_REJECTED,
             AuditEventType.AGENT_CONNECTION_REJECTED, AuditEventType.INTENT_RUN_REPORT_VIEWED,
-            AuditEventType.INTENT_RUN_REPORT_SAVED);
+            AuditEventType.INTENT_RUN_REPORT_SAVED, AuditEventType.INTENT_RUN_REPORT_CHECKED);
 
     private final IntentRunRepository runs;
     private final GatewayAuditLogRepository gatewayRows;
@@ -719,7 +719,8 @@ public class RunReportService {
         List<Map<String, Object>> out = new ArrayList<>();
         for (GatewayAuditLog r : kept) {
             boolean admin = r.getEventType() == AuditEventType.INTENT_RUN_REPORT_VIEWED
-                    || r.getEventType() == AuditEventType.INTENT_RUN_REPORT_SAVED;
+                    || r.getEventType() == AuditEventType.INTENT_RUN_REPORT_SAVED
+                    || r.getEventType() == AuditEventType.INTENT_RUN_REPORT_CHECKED;
             String text = RunTexts.event(r.getEventType(), r.getRequestPayload(),
                     admin ? RunSteps.name(r.getUserIdentity()) : null, r.getErrorCode(), r.getProtocolMethod());
             if (text != null) {

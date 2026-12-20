@@ -78,7 +78,8 @@ public final class AdminRoutes {
      * check), what the saved policies would decide (test), the policy and capability profile assistants' drafts (chat),
      * what approving an intent label draft would do (check), and whether a tool server answers (Test Connection, for a
      * form or a saved server). Check again on a server or an agent (Step 40) is here too: it reads now what the nightly
-     * check and the gateway's own retries read anyway, and anything changed goes to review, approving nothing. Like
+     * check and the gateway's own retries read anyway, and anything changed goes to review, approving nothing. Checking a
+     * saved run report file (Step 57) only reads the file. Like
      * reads, they need a gateway admin but not a recent sign-in, so an admin who has been drafting for a while isn't
      * sent to sign in again before anything is saved.
      */
@@ -92,7 +93,9 @@ public final class AdminRoutes {
             new AntPathRequestMatcher("/api/admin/mcp-servers/test", "POST"),
             new AntPathRequestMatcher("/api/admin/mcp-servers/*/test", "POST"),
             new AntPathRequestMatcher("/api/admin/mcp-servers/*/check", "POST"),
-            new AntPathRequestMatcher("/api/admin/a2a/agents/*/check", "POST"));
+            new AntPathRequestMatcher("/api/admin/a2a/agents/*/check", "POST"),
+            // Build order step 57: checking a saved run report file reads it and changes nothing.
+            new AntPathRequestMatcher("/api/admin/intent/runs/check-file", "POST"));
 
     /**
      * Calls that only take authority away (build order steps 13 and 39): ending a request, withdrawing one waiting card,

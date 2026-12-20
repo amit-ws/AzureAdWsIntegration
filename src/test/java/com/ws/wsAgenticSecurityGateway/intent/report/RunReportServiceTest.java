@@ -584,6 +584,26 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("build order step 57: a check of a saved file of the report is listed, with whether it checked out")
+    void reportFileChecksListed() throws IOException {
+        com.fasterxml.jackson.databind.ObjectMapper json = new com.fasterxml.jackson.databind.ObjectMapper();
+        GatewayAuditLog good = GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_RUN_REPORT_CHECKED).module(AuditModule.INTENT).runId(RUN)
+                .userIdentity("gw-admin").requestPayload(json.readTree("{\"ok\":true,\"file\":\"AS_SAVED\"}"))
+                .timestamp(LocalDateTime.parse("2026-12-13T06:00:00")).build();
+        GatewayAuditLog bad = GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_RUN_REPORT_CHECKED).module(AuditModule.INTENT).runId(RUN)
+                .userIdentity("auditor").requestPayload(json.readTree("{\"ok\":false,\"file\":\"CHANGED\"}"))
+                .timestamp(LocalDateTime.parse("2026-12-13T06:01:00")).build();
+        given(run("ON"), stored("on-lookup-sent"), good, bad);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> events = (List<Map<String, Object>>) service.report(run("ON")).get("events");
+        assertThat(events).extracting(e -> e.get("text")).containsExactly(
+                "gw-admin checked a saved file of this report: it is as the gateway saved it",
+                "auditor checked a saved file of this report: it doesn't check out");
+    }
+
+    @Test
     @DisplayName("build order step 48: a step refused at a door for who was asking is listed in plain words, by its "
             + "code: the person blocked or waiting for approval, a revoked pass, a pass shown by another agent")
     void doorRefusalsListed() throws IOException {

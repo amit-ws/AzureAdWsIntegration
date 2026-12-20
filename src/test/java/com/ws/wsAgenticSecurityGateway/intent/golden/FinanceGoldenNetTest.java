@@ -694,7 +694,14 @@ class FinanceGoldenNetTest {
                             && r.getFrontDoorAzp().equals(inv.getArgument(2))
                             && r.getTurnId().equals(inv.getArgument(3)))
                     .findFirst());
-            when(taskRepository.markStopped(any(), any(), any())).thenAnswer(inv -> {
+            when(taskRepository.findStopFacts(any())).thenAnswer(inv -> java.util.Optional.ofNullable(taskRows.get((UUID) inv.getArgument(0)))
+                    .map(e -> (com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository.StopFacts)
+                            new com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository.StopFacts() {
+                                public String getWsTenantName() { return e.getWsTenantName(); }
+                                public String getTaskS256() { return e.getTaskS256(); }
+                                public String getStatus() { return e.getStatus(); }
+                            }));
+            when(taskRepository.markStopped(any(), any(), any(), any(), any())).thenAnswer(inv -> {
                 IntentTaskEntity e = taskRows.get((UUID) inv.getArgument(0));
                 if (e == null || !"ACTIVE".equals(e.getStatus())) {
                     return 0;
@@ -702,6 +709,8 @@ class FinanceGoldenNetTest {
                 e.setStatus("STOPPED");
                 e.setStatusReason(inv.getArgument(1));
                 e.setStatusChangedAt(inv.getArgument(2));
+                e.setStatusSeal(inv.getArgument(3));
+                e.setStatusKeyId(inv.getArgument(4));
                 return 1;
             });
             SecretCryptoService crypto = TestCrypto.crypto();

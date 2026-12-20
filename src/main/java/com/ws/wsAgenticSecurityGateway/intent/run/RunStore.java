@@ -1,7 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.run;
 
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
-import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import jakarta.annotation.PostConstruct;
 import org.springframework.stereotype.Service;
@@ -61,9 +60,10 @@ public class RunStore {
     }
 
     private final IntentRunRepository runs;
-    private final IntentTaskRepository tasks;
+    /** Stops a run's task with its status sealed (build order step 57). */
+    private final TaskStore tasks;
 
-    public RunStore(IntentRunRepository runs, IntentTaskRepository tasks) {
+    public RunStore(IntentRunRepository runs, TaskStore tasks) {
         this.runs = runs;
         this.tasks = tasks;
     }
@@ -118,7 +118,7 @@ public class RunStore {
             row.setOffSeenAt(utc(now)); // written when the transaction commits
         }
         UUID taskId = row.getTaskId();
-        boolean stopped = taskId != null && tasks.markStopped(taskId, TaskStore.STOP_INTENT_OFF, utc(now)) > 0;
+        boolean stopped = taskId != null && tasks.stop(taskId, TaskStore.STOP_INTENT_OFF, now);
         return new OffMark(true, first, taskId, stopped);
     }
 
@@ -140,7 +140,7 @@ public class RunStore {
             row.setTaskId(taskId);
         }
         if (row.getOffSeenAt() != null) {
-            boolean stopped = tasks.markStopped(taskId, TaskStore.STOP_INTENT_OFF, utc(now)) > 0;
+            boolean stopped = tasks.stop(taskId, TaskStore.STOP_INTENT_OFF, now);
             return new LinkResult(Link.OFF_SEEN, stopped);
         }
         return new LinkResult(Link.LINKED, false);
@@ -149,7 +149,7 @@ public class RunStore {
     /** Stops a task because its run took a step while task checks were off. True when this call stopped it. */
     @Transactional(timeout = 2)
     public boolean stopTaskForOff(UUID taskId, Instant now) {
-        return taskId != null && tasks.markStopped(taskId, TaskStore.STOP_INTENT_OFF, utc(now)) > 0;
+        return taskId != null && tasks.stop(taskId, TaskStore.STOP_INTENT_OFF, now);
     }
 
     /** The run a task belongs to, if it has one. */

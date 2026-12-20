@@ -65,6 +65,7 @@ public class TaskStore implements TaskKeyIds {
     static final int MAX_TURN_ID_LENGTH = TurnWords.MAX_TURN_ID_LENGTH;
     static final String ACTIVE = "ACTIVE";
     static final String REVOKED = "REVOKED";
+    static final String STOPPED = "STOPPED";
 
     /** Why a task was stopped (kept in the task's status reason). A step repeated too often. */
     public static final String STOP_LOOP = "loop";
@@ -199,6 +200,9 @@ public class TaskStore implements TaskKeyIds {
                 .createdAt(utc(iat))
                 .expiresAt(utc(exp))
                 .status(ACTIVE)
+                // Its status sealed from the start (build order step 57), with the same key as its words.
+                .statusSeal(TaskStatusSeal.seal(crypto, keyId, id, taskS256, ACTIVE, null, null))
+                .statusKeyId(keyId)
                 .traceIdHint(t.traceIdHint())
                 .watchOnly(t.watchOnly())
                 .captureMs(t.captureMs())
@@ -250,6 +254,13 @@ public class TaskStore implements TaskKeyIds {
         String json = row.getTaskJson();
         if (json == null || row.getTaskS256() == null || !CanonicalJson.s256(json).equals(row.getTaskS256())) {
             log.warn("Task {} was changed after it was created (its stored bytes no longer match)", taskId);
+            return TaskCheck.of(TaskCheck.Result.EDITED);
+        }
+        if (!TaskStatusSeal.matches(crypto, row)) {
+            // Build order step 57: its status, why or when it changed was set outside the gateway (a stopped task
+            // set open again, say), or its seal was taken away. Refused like a task whose bytes were changed.
+            log.error("Task {}'s status was changed outside the gateway (it no longer matches its seal): refused",
+                    taskId);
             return TaskCheck.of(TaskCheck.Result.EDITED);
         }
         if (tokenS256 == null || !tokenS256.equals(row.getTaskS256())) {
@@ -310,10 +321,23 @@ public class TaskStore implements TaskKeyIds {
         }
     }
 
-    /** Stops an active task (for example after a loop), keeping why. Returns false if it wasn't active. */
+    /**
+     * Stops an active task (for example after a loop), keeping why, and seals its new status with the tenant's active
+     * key in the same update (build order step 57). Returns false if it wasn't active.
+     */
     public boolean stop(UUID taskId, String reason, Instant now) {
+        if (taskId == null) {
+            return false;
+        }
         String r = reason == null ? null : (reason.length() > 256 ? reason.substring(0, 256) : reason);
-        boolean stopped = repository.markStopped(taskId, r, utc(now.getEpochSecond())) > 0;
+        LocalDateTime at = utc(now.getEpochSecond());
+        Optional<IntentTaskRepository.StopFacts> facts = repository.findStopFacts(taskId);
+        if (facts.isEmpty() || !ACTIVE.equals(facts.get().getStatus())) {
+            return false;
+        }
+        String keyId = crypto.activeKeyId(facts.get().getWsTenantName());
+        String seal = TaskStatusSeal.seal(crypto, keyId, taskId, facts.get().getTaskS256(), STOPPED, r, at);
+        boolean stopped = repository.markStopped(taskId, r, at, seal, keyId) > 0;
         if (stopped) {
             log.info("Task {} stopped: {}", taskId, r);
         }

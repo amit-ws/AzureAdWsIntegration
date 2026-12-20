@@ -172,6 +172,44 @@ public class GatewayAuditService {
                 this.mustWrite = mustWrite;
         }
 
+        /** Adds decisions and intent records to their tenant's chain (build order step 57). Optional, like the rest. */
+        private volatile RecordChain chain;
+
+        @Autowired(required = false)
+        public void setRecordChain(RecordChain chain) {
+                this.chain = chain;
+        }
+
+        /**
+         * Adds records just saved in the current transaction to their tenants' chains (build order step 57): each
+         * record to its own tenant's chain, in the order given. Without Spring there is no chain, and nothing is added.
+         */
+        private void chainNow(List<String> tenants, List<RecordChain.Entry> entries) {
+                RecordChain c = chain;
+                if (c == null) {
+                        return;
+                }
+                java.util.Map<String, List<RecordChain.Entry>> byChain = new java.util.LinkedHashMap<>();
+                for (int i = 0; i < entries.size(); i++) {
+                        byChain.computeIfAbsent(RecordChain.chainOf(tenants.get(i)), k -> new java.util.ArrayList<>())
+                                        .add(entries.get(i));
+                }
+                byChain.forEach(c::link);
+        }
+
+        /** Saves a timeline row and, when its kind is chained, adds it to its tenant's chain in the same transaction. */
+        private void saveTimeline(GatewayAuditLog row, boolean flush) {
+                RecordChain c = chain;
+                if (c != null && RecordChain.chained(row.getEventType())) {
+                        c.saveChained(row.getWsTenantName(), () -> repository.saveAndFlush(row),
+                                        () -> List.of(RecordChain.Entry.timeline(row.getId())));
+                } else if (flush) {
+                        repository.saveAndFlush(row);
+                } else {
+                        repository.save(row);
+                }
+        }
+
         /** The must-write writer; without Spring, one that writes with no transaction of its own. */
         private MustWriteRecords mustWrite() {
                 MustWriteRecords w = mustWrite;
@@ -1513,6 +1551,9 @@ public class GatewayAuditService {
                 mustWrite().write(rows.ledger().getWsTenantName(), ifLost, () -> {
                         pdpRepository.saveAndFlush(rows.ledger());
                         repository.saveAndFlush(rows.timeline());
+                        chainNow(List.of(rows.ledger().getWsTenantName(), rows.timeline().getWsTenantName()),
+                                        List.of(RecordChain.Entry.ledger(rows.ledger().getId()),
+                                                        RecordChain.Entry.timeline(rows.timeline().getId())));
                 });
         }
 
@@ -2623,7 +2664,12 @@ public class GatewayAuditService {
                         });
                         return;
                 }
-                mustWrite().write(row.getWsTenantName(), ifLost, () -> repository.saveAndFlush(row));
+                mustWrite().write(row.getWsTenantName(), ifLost, () -> {
+                        repository.saveAndFlush(row);
+                        if (RecordChain.chained(row.getEventType())) {
+                                chainNow(List.of(row.getWsTenantName()), List.of(RecordChain.Entry.timeline(row.getId())));
+                        }
+                });
         }
 
         /** The row of a person's answer, an answer that was refused, or the one run of an approved call. */
@@ -3027,6 +3073,94 @@ public class GatewayAuditService {
         }
 
         /**
+         * Build order step 57: an admin rotated the tenant's report-signing key (or the gateway made the tenant's first
+         * one when a report was first saved). A warning, like any key rotation.
+         */
+        @Async("auditExecutor")
+        public void auditSigningKeyRotated(String tenant, String newKeyId, String retiredKeyId, String adminSubject,
+                        String adminName, String reason, String requestId) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("key", "report-signing");
+                payload.put("newKeyId", newKeyId != null ? newKeyId : "");
+                payload.put("retiredKeyId", retiredKeyId != null ? retiredKeyId : "");
+                payload.put("reason", reason != null ? cut(reason, 500) : "");
+                String what = retiredKeyId != null
+                                ? "Report-signing key rotated: " + newKeyId + " now signs saved reports; " + retiredKeyId
+                                                + " is retired and still checks what it signed"
+                                : "Report-signing key " + newKeyId + " made";
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.REPORT_SIGNING_KEY_ROTATED)
+                                .module(AuditModule.SYSTEM)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(AuditSeverity.WARN)
+                                .wsTenantName(cut(tenant, 255))
+                                .capabilityName(cut(newKeyId, 255))
+                                .correlationId(generateCorrelationId())
+                                .requestId(cut(requestId, 64))
+                                .protocol("HTTP")
+                                .protocolMethod("admin")
+                                .userIdentity(cut(adminName != null && !adminName.isBlank() ? adminName : adminSubject,
+                                                255))
+                                .authIdentity(cut(adminSubject, 255))
+                                .requestPayload(toJson(payload))
+                                .comment(cut(what + (reason != null && !reason.isBlank() ? ": " + reason : ""), 1000))
+                                .build(), RunStamp.NONE);
+        }
+
+        /**
+         * Build order step 57: an admin checked the tenant's chain of decision and approval records. What the check
+         * covered and what it found, counted by kind; a warning when it found anything. Chained itself.
+         */
+        @Async("auditExecutor")
+        public void auditRecordsChecked(String tenant, String adminSubject, String adminName, String requestId,
+                        java.util.Map<String, Object> found, boolean clean, long problems) {
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_RECORDS_CHECKED)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(clean ? AuditSeverity.INFO : AuditSeverity.WARN)
+                                .wsTenantName(cut(tenant, 255))
+                                .correlationId(generateCorrelationId())
+                                .requestId(cut(requestId, 64))
+                                .protocol("HTTP")
+                                .protocolMethod("admin")
+                                .userIdentity(cut(adminName != null && !adminName.isBlank() ? adminName : adminSubject,
+                                                255))
+                                .authIdentity(cut(adminSubject, 255))
+                                .requestPayload(toJson(found))
+                                .comment(clean ? "Records checked: they check out"
+                                                : "Records checked: " + problems + (problems == 1 ? " problem" : " problems")
+                                                                + " found")
+                                .build(), RunStamp.NONE);
+        }
+
+        /**
+         * Build order step 57: an admin checked a saved run report file. Whether it is as the gateway saved it and,
+         * when not, why; a warning when it isn't. Filed under the file's run when the file names one of the tenant's.
+         */
+        @Async("auditExecutor")
+        public void auditRunReportChecked(String tenant, java.util.UUID runId, String adminSubject, String adminName,
+                        String requestId, java.util.Map<String, Object> found, boolean valid) {
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.INTENT_RUN_REPORT_CHECKED)
+                                .module(AuditModule.INTENT)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(valid ? AuditSeverity.INFO : AuditSeverity.WARN)
+                                .wsTenantName(cut(tenant, 255))
+                                .correlationId(generateCorrelationId())
+                                .requestId(cut(requestId, 64))
+                                .protocol("HTTP")
+                                .protocolMethod("admin")
+                                .userIdentity(cut(adminName != null && !adminName.isBlank() ? adminName : adminSubject,
+                                                255))
+                                .authIdentity(cut(adminSubject, 255))
+                                .requestPayload(toJson(found))
+                                .comment(valid ? "Saved run report file checked: it is as the gateway saved it"
+                                                : "Saved run report file checked: it doesn't check out")
+                                .build(), new RunStamp(runId, null));
+        }
+
+        /**
          * Build order step 45: an admin installed a config pack on a door, approved some of its items, or removed it.
          * Mirrors the change into the audit trail; the items' history is the record.
          *
@@ -3211,7 +3345,7 @@ public class GatewayAuditService {
                                 .comment(saved ? "Run report saved as a file" : "Run report viewed")
                                 .timestamp(LocalDateTime.now())
                                 .build();
-                repository.saveAndFlush(row);
+                saveTimeline(row, true);
         }
 
         /** Off, Watch only, On: the order of strictness, for telling a step down from a step up. */
@@ -3415,7 +3549,7 @@ public class GatewayAuditService {
         private void persist(GatewayAuditLog auditLog, boolean stampFromMdc, boolean fromSessionOwner) {
                 try {
                         prepare(auditLog, stampFromMdc, fromSessionOwner);
-                        repository.save(auditLog);
+                        saveTimeline(auditLog, false);
                         log.debug("Audit [{}] {} — {} | server={} capability={}",
                                         auditLog.getModule(),
                                         auditLog.getEventType(),
@@ -3522,7 +3656,13 @@ public class GatewayAuditService {
         private void persistPdp(PdpAuditLog pdpLog) {
                 try {
                         preparePdp(pdpLog);
-                        pdpRepository.save(pdpLog);
+                        RecordChain c = chain;
+                        if (c != null) {
+                                c.saveChained(pdpLog.getWsTenantName(), () -> pdpRepository.saveAndFlush(pdpLog),
+                                                () -> List.of(RecordChain.Entry.ledger(pdpLog.getId())));
+                        } else {
+                                pdpRepository.save(pdpLog);
+                        }
                         log.debug("PDP Audit [{}] {} — {} | subject={} resource={} decision={}",
                                         pdpLog.getEventType(),
                                         pdpLog.getStatus(),
