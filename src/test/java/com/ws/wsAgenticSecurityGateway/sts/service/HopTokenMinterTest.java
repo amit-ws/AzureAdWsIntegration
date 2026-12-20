@@ -103,6 +103,27 @@ class HopTokenMinterTest {
                 any(), any(), any(), any(), eq(Map.of("id", taskId.toString(), "s256", s256)));
     }
 
+    /**
+     * One token lifetime (build order step 62): each hop's token asks for the gateway's one token lifetime, two
+     * minutes, and its receipt records the same; a request's state is kept that long after it ends, so a token minted
+     * at its last moment still finds it.
+     */
+    @Test
+    void oneTokenLifetime_askedForAndRecorded() {
+        when(auditService.resolveTenant("s")).thenReturn("amitdev.local");
+        when(scopeDeriver.derive(any(), any(), any(), any())).thenReturn("mcp:tool:github:github_get_me");
+        when(stsService.mint(any())).thenReturn(token());
+
+        minter.mintForHop(hop, "s", chain, "rid", "corr", 1);
+
+        assertThat(StsService.TOKEN_SECONDS).isEqualTo(120L);
+        ArgumentCaptor<MintRequest> request = ArgumentCaptor.forClass(MintRequest.class);
+        verify(stsService).mint(request.capture());
+        assertThat(request.getValue().ttlSeconds()).isEqualTo(StsService.TOKEN_SECONDS);
+        verify(auditService).auditStsTokenMinted(any(), any(), any(), any(), any(), any(), any(),
+                eq(StsService.TOKEN_SECONDS), any(), any(), any(), any(), any());
+    }
+
     @Test
     void noTaskOnHop_mintRequestCarriesNone() {
         when(auditService.resolveTenant("s")).thenReturn("amitdev.local");

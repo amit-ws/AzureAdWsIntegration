@@ -3,6 +3,8 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
+import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
+import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
@@ -2346,5 +2348,68 @@ class IntentFactsServiceTest {
             }
             assertThat(state().targetsInUse()).isEqualTo(held.size());
         }
+    }
+
+    // ── Each door's limits (build order step 62) ──────────────────────────────────────────────────────
+
+    /** The console's limits as its config pack sets them; every other door keeps the gateway's own. */
+    private void consoleLimits(Map<String, Integer> fromPack) {
+        service.setLimits(RequestLimits.from((tenant, door) -> "agent-console".equals(door)
+                ? DoorLimits.of(props, fromPack) : null, props));
+    }
+
+    @Test
+    @DisplayName("door limits: an open request may look up as many unnamed values as its door allows, and the "
+            + "reason names that number")
+    void doorOpenRoom() {
+        consoleLimits(Map.of(DoorLimits.OPEN_ROOM, 1));
+        givenTask(research());
+        assertThat(sent(tool(QUOTE, args("symbol", "GM")), "advisor")).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(QUOTE, args("symbol", "F")))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "a request can look up at most one of the companies you didn't "
+                        + "name, and this step would go past that");
+        taskId = UUID.randomUUID();
+        givenTask(research(), EMAIL, "other-app");
+        for (int i = 0; i < 3; i++) {
+            assertThat(sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor")).as("another door: the gateway's own")
+                    .containsEntry(IntentFacts.OFF_TASK, false);
+        }
+    }
+
+    @Test
+    @DisplayName("door limits: the step allowance is the door's, per value named and at most in all; another door "
+            + "keeps the gateway's own")
+    void doorAllowance() {
+        consoleLimits(Map.of(DoorLimits.CALLS_PER_VALUE, 2, DoorLimits.CALLS_PER_REQUEST, 3));
+        givenTask(research("TSLA"));
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.STEP_ALLOWANCE, 2L);
+        taskId = UUID.randomUUID();
+        givenTask(research("TSLA", "GM"));
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).as("2 per value, at most 3")
+                .containsEntry(IntentFacts.STEP_ALLOWANCE, 3L);
+        taskId = UUID.randomUUID();
+        givenTask(research("TSLA"), EMAIL, "other-app");
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.STEP_ALLOWANCE, 30L);
+    }
+
+    @Test
+    @DisplayName("door limits: lowered while a request runs, its next step meets the new limit")
+    void doorLimitLoweredWhileRunning() {
+        givenTask(research("TSLA"));
+        sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
+        sent(tool(NEWS, args("tickers", "TSLA")), "advisor");
+        consoleLimits(Map.of(DoorLimits.CALLS_PER_VALUE, 2));
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.STEP_ALLOWANCE, 2L)
+                .containsEntry(IntentFacts.BUDGET_REACHED, true);
+    }
+
+    @Test
+    @DisplayName("door limits: the allowance the person's screens show is the door's too")
+    void doorAllowanceOnScreens() {
+        TaskSpec spec = research("TSLA");
+        assertThat(service.allowanceFor(spec, null, TestKinds.finance(),
+                DoorLimits.of(props, Map.of(DoorLimits.CALLS_PER_VALUE, 7)))).isEqualTo(7L);
+        assertThat(service.allowanceFor(spec, null, TestKinds.finance(), null)).as("none given: the gateway's own")
+                .isEqualTo(30L);
     }
 }

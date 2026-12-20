@@ -34,8 +34,6 @@ import java.time.LocalDateTime;
 @Slf4j
 public class HopTokenMinter {
 
-    private static final long DEFAULT_TTL_SECONDS = 120;
-
     private final ScopeDeriver scopeDeriver;
     private final StsService stsService;
     private final GatewayAuditService auditService;
@@ -79,12 +77,12 @@ public class HopTokenMinter {
         // or the hop has no task (the hop is non-null from here on: the open-mode skip above returns first).
         TaskRef taskRef = hop.taskRef();
         MintRequest request = new MintRequest(tenant, chain, hop.serverName(), scope, hop.traceId(), correlationId,
-                DEFAULT_TTL_SECONDS, taskRef != null ? taskRef.id() : null, taskRef != null ? taskRef.s256() : null,
+                StsService.TOKEN_SECONDS, taskRef != null ? taskRef.id() : null, taskRef != null ? taskRef.s256() : null,
                 hop.runId(), hop.stepMode() != null ? hop.stepMode().door() : null);
         MintedToken minted = stsService.mint(request);
 
         auditService.auditStsTokenMinted(correlationId, sessionId, tenant, hop.serverName(),
-                hop.publicName(), capabilityType, minted, DEFAULT_TTL_SECONDS, chain.toClaim(),
+                hop.publicName(), capabilityType, minted, StsService.TOKEN_SECONDS, chain.toClaim(),
                 requestId, LocalDateTime.now(), eventSequence, request.taskRefClaim());
 
         log.info("[{}] STS OBO token minted: tenant={}, aud={}, scope={}, jti={}, actChainLen={}",

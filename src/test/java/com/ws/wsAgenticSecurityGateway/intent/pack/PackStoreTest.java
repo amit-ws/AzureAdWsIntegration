@@ -1002,6 +1002,147 @@ class PackStoreTest {
         }
     }
 
+    // ── Each door's limits, and editing one (build order step 62) ───────────────────────────────────────────
+
+    @org.junit.jupiter.api.Nested
+    @DisplayName("Each door's limits, and editing one")
+    class LimitEdits {
+
+        static final String WHY = "Fewer lookups while the desk is short staffed.";
+
+        PackStore.Result edit(IntentPackItemEntity r, Integer value) {
+            return store.editLimit(TENANT, CONSOLE, r.getId(), r.getVersion(), value, WHY, "sub-admin", "Admin A",
+                    "req-l");
+        }
+
+        @Test
+        @DisplayName("A door's limits are its approved limit items in force; drafts set none; read once per copy")
+        void inForceOnly() {
+            install(CONSOLE, "finance");
+            assertThat(store.limits(TENANT, CONSOLE)).as("drafts decide nothing").isEmpty();
+            approveFinance();
+            Map<String, Integer> l = store.limits(TENANT, CONSOLE);
+            assertThat(l).containsExactlyInAnyOrderEntriesOf(Map.of("named-most", 10, "open-room", 3,
+                    "calls-per-value", 30, "calls-per-request", 100, "read-request-lifetime", 15,
+                    "change-request-lifetime", 5));
+            assertThat(store.limits(TENANT, CONSOLE)).as("the same copy").isSameAs(l);
+            assertThat(store.limits(TENANT, "other-door")).isEmpty();
+            assertThat(store.limits(TENANT, null)).isEmpty();
+            assertThat(store.limits(null, CONSOLE)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("A limit whose number can't be read sets nothing: the gateway's own applies")
+        void unreadable() {
+            approveFinance();
+            IntentPackItemEntity r = row(CONSOLE, "LIMIT", "open-room");
+            r.setBody("{\"unit\":\"companies\",\"value\":\"three\"}");
+            store.forget(TENANT);
+            assertThat(store.limits(TENANT, CONSOLE)).doesNotContainKey("open-room").containsKey("named-most");
+        }
+
+        @Test
+        @DisplayName("A draft limit's number changes at once and decides nothing until approved; the unit is kept")
+        void draftEditedInPlace() {
+            install(CONSOLE, "finance");
+            IntentPackItemEntity r = row(CONSOLE, "LIMIT", "open-room");
+            long before = r.getVersion();
+            assertThat(edit(r, 1)).isInstanceOf(PackStore.Done.class);
+            assertThat(r.getBody()).isEqualTo("{\"unit\":\"companies\",\"value\":1}");
+            assertThat(r.getVersion()).isEqualTo(before + 1);
+            assertThat(r.hasProposal()).isFalse();
+            assertThat(store.limits(TENANT, CONSOLE)).isEmpty();
+            assertThat(events).last().satisfies(e -> {
+                assertThat(e.getKind()).isEqualTo(IntentPackEventEntity.EDITED);
+                assertThat(e.getReason()).isEqualTo(WHY);
+            });
+            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(5), eq("EDITED"),
+                    eq(List.of(r.getTitle())), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(WHY), eq("req-l"));
+            assertThat(edit(r, 1)).as("the same number again").isInstanceOf(PackStore.Unchanged.class);
+            assertThat(approve(r)).isInstanceOf(PackStore.Done.class);
+            assertThat(store.limits(TENANT, CONSOLE)).containsEntry("open-room", 1);
+        }
+
+        @Test
+        @DisplayName("An approved limit keeps deciding while its edit waits; approving the edit puts it in force; "
+                + "editing back drops it")
+        void approvedLimitWaits() {
+            approveFinance();
+            IntentPackItemEntity r = row(CONSOLE, "LIMIT", "open-room");
+            String approved = r.getBody();
+            assertThat(edit(r, 2)).isInstanceOf(PackStore.Done.class);
+            assertThat(r.getBody()).isEqualTo(approved);
+            assertThat(r.hasProposal()).isTrue();
+            assertThat(r.getProposedBody()).isEqualTo("{\"unit\":\"companies\",\"value\":2}");
+            assertThat(store.limits(TENANT, CONSOLE)).as("still the approved number").containsEntry("open-room", 3);
+            assertThat(edit(r, 2)).as("the same waiting edit").isInstanceOf(PackStore.Unchanged.class);
+            assertThat(edit(r, 3)).as("back to the approved number drops the waiting edit")
+                    .isInstanceOf(PackStore.Done.class);
+            assertThat(r.hasProposal()).isFalse();
+            assertThat(events).last().extracting(IntentPackEventEntity::getKind)
+                    .isEqualTo(IntentPackEventEntity.EDIT_DROPPED);
+            assertThat(edit(r, 3)).isInstanceOf(PackStore.Unchanged.class);
+            assertThat(edit(r, 1)).isInstanceOf(PackStore.Done.class);
+            assertThat(approve(r)).isInstanceOf(PackStore.Done.class);
+            assertThat(r.hasProposal()).isFalse();
+            assertThat(r.getBody()).isEqualTo("{\"unit\":\"companies\",\"value\":1}");
+            assertThat(store.limits(TENANT, CONSOLE)).containsEntry("open-room", 1);
+        }
+
+        @Test
+        @DisplayName("A number below one or above the gateway's own, a missing number, a text, a removed item, a "
+                + "changed item, a short reason or another door are refused")
+        void refused() {
+            approveFinance();
+            IntentPackItemEntity r = row(CONSOLE, "LIMIT", "open-room");
+            for (Integer bad : new Integer[]{0, -1, 4, null}) {
+                PackStore.Result res = edit(r, bad);
+                assertThat(res).as("%s", bad).isEqualTo(new PackStore.Refused(PackStore.LIMIT_REFUSED,
+                        List.of("The limit must be a whole number from 1 to 3, the most this gateway allows.")));
+            }
+            assertThat(r.hasProposal()).isFalse();
+            IntentPackItemEntity text = row(CONSOLE, "WORDING", "line-read");
+            assertThat(store.editLimit(TENANT, CONSOLE, text.getId(), text.getVersion(), 2, WHY, "s", "n", "r"))
+                    .isEqualTo(new PackStore.Refused(PackStore.NOT_LIMIT));
+            assertThat(store.editLimit(TENANT, CONSOLE, r.getId(), r.getVersion() + 5, 2, WHY, "s", "n", "r"))
+                    .isInstanceOf(PackStore.Conflict.class);
+            assertThat(store.editLimit(TENANT, CONSOLE, r.getId(), r.getVersion(), 2, "short", "s", "n", "r"))
+                    .isInstanceOf(PackStore.Invalid.class);
+            assertThat(store.editLimit(TENANT, "other-door", r.getId(), r.getVersion(), 2, WHY, "s", "n", "r"))
+                    .isInstanceOf(PackStore.NotFound.class);
+            assertThat(store.editLimit("other-tenant", CONSOLE, r.getId(), r.getVersion(), 2, WHY, "s", "n", "r"))
+                    .isInstanceOf(PackStore.NotFound.class);
+            assertThat(store.editLimit(TENANT, CONSOLE, null, 0, 2, WHY, "s", "n", "r"))
+                    .isInstanceOf(PackStore.NotFound.class);
+            r.setStatus(IntentPackItemEntity.RETIRED);
+            assertThat(edit(r, 2)).isEqualTo(new PackStore.Refused(PackStore.RETIRED_ITEM));
+        }
+
+        @Test
+        @DisplayName("A waiting edit is checked again when approved, alone or with several: the gateway's own may "
+                + "have been lowered since")
+        void approvalChecksAgain() {
+            approveFinance();
+            IntentPackItemEntity r = row(CONSOLE, "LIMIT", "calls-per-value");
+            assertThat(edit(r, 20)).isInstanceOf(PackStore.Done.class);
+            com.ws.wsAgenticSecurityGateway.intent.IntentProperties lower =
+                    new com.ws.wsAgenticSecurityGateway.intent.IntentProperties();
+            lower.setPerTargetCalls(10);
+            store = new PackStore(items, history, files, labels, audit, direct(), clock, true,
+                    PackValidator.Ceilings.of(lower), (tenant, n) -> PackToolFacts.Declared.NO_MONEY);
+            String why = "The limit must be a whole number from 1 to 10, the most this gateway allows.";
+            assertThat(approve(r)).isEqualTo(new PackStore.Refused(PackStore.LIMIT_REFUSED, List.of(why)));
+            PackStore.Done several = (PackStore.Done) store.approveAll(TENANT, CONSOLE, seen(CONSOLE), REASON,
+                    "sub-admin", "Admin A", "req-x");
+            assertThat(several.changed()).isEmpty();
+            assertThat(several.skipped()).containsEntry(r.getTitle(), why);
+            assertThat(r.getBody()).isEqualTo("{\"unit\":\"calls\",\"value\":30}");
+            assertThat(store.dropEdit(TENANT, CONSOLE, r.getId(), r.getVersion(), WHY, "s", "n", "r"))
+                    .isInstanceOf(PackStore.Done.class);
+            assertThat(r.hasProposal()).isFalse();
+        }
+    }
+
     PackStore withFacts(java.util.function.BiFunction<String, PackFile.Need, PackToolFacts.Declared> declared) {
         return new PackStore(items, history, files, labels, audit, direct(), clock, true,
                 PackValidator.Ceilings.of(new com.ws.wsAgenticSecurityGateway.intent.IntentProperties()), declared);

@@ -38,6 +38,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -93,7 +94,7 @@ class SampleStepValuesTest {
     }
 
     private void reads(TaskSpec spec) {
-        when(capture.captureSample(eq(WORDS), any(), any())).thenReturn(
+        when(capture.captureSample(eq(WORDS), any(), any(), anyInt())).thenReturn(
                 new IntentCaptureService.CaptureResult(spec, spec.capture().method().name(), 3, List.of(), Map.of()));
     }
 
@@ -117,7 +118,7 @@ class SampleStepValuesTest {
         assertThat(s.applies()).isTrue();
         assertThat(s.note()).isNull();
 
-        verify(capture).captureSample(WORDS, forms, TestKinds.finance()); // with the app's kinds (build order step 61)
+        verify(capture).captureSample(WORDS, forms, TestKinds.finance(), 10); // with the app's kinds (build order step 61)
         verify(capture, never()).capture(any(), any(), any());
 
         ArgumentCaptor<Hop> hop = ArgumentCaptor.forClass(Hop.class);
@@ -168,7 +169,7 @@ class SampleStepValuesTest {
         when(modes.modeFor(TENANT)).thenReturn(new StepMode(TENANT, IntentMode.WATCH, 1L, StepMode.Source.STORED));
         assertThat(sampler.sample(TENANT, WORDS, null, step()).appState()).as("no app: the tenant's setting")
                 .isEqualTo("Watch only");
-        verify(capture).captureSample(WORDS, PackStore.DoorForms.NONE, DoorKinds.NONE);
+        verify(capture).captureSample(WORDS, PackStore.DoorForms.NONE, DoorKinds.NONE, 10);
     }
 
     @Test

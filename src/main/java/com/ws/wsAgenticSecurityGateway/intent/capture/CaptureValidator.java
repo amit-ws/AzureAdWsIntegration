@@ -117,7 +117,16 @@ public final class CaptureValidator {
      *                gives for a part of a request is kept only when it is a value of the kind the door reads it as
      */
     public Validated validate(String words, String content, CaptureInfo info, DoorKinds kinds) {
+        return validate(words, content, info, kinds, maxTargets);
+    }
+
+    /**
+     * As above, with the most values one request may name at the door the words came through (build order step 62):
+     * the door's limit, never above the gateway's own. An answer naming more doesn't fit, so the request falls back.
+     */
+    public Validated validate(String words, String content, CaptureInfo info, DoorKinds kinds, int namedMost) {
         DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
+        int most = namedMost >= 1 ? Math.min(namedMost, maxTargets) : maxTargets;
         List<String> drops = new ArrayList<>();
         CaptureOutput o;
         try {
@@ -125,7 +134,7 @@ public final class CaptureValidator {
         } catch (Exception e) {
             return new Validated(null, "invalid-output", List.of("answer: doesn't fit the output form"));
         }
-        String shape = shapeProblem(o);
+        String shape = shapeProblem(o, most);
         if (shape != null) {
             return new Validated(null, "invalid-output", List.of("answer: " + shape));
         }
@@ -436,14 +445,14 @@ public final class CaptureValidator {
     }
 
     /** Null when the answer fits the output form; otherwise a short reason (no words from the message). */
-    private String shapeProblem(CaptureOutput o) {
+    private String shapeProblem(CaptureOutput o, int most) {
         if (o == null || o.mode() == null || !MODES.contains(o.mode())) {
             return "mode missing or unknown";
         }
         if (o.targets() == null || o.unnamedTargets() == null || o.sendAsked() == null) {
             return "a required field is missing";
         }
-        if (o.targets().size() > maxTargets) {
+        if (o.targets().size() > most) {
             return "too many targets";
         }
         for (CaptureOutput.Target t : o.targets()) {

@@ -137,7 +137,15 @@ public class IntentCaptureService {
      *              values the model gives are kept only when they are values of the kind the door reads them as
      */
     public CaptureResult capture(String words, PackStore.DoorForms forms, DoorKinds kinds) {
-        CaptureResult r = read(words, forms == null ? PackStore.DoorForms.NONE : forms, kinds, true);
+        return capture(words, forms, kinds, 0);
+    }
+
+    /**
+     * As above, with the most values one request may name at the door (build order step 62): its config pack's limit,
+     * never above the gateway's own; 0 for the gateway's own.
+     */
+    public CaptureResult capture(String words, PackStore.DoorForms forms, DoorKinds kinds, int namedMost) {
+        CaptureResult r = read(words, forms == null ? PackStore.DoorForms.NONE : forms, kinds, namedMost, true);
         ReaderHealth h = health;
         if (h != null && !ReaderCauses.NO_FORM_CAUSE.equals(r.outcome())) {
             h.outcome(r.outcome()); // a door with no form for this request says nothing about the reader's health
@@ -151,7 +159,12 @@ public class IntentCaptureService {
      * card shows only what people's requests found. Never throws.
      */
     public CaptureResult captureSample(String words, PackStore.DoorForms forms, DoorKinds kinds) {
-        return read(words, forms == null ? PackStore.DoorForms.NONE : forms, kinds, false);
+        return captureSample(words, forms, kinds, 0);
+    }
+
+    /** As above, with the most values one request may name at the door (build order step 62); 0: the gateway's own. */
+    public CaptureResult captureSample(String words, PackStore.DoorForms forms, DoorKinds kinds, int namedMost) {
+        return read(words, forms == null ? PackStore.DoorForms.NONE : forms, kinds, namedMost, false);
     }
 
     /**
@@ -165,7 +178,8 @@ public class IntentCaptureService {
     /** Every part a request can have: what the reader's own checks read with. */
     static final PackStore.DoorForms EVERY_PART = new PackStore.DoorForms(PackFile.PARTS, null);
 
-    private CaptureResult read(String words, PackStore.DoorForms forms, DoorKinds kinds, boolean counts) {
+    private CaptureResult read(String words, PackStore.DoorForms forms, DoorKinds kinds, int namedMost,
+                               boolean counts) {
         long t0 = System.nanoTime();
         if (words == null || words.isBlank()) {
             return fallback("no-words", t0, List.of(), Map.of());
@@ -200,7 +214,7 @@ public class IntentCaptureService {
                 return fallback("model-mismatch", t0, List.of(), answer.timings());
             }
             CaptureValidator.Validated v = validator.validate(words, answer.content(), modelInfo(),
-                    kinds == null ? DoorKinds.NONE : kinds);
+                    kinds == null ? DoorKinds.NONE : kinds, namedMost);
             if (v.spec() == null) {
                 return fallback(v.fallbackCause(), t0, v.drops(), answer.timings());
             }
@@ -272,7 +286,7 @@ public class IntentCaptureService {
      */
     void warmUp() {
         // The reader's own check, not a person's request: no door, so no kinds.
-        CaptureResult r = read(WARM_UP_WORDS, EVERY_PART, DoorKinds.NONE, true);
+        CaptureResult r = read(WARM_UP_WORDS, EVERY_PART, DoorKinds.NONE, 0, true);
         if ("MODEL".equals(r.outcome())) {
             log.info("Capture warm-up done in {} ms {}", r.latencyMs(), timingSummary(r.timings()));
         } else {

@@ -115,6 +115,26 @@ class TaskViewServiceTest {
         return map(reply(now).body().get("task"));
     }
 
+    // ── The door's limits (build order step 62) ──────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("the request box shows the open room and step allowance of the door the request came through")
+    void doorLimits() {
+        IntentFactsService facts = new IntentFactsService(props, tasks, registry, mock(ToolLabelCatalog.class));
+        facts.setKinds(TestKinds.financeEverywhere());
+        facts.setLimits(com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits.from((tenant, door) ->
+                FRONT_DOOR.equals(door) ? com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits.of(props, Map.of(
+                        com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits.OPEN_ROOM, 1,
+                        com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits.CALLS_PER_VALUE, 7)) : null, props));
+        view = new TaskViewService(tasks, registry, holds, facts, props);
+        view.setWording(FinanceWording.renderer());
+        given(research().open().build());
+        known();
+        Map<String, Object> t = task(DURING);
+        assertThat(t.get("openLimit")).isEqualTo(1);
+        assertThat(map(t.get("steps")).get("allowance")).isEqualTo(7L);
+    }
+
     // ── Not found ────────────────────────────────────────────────────────────────────────────────────────
 
     @Test

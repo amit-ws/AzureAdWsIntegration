@@ -51,10 +51,16 @@ public class IntentProperties {
      */
     private boolean backgroundJobs = true;
 
-    /** How long a read-only task stays valid after it is created. */
+    /**
+     * How long a read-only task stays valid after it is created: the gateway's own, which each door's config pack may
+     * shorten (build order step 62).
+     */
     private Duration readTaskTtl = Duration.ofMinutes(15);
 
-    /** How long a task that may change something or send something stays valid (shorter: the riskier, the shorter). */
+    /**
+     * How long a task that may change something or send something stays valid (shorter: the riskier, the shorter): the
+     * gateway's own, which each door's config pack may shorten (build order step 62).
+     */
     private Duration writeTaskTtl = Duration.ofMinutes(5);
 
     /** How long a held action waits for a person's approval; a pending approval keeps its task usable until then. */
@@ -88,17 +94,19 @@ public class IntentProperties {
 
     /**
      * Open request (it reaches past what the person named, such as "its rivals", or it couldn't be read): at most this
-     * many targets the person didn't name may be looked up. From 1 to 3, until a card lets the person add more.
+     * many targets the person didn't name may be looked up. From 1 to 3, until a card lets the person add more. The
+     * gateway's own, which each door's config pack may lower (build order step 62).
      */
     private int openTargetLimit = 3;
 
     /**
-     * Step allowance: this many steps per company the person named (at least one), up to {@link #maxCalls}. An open
+     * Step allowance: this many steps per value the person named (at least one), up to {@link #maxCalls}; the gateway's
+     * own, which each door's config pack may lower (build order step 62). An open
      * or fallback request gets the same as a closed one.
      */
     private int perTargetCalls = 30;
 
-    /** Step allowance ceiling. Continue adds another allowance. */
+    /** Step allowance ceiling; each door's config pack may lower it (build order step 62). Continue adds another. */
     private int maxCalls = 100;
 
     /** Hold: at most this many held calls may wait for the person in one task (the "continue?" question is extra). */
@@ -244,7 +252,7 @@ public class IntentProperties {
         /** SHA-256 of the pinned model file, recorded with every task the model writes. */
         private String modelFileS256 = IntentCaptureDefaults.MODEL_FILE_S256;
 
-        /** At most this many named targets per request. */
+        /** At most this many named targets per request; each door's config pack may lower it (build order step 62). */
         private int maxTargets = 10;
 
         /** Cap on the model's answer length. */

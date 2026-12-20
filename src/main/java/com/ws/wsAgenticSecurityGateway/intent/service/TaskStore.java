@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.common.crypto.KeyRing;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
+import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
@@ -96,6 +97,7 @@ public class TaskStore implements TaskKeyIds {
     private final IntentTaskRepository repository;
     private final SecretCryptoService crypto;
     private final IntentProperties properties;
+    private volatile RequestLimits limits;
     private final TaskStateRegistry states;
     /** Recently read tasks' key ids ("" for a task from before keys had ids), the oldest dropped past 10,000. */
     private final Map<UUID, String> keyIds = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
@@ -125,6 +127,15 @@ public class TaskStore implements TaskKeyIds {
         this.crypto = crypto;
         this.properties = properties;
         this.states = states;
+    }
+
+    /**
+     * Where a door's request lifetimes come from (build order step 62): the config pack of the door the words came
+     * through, never longer than the gateway's own. Without it every request lasts the gateway's own lifetime.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLimits(RequestLimits limits) {
+        this.limits = limits;
     }
 
     // ── Finding and creating ─────────────────────────────────────────────────────────────────────────
@@ -170,8 +181,10 @@ public class TaskStore implements TaskKeyIds {
 
         UUID id = UUID.randomUUID();
         TaskSpec spec = t.task();
-        Duration ttl = (spec.mode() == TaskMode.WRITE || spec.sendAsked())
-                ? properties.getWriteTaskTtl() : properties.getReadTaskTtl();
+        // A request lasts as long as its door's config pack says, fixed now and never extended (build order step 62).
+        RequestLimits l = limits;
+        Duration ttl = (l != null ? l : RequestLimits.gateway(properties)).forApp(t.tenant(), t.frontDoorAzp())
+                .lifetime(spec.mode() == TaskMode.WRITE || spec.sendAsked());
         long iat = now.getEpochSecond();
         long exp = iat + ttl.getSeconds();
 

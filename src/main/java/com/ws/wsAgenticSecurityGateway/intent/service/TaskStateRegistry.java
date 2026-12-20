@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.sts.service.StsService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import lombok.extern.slf4j.Slf4j;
@@ -19,9 +20,6 @@ import java.util.concurrent.ConcurrentHashMap;
 @Slf4j
 @Component
 public class TaskStateRegistry {
-
-    /** Lifetime of a token the gateway issues for a step (the STS default), so late steps still find their state. */
-    static final long TOKEN_LIFETIME_SECONDS = 120;
 
     private final Map<UUID, TaskState> states = new ConcurrentHashMap<>();
     private final IntentProperties properties;
@@ -84,6 +82,6 @@ public class TaskStateRegistry {
     }
 
     private Instant evictAt(Instant taskExpiry) {
-        return taskExpiry.plus(properties.getApprovalTtl()).plusSeconds(TOKEN_LIFETIME_SECONDS);
+        return taskExpiry.plus(properties.getApprovalTtl()).plusSeconds(StsService.TOKEN_SECONDS);
     }
 }

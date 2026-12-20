@@ -1,6 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
+import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
@@ -127,6 +129,7 @@ public class IntentFactsService {
      * any, so values compare only when written the same and nothing is read as a value of a kind.
      */
     private volatile ValueKinds kinds = ValueKinds.NONE;
+    private volatile RequestLimits limits;
 
     public IntentFactsService(IntentProperties properties, TaskStore taskStore, TaskStateRegistry states,
                               ToolLabelCatalog labels) {
@@ -197,6 +200,34 @@ public class IntentFactsService {
     /** The kinds of value of a door as they are in force now (build order step 61); none for no door. */
     public DoorKinds kindsForDoor(String tenant, String door) {
         return door == null || door.isBlank() ? DoorKinds.NONE : kinds.forDoor(tenant, door);
+    }
+
+    /**
+     * Where a door's request limits come from (build order step 62): the config pack of the door each request came
+     * through, never above the gateway's own. Without it every door has the gateway's own limits.
+     */
+    @Autowired(required = false)
+    public void setLimits(RequestLimits limits) {
+        this.limits = limits;
+    }
+
+    /**
+     * The request limits of the door a request came through, the app the person typed in (the console by default), as
+     * they are in force now (build order step 62).
+     */
+    public DoorLimits limitsFor(String tenant, TaskEnvelope envelope) {
+        TaskEnvelope.Owner owner = envelope != null ? envelope.owner() : null;
+        return requestLimits().forApp(tenant, owner != null ? owner.azp() : null);
+    }
+
+    /** The request limits of a door as they are in force now (build order step 62); the gateway's own for no door. */
+    public DoorLimits limitsForDoor(String tenant, String door) {
+        return requestLimits().forDoor(tenant, door);
+    }
+
+    private RequestLimits requestLimits() {
+        RequestLimits l = limits;
+        return l != null ? l : RequestLimits.gateway(properties);
     }
 
     /** The words of the door a request came through, the app the person typed in (the console by default). */
@@ -508,12 +539,13 @@ public class IntentFactsService {
     }
 
     /**
-     * The step allowance of a task as the facts work it out (piece 13, for the person's screens): per company the
-     * person named (at least one), up to the ceiling, times one plus the person's Continues. An open or fallback task
-     * gets no more than a closed one (M1).
+     * The step allowance of a task as the facts work it out (piece 13, for the person's screens): so many steps per
+     * value the person named (at least one), up to the most in all, times one plus the person's Continues, as the
+     * door's limits say (build order step 62). An open or fallback task gets no more than a closed one (M1).
      */
-    public long allowanceFor(TaskSpec spec, TaskState state, DoorKinds kinds) {
-        return allowance(namedCount(spec, kinds), state != null ? state.allowanceGrants() : 0);
+    public long allowanceFor(TaskSpec spec, TaskState state, DoorKinds kinds, DoorLimits limits) {
+        DoorLimits l = limits != null ? limits : DoorLimits.gateway(properties);
+        return l.allowance(namedCount(spec, kinds), state != null ? state.allowanceGrants() : 0);
     }
 
     /**
@@ -591,6 +623,8 @@ public class IntentFactsService {
         hop.setIntentWording(words);
         // Values compare as the door's kinds say, as they are in force now (build order step 61).
         DoorKinds kinds = kindsFor(tenant, envelope);
+        // Limits as the door's config pack sets them, never above the gateway's own (build order step 62).
+        DoorLimits limits = limitsFor(tenant, envelope);
 
         // What this step is
         CapabilityType type = hop.capabilityType();
@@ -625,7 +659,7 @@ public class IntentFactsService {
         int step;
         try {
             if (!reading.off().off() && !reading.off().toHold().isEmpty()) {
-                Set<String> got = state.reserveTargets(reading.off().toHold(), properties.getOpenTargetLimit());
+                Set<String> got = state.reserveTargets(reading.off().toHold(), limits.openRoom());
                 if (got == null) {
                     openRefused = true;
                 } else {
@@ -650,13 +684,13 @@ public class IntentFactsService {
                 reading.marksOutsideContent(), hop.publicName(), envelope);
 
         try {
-            long allowance = allowance(namedCount(spec, kinds), state.allowanceGrants());
+            long allowance = limits.allowance(namedCount(spec, kinds), state.allowanceGrants());
             Map<String, Object> facts = validFacts(hop, ref.id(), spec, state, reading, openRefused, loopCount, step,
-                    allowance, open, fallback, words);
+                    allowance, open, fallback, words, limits.openRoom());
             hop.setIntentReservation(reservation);
             if (preview != null) {
                 hop.setPreviewFacts(previewFacts(preview, hop, chain, tenant, inputSchema, ref.id(), spec, envelope,
-                        state, reading, loopCount, step, allowance, open, fallback, named, words, kinds));
+                        state, reading, loopCount, step, allowance, open, fallback, named, words, kinds, limits));
             }
             return facts;
         } catch (RuntimeException e) {
@@ -715,10 +749,10 @@ public class IntentFactsService {
     /** A valid step's facts, under one label (or none), from what its check read and reserved. */
     private Map<String, Object> validFacts(Hop hop, UUID taskId, TaskSpec spec, TaskState state, Reading s,
                                            boolean openRefused, int loopCount, int step, long allowance, boolean open,
-                                           boolean fallback, Wording words) {
+                                           boolean fallback, Wording words, int openRoom) {
         boolean offTask = s.off().off() || openRefused;
         // The room is all or nothing per call, so the reason holds whether it was used up or this call is too big.
-        Reason offWhy = openRefused ? openLimitReason(properties.getOpenTargetLimit(), words) : s.off().why();
+        Reason offWhy = openRefused ? openLimitReason(openRoom, words) : s.off().why();
         boolean loop = loopCount > properties.getLoopCap();
         boolean budgetReached = step > allowance;
 
@@ -765,17 +799,17 @@ public class IntentFactsService {
                                       String inputSchema, UUID taskId, TaskSpec spec, TaskEnvelope envelope,
                                       TaskState state, Reading real, int loopCount, int step, long allowance,
                                       boolean open, boolean fallback, Map<String, String> named, Wording words,
-                                      DoorKinds kinds) {
+                                      DoorKinds kinds, DoorLimits limits) {
         try {
             TrustMarks m = marks;
             Reading s = reading(hop, chain, inputSchema, preview.label(), false, false, spec, envelope, open, fallback,
                     named, () -> m != null && m.gatewayOnly(tenant, preview.protocol(), preview.owner()), words,
                     kinds);
             boolean openRefused = !s.off().off() && !s.off().toHold().isEmpty()
-                    && !state.wouldFitTargets(s.off().toHold(), properties.getOpenTargetLimit());
+                    && !state.wouldFitTargets(s.off().toHold(), limits.openRoom());
             int loops = s.loopKey().equals(real.loopKey()) ? loopCount : state.sentCount(s.loopKey()) + 1;
             return PreviewFacts.of(preview.id(), validFacts(hop, taskId, spec, state, s, openRefused, loops, step,
-                    allowance, open, fallback, words));
+                    allowance, open, fallback, words, limits.openRoom()));
         } catch (RuntimeException e) {
             log.warn("Intent: what the label in preview for '{}' would have done couldn't be worked out ({}); "
                     + "recorded as a failed preview check", hop.publicName(), e.getClass().getSimpleName());
@@ -804,15 +838,17 @@ public class IntentFactsService {
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
         boolean open = spec.open() || fallback;
         DoorKinds kinds = kindsFor(tenant, envelope);
+        // Limits as the door's config pack sets them, never above the gateway's own (build order step 62).
+        DoorLimits limits = limitsFor(tenant, envelope);
         Map<String, String> named = named(spec, kinds);
         Wording words = wordsFor(tenant, envelope);
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
                 open, fallback, named, () -> gatewayOnly(hop, tenant), words, kinds);
         TaskState state = new TaskState(true, Instant.ofEpochSecond(envelope.exp()));
         boolean openRefused = !reading.off().off() && !reading.off().toHold().isEmpty()
-                && !state.wouldFitTargets(reading.off().toHold(), properties.getOpenTargetLimit());
+                && !state.wouldFitTargets(reading.off().toHold(), limits.openRoom());
         return validFacts(hop, uuidOf(envelope.id()), spec, state, reading, openRefused, 1, 1,
-                allowance(namedCount(spec, kinds), 0), open, fallback, words);
+                limits.allowance(namedCount(spec, kinds), 0), open, fallback, words, limits.openRoom());
     }
 
     /** Off task and why, and the unnamed values an open read must hold room for. */
@@ -924,11 +960,6 @@ public class IntentFactsService {
     private static boolean notOnePlainValue(Map<String, Object> args, String argument) {
         Object raw = argument != null && args != null ? args.get(argument) : null;
         return raw instanceof Collection<?> || raw instanceof Map<?, ?> || raw instanceof Object[];
-    }
-
-    private long allowance(int namedCount, int grants) {
-        long base = Math.min(properties.getMaxCalls(), (long) properties.getPerTargetCalls() * Math.max(1, namedCount));
-        return base * (1L + Math.max(0, grants));
     }
 
     // ── Facts for a step with no valid task ─────────────────────────────────────────────────────────────

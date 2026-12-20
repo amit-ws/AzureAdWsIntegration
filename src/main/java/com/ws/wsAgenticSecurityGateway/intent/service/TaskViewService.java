@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
@@ -144,7 +145,8 @@ public class TaskViewService {
         Map<String, Object> counts = new LinkedHashMap<>();
         if (state.isPresent() && state.get().isKnown()) {
             int used = state.get().stepsUsed();
-            long allowance = facts.allowanceFor(env.task(), state.get(), facts.kindsFor(env.tenant(), env));
+            long allowance = facts.allowanceFor(env.task(), state.get(), facts.kindsFor(env.tenant(), env),
+                    limitsOf(env));
             counts.put("used", used);
             counts.put("allowance", allowance);
             counts.put("detail", "full");
@@ -236,11 +238,16 @@ public class TaskViewService {
      */
     Map<String, Object> summary(TaskEnvelope env) {
         Map<String, Object> m = TaskSummary.of(env.task(), env.owner().email(), env.iat(), env.exp(),
-                facts.kindsFor(env.tenant(), env), TaskSummary.LISTED_MOST, properties.getOpenTargetLimit());
+                facts.kindsFor(env.tenant(), env), TaskSummary.LISTED_MOST, limitsOf(env).openRoom());
         Wording words = lineWords(env);
         m.put("line", RequestLines.of(m, words));
         m.put("safeDefaults", RequestLines.safeDefaults(m, words));
         return m;
+    }
+
+    /** The request limits of the door a request came through, as in force now (build order step 62). */
+    private DoorLimits limitsOf(TaskEnvelope env) {
+        return DoorLimits.orGateway(facts.limitsFor(env.tenant(), env), properties);
     }
 
     /** The words of the door a request came through, for its line; the neutral words if they can't be read. */

@@ -311,6 +311,30 @@ class TaskStoreTest {
         }
 
         @Test
+        @DisplayName("expiry: as the config pack of the app the words came through says, never longer than the "
+                + "gateway's own, and fixed when the request is made (build order step 62)")
+        void expiryFromTheDoor() {
+            java.util.Map<String, java.util.Map<String, Integer>> byDoor = new java.util.HashMap<>();
+            byDoor.put("agent-console", java.util.Map.of("read-request-lifetime", 10,
+                    "change-request-lifetime", 2));
+            IntentProperties props = new IntentProperties();
+            store.setLimits(com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits.from((tenant, door) ->
+                    byDoor.containsKey(door) ? com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits.of(props,
+                            byDoor.get(door)) : null, props));
+            TaskRef read = store.create(newTask("t-read"), NOW);
+            TaskRef write = store.create(newTask("t-write", "buy 10 aaa", writeSpec()), NOW);
+            assertThat(lifetime(read)).isEqualTo(600);
+            assertThat(lifetime(write)).isEqualTo(120);
+            assertThat(rows.get(read.id()).getExpiresAt())
+                    .isEqualTo(LocalDateTime.ofInstant(NOW.plusSeconds(600), ZoneOffset.UTC));
+            byDoor.put("agent-console", java.util.Map.of("read-request-lifetime", 1));
+            assertThat(lifetime(read)).as("a request's lifetime never changes once made").isEqualTo(600);
+            byDoor.put("agent-console", java.util.Map.of("read-request-lifetime", 99));
+            assertThat(lifetime(store.create(newTask("t-long"), NOW))).as("never longer than the gateway's own")
+                    .isEqualTo(900);
+        }
+
+        @Test
         @DisplayName("a new task gets fresh per-task state")
         void registersState() {
             TaskRef ref = store.create(newTask("turn-1"), NOW);

@@ -1,6 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.pack;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
+import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.service.WordingSamples;
@@ -63,6 +65,8 @@ public class IntentPackController {
     static final String NO_ITEM = "There's no such item in this door's config pack.";
     static final String RELOAD_FIRST = "Reload the config pack before approving an item.";
     static final String RELOAD_BEFORE_EDIT = "Reload the config pack before changing a text's wording.";
+    static final String RELOAD_BEFORE_LIMIT = "Reload the config pack before changing a limit.";
+    static final String RELOAD_BEFORE_DROP = "Reload the config pack before dropping an edit.";
     static final String CHANGED_ELSEWHERE = "Someone else changed this item. Reload the config pack and try again.";
     static final String BAD_BODY = "Give a reason of 10 to 500 characters.";
     static final String BAD_INSTALL = "Name a shipped config pack and give a reason of 10 to 500 characters.";
@@ -98,6 +102,13 @@ public class IntentPackController {
     public record WordingRequest(String text, String textOne, String reason) {
     }
 
+    /**
+     * A limit's new number, and why (build order step 62). The number is read as it was sent, so text, a fraction or a
+     * number in quotes is refused rather than turned into a whole number.
+     */
+    public record LimitRequest(JsonNode value, String reason) {
+    }
+
     /** A text's wording to preview. */
     public record PreviewRequest(String text, String textOne) {
     }
@@ -112,10 +123,12 @@ public class IntentPackController {
 
     static final String BAD_WORDING = "Give the text and a reason of 10 to 500 characters.";
     static final String NOT_A_TEXT = "That item isn't a text people read, so it has no preview.";
+    static final String BAD_LIMIT = "Give the limit as a whole number and a reason of 10 to 500 characters.";
 
     private final DoorRegistry doors;
     private final PackStore packs;
-    private final long defaultRoom;
+    private final IntentProperties properties;
+    private final RequestLimits limits;
 
     public IntentPackController(DoorRegistry doors, PackStore packs) {
         this(doors, packs, new IntentProperties());
@@ -125,7 +138,8 @@ public class IntentPackController {
     public IntentPackController(DoorRegistry doors, PackStore packs, IntentProperties properties) {
         this.doors = doors;
         this.packs = packs;
-        this.defaultRoom = properties.getOpenTargetLimit();
+        this.properties = properties;
+        this.limits = new RequestLimits(packs, properties);
     }
 
     @GetMapping
@@ -231,7 +245,41 @@ public class IntentPackController {
         return answer(admin.tenant(), door.get(), r, HttpStatus.OK);
     }
 
-    /** An admin drops an edit that waits for approval; the approved text stays as it is. */
+    /**
+     * An admin sets a limit's number at this door (build order step 62), within the gateway's own: a draft's at once, an
+     * approved limit's as an edit that waits for approval while the approved number keeps deciding.
+     */
+    @PutMapping("/items/{itemId}/limit")
+    public ResponseEntity<?> editLimit(HttpServletRequest request, @PathVariable("doorId") UUID doorId,
+                                       @PathVariable("itemId") UUID itemId,
+                                       @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
+                                       @RequestHeader(value = "X-Request-Id", required = false) String requestId,
+                                       @RequestBody(required = false) LimitRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, NOT_SIGNED_IN);
+        }
+        Integer value = wholeNumber(body == null ? null : body.value());
+        if (value == null) {
+            return error(HttpStatus.BAD_REQUEST, BAD_LIMIT);
+        }
+        Optional<DoorRegistry.Door> door = doors.byId(admin.tenant(), doorId);
+        if (door.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, NO_DOOR);
+        }
+        Optional<Long> read = versionRead(ifMatch);
+        if (read.isEmpty()) {
+            return error(HttpStatus.PRECONDITION_REQUIRED, RELOAD_BEFORE_LIMIT);
+        }
+        if (!door.get().active()) {
+            return error(HttpStatus.CONFLICT, REMOVED_DOOR);
+        }
+        PackStore.Result r = packs.editLimit(admin.tenant(), door.get().clientId(), itemId, read.get(), value,
+                body.reason(), admin.sub(), admin.username(), requestId(requestId));
+        return answer(admin.tenant(), door.get(), r, HttpStatus.OK);
+    }
+
+    /** An admin drops an edit that waits for approval; the approved text or number stays as it is. */
     @PostMapping("/items/{itemId}/drop-edit")
     public ResponseEntity<?> dropEdit(HttpServletRequest request, @PathVariable("doorId") UUID doorId,
                                       @PathVariable("itemId") UUID itemId,
@@ -248,7 +296,7 @@ public class IntentPackController {
         }
         Optional<Long> read = versionRead(ifMatch);
         if (read.isEmpty()) {
-            return error(HttpStatus.PRECONDITION_REQUIRED, RELOAD_BEFORE_EDIT);
+            return error(HttpStatus.PRECONDITION_REQUIRED, RELOAD_BEFORE_DROP);
         }
         if (!door.get().active()) {
             return error(HttpStatus.CONFLICT, REMOVED_DOOR);
@@ -272,7 +320,8 @@ public class IntentPackController {
             return error(HttpStatus.NOT_FOUND, NO_DOOR);
         }
         Optional<PackStore.Preview> p = packs.preview(admin.tenant(), door.get().clientId(), door.get().name(), itemId,
-                body == null ? null : body.text(), body == null ? null : body.textOne(), defaultRoom);
+                body == null ? null : body.text(), body == null ? null : body.textOne(),
+                limits.forDoor(admin.tenant(), door.get().clientId()).openRoom());
         if (p.isEmpty()) {
             return error(HttpStatus.NOT_FOUND, NOT_A_TEXT);
         }
@@ -357,11 +406,15 @@ public class IntentPackController {
             return error(HttpStatus.NOT_FOUND, NO_ITEM);
         }
         List<Map<String, Object>> entries = new ArrayList<>();
+        boolean limitItem = PackSection.LIMIT.name().equals(item.get().getSection());
+        Map<String, String> kindTitles = limitItem ? kindTitles(packs.door(admin.tenant(), door.get().clientId()))
+                : Map.of();
         for (IntentPackEventEntity e : packs.history(admin.tenant(), itemId, limit)) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", e.getId());
             m.put("kind", e.getKind());
-            m.put("what", what(e.getKind()));
+            m.put("what", limitItem && IntentPackEventEntity.EDITED.equals(e.getKind()) ? "Limit edited"
+                    : what(e.getKind()));
             m.put("itemVersion", e.getItemVersion());
             m.put("by", IntentPackEventEntity.SYSTEM.equals(e.getActorKind()) ? "The gateway"
                     : (e.getActorName() != null && !e.getActorName().isBlank() ? e.getActorName() : e.getActor()));
@@ -370,8 +423,15 @@ public class IntentPackController {
             m.put("at", iso(e.getAt()));
             if (e.getBody() != null) {
                 JsonNode b = readBody(e.getBody());
-                m.put("text", b.path("text").asText(null));
-                m.put("textOne", b.path("textOne").asText(null));
+                if (limitItem) {
+                    // A limit's number and unit as it was then (build order step 62).
+                    m.put("value", b.path("value").isIntegralNumber() ? b.path("value").asInt() : null);
+                    m.put("unit", b.path("unit").asText(null));
+                    m.put("unitOne", PackSays.one(b.path("unit").asText(null), kindTitles));
+                } else {
+                    m.put("text", b.path("text").asText(null));
+                    m.put("textOne", b.path("textOne").asText(null));
+                }
             }
             entries.add(m);
         }
@@ -381,10 +441,26 @@ public class IntentPackController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
 
-    /** A body that can't be read gets the same plain answer as one with bad values. */
+    /** A body that can't be read gets the same plain answer as one with bad values: a limit's, on the limit route. */
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<Map<String, String>> unreadable(HttpMessageNotReadableException e) {
-        return error(HttpStatus.BAD_REQUEST, BAD_BODY);
+    public ResponseEntity<Map<String, String>> unreadable(HttpMessageNotReadableException e, HttpServletRequest request) {
+        String path = request == null ? null : request.getRequestURI();
+        return error(HttpStatus.BAD_REQUEST, path != null && path.endsWith("/limit") ? BAD_LIMIT : BAD_BODY);
+    }
+
+    /**
+     * A limit as a whole number, or null when it was sent as anything else (text, a fraction, a number in quotes,
+     * nothing). A whole number too large to hold is outside every limit's range anyway, so it keeps its sign and the
+     * range check refuses it with the range that is allowed.
+     */
+    static Integer wholeNumber(JsonNode n) {
+        if (n == null || !n.isIntegralNumber()) {
+            return null;
+        }
+        if (n.canConvertToInt()) {
+            return n.intValue();
+        }
+        return n.bigIntegerValue().signum() > 0 ? Integer.MAX_VALUE : Integer.MIN_VALUE;
     }
 
     /** A door or item id that isn't an id: no such door or item. */
@@ -438,6 +514,7 @@ public class IntentPackController {
         PackStore.DoorPack p = packs.door(tenant, door.clientId());
         Map<String, String> titles = new LinkedHashMap<>();
         p.items().forEach(i -> titles.put(i.section().name() + "/" + i.row().getItemKey(), i.row().getTitle()));
+        Map<String, String> kindTitles = kindTitles(p);
 
         Map<String, Object> doorPart = new LinkedHashMap<>();
         doorPart.put("id", door.id());
@@ -476,9 +553,12 @@ public class IntentPackController {
             List<Map<String, Object>> rows = new ArrayList<>();
             for (PackStore.ItemView i : p.items()) {
                 if (i.section() == s) {
-                    Map<String, Object> m = item(i, titles);
+                    Map<String, Object> m = item(i, titles, kindTitles);
                     if (s == PackSection.KIND) {
                         kindOf(i, partsOf, m);
+                    }
+                    if (s == PackSection.LIMIT) {
+                        m.put("limit", limitOf(i, kindTitles));
                     }
                     rows.add(m);
                 }
@@ -494,6 +574,7 @@ public class IntentPackController {
             sections.add(sec);
         }
         out.put("sections", sections);
+        out.put("limits", limitsAt(tenant, door, p));
 
         List<Map<String, Object>> shipped = new ArrayList<>();
         for (PackFile f : packs.shipped()) {
@@ -630,7 +711,7 @@ public class IntentPackController {
         return List.copyOf(forms);
     }
 
-    private Map<String, Object> item(PackStore.ItemView i, Map<String, String> titles) {
+    private Map<String, Object> item(PackStore.ItemView i, Map<String, String> titles, Map<String, String> kindTitles) {
         IntentPackItemEntity r = i.row();
         Map<String, Object> wording = wordingOf(i);
         Map<String, Object> m = new LinkedHashMap<>();
@@ -644,7 +725,7 @@ public class IntentPackController {
             case IN_FORCE -> "In force";
             case SUSPENDED -> "Suspended";
         });
-        m.put("says", PackSays.lines(i.section(), r.getBody(), titles));
+        m.put("says", PackSays.lines(i.section(), r.getBody(), titles, kindTitles));
         List<Map<String, Object>> needs = new ArrayList<>();
         for (PackStore.NeedView n : i.needs()) {
             Map<String, Object> nm = new LinkedHashMap<>();
@@ -687,6 +768,111 @@ public class IntentPackController {
         m.put("source", "Version " + r.getPackVersion() + " of the " + r.getPackName() + " config pack");
         if (wording != null) {
             m.put("wording", wording);
+        }
+        return m;
+    }
+
+    /** Each limit's name where the door's pack doesn't set it, and what it does (build order step 62). */
+    static final Map<String, String[]> LIMIT_WORDS = Map.of(
+            DoorLimits.NAMED_MOST, new String[]{"Values one request may name",
+                    "A request naming more is read with the safe defaults."},
+            DoorLimits.OPEN_ROOM, new String[]{"Values an open request may look up without naming them",
+                    "A request that reaches past what the person named may look up at most this many values they "
+                            + "didn't name."},
+            DoorLimits.CALLS_PER_VALUE, new String[]{"Calls for each value a request names",
+                    "Each value the person names allows this many calls, up to the most in one request."},
+            DoorLimits.CALLS_PER_REQUEST, new String[]{"Calls in one request",
+                    "After this many calls the person is asked whether to continue."},
+            DoorLimits.READ_LIFETIME, new String[]{"How long a request that only reads lasts",
+                    "A request that only reads ends after this long."},
+            DoorLimits.CHANGE_LIFETIME, new String[]{"How long a request that may change or send something lasts",
+                    "A request that may change or send something ends after this long."});
+
+    /**
+     * Every request limit at this door as it applies now (build order step 62): the door's pack's, when approved and in
+     * force, never above the gateway's own (its ceiling), and else the gateway's own; with the item to edit it, if the
+     * pack has one.
+     */
+    private List<Map<String, Object>> limitsAt(String tenant, DoorRegistry.Door door, PackStore.DoorPack p) {
+        DoorLimits applied = limits.forDoor(tenant, door.clientId());
+        Map<String, String> kindTitles = kindTitles(p);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (DoorLimits.Applied a : applied.all()) {
+            PackStore.ItemView item = p.items().stream().filter(i -> i.section() == PackSection.LIMIT
+                    && a.key().equals(i.row().getItemKey())).findFirst().orElse(null);
+            String[] words = LIMIT_WORDS.get(a.key());
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("key", a.key());
+            m.put("title", item != null ? item.row().getTitle() : words[0]);
+            m.put("about", words[1]);
+            m.put("value", a.value());
+            String unit = unitShown(a.key(), item);
+            m.put("unit", unit);
+            m.put("unitOne", PackSays.one(unit, kindTitles));
+            m.put("from", a.fromPack() ? "pack" : "gateway");
+            m.put("ceiling", a.ceiling());
+            m.put("itemId", item != null ? item.row().getId() : null);
+            out.add(m);
+        }
+        return out;
+    }
+
+    /**
+     * The titles of the door's kinds by the plural they are counted in (build order step 62), for the word for one of a
+     * limit's unit: a limit of 1 reads "1 flight".
+     */
+    static Map<String, String> kindTitles(PackStore.DoorPack p) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (PackStore.ItemView i : p.items()) {
+            if (i.section() == PackSection.KIND) {
+                String plural = readBody(i.row().getBody()).path("plural").asText(null);
+                if (plural != null && !plural.isBlank()) {
+                    out.putIfAbsent(plural, i.row().getTitle());
+                }
+            }
+        }
+        return out;
+    }
+
+    /** What a limit counts in, for the page: its item's unit, or a plain word when the pack doesn't set it. */
+    private static String unitShown(String key, PackStore.ItemView item) {
+        if (item != null) {
+            String u = readBody(item.row().getBody()).path("unit").asText(null);
+            if (u != null && !u.isBlank()) {
+                return u;
+            }
+        }
+        DoorLimits.Unit unit = DoorLimits.unitOf(key);
+        return unit == DoorLimits.Unit.VALUES ? "values" : unit == DoorLimits.Unit.CALLS ? "calls" : "minutes";
+    }
+
+    /**
+     * A limit item for the page (build order step 62): its number and unit (in force, or the draft's), the most the
+     * gateway allows, the pack's own number, whether it was edited, and an edit waiting for approval.
+     */
+    Map<String, Object> limitOf(PackStore.ItemView i, Map<String, String> kindTitles) {
+        IntentPackItemEntity r = i.row();
+        JsonNode body = readBody(r.getBody());
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("value", body.path("value").isIntegralNumber() ? body.path("value").asInt() : null);
+        m.put("unit", body.path("unit").asText(null));
+        m.put("unitOne", PackSays.one(body.path("unit").asText(null), kindTitles));
+        m.put("ceiling", packs.ceilingOf(r.getItemKey()));
+        String shipped = packs.shippedBody(r);
+        JsonNode pack = shipped != null ? readBody(shipped) : null;
+        m.put("packValue", pack != null && pack.path("value").isIntegralNumber() ? pack.path("value").asInt() : null);
+        m.put("edited", shipped != null && !shipped.equals(r.getBody()));
+        if (r.hasProposal()) {
+            JsonNode edit = readBody(r.getProposedBody());
+            Map<String, Object> e = new LinkedHashMap<>();
+            e.put("value", edit.path("value").isIntegralNumber() ? edit.path("value").asInt() : null);
+            e.put("by", r.getProposedByName() != null && !r.getProposedByName().isBlank() ? r.getProposedByName()
+                    : r.getProposedBy());
+            e.put("at", iso(r.getProposedAt()));
+            e.put("reason", r.getProposedReason());
+            m.put("edit", e);
+        } else {
+            m.put("edit", null);
         }
         return m;
     }

@@ -473,6 +473,29 @@ class CaptureValidatorTest {
         }
 
         @Test
+        @DisplayName("as many named values as the door allows, never more than the gateway's own (build order step "
+                + "62)")
+        void doorNamedMost() {
+            String two = out("READ", t("MSFT", "MSFT") + "," + t("AAPL", "AAPL"), false, "null", "null", false,
+                    "null");
+            String words = "MSFT and AAPL news";
+            assertThat(validator.validate(words, two, INFO, TestKinds.finance(), 1).fallbackCause())
+                    .isEqualTo("invalid-output");
+            assertThat(validator.validate(words, two, INFO, TestKinds.finance(), 1).drops())
+                    .containsExactly("answer: too many targets");
+            assertThat(validator.validate(words, two, INFO, TestKinds.finance(), 2).fallbackCause()).isNull();
+            assertThat(validator.validate(words, two, INFO, TestKinds.finance(), 0).fallbackCause())
+                    .as("0: the gateway's own").isNull();
+            StringBuilder eleven = new StringBuilder();
+            for (int i = 0; i < 11; i++) {
+                eleven.append(i == 0 ? "" : ",").append(t("AAA", "x"));
+            }
+            assertThat(validator.validate("x", out("READ", eleven.toString(), false, "null", "null", false, "null"),
+                    INFO, TestKinds.finance(), 50).fallbackCause()).as("never above the gateway's own")
+                    .isEqualTo("invalid-output");
+        }
+
+        @Test
         @DisplayName("a valid answer has no fallback cause")
         void validHasNoCause() {
             CaptureValidator.Validated v = run("MSFT news", out("READ", t("MSFT", "MSFT"), false, "null", "null",

@@ -178,7 +178,7 @@ class TaskStateRegistryTest {
         UUID id = UUID.randomUUID();
         Instant exp = NOW.plusSeconds(900);
         registry.register(id, exp);
-        Instant keepUntil = exp.plus(p.getApprovalTtl()).plus(Duration.ofSeconds(TaskStateRegistry.TOKEN_LIFETIME_SECONDS));
+        Instant keepUntil = exp.plus(p.getApprovalTtl()).plus(Duration.ofSeconds(com.ws.wsAgenticSecurityGateway.sts.service.StsService.TOKEN_SECONDS));
 
         assertThat(registry.evictExpired(keepUntil.minusSeconds(1))).isZero();
         assertThat(registry.size()).isEqualTo(1);

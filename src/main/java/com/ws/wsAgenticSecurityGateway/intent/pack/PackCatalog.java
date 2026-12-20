@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.pack;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
 
 import java.util.LinkedHashMap;
@@ -66,12 +67,15 @@ final class PackCatalog {
 
     static {
         Map<String, Limit> l = new LinkedHashMap<>();
-        l.put("named-most", new Limit(Unit.VALUES, p -> p.getCapture().getMaxTargets()));
-        l.put("open-room", new Limit(Unit.VALUES, IntentProperties::getOpenTargetLimit));
-        l.put("calls-per-value", new Limit(Unit.CALLS, IntentProperties::getPerTargetCalls));
-        l.put("calls-per-request", new Limit(Unit.CALLS, IntentProperties::getMaxCalls));
-        l.put("read-request-lifetime", new Limit(Unit.MINUTES, p -> minutes(p.getReadTaskTtl())));
-        l.put("change-request-lifetime", new Limit(Unit.MINUTES, p -> minutes(p.getWriteTaskTtl())));
+        // One table of what each limit counts and its ceiling, kept with the limits themselves (build order step 62).
+        for (String key : DoorLimits.KEYS) {
+            Unit unit = switch (DoorLimits.unitOf(key)) {
+                case VALUES -> Unit.VALUES;
+                case CALLS -> Unit.CALLS;
+                case MINUTES -> Unit.MINUTES;
+            };
+            l.put(key, new Limit(unit, p -> DoorLimits.ceilingOf(key, p)));
+        }
         LIMITS = java.util.Collections.unmodifiableMap(l);
     }
 

@@ -134,7 +134,9 @@ public class IntentSetupController {
     /**
      * The limits as the checks read them, with this tenant's state and what a direct run from the dashboard meets
      * now. Direct runs follow the strictest state of any tenant on this gateway (the dashboard's direct calls carry
-     * no sign-in), so they can be refused while this tenant is in Watch only or Off.
+     * no sign-in), so they can be refused while this tenant is in Watch only or Off. The limits on each request (open
+     * values, calls per value, calls in all and the two lifetimes) are the gateway's own here: each door's config pack
+     * may lower them for its requests, shown on that pack's page (build order step 62).
      */
     static Map<String, Object> limitsBody(IntentProperties p, IntentMode state, IntentMode strictest) {
         return limitsBody(p, state, strictest, null);

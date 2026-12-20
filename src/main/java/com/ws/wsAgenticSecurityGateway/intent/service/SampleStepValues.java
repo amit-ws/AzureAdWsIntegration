@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
+import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
@@ -85,12 +86,13 @@ public class SampleStepValues implements SampleRequestValues {
         try {
             PackStore p = packs;
             PackStore.DoorForms forms = p != null && door != null ? p.forms(tenant, door) : PackStore.DoorForms.NONE;
+            // Read, and lasting, as the door's config pack says (build order steps 61 and 62).
+            DoorLimits limits = DoorLimits.orGateway(facts.limitsForDoor(tenant, door), properties);
             IntentCaptureService.CaptureResult read = capture.captureSample(words, forms,
-                    facts.kindsForDoor(tenant, door));
+                    facts.kindsForDoor(tenant, door), limits.namedMost());
             TaskSpec spec = read.spec();
             Instant now = Instant.now();
-            Duration ttl = spec.mode() == TaskMode.WRITE || spec.sendAsked()
-                    ? properties.getWriteTaskTtl() : properties.getReadTaskTtl();
+            Duration ttl = limits.lifetime(spec.mode() == TaskMode.WRITE || spec.sendAsked());
             String id = UUID.randomUUID().toString();
             ActChain chain = ActChain.fromClaim(step.getActChain());
             TaskEnvelope envelope = new TaskEnvelope(1, id, tenant,

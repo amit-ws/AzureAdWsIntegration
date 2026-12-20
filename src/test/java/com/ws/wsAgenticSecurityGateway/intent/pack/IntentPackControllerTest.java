@@ -1,5 +1,10 @@
 package com.ws.wsAgenticSecurityGateway.intent.pack;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.DoubleNode;
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.LongNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorSetting;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
@@ -9,6 +14,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.mock.http.MockHttpInputMessage;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.time.Instant;
@@ -452,8 +459,10 @@ class IntentPackControllerTest {
 
         controller.editWording(signedIn(), CONSOLE_ID, id, "\"v" + row.getVersion() + "\"", null,
                 new IntentPackController.WordingRequest("Desk research on {named}", null, EDIT_WHY));
-        assertThat(controller.dropEdit(signedIn(), CONSOLE_ID, id, null, null,
-                new IntentPackController.ReasonRequest(EDIT_WHY)).getStatusCode().value()).isEqualTo(428);
+        ResponseEntity<?> unread = controller.dropEdit(signedIn(), CONSOLE_ID, id, null, null,
+                new IntentPackController.ReasonRequest(EDIT_WHY));
+        assertThat(unread.getStatusCode().value()).isEqualTo(428);
+        assertThat(body(unread)).containsEntry("error", IntentPackController.RELOAD_BEFORE_DROP);
         ResponseEntity<?> dropped = controller.dropEdit(signedIn(), CONSOLE_ID, id, "\"v" + row.getVersion() + "\"",
                 null, new IntentPackController.ReasonRequest(EDIT_WHY));
         assertThat(dropped.getStatusCode().value()).isEqualTo(200);
@@ -576,5 +585,158 @@ class IntentPackControllerTest {
         assertThat(r.getStatusCode().value()).isEqualTo(503);
         assertThat(r.getHeaders().getFirst("Retry-After")).isEqualTo("5");
         assertThat(body(r)).containsEntry("error", IntentPackController.UNAVAILABLE);
+    }
+
+    // ── Each door's limits (build order step 62) ────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("The page lists every limit as it applies at the door: the pack's when in force, else the gateway's "
+            + "own, with the most the gateway allows")
+    @SuppressWarnings("unchecked")
+    void limitsListed() {
+        f.install(PackStoreTest.CONSOLE, "finance");
+        List<Map<String, Object>> drafts = (List<Map<String, Object>>) body(controller.view(signedIn(), CONSOLE_ID))
+                .get("limits");
+        assertThat(drafts).extracting(m -> m.get("key")).containsExactly("named-most", "open-room",
+                "calls-per-value", "calls-per-request", "read-request-lifetime", "change-request-lifetime");
+        assertThat(drafts).allSatisfy(m -> assertThat(m).containsEntry("from", "gateway"));
+        assertThat(drafts.get(1)).containsEntry("value", 3).containsEntry("ceiling", 3)
+                .containsEntry("unit", "companies").containsEntry("title",
+                        "Companies an open request may read without naming them");
+        approveFinance();
+        ResponseEntity<?> r = controller.view(signedIn(), CONSOLE_ID);
+        List<Map<String, Object>> limits = (List<Map<String, Object>>) body(r).get("limits");
+        assertThat(limits).allSatisfy(m -> assertThat(m).containsEntry("from", "pack").containsKey("itemId")
+                .containsKey("about"));
+        assertThat(limits.get(4)).containsEntry("value", 15).containsEntry("unit", "minutes")
+                .containsEntry("unitOne", "minute");
+        assertThat(limits.get(1)).containsEntry("unit", "companies").containsEntry("unitOne", "company");
+        assertThat(limits.get(2)).containsEntry("unit", "calls").containsEntry("unitOne", "call");
+        Map<String, Object> l = (Map<String, Object>) item(r, "LIMIT", "open-room").get("limit");
+        assertThat(l).containsEntry("value", 3).containsEntry("unit", "companies").containsEntry("ceiling", 3)
+                .containsEntry("packValue", 3).containsEntry("edited", false).containsEntry("edit", null);
+        assertThat(item(r, "WORDING", "line-read")).doesNotContainKey("limit");
+
+        List<Map<String, Object>> none = (List<Map<String, Object>>) body(controller.view(signedIn(), DIRECT_ID))
+                .get("limits");
+        assertThat(none).allSatisfy(m -> assertThat(m).containsEntry("from", "gateway").containsEntry("itemId", null));
+        assertThat(none.get(0)).containsEntry("title", "Values one request may name").containsEntry("unit", "values")
+                .containsEntry("unitOne", "value");
+        assertThat(none.get(2)).containsEntry("unit", "calls");
+    }
+
+    @Test
+    @DisplayName("Editing a limit: within the gateway's own, waiting beside the number in force until approved")
+    @SuppressWarnings("unchecked")
+    void editLimit() {
+        approveFinance();
+        IntentPackItemEntity row = f.row(PackStoreTest.CONSOLE, "LIMIT", "open-room");
+        UUID id = row.getId();
+        String tag = "\"v" + row.getVersion() + "\"";
+        IntentPackController.LimitRequest one = new IntentPackController.LimitRequest(IntNode.valueOf(1), EDIT_WHY);
+
+        assertThat(controller.editLimit(new MockHttpServletRequest(), CONSOLE_ID, id, tag, null, one)
+                .getStatusCode().value()).isEqualTo(401);
+        ResponseEntity<?> unread = controller.editLimit(signedIn(), CONSOLE_ID, id, null, null, one);
+        assertThat(unread.getStatusCode().value()).isEqualTo(428);
+        assertThat(body(unread)).containsEntry("error", IntentPackController.RELOAD_BEFORE_LIMIT);
+        ResponseEntity<?> noValue = controller.editLimit(signedIn(), CONSOLE_ID, id, tag, null,
+                new IntentPackController.LimitRequest(null, EDIT_WHY));
+        assertThat(noValue.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(noValue)).containsEntry("error", IntentPackController.BAD_LIMIT);
+        assertThat(controller.editLimit(signedIn(), CONSOLE_ID, id, tag, null, null).getStatusCode().value())
+                .isEqualTo(400);
+        assertThat(controller.editLimit(signedIn(), GONE_ID, id, tag, null, one).getStatusCode().value())
+                .isEqualTo(409);
+        assertThat(controller.editLimit(signedIn(), DIRECT_ID, id, tag, null, one).getStatusCode().value())
+                .as("another door's item").isEqualTo(404);
+        assertThat(controller.editLimit(signedIn(), UUID.randomUUID(), id, tag, null, one).getStatusCode().value())
+                .isEqualTo(404);
+
+        ResponseEntity<?> high = controller.editLimit(signedIn(), CONSOLE_ID, id, tag, null,
+                new IntentPackController.LimitRequest(IntNode.valueOf(4), EDIT_WHY));
+        assertThat(high.getStatusCode().value()).isEqualTo(409);
+        assertThat(body(high)).containsEntry("error", PackStore.LIMIT_REFUSED);
+        assertThat((List<String>) body(high).get("details")).containsExactly(
+                "The limit must be a whole number from 1 to 3, the most this gateway allows.");
+        for (var notWhole : List.of(TextNode.valueOf("abc"), TextNode.valueOf("2"), DoubleNode.valueOf(1.5),
+                DoubleNode.valueOf(1.0))) {
+            ResponseEntity<?> r = controller.editLimit(signedIn(), CONSOLE_ID, id, tag, null,
+                    new IntentPackController.LimitRequest(notWhole, EDIT_WHY));
+            assertThat(r.getStatusCode().value()).as("%s is refused, not turned into a whole number", notWhole)
+                    .isEqualTo(400);
+            assertThat(body(r)).containsEntry("error", IntentPackController.BAD_LIMIT);
+        }
+        for (long tooBig : new long[]{5_000_000_001L, 4_294_967_297L, -4_294_967_295L}) {
+            ResponseEntity<?> huge = controller.editLimit(signedIn(), CONSOLE_ID, id, tag, null,
+                    new IntentPackController.LimitRequest(LongNode.valueOf(tooBig), EDIT_WHY));
+            assertThat(huge.getStatusCode().value()).as("%s is not cut down to a number that fits", tooBig)
+                    .isEqualTo(409);
+            assertThat((List<String>) body(huge).get("details")).containsExactly(
+                    "The limit must be a whole number from 1 to 3, the most this gateway allows.");
+        }
+
+        ResponseEntity<?> ok = controller.editLimit(signedIn(), CONSOLE_ID, id, tag, "req-l", one);
+        assertThat(ok.getStatusCode().value()).isEqualTo(200);
+        Map<String, Object> l = (Map<String, Object>) item(ok, "LIMIT", "open-room").get("limit");
+        assertThat(l).containsEntry("value", 3);
+        assertThat((Map<String, Object>) l.get("edit")).containsEntry("value", 1).containsEntry("by", "gw-admin")
+                .containsEntry("reason", EDIT_WHY).containsKey("at");
+        assertThat(((List<Map<String, Object>>) body(ok).get("limits")).get(1)).as("still the approved number")
+                .containsEntry("value", 3);
+
+        ResponseEntity<?> approved = controller.approve(signedIn(), CONSOLE_ID, id, "\"v" + row.getVersion() + "\"",
+                "req-a", new IntentPackController.ReasonRequest(WHY));
+        assertThat(approved.getStatusCode().value()).isEqualTo(200);
+        assertThat(((List<Map<String, Object>>) body(approved).get("limits")).get(1)).containsEntry("value", 1)
+                .containsEntry("from", "pack");
+        assertThat((Map<String, Object>) item(approved, "LIMIT", "open-room").get("limit"))
+                .containsEntry("value", 1).containsEntry("edited", true).containsEntry("packValue", 3)
+                .containsEntry("unitOne", "company");
+        assertThat((List<String>) item(approved, "LIMIT", "open-room").get("says")).as("a limit of 1 in the singular")
+                .containsExactly("At most 1 company.");
+        assertThat((List<String>) item(approved, "LIMIT", "calls-per-value").get("says"))
+                .containsExactly("At most 30 calls.");
+
+        List<Map<String, Object>> entries = (List<Map<String, Object>>) body(controller.history(signedIn(),
+                CONSOLE_ID, id, 20)).get("entries");
+        assertThat(entries).extracting(e -> e.get("what")).startsWith("Approved", "Limit edited");
+        assertThat(entries.get(1)).containsEntry("value", 1).containsEntry("unit", "companies")
+                .containsEntry("unitOne", "company").doesNotContainKey("text");
+
+        IntentPackItemEntity text = f.row(PackStoreTest.CONSOLE, "WORDING", "line-read");
+        ResponseEntity<?> notLimit = controller.editLimit(signedIn(), CONSOLE_ID, text.getId(),
+                "\"v" + text.getVersion() + "\"", null, one);
+        assertThat(notLimit.getStatusCode().value()).isEqualTo(409);
+        assertThat(body(notLimit)).containsEntry("error", PackStore.NOT_LIMIT);
+    }
+
+    @Test
+    @DisplayName("A limit is read from the request as sent: only a whole number counts, and an unreadable body says so")
+    void limitAsSent() throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        String why = ",\"reason\":\"" + EDIT_WHY + "\"}";
+        assertThat(IntentPackController.wholeNumber(json.readValue("{\"value\":2" + why,
+                IntentPackController.LimitRequest.class).value())).isEqualTo(2);
+        for (String sent : List.of("\"abc\"", "\"2\"", "1.5", "2.0", "null", "true", "[2]", "{\"n\":2}")) {
+            IntentPackController.LimitRequest r = json.readValue("{\"value\":" + sent + why,
+                    IntentPackController.LimitRequest.class);
+            assertThat(IntentPackController.wholeNumber(r.value())).as(sent).isNull();
+        }
+        assertThat(json.readValue("{\"reason\":\"x\"}", IntentPackController.LimitRequest.class).value()).isNull();
+        assertThat(IntentPackController.wholeNumber(json.readValue("{\"value\":99999999999" + why,
+                IntentPackController.LimitRequest.class).value())).isEqualTo(Integer.MAX_VALUE);
+        assertThat(IntentPackController.wholeNumber(json.readValue("{\"value\":-99999999999" + why,
+                IntentPackController.LimitRequest.class).value())).isEqualTo(Integer.MIN_VALUE);
+
+        MockHttpServletRequest limit = new MockHttpServletRequest("PUT",
+                "/api/admin/intent/doors/" + CONSOLE_ID + "/pack/items/" + UUID.randomUUID() + "/limit");
+        MockHttpServletRequest wording = new MockHttpServletRequest("PUT",
+                "/api/admin/intent/doors/" + CONSOLE_ID + "/pack/items/" + UUID.randomUUID() + "/wording");
+        HttpMessageNotReadableException unreadable = new HttpMessageNotReadableException("bad",
+                new MockHttpInputMessage(new byte[0]));
+        assertThat(body(controller.unreadable(unreadable, limit))).containsEntry("error", IntentPackController.BAD_LIMIT);
+        assertThat(body(controller.unreadable(unreadable, wording))).containsEntry("error", IntentPackController.BAD_BODY);
+        assertThat(controller.unreadable(unreadable, limit).getStatusCode().value()).isEqualTo(400);
     }
 }

@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * What a config pack item says, in plain lines for the admin who approves it (build order step 45). Every line is
@@ -17,6 +19,11 @@ public final class PackSays {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /** The gateway's own units, each with the word for one of it (build order step 62). */
+    private static final Map<String, String> OWN_ONES = Map.of("values", "value", "calls", "call", "minutes", "minute");
+    /** A kind's title names one of its values: "A flight", "An email address". */
+    private static final Pattern ONE_TITLE = Pattern.compile("^(?:A|An) (\\S.*)$");
+
     private PackSays() {
     }
 
@@ -26,6 +33,17 @@ public final class PackSays {
      * @param titles the titles of the door's items, by section and key ({@code "KIND/x"})
      */
     public static List<String> lines(PackSection section, String bodyJson, Map<String, String> titles) {
+        return lines(section, bodyJson, titles, Map.of());
+    }
+
+    /**
+     * The lines for one item, with the titles of the door's kinds by their plural, so a limit of 1 reads "1 flight".
+     *
+     * @param titles     the titles of the door's items, by section and key ({@code "KIND/x"})
+     * @param kindTitles the titles of the door's kinds, by the plural they are counted in ({@code "flights"})
+     */
+    public static List<String> lines(PackSection section, String bodyJson, Map<String, String> titles,
+                                     Map<String, String> kindTitles) {
         JsonNode b;
         try {
             b = MAPPER.readTree(bodyJson);
@@ -43,11 +61,41 @@ public final class PackSays {
                     out.add("When the number is one: " + b.path("textOne").asText());
                 }
             }
-            case LIMIT -> out.add("At most " + b.path("value").asText("") + " " + b.path("unit").asText("") + ".");
+            case LIMIT -> {
+                String unit = b.path("unit").asText("");
+                boolean one = b.path("value").isIntegralNumber() && b.path("value").asLong() == 1;
+                out.add("At most " + b.path("value").asText("") + " " + (one ? one(unit, kindTitles) : unit) + ".");
+            }
             case APPROVAL -> approval(b, titles, out);
             case RELATION -> relation(b, titles, out);
         }
         return List.copyOf(out);
+    }
+
+    /**
+     * The word for one of a limit's unit (build order step 62), so a limit of 1 reads "1 flight", not "1 flights": the
+     * gateway's own units' words, and a kind's read from its title ("A flight": "flight", "An email address": "email
+     * address"). A unit with no such word reads as one value, which every kind's value is.
+     *
+     * @param kindTitles the titles of the door's kinds, by the plural they are counted in
+     */
+    public static String one(String unit, Map<String, String> kindTitles) {
+        if (unit == null || unit.isBlank()) {
+            return unit;
+        }
+        String own = OWN_ONES.get(unit);
+        if (own != null) {
+            return own;
+        }
+        String title = kindTitles == null ? null : kindTitles.get(unit);
+        Matcher m = title == null ? null : ONE_TITLE.matcher(title.strip());
+        if (m == null || !m.matches()) {
+            return "value";
+        }
+        String rest = m.group(1);
+        // An initialism keeps its capitals ("A PNR code"); any other word starts small, as it reads mid-sentence.
+        return rest.length() > 1 && Character.isUpperCase(rest.charAt(1)) ? rest
+                : Character.toLowerCase(rest.charAt(0)) + rest.substring(1);
     }
 
     private static void kind(JsonNode b, List<String> out) {

@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
+import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
@@ -123,8 +124,16 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     // Editing a text's wording (build order step 54).
     static final String NOT_WORDING = "Only a text's wording can be edited here; the rest of a config pack comes from "
             + "its file.";
-    static final String NO_EDIT = "No edit of this text is waiting for approval.";
+    static final String NO_EDIT = "No edit of this item is waiting for approval.";
     static final String EDIT_REFUSED = "This wording can't be saved yet.";
+    // Editing a limit's number (build order step 62).
+    static final String NOT_LIMIT = "Only a limit's number can be edited here; the rest of a config pack comes from "
+            + "its file.";
+    static final String LIMIT_REFUSED = "This limit can't be saved yet.";
+    static final String LIMIT_RANGE = "The limit must be a whole number from 1 to %d, the most this gateway allows.";
+    static final String LIMIT_UNREADABLE = "This limit's content can't be read, so it can't be edited. Install its "
+            + "pack again.";
+    static final String LIMIT_UNIT_CHANGED = "This limit is counted in %s now, but the edit counts it in %s.";
     static final String WRITE_TEXT = "Write the text: 1 to %d characters on one line.";
     static final String TEXT_TOO_LONG = "The text must be 1 to %d characters on one line.";
     static final String ONE_TOO_LONG = "The wording for one must be 1 to %d characters on one line.";
@@ -291,6 +300,10 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private record KindsFor(List<IntentPackItemEntity> rows, DoorKinds kinds) {
     }
 
+    /** A door's request limits, worked out from one copy of the tenant's items (build order step 62). */
+    private record LimitsFor(List<IntentPackItemEntity> rows, Map<String, Integer> limits) {
+    }
+
     private final IntentPackItemRepository items;
     private final IntentPackEventRepository events;
     private final PackFiles files;
@@ -304,6 +317,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
     private final Map<String, WordingFor> worded = new ConcurrentHashMap<>();
     private final Map<String, KindsFor> kinded = new ConcurrentHashMap<>();
+    private final Map<String, LimitsFor> limited = new ConcurrentHashMap<>();
     private final Map<String, List<PackValidator.Finding>> checkedAlone = Collections.synchronizedMap(
             new LinkedHashMap<>(16, 0.75f, true) {
                 @Override
@@ -504,6 +518,55 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             }
         }
         return PackKinds.doorKinds(byKey, forms, p.pack());
+    }
+
+    /**
+     * The request limits a door's pack has in force (build order step 62): the value of each limit item an admin
+     * approved, by key; a limit the pack doesn't set, or whose value can't be read or is below one, isn't listed (the
+     * gateway's own applies). The gateway's ceilings are the caller's to apply. Worked out once for each copy of the
+     * tenant's items. Never throws: when the items can't be read and none were read before, the door sets no limits.
+     */
+    public Map<String, Integer> limits(String tenant, String door) {
+        if (tenant == null || tenant.isBlank() || door == null || door.isBlank()) {
+            return Map.of();
+        }
+        try {
+            List<IntentPackItemEntity> rows = rows(tenant);
+            String at = tenant + '\u0000' + door;
+            LimitsFor held = limited.get(at);
+            if (held != null && held.rows() == rows) {
+                return held.limits();
+            }
+            Map<String, Integer> l = limitsOf(view(tenant, door, rows));
+            if (limited.size() >= KEPT_WORDING) {
+                limited.clear();
+            }
+            limited.put(at, new LimitsFor(rows, l));
+            return l;
+        } catch (Exception e) {
+            warnRead(tenant, e);
+            return Map.of();
+        }
+    }
+
+    /** The values of a door's limit items in force, by key; one that can't be read, or is below one, is left out. */
+    static Map<String, Integer> limitsOf(DoorPack p) {
+        Map<String, Integer> out = new LinkedHashMap<>();
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.LIMIT || i.state() != State.IN_FORCE
+                    || DoorLimits.unitOf(i.row().getItemKey()) == null) {
+                continue;
+            }
+            try {
+                JsonNode v = MAPPER.readTree(i.row().getBody()).path("value");
+                if (v.canConvertToInt() && v.isIntegralNumber() && v.asInt() >= 1) {
+                    out.put(i.row().getItemKey(), v.asInt());
+                }
+            } catch (Exception e) {
+                // Left out: the gateway's own applies.
+            }
+        }
+        return Collections.unmodifiableMap(out);
     }
 
     /**
@@ -1087,9 +1150,9 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             }
             LabelStore.TenantLabels deciding = labels.deciding(tenant);
             if (r.hasProposal()) {
-                WordingCheck c = checkWaitingEdit(r);
-                if (!c.ok()) {
-                    return new Refused(EDIT_REFUSED, c.problems());
+                List<String> problems = waitingEditProblems(r);
+                if (!problems.isEmpty()) {
+                    return new Refused(refusedEdit(r), problems);
                 }
                 String refused = approveEdit(r, deciding, at, adminSub, adminName, why);
                 return refused != null ? new Refused(refused) : new Done(List.of(r), Map.of());
@@ -1168,9 +1231,9 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     continue;
                 }
                 if (r.hasProposal()) {
-                    WordingCheck c = checkWaitingEdit(r);
-                    String refused = c.ok() ? approveEdit(r, deciding, at, adminSub, adminName, why)
-                            : String.join(" ", c.problems());
+                    List<String> problems = waitingEditProblems(r);
+                    String refused = problems.isEmpty() ? approveEdit(r, deciding, at, adminSub, adminName, why)
+                            : String.join(" ", problems);
                     if (refused != null) {
                         skipped.put(r.getTitle(), refused);
                     } else {
@@ -1373,6 +1436,23 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         return new WordingCheck(key, t, one, problems, warnings);
     }
 
+    /**
+     * What stops a waiting edit from being approved, checked again as it is approved: the gateway's checks, and its
+     * limits, may have changed since it was saved. Empty when nothing does.
+     */
+    private List<String> waitingEditProblems(IntentPackItemEntity r) {
+        if (PackSection.LIMIT.name().equals(r.getSection())) {
+            return limitProblems(r, r.getProposedBody());
+        }
+        WordingCheck c = checkWaitingEdit(r);
+        return c.ok() ? List.of() : c.problems();
+    }
+
+    /** Why a waiting edit can't be approved, in one line for the admin; the wording's, or the limit's. */
+    private static String refusedEdit(IntentPackItemEntity r) {
+        return PackSection.LIMIT.name().equals(r.getSection()) ? LIMIT_REFUSED : EDIT_REFUSED;
+    }
+
     /** A waiting edit, checked again as it is approved: the gateway's checks may have changed since it was saved. */
     private WordingCheck checkWaitingEdit(IntentPackItemEntity r) {
         Optional<WordingKey> key = WordingKey.of(r.getItemKey());
@@ -1497,6 +1577,138 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         }, done -> audit(tenant, door, "EDIT_DROPPED", done, null, null, adminSub, adminName, why, requestId));
     }
 
+    /** The most a limit may be at any door: the gateway's own (its ceiling); 0 for a key that isn't a limit. */
+    public int ceilingOf(String key) {
+        Integer c = ceilings.limits().get(key);
+        return c == null ? 0 : c;
+    }
+
+    /**
+     * What stops this content from being a limit item's number: it must keep the item's unit and be a whole number
+     * from 1 to the gateway's own. Empty when nothing does.
+     */
+    private List<String> limitProblems(IntentPackItemEntity r, String json) {
+        if (DoorLimits.unitOf(r.getItemKey()) == null) {
+            return List.of(NOT_LIMIT);
+        }
+        String unit;
+        try {
+            unit = MAPPER.readTree(r.getBody()).path("unit").asText(null);
+        } catch (Exception e) {
+            unit = null;
+        }
+        if (unit == null || unit.isBlank()) {
+            return List.of(LIMIT_UNREADABLE);
+        }
+        JsonNode b;
+        try {
+            b = json == null ? null : MAPPER.readTree(json);
+        } catch (Exception e) {
+            b = null;
+        }
+        int ceiling = ceilingOf(r.getItemKey());
+        JsonNode v = b == null ? null : b.path("value");
+        if (v == null || !v.isIntegralNumber() || !v.canConvertToInt() || v.asInt() < 1 || v.asInt() > ceiling) {
+            return List.of(String.format(LIMIT_RANGE, ceiling));
+        }
+        String editUnit = b.path("unit").asText(null);
+        if (!unit.equals(editUnit)) {
+            return List.of(String.format(LIMIT_UNIT_CHANGED, unit, editUnit == null ? "nothing" : editUnit));
+        }
+        return List.of();
+    }
+
+    /**
+     * An admin sets a limit's number on a door (build order step 62), within the gateway's own: the same rules as a
+     * text's wording. A draft's number changes at once: it decides nothing until an admin approves it. An approved
+     * limit keeps deciding while the edit waits beside it for an admin's approval; an edit back to the approved number
+     * drops the waiting edit. The limit keeps its unit; only its number changes.
+     */
+    public Result editLimit(String tenant, String door, UUID id, long expectedVersion, Integer value, String reason,
+                            String adminSub, String adminName, String requestId) {
+        if (!validReason(reason)) {
+            return new Invalid(BAD_REASON);
+        }
+        if (id == null) {
+            return new NotFound();
+        }
+        String why = reason.strip();
+        return write(tenant, (at) -> {
+            IntentPackItemEntity r = items.findById(id).orElse(null);
+            if (r == null || !tenant.equals(r.getWsTenantName()) || !door.equals(r.getDoorClientId())) {
+                return new NotFound();
+            }
+            if (r.getVersion() != expectedVersion) {
+                return new Conflict(r.getVersion());
+            }
+            if (IntentPackItemEntity.RETIRED.equals(r.getStatus())) {
+                return new Refused(RETIRED_ITEM);
+            }
+            if (!PackSection.LIMIT.name().equals(r.getSection()) || DoorLimits.unitOf(r.getItemKey()) == null) {
+                return new Refused(NOT_LIMIT);
+            }
+            String unit;
+            try {
+                unit = MAPPER.readTree(r.getBody()).path("unit").asText(null);
+            } catch (Exception e) {
+                unit = null;
+            }
+            if (unit == null || unit.isBlank()) {
+                return new Refused(LIMIT_UNREADABLE);
+            }
+            ObjectNode body = MAPPER.createObjectNode();
+            if (value != null) {
+                body.put("value", value.intValue());
+            }
+            body.put("unit", unit);
+            byte[] canonical = CanonicalJson.bytes(body);
+            String json = new String(canonical, java.nio.charset.StandardCharsets.UTF_8);
+            List<String> problems = limitProblems(r, json);
+            if (!problems.isEmpty()) {
+                return new Refused(LIMIT_REFUSED, problems);
+            }
+            String s256 = CanonicalJson.s256(canonical);
+            if (!IntentPackItemEntity.APPROVED.equals(r.getStatus())) {
+                if (s256.equals(r.getBodyS256())) {
+                    return new Unchanged();
+                }
+                r.setBody(json);
+                r.setBodyS256(s256);
+                r.setVersion(r.getVersion() + 1);
+                stamp(r, at, adminSub, adminName, why);
+                items.save(r);
+                event(r, IntentPackEventEntity.EDITED, at, adminSub, adminName, why, null, null, json);
+                return new Done(List.of(r), Map.of());
+            }
+            if (s256.equals(r.getBodyS256())) {
+                if (!r.hasProposal()) {
+                    return new Unchanged();
+                }
+                String dropped = r.getProposedBody();
+                clearProposal(r);
+                r.setVersion(r.getVersion() + 1);
+                stamp(r, at, adminSub, adminName, why);
+                items.save(r);
+                event(r, IntentPackEventEntity.EDIT_DROPPED, at, adminSub, adminName, why, null, null, dropped);
+                return new Done(List.of(r), Map.of());
+            }
+            if (s256.equals(r.getProposedBodyS256())) {
+                return new Unchanged();
+            }
+            r.setProposedBody(json);
+            r.setProposedBodyS256(s256);
+            r.setProposedAt(at);
+            r.setProposedBy(cut(adminSub, 255));
+            r.setProposedByName(cut(adminName, 255));
+            r.setProposedReason(cut(why, 500));
+            r.setVersion(r.getVersion() + 1);
+            stamp(r, at, adminSub, adminName, why);
+            items.save(r);
+            event(r, IntentPackEventEntity.EDITED, at, adminSub, adminName, why, null, null, json);
+            return new Done(List.of(r), Map.of());
+        }, done -> audit(tenant, door, "EDITED", done, null, null, adminSub, adminName, why, requestId));
+    }
+
     /** An edited wording, checked, with samples of it as people would read it (none when it can't be saved). */
     public record Preview(WordingCheck check, List<WordingSamples.Sample> samples) {
     }
@@ -1506,10 +1718,11 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
      * in the door's words with the edit in place. Empty when the door has no such text.
      *
      * @param doorName    the door's name, as {door} reads
-     * @param defaultRoom how many values an open request may look up where the door's pack sets no limit
+     * @param room     how many values an open request may look up at the door, as its limits in force say (build
+     *                 order step 62)
      */
     public Optional<Preview> preview(String tenant, String door, String doorName, UUID id, String text,
-                                     String textOne, long defaultRoom) {
+                                     String textOne, long room) {
         Optional<IntentPackItemEntity> found = item(tenant, id).filter(r -> door.equals(r.getDoorClientId())
                 && !IntentPackItemEntity.RETIRED.equals(r.getStatus())
                 && PackSection.WORDING.name().equals(r.getSection()));
@@ -1524,7 +1737,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         }
         DoorPack p = door(tenant, door);
         Wording w = wordingOf(p).named(doorName).with(key, new Wording.Text(c.text(), c.textOne()));
-        return Optional.of(new Preview(c, WordingSamples.of(key, w, directionsOf(p), roomOf(p, defaultRoom))));
+        return Optional.of(new Preview(c, WordingSamples.of(key, w, directionsOf(p), room)));
     }
 
     /** The directions a door's pack names for its changes, as it names them, in the pack's order. */
@@ -1544,23 +1757,6 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             }
         }
         return List.copyOf(out);
-    }
-
-    /** How many values an open request may look up at a door: its pack's limit, else the gateway's. */
-    static long roomOf(DoorPack p, long fallback) {
-        for (ItemView i : p.items()) {
-            if (i.section() == PackSection.LIMIT && "open-room".equals(i.row().getItemKey())) {
-                try {
-                    long v = MAPPER.readTree(i.row().getBody()).path("value").asLong(0);
-                    if (v > 0) {
-                        return v;
-                    }
-                } catch (Exception e) {
-                    // The gateway's own number.
-                }
-            }
-        }
-        return fallback;
     }
 
     /** The text a shipped pack gives an item, as stored, or null when the pack file has none (or isn't shipped). */

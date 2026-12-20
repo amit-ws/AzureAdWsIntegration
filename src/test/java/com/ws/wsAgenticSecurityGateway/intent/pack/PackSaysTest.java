@@ -93,6 +93,37 @@ class PackSaysTest {
     }
 
     @Test
+    @DisplayName("A limit of 1 reads in the singular: the gateway's own units, and each kind's from its title (step 62)")
+    void oneOfAUnit() {
+        Map<String, String> kinds = Map.of("companies", "A company", "email addresses", "An email address",
+                "customers' email addresses", "A customer's email address", "pnr codes", "A PNR code",
+                "tickets", "Ticket", "fares", "An  ");
+        assertThat(PackSays.one("minutes", kinds)).isEqualTo("minute");
+        assertThat(PackSays.one("calls", kinds)).isEqualTo("call");
+        assertThat(PackSays.one("values", kinds)).isEqualTo("value");
+        assertThat(PackSays.one("companies", kinds)).isEqualTo("company");
+        assertThat(PackSays.one("email addresses", kinds)).isEqualTo("email address");
+        assertThat(PackSays.one("customers' email addresses", kinds)).isEqualTo("customer's email address");
+        assertThat(PackSays.one("pnr codes", kinds)).as("an initialism keeps its capitals").isEqualTo("PNR code");
+        assertThat(PackSays.one("tickets", kinds)).as("a title that doesn't name one value").isEqualTo("value");
+        assertThat(PackSays.one("fares", kinds)).isEqualTo("value");
+        assertThat(PackSays.one("flights", kinds)).as("no such kind").isEqualTo("value");
+        assertThat(PackSays.one("flights", null)).isEqualTo("value");
+        assertThat(PackSays.one(null, kinds)).isNull();
+
+        assertThat(PackSays.lines(PackSection.LIMIT, "{\"value\":1,\"unit\":\"companies\"}", Map.of(), kinds))
+                .containsExactly("At most 1 company.");
+        assertThat(PackSays.lines(PackSection.LIMIT, "{\"value\":3,\"unit\":\"companies\"}", Map.of(), kinds))
+                .containsExactly("At most 3 companies.");
+        assertThat(PackSays.lines(PackSection.LIMIT, "{\"value\":1,\"unit\":\"minutes\"}", Map.of(), kinds))
+                .containsExactly("At most 1 minute.");
+        assertThat(PackSays.lines(PackSection.LIMIT, "{\"value\":11,\"unit\":\"minutes\"}", Map.of(), kinds))
+                .containsExactly("At most 11 minutes.");
+        assertThat(PackSays.lines(PackSection.LIMIT, "{\"value\":1,\"unit\":\"companies\"}", Map.of()))
+                .as("without the door's kinds").containsExactly("At most 1 value.");
+    }
+
+    @Test
     @DisplayName("An item whose content can't be read says so instead of failing the page")
     void unreadable() {
         assertThat(PackSays.lines(PackSection.KIND, "{not json", Map.of())).containsExactly(

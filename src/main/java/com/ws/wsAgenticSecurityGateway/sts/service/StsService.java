@@ -36,7 +36,11 @@ import java.util.UUID;
 @Slf4j
 public class StsService {
 
-    private static final long DEFAULT_TTL_SECONDS = 120;
+    /**
+     * How long a token the gateway issues for one step lasts, in seconds, when the caller names no lifetime: the one
+     * copy of this number (build order step 62), which the hop minter and the request state's clean-up read too.
+     */
+    public static final long TOKEN_SECONDS = 120;
     /** The claim carrying the person's request (run) a token's hop belongs to (M0b). */
     public static final String RUN_ID_CLAIM = "run_id";
     /** The door the person's request came through (build order step 44); read by the door registry. */
@@ -61,7 +65,7 @@ public class StsService {
         }
 
         Instant now = Instant.now();
-        long ttl = req.ttlSeconds() > 0 ? req.ttlSeconds() : DEFAULT_TTL_SECONDS;
+        long ttl = req.ttlSeconds() > 0 ? req.ttlSeconds() : TOKEN_SECONDS;
         Instant exp = now.plusSeconds(ttl);
         String jti = UUID.randomUUID().toString();
 
