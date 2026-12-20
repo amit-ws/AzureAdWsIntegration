@@ -409,7 +409,9 @@ class LabelPreviewDbTest {
                 .body()).containsEntry("days", 4).containsEntry("setBy", "gw-admin-2");
 
         IntentLabelDraftEntity late = draft(tenant, "alphavantage", "GLOBAL_QUOTE");
-        late.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC).minusDays(10));
+        // At the precision the database keeps (microseconds): on Linux the clock also gives nanoseconds, which the
+        // stored time drops, so the due date read back would differ from one worked out from this value.
+        late.setCreatedAt(LocalDateTime.now(ZoneOffset.UTC).minusDays(10).truncatedTo(ChronoUnit.MICROS));
         drafts.saveAndFlush(late);
 
         Map<String, Object> after = queue(tenant, "alphavantage");
