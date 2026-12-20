@@ -338,6 +338,10 @@ public class ApprovalService {
                 item.put("tool", tool);
                 item.put("status", statusWord(o.hold(), now));
                 item.put("message", statusMessage(o, now, w));
+                // Build order step 53: the label and its meaning every screen shows, and who asked.
+                item.put("label", label(o, now, w));
+                item.put("meaning", meaning(o, now, w));
+                item.put("ruleKind", ruleKind(o.env()));
                 if (withdrawn(o.hold())) {
                     item.put("withdrawn", true);
                 }
@@ -1064,6 +1068,10 @@ public class ApprovalService {
         card.put("ref", ref(h.id()));
         card.put("kind", question ? "continue" : "action");
         card.put("title", title(h.card(), said));
+        // Build order step 53: the label and its meaning every screen shows, and who asked.
+        card.put("label", label(o, now, said));
+        card.put("meaning", meaning(o, now, said));
+        card.put("ruleKind", ruleKind(env));
         card.put("reason", sentence(env.reason()));
         // Build order step 20: the reason came from an admin's ask policy, so the page can say whose words they are.
         card.put("reasonBy", HoldService.adminReason(h.card(), env.reason()) ? "admin" : null);
@@ -1270,6 +1278,64 @@ public class ApprovalService {
         return out;
     }
 
+    /**
+     * Where an action stands, as one short label (build order step 53): the same on the request box, the My requests
+     * page and the approvals page, in the words of the app the request came through.
+     */
+    static String label(Owned o, Instant now, Wording w) {
+        StoredHold h = o.hold();
+        boolean question = h.kind() == HoldKind.BUDGET;
+        return switch (statusWord(h, now)) {
+            case "waiting" -> "Waiting for you";
+            case "running" -> "Running";
+            case "done" -> question ? "Continued" : "Approved";
+            case "failed" -> question ? "Continued, but the " + w.call() + " didn't go through"
+                    : "Approved, but it didn't go through";
+            case "unknown" -> question ? "Continued; whether the " + w.call() + " ran is unknown"
+                    : "Approved; whether it ran is unknown";
+            case "declined" -> "Declined";
+            case "expired" -> "Expired";
+            // One an administrator withdrew, alone or by ending its request, says so (step 13); one withdrawn because
+            // its request ran a step while task checks were off says "Withdrawn", even a "continue?" one.
+            default -> withdrawnByAdmin(h) ? "Withdrawn by an administrator"
+                    : question && !withdrawn(h) ? "Stopped" : "Withdrawn";
+        };
+    }
+
+    /**
+     * What an action's state means for its request, and what the person can do (build order step 53): for one nobody
+     * answered in time, that nothing more ran and they can send their message again; for a "continue?" question still
+     * waiting, what each answer does. Null for any other, in the words of the app the request came through.
+     */
+    static String meaning(Owned o, Instant now, Wording w) {
+        StoredHold h = o.hold();
+        boolean question = h.kind() == HoldKind.BUDGET;
+        boolean carriesCall = o.env().call() != null;
+        String status = statusWord(h, now);
+        if ("expired".equals(status)) {
+            if (!question) {
+                return "Nobody answered in time, so nothing ran. Send your message again if you still want it.";
+            }
+            return carriesCall
+                    ? "Nobody answered in time, so the waiting " + w.call() + " didn't run and this request got no more "
+                    + w.calls() + ". Send your message again if you still want them."
+                    : "Nobody answered in time, so this request got no more " + w.calls() + ". Send your message "
+                    + "again if you still want them.";
+        }
+        if ("waiting".equals(status) && question) {
+            return carriesCall
+                    ? "Continue allows more " + w.calls() + " for this request and runs the waiting " + w.call()
+                    + " once (its result shows on the approvals page). Stop ends this request."
+                    : "Continue allows more " + w.calls() + " for this request. Stop ends this request.";
+        }
+        return null;
+    }
+
+    /** Who asked the person about an action (build order step 53): the gateway's own rules, or an administrator's. */
+    static String ruleKind(HoldEnvelope env) {
+        return com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.ofAsk(env != null ? env.askedBy() : null).name();
+    }
+
     static String statusWord(StoredHold h, Instant now) {
         return switch (h.status()) {
             case PENDING -> h.pendingAt(now) ? "waiting" : "expired";
@@ -1337,7 +1403,7 @@ public class ApprovalService {
         payload.put("warningShown", env.flags() != null && (env.flags().outsideContent() || env.flags().fallback()
                 || env.flags().labelBroken()));
         payload.put("signedInSecondsAgo", ApprovalGuard.signedInSecondsAgo(p, Instant.now()));
-        payload.put("channel", "console");
+        payload.put("channel", appOf(p)); // the app the person answered in, their door's approvals channel (step 53)
         payload.put("runCorrelationId", runCorrelationId);
         payload.put("heldCorrelationId", env.correlationId());
         payload.putAll(extra);

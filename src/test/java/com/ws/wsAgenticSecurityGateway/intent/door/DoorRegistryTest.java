@@ -442,6 +442,30 @@ class DoorRegistryTest {
     }
 
     @Test
+    @DisplayName("a door's sentences use its display name (build order step 53): kept once it is removed; none for an "
+            + "app that is no door, another tenant's door, or the default door's placeholder name")
+    void nameOf() {
+        DoorRegistry r = started();
+        assertThat(r.nameOf("acme", CONSOLE)).contains("Agent console");
+        DoorRegistry.Door d = addDirect(r, "watch");
+        assertThat(r.nameOf("acme", DIRECT)).contains("Direct tool calls");
+        saved(r.remove("acme", d.id(), 1L, REASON, "s", "n", null));
+        assertThat(r.nameOf("acme", DIRECT)).as("its old records still name it").contains("Direct tool calls");
+        assertThat(r.nameOf("acme", PORTAL)).isEmpty();
+        assertThat(r.nameOf("beta", DIRECT)).as("another tenant's").isEmpty();
+        assertThat(r.nameOf(null, CONSOLE)).isEmpty();
+        assertThat(r.nameOf("acme", null)).isEmpty();
+        assertThat(r.nameOf("acme", " ")).isEmpty();
+
+        IntentProperties unnamed = new IntentProperties();
+        unnamed.setFrontDoorName(null);
+        DoorRegistry placeholder = new DoorRegistry(unnamed, doors, history, issuers, audit,
+                TransactionOperations.withoutTransaction(), events, clock);
+        assertThat(placeholder.door("acme", CONSOLE).orElseThrow().name()).isEqualTo(DoorRegistry.DEFAULT_NAME);
+        assertThat(placeholder.nameOf("acme", CONSOLE)).as("the placeholder isn't a name to show").isEmpty();
+    }
+
+    @Test
     @DisplayName("a tenant can have at most 50 doors")
     void tooMany() {
         DoorRegistry r = started();

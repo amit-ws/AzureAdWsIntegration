@@ -64,7 +64,7 @@ public class ApprovalGuard {
     static final long FUTURE_SKEW_SECONDS = 60;
     static final int MAX_SUB = 256;
 
-    static final String NOT_A_PERSON = "Approvals need your own sign-in from the console.";
+    static final String NOT_A_PERSON = "Approvals need your own sign-in, in an app where you answer approvals.";
     static final String STALE_SIGN_IN = "Please sign in again to approve: approving needs a recent sign-in.";
 
     /**
@@ -230,7 +230,7 @@ public class ApprovalGuard {
         if (!personApp(tenant, client)) {
             return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, seen, "not one of the tenant's apps for people");
         }
-        if (!isPerson(jwt, username)) {
+        if (!isPerson(jwt, username, tenant)) {
             return refuse(403, "NOT_A_PERSON", NOT_A_PERSON, null, seen, "a machine's token");
         }
         if (seen == null) {
@@ -250,8 +250,9 @@ public class ApprovalGuard {
         if (recentSignIn) {
             if (authTime == null) {
                 if (warnedNoSignInTime.compareAndSet(false, true)) {
-                    log.warn("Approvals: the console's sign-in carries no sign-in time (auth_time), so nothing can be "
-                            + "approved. Give the console's Keycloak client the 'basic' scope.");
+                    log.warn("Approvals: the sign-in of app {} carries no sign-in time (auth_time), so nothing can be "
+                            + "approved in it. Give that app's client the scope that adds the sign-in time (in "
+                            + "Keycloak, 'basic').", client);
                 }
                 return stepUp(person, "NO_SIGN_IN_TIME", "the token has no sign-in time");
             }
@@ -295,8 +296,14 @@ public class ApprovalGuard {
         return refuse(401, why, STALE_SIGN_IN, header, person, detail);
     }
 
-    private boolean isPerson(Jwt jwt, String username) {
-        if (username != null && username.toLowerCase(Locale.ROOT).startsWith("service-account-")) {
+    private boolean isPerson(Jwt jwt, String username, String tenant) {
+        // The start of a machine account's user name comes from the tenant's sign-in settings (build order step 53).
+        String prefix = authConfig != null ? authConfig.machineAccountPrefix(tenant) : null;
+        if (prefix == null) {
+            prefix = AuthConfigService.DEFAULT_MACHINE_ACCOUNT_PREFIX;
+        }
+        if (!prefix.isEmpty() && username != null
+                && username.toLowerCase(Locale.ROOT).startsWith(prefix.toLowerCase(Locale.ROOT))) {
             return false;
         }
         for (String claim : CLIENT_CLAIMS) {

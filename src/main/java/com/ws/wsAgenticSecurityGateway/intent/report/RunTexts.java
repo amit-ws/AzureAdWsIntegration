@@ -208,6 +208,20 @@ final class RunTexts {
         return ids.equals(List.of("EVAL_ERROR")) ? ReasonCode.CHECK_FAILED.name() : ReasonCode.RULE_BLOCKED.name();
     }
 
+    /**
+     * Who decided a step (build order step 53), as every screen names it: the gateway's own rules about the request,
+     * an administrator's policy, no policy, or a check that didn't finish; null for a step no rule refused or held,
+     * and for one an earlier answer decided.
+     */
+    static String ruleKind(String decision, List<String> ids) {
+        if (ids != null && ids.contains(RunSteps.ONCE_ONLY)) {
+            return null;
+        }
+        com.ws.wsAgenticSecurityGateway.intent.model.RuleKind kind =
+                com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.of(decision, ids != null ? ids : List.of());
+        return kind != null ? kind.name() : null;
+    }
+
     /** Whether the check gave a reason of its own: by its code, or by its words on records from before codes. */
     private static boolean ownReason(String reasonFact, String reasonCode) {
         if (reasonFact == null || reasonFact.isBlank()) {

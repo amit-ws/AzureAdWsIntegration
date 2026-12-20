@@ -152,7 +152,7 @@ request: (none)
 1         market-data -> broker_market_data {"function":"GLOBAL_QUOTE","symbol":"TSLA"} [own]
           DENY by intent-no-valid-task; not sent
           agent: [-33003] Policy decision: access denied: tool 'broker_market_data' on server 'broker' — Policy violation: This step isn't part of a current request from the person (there is none, or it ended or was stopped), so it was not run.
-          reason: this step isn't part of a request from the console
+          reason: this step isn't part of a request from the app
           facts: On=true ReasonCode=NO_TASK SealOutcome=NONE TaskStatus=NONE TaskValid=false WordsOutcome=NONE
                  WordsWrongPlace=false
 end: no request
@@ -1822,7 +1822,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
 1.1       advisor -> market-data.quote {"input":"share me tesla stock news, and its pricing"} [wrong_place]
           DENY by intent-words-wrong-place; not sent
           agent: [-33003] Policy decision: access denied: skill 'market-data.quote' on server 'market-data' — Policy violation: Only the app the person typed in can pass on their words, so this step was not run.
-          reason: the person's words came from somewhere other than the console
+          reason: the person's words came from somewhere other than the app
           facts: AnySend=false BudgetQuestionPending=false BudgetReached=false ChangeInResearch=false ChangeNotConfirmed=false
                  Effect=HANDOVER Fallback=false Handover=false LabelBroken=false Loop=false LoopCount=1 OffTask=false On=true
                  OpenTargetsUsed=0 OpenTask=false OutsideContentRead=false ReasonCode=WORDS_WRONG_PLACE SealOutcome=CARRIED
@@ -1832,7 +1832,7 @@ request: READ; closed; companies TSLA (mapped); side -; quantity -; no send; cap
           not reached: the call above it wasn't sent
 end: request ACTIVE; steps used 1; unnamed companies looked up 0; extra allowances 0; outside content none; continue? question none
 step list:
-  BLOCKED agent market-data.quote: your words were passed on by something other than this console
+  BLOCKED agent market-data.quote: your words were passed on by something other than the app
   DONE agent advisor.analyze (from you)
 holds: none
 -- intent off

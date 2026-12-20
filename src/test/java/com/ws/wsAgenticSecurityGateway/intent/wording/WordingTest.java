@@ -76,6 +76,33 @@ class WordingTest {
     }
 
     @Test
+    @DisplayName("step 53: any text may name the door it belongs to, by the door's display name; with none, 'the app'")
+    void doorName() {
+        Wording w = of(WordingKey.CARD_CHANGE_TO_CONFIRM, "Confirm this change in {door}");
+        assertThat(w.named("Support desk").text(WordingKey.CARD_CHANGE_TO_CONFIRM))
+                .isEqualTo("Confirm this change in Support desk");
+        assertThat(w.text(WordingKey.CARD_CHANGE_TO_CONFIRM)).isEqualTo("Confirm this change in the app");
+        assertThat(w.named("Support desk").pack()).as("the pack's words kept").isEqualTo("test-pack");
+        assertThat(w.named(null).door()).isEqualTo(Wording.NO_DOOR_NAME).isEqualTo("the app");
+        assertThat(w.named("   ").door()).isEqualTo("the app");
+        assertThat(w.named("x".repeat(81)).door()).as("too long to be a name").isEqualTo("the app");
+        assertThat(w.named(" Support desk ").door()).isEqualTo("Support desk");
+        assertThat(w.named("{calls} desk").text(WordingKey.CARD_CHANGE_TO_CONFIRM)).as("a name goes in as it is")
+                .isEqualTo("Confirm this change in {calls} desk");
+        assertThat(Wording.NEUTRAL.named("Support desk").reason(ReasonCode.NO_TASK).text())
+                .isEqualTo("this step isn't part of a request from Support desk");
+        // A pack may use it in any text but the call nouns themselves.
+        assertThat(WordingLint.problems("Confirm this change in {door}",
+                WordingKey.CARD_CHANGE_TO_CONFIRM.allowedFills())).isEmpty();
+        assertThat(WordingKey.CALLS.allowedFills()).doesNotContain(WordingKey.DOOR);
+        for (WordingKey k : WordingKey.values()) {
+            if (k != WordingKey.CALLS) {
+                assertThat(k.allowedFills()).as(k.key()).contains(WordingKey.DOOR);
+            }
+        }
+    }
+
+    @Test
     @DisplayName("a pack text with a fill nobody gives falls back to the neutral default, so nobody reads a brace")
     void unknownFillFallsBack() {
         Wording w = of(WordingKey.DIRECTION_DIFFERS, "you asked to {verb}, not {found}",

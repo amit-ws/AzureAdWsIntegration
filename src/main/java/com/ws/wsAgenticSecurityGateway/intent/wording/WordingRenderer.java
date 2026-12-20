@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.wording;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,8 +33,21 @@ public class WordingRenderer {
     private volatile Instant lastWarn = Instant.EPOCH;
 
     @Autowired
-    public WordingRenderer(PackStore packs, IntentProperties properties) {
-        this(packs::wording, properties::getFrontDoorAzp, false);
+    public WordingRenderer(PackStore packs, IntentProperties properties, DoorRegistry doors) {
+        this((tenant, door) -> packs.wording(tenant, door).named(nameOf(doors, tenant, door)),
+                properties::getFrontDoorAzp, false);
+    }
+
+    /**
+     * A door's display name, which its sentences use instead of a fixed word (build order step 53); null when the door
+     * isn't known or can't be read (its sentences then say "the app").
+     */
+    static String nameOf(DoorRegistry doors, String tenant, String door) {
+        try {
+            return doors.nameOf(tenant, door).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** For tests: words from anywhere, by tenant and door; no default door. */

@@ -26,7 +26,7 @@ public enum ReasonCode {
     ON_TASK(Group.CLEAR, IntentFacts.Values.ON_TASK),
 
     /** The person's words came in on a call other than the one meant for them. */
-    WORDS_WRONG_PLACE(Group.REQUEST, "the person's words came from somewhere other than the console"),
+    WORDS_WRONG_PLACE(Group.REQUEST, "the person's words came from somewhere other than {door}"),
     /** The step's sign-in carries no request. */
     NO_TASK_ON_TOKEN(Group.REQUEST, "this step's token carries no task"),
     /** The step's request reference can't be read. */
@@ -40,7 +40,7 @@ public enum ReasonCode {
     /** The person's words came in, but no request could be made from them. */
     NO_TASK_MADE(Group.REQUEST, "no task could be made for your message"),
     /** The step isn't part of a request that came in through a door. */
-    NO_TASK(Group.REQUEST, "this step isn't part of a request from the console"),
+    NO_TASK(Group.REQUEST, "this step isn't part of a request from {door}"),
     /** The step's request couldn't be checked. */
     TASK_CHECK_FAILED(Group.REQUEST, "the task couldn't be checked"),
     /** The stored request wasn't found. */
@@ -135,7 +135,7 @@ public enum ReasonCode {
     // ── The person's step list ──────────────────────────────────────────────────────────────────────────────
 
     /** The person's words were passed on by something other than the app they typed in. */
-    WORDS_PASSED_ON(Group.STEP, "your words were passed on by something other than this console"),
+    WORDS_PASSED_ON(Group.STEP, "your words were passed on by something other than {door}"),
     /** The request had already been stopped. */
     REQUEST_HAD_STOPPED(Group.STEP, "your request had already been stopped"),
     /** The request ran a step while task checks were off. */
@@ -146,6 +146,8 @@ public enum ReasonCode {
     NO_CURRENT_REQUEST(Group.STEP, "no current request of yours covered this step"),
     /** Outside the request, with no finer reason. */
     OUTSIDE_REQUEST(Group.STEP, "it's outside what you asked for"),
+    /** One of the gateway's rules asked the person, with no finer reason (build order step 53). */
+    APPROVAL_NEEDED(Group.STEP, "it needed your approval"),
 
     /** An administrator's access rule blocked the step. */
     RULE_BLOCKED(Group.RULE, "an access rule blocked it"),
@@ -153,6 +155,10 @@ public enum ReasonCode {
     NO_RULE_ALLOWS(Group.RULE, "no access rule allows this step"),
     /** The gateway couldn't finish checking the step. */
     CHECK_FAILED(Group.RULE, "the gateway couldn't finish checking it"),
+    /** An administrator's approval policy asks the person, and a card waits for them (build order step 53). */
+    RULE_ASKS(Group.RULE, "an approval rule asks you to confirm this action"),
+    /** An administrator's approval policy applies to the step; whether a card waits isn't known. */
+    RULE_APPLIES(Group.RULE, "an approval rule applies to this action"),
 
     /** Sent, and the other side reported a problem. */
     REPORTED_PROBLEM(Group.OUTCOME, "it was sent, but the other side reported a problem"),
@@ -185,6 +191,8 @@ public enum ReasonCode {
     ANSWERS_NOT_CHECKED(Group.HOLD, "it couldn't be checked against your earlier answers"),
     /** The step needed approval but couldn't be held. */
     NOT_HELD(Group.HOLD, "it needed your approval but couldn't be held for it"),
+    /** An allowed step whose same action already waits for the person in this request (build order step 53). */
+    SAME_ACTION_WAITING(Group.HOLD, "the same action is already waiting for your approval"),
 
     /** The person was blocked (a door refused the call; build order step 48). */
     DOOR_PERSON_BLOCKED(Group.DOOR, "your account was blocked by an administrator"),

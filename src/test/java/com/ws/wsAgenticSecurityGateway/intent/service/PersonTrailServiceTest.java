@@ -121,6 +121,16 @@ class PersonTrailServiceTest {
         return (Map<String, Object>) ((Map<String, Object>) row.get("responsePayload")).get("approval");
     }
 
+    /** What a decision row says about its step (build order step 53): its reason, the reason's code, who decided. */
+    @SuppressWarnings("unchecked")
+    private static List<Object> saidOf(Map<String, Object> body, String corr) {
+        Map<String, Object> row = rowsOf(body).stream()
+                .filter(r -> "PDP_DECISION_RENDERED".equals(r.get("eventType")) && corr.equals(r.get("correlationId")))
+                .findFirst().orElseThrow();
+        Map<String, Object> o = (Map<String, Object>) row.get("responsePayload");
+        return java.util.Arrays.asList(o.get("reason"), o.get("reasonCode"), o.get("ruleKind"));
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> read() {
         when(audit.getTraceChain(TRACE)).thenReturn(rows);
@@ -207,7 +217,7 @@ class PersonTrailServiceTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> outcome = (Map<String, Object>) row.get("responsePayload");
         assertThat(outcome).containsOnlyKeys("decision", "denied", "decisionBasis", "hasErrors", "matchedPolicies",
-                "reason", "reasonCode");
+                "reason", "reasonCode", "ruleKind");
         assertThat(outcome).containsEntry("decision", "DENY").containsEntry("denied", true)
                 .containsEntry("decisionBasis", "POLICY_MATCH").containsEntry("hasErrors", false)
                 .containsEntry("reason", "an access rule blocked it").containsEntry("reasonCode", "RULE_BLOCKED");
@@ -378,15 +388,27 @@ class PersonTrailServiceTest {
         Map<String, Object> body = read();
 
         assertThat(approvalOf(body, "held")).isEqualTo(Map.of("waiting", true));
-        assertThat(approvalOf(body, "skill")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HOLDABLE));
-        assertThat(approvalOf(body, "cap")).isEqualTo(Map.of("waiting", false, "reason", StepWords.CAP_REACHED));
-        assertThat(approvalOf(body, "odd")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HELD));
+        assertThat(approvalOf(body, "skill")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HOLDABLE,
+                "reasonCode", "NOT_HOLDABLE"));
+        assertThat(approvalOf(body, "cap")).isEqualTo(Map.of("waiting", false, "reason", StepWords.CAP_REACHED,
+                "reasonCode", "HOLD_CAP_REACHED"));
+        assertThat(approvalOf(body, "odd")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HELD,
+                "reasonCode", "NOT_HELD"));
         assertThat(approvalOf(body, "budget-tool")).isEqualTo(Map.of("waiting", true));
         assertThat(approvalOf(body, "budget-skill")).isEqualTo(Map.of("waiting", false,
-                "reason", "this request needed your OK for more lookups"));
+                "reason", "this request needed your OK for more lookups", "reasonCode", "MORE_CALLS_ASKED"));
         assertThat(approvalOf(body, "same")).isEqualTo(Map.of("waiting", true));
         assertThat(approvalOf(body, "declined")).isEqualTo(Map.of("waiting", false,
-                "reason", StepWords.DECLINED_EARLIER));
+                "reason", StepWords.DECLINED_EARLIER, "reasonCode", "DECLINED_EARLIER"));
+        // Build order step 53: each step also says why, with its code and who decided, as every screen says it.
+        assertThat(saidOf(body, "held")).containsExactly("it needed your approval", "APPROVAL_NEEDED", "REQUEST");
+        assertThat(saidOf(body, "skill")).containsExactly(StepWords.NOT_HOLDABLE, "NOT_HOLDABLE", "ACCESS");
+        assertThat(saidOf(body, "cap")).containsExactly(StepWords.CAP_REACHED, "HOLD_CAP_REACHED", "REQUEST");
+        assertThat(saidOf(body, "budget-tool")).containsExactly("it needed your approval", "APPROVAL_NEEDED",
+                "REQUEST");
+        assertThat(saidOf(body, "same")).containsExactly("the same action is already waiting for your approval",
+                "SAME_ACTION_WAITING", null);
+        assertThat(saidOf(body, "declined")).containsExactly(StepWords.DECLINED_EARLIER, "DECLINED_EARLIER", null);
         // The hold records themselves never come back, nor their references or words.
         assertThat(corrs(body)).noneMatch(c -> c.startsWith("INTENT_HOLD"));
         assertThat(body.toString()).doesNotContain("5e1d7a00", "9a8b7c6d", "needs a person's approval", "p-ask-7");
@@ -403,9 +425,53 @@ class PersonTrailServiceTest {
 
         Map<String, Object> body = read();
 
-        assertThat(approvalOf(body, "off")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HELD));
-        assertThat(approvalOf(body, "watch")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HELD));
+        assertThat(approvalOf(body, "off")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HELD,
+                "reasonCode", "NOT_HELD"));
+        assertThat(approvalOf(body, "watch")).isEqualTo(Map.of("waiting", false, "reason", StepWords.NOT_HELD,
+                "reasonCode", "NOT_HELD"));
+        assertThat(saidOf(body, "off")).containsExactly(StepWords.NOT_HELD, "NOT_HELD", "ACCESS");
         assertThat(body.get("pending")).isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("why each asked step was asked, as its card leads: the request's own reason, or an approval rule")
+    void whyEachAskedStepWasAsked() {
+        checkWith("research", root("sub-amit", true, ISS),
+                valid(ReasonCode.READ_ONLY_REQUEST, "your request was research-only"));
+        decisionIn("research", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-change-in-research']}");
+        hold("research", AuditEventType.INTENT_HOLD_CREATED, "HELD", "TOOL");
+        checkWith("early", root("sub-amit", true, ISS), valid(ReasonCode.SEND_TO_CONFIRM, "sends need your OK"));
+        decisionIn("early", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-any-send']}");
+        check("admin", root("sub-amit", true, ISS));
+        decisionIn("admin", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['p-ask-orders-over-limit']}");
+        hold("admin", AuditEventType.INTENT_HOLD_CREATED, "HELD", "TOOL");
+        check("admin-early", root("sub-amit", true, ISS));
+        decisionIn("admin-early", "ON",
+                "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['p-ask-orders-over-limit']}");
+        checkWith("mixed", root("sub-amit", true, ISS),
+                valid(ReasonCode.READ_ONLY_REQUEST, "your request was research-only"));
+        decisionIn("mixed", "ON", "{'decision':'REQUIRE_APPROVAL','matchedPolicies':['intent-change-in-research',"
+                + "'p-ask-orders-over-limit']}");
+        hold("mixed", AuditEventType.INTENT_HOLD_CREATED, "HELD", "TOOL");
+        check("unsaid", root("sub-amit", true, ISS));
+        decisionIn("unsaid", "ON", "{'decision':'REQUIRE_APPROVAL'}");
+        hold("unsaid", AuditEventType.INTENT_HOLD_CREATED, "HELD", "TOOL");
+
+        Map<String, Object> body = read();
+
+        assertThat(saidOf(body, "research")).containsExactly("your request was research-only", "READ_ONLY_REQUEST",
+                "REQUEST");
+        assertThat(saidOf(body, "early")).as("its hold isn't written yet")
+                .containsExactly("sends need your OK", "SEND_TO_CONFIRM", "REQUEST");
+        assertThat(saidOf(body, "admin")).containsExactly("an approval rule asks you to confirm this action",
+                "RULE_ASKS", "ACCESS");
+        assertThat(saidOf(body, "admin-early")).containsExactly("an approval rule applies to this action",
+                "RULE_APPLIES", "ACCESS");
+        assertThat(saidOf(body, "mixed")).as("the request's reason leads, as on its card")
+                .containsExactly("your request was research-only", "READ_ONLY_REQUEST", "ACCESS");
+        assertThat(saidOf(body, "unsaid")).as("no rule named: an approval rule, as its card reads")
+                .containsExactly("an approval rule asks you to confirm this action", "RULE_ASKS", "ACCESS");
+        assertThat(body.toString()).doesNotContain("p-ask-orders-over-limit");
     }
 
     @Test

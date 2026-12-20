@@ -284,6 +284,47 @@ class StepWordsTest {
     }
 
     @Test
+    @DisplayName("step 53: each row says who decided it, the same way the trail and the Audit page say it")
+    void whoDecided() {
+        assertThat(StepWords.ruleKind(TaskStep.Status.NOT_RUN, "DENY", IntentRules.OFF_TASK))
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.REQUEST);
+        assertThat(StepWords.ruleKind(TaskStep.Status.NOT_RUN, "DENY", "p-finance-7," + IntentRules.OFF_TASK))
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.ACCESS);
+        assertThat(StepWords.ruleKind(TaskStep.Status.NOT_RUN, "DENY", "DEFAULT_DENY"))
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.NONE);
+        assertThat(StepWords.ruleKind(TaskStep.Status.NOT_RUN, "DENY", "EVAL_ERROR"))
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.CHECK);
+        assertThat(StepWords.ruleKind(TaskStep.Status.NOT_RUN, null, null)).as("its check didn't finish")
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.CHECK);
+        assertThat(StepWords.ruleKind(TaskStep.Status.WAITING, "REQUIRE_APPROVAL", IntentRules.ANY_SEND))
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.REQUEST);
+        assertThat(StepWords.ruleKind(TaskStep.Status.WAITING, "REQUIRE_APPROVAL", "p-ask-orders"))
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.ACCESS);
+        assertThat(StepWords.ruleKind(TaskStep.Status.WAITING, "ALLOW", "p-allow")).as("the same action waits")
+                .isNull();
+        assertThat(StepWords.ruleKind(TaskStep.Status.NOT_RUN, "ALLOW", "p-allow")).as("a hold kept it").isNull();
+        assertThat(StepWords.ruleKind(TaskStep.Status.DONE, "ALLOW", "p-allow")).isNull();
+        assertThat(StepWords.ruleKind(TaskStep.Status.FAILED, "ALLOW", "p-allow")).isNull();
+        assertThat(StepWords.ruleKind(null, "DENY", "p-1")).isNull();
+
+        Hop refused = new Hop(CapabilityType.TOOL, "x", Map.of(), null, null);
+        refused.resolve("broker", "place_order");
+        refused.notePolicyDecision("DENY", IntentRules.OFF_TASK);
+        TaskStep row = StepWords.step(refused, valid("TSLA isn't part of your request",
+                ReasonCode.NOT_PART_OF_REQUEST));
+        assertThat(row.ruleKind()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.REQUEST);
+        assertThat(row.reasonCode()).isEqualTo("NOT_PART_OF_REQUEST");
+        // The same step again folds into one row; a step another kind of rule decided doesn't.
+        assertThat(row.mergeKey()).isEqualTo(StepWords.step(refused, valid("TSLA isn't part of your request",
+                ReasonCode.NOT_PART_OF_REQUEST)).mergeKey());
+        TaskStep byAccess = TaskStep.of(row.at(), row.kind(), row.service(), row.action(), row.fromYou(),
+                row.status(), row.reason(), row.reasonCode(), com.ws.wsAgenticSecurityGateway.intent.model.RuleKind
+                        .ACCESS, row.holdId());
+        assertThat(byAccess.mergeKey()).isNotEqualTo(row.mergeKey());
+        assertThat(row.again(row.at().plusSeconds(1)).ruleKind()).isEqualTo(row.ruleKind());
+    }
+
+    @Test
     @DisplayName("M0b: a step of a request that ran a step with checks off says so, and asks to send it again")
     void ranWithChecksOff() {
         Map<String, Object> f = invalid("NONE");

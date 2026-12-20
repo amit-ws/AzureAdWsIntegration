@@ -259,6 +259,17 @@ public class GatewayAuditLog {
     @Transient
     private String wouldCard;
 
+    /**
+     * What every screen says about this row's step (build order step 53), worked out as a trace is read and never
+     * stored: on a step's decision, why it was refused, held or not run, in the words of the door it came through, with
+     * the reason's code and who decided ({@code text}, {@code code}, {@code kind}); on a hold's refusal, why the step
+     * wasn't run. Null on every other row, and left out of the answer then.
+     */
+    @Transient
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    private java.util.Map<String, Object> stepReason;
+
     @Column(name = "timestamp", nullable = false, updatable = false)
     private LocalDateTime timestamp;
 

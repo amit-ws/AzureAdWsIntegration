@@ -1109,7 +1109,14 @@ class ApprovalServiceTest {
                 .containsEntry("retype", null)
                 .containsEntry("answers", List.of("approve", "reject"))
                 .containsEntry("canRun", true)
-                .containsEntry("note", null);
+                .containsEntry("note", null)
+                // Build order step 53: the same label, meaning and who asked as every other screen.
+                .containsEntry("label", "Waiting for you")
+                .containsEntry("meaning", null)
+                .containsEntry("ruleKind", "ACCESS");
+        assertThat(cards.get(1)).containsEntry("label", "Waiting for you").containsEntry("ruleKind", "REQUEST");
+        assertThat((String) cards.get(1).get("meaning")).startsWith("Continue allows more ")
+                .endsWith(" for this request. Stop ends this request.");
         assertThat(card.get("tool")).isEqualTo(Map.of("name", QUOTE, "service", "alphavantage", "action", QUOTE));
         // Engine plan step 16: without the card's word sources (as here), only the recorded effect; the page then
         // words the card from the rest.
@@ -1448,6 +1455,9 @@ class ApprovalServiceTest {
         assertThat(payload.getAllValues()).extracting(m -> m.get("holdId"), m -> m.get("retype")).containsExactly(
                 org.assertj.core.groups.Tuple.tuple(plain.toString(), "NOT_NEEDED"),
                 org.assertj.core.groups.Tuple.tuple(flagged.toString(), "MATCHED"));
+        // Build order step 53: the app the person answered in (the default door's, as the sign-in names none).
+        assertThat(payload.getAllValues()).extracting(m -> m.get("channel"))
+                .containsOnly(props.getFrontDoorAzp()).doesNotContain("console");
     }
 
     @Test
@@ -1487,12 +1497,14 @@ class ApprovalServiceTest {
                 .orElseThrow();
         assertThat(d).containsEntry("status", "declined").containsEntry("message", "You declined it. It won't run.")
                 .containsEntry("kind", "action").containsEntry("ref", declined.toString().substring(0, 8))
-                .containsKey("heldAt").doesNotContainKey("values").doesNotContainKey("result");
+                .containsKey("heldAt").doesNotContainKey("values").doesNotContainKey("result")
+                .containsEntry("label", "Declined").containsEntry("meaning", null).containsEntry("ruleKind", "ACCESS");
         assertThat(d.get("tool")).isEqualTo(Map.of("service", "alphavantage", "action", QUOTE));
         Map<String, Object> c = recent.stream().filter(m -> m.get("id").equals(q.toString())).findFirst()
                 .orElseThrow();
         assertThat(c).containsEntry("kind", "continue").containsEntry("status", "done")
-                .containsEntry("message", "You continued this request.");
+                .containsEntry("message", "You continued this request.").containsEntry("label", "Continued")
+                .containsEntry("ruleKind", "REQUEST");
         String json = new ObjectMapper().writeValueAsString(recent);
         assertThat(json).doesNotContain("DECL").doesNotContain(SECRET_VALUE).doesNotContain(waiting.toString());
 
@@ -1557,7 +1569,8 @@ class ApprovalServiceTest {
                 .containsEntry("companies", List.of("TSLA", "F", "GM", "NVDA")).containsEntry("moreCompanies", 1)
                 .containsEntry("open", false).containsEntry("fallback", false).containsEntry("side", null)
                 .containsEntry("send", Map.of("to", "you"));
-        assertThat(task.get("steps")).isEqualTo(Map.of("used", 2, "allowance", 100L, "detail", "full"));
+        assertThat(task.get("steps")).isEqualTo(Map.of("used", 2, "allowance", 100L, "detail", "full",
+                "text", "2 of 100 lookups used"));
         List<Map<String, Object>> steps = (List<Map<String, Object>>) r.body().get("steps");
         assertThat(steps).extracting(m -> m.get("status")).containsExactly("done", "waiting");
         assertThat(steps.get(0)).containsEntry("fromYou", true).containsEntry("kind", "agent");

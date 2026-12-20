@@ -72,6 +72,9 @@ public enum WordingKey {
     /** The call nouns every text may use, besides its own fills. */
     public static final Set<String> NOUNS = Set.of("calls", "call");
 
+    /** The door's own name, which every text may use too (build order step 53): "the app" when it has none. */
+    public static final String DOOR = "door";
+
     private static final Map<String, WordingKey> BY_KEY;
 
     static {
@@ -127,13 +130,17 @@ public enum WordingKey {
         return neutralOne;
     }
 
-    /** The fills a pack's text for this key may use: its own and, except in the call nouns themselves, the nouns. */
+    /**
+     * The fills a pack's text for this key may use: its own and, except in the call nouns themselves, the nouns and the
+     * door's name.
+     */
     public Set<String> allowedFills() {
         if (this == CALLS) {
             return fills;
         }
         java.util.Set<String> all = new java.util.TreeSet<>(fills);
         all.addAll(NOUNS);
+        all.add(DOOR);
         return Set.copyOf(all);
     }
 

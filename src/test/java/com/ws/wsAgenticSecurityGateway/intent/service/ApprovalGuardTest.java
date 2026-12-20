@@ -336,6 +336,33 @@ class ApprovalGuardTest {
     }
 
     @Test
+    @DisplayName("the start of a machine account's user name comes from the tenant's sign-in settings (build order "
+            + "step 53): the default, another provider's, or none")
+    void machineAccountPrefixFromSignInSettings() throws Exception {
+        // The default, when the settings name none (or can't be read): Keycloak's service-account names.
+        when(authConfig.machineAccountPrefix(TENANT)).thenReturn(AuthConfigService.DEFAULT_MACHINE_ACCOUNT_PREFIX);
+        refused(with(c -> c.put("preferred_username", "Service-Account-Reports"), false), 403, "NOT_A_PERSON");
+        assertThat(with(c -> c.put("preferred_username", "svc-reports"), false).ok()).isTrue();
+
+        // Another provider's machine accounts: theirs are refused, whatever the case.
+        when(authConfig.machineAccountPrefix(TENANT)).thenReturn("svc-");
+        refused(with(c -> c.put("preferred_username", "svc-reports"), false), 403, "NOT_A_PERSON");
+        refused(with(c -> c.put("preferred_username", "SVC-Reports"), false), 403, "NOT_A_PERSON");
+        assertThat(with(c -> c.put("preferred_username", "amit"), false).ok()).isTrue();
+
+        // A provider that names none: the name alone refuses nobody; the other machine markers still do.
+        when(authConfig.machineAccountPrefix(TENANT)).thenReturn("");
+        assertThat(with(c -> c.put("preferred_username", "svc-reports"), false).ok()).isTrue();
+        refused(with(c -> c.put("gty", "client_credentials"), false), 403, "NOT_A_PERSON");
+        refused(with(c -> c.put("client_id", "x"), false), 403, "NOT_A_PERSON");
+
+        // The refusal names no app; the setting was read for the person's own tenant.
+        ApprovalGuard.Result r = with(c -> c.put("gty", "client_credentials"), false);
+        assertThat(r.refusal().message()).isEqualTo(ApprovalGuard.NOT_A_PERSON).doesNotContainIgnoringCase("console");
+        org.mockito.Mockito.verify(authConfig, org.mockito.Mockito.atLeastOnce()).machineAccountPrefix(TENANT);
+    }
+
+    @Test
     @DisplayName("the person must be known and ACTIVE, with a usable id, and the token not revoked")
     void personStatusAndRevocation() throws Exception {
         // Said as it is, for whichever of the person's reads asked (Step 48), with which way for their app to word.

@@ -149,6 +149,13 @@ public final class IntentRules {
 
     private static final Map<String, Rule> BY_ID;
 
+    /**
+     * The ids rules had before they were renamed, each with the rule's id now (build order step 53). A record keeps the
+     * id its step was decided by, so a renamed rule's old records still read in that rule's words; once released, an id
+     * always resolves (a test holds every released id). No rule has been renamed yet.
+     */
+    static final Map<String, String> ALIASES = Map.of();
+
     static {
         Map<String, Rule> byId = new LinkedHashMap<>();
         for (Rule r : ALL) {
@@ -172,8 +179,16 @@ public final class IntentRules {
         return BY_ID.keySet();
     }
 
-    /** The rule with this exact id, if it is one of the twelve. */
+    /**
+     * The rule with this id, if it is one of the twelve: by its id now, or by an id it had before it was renamed
+     * ({@link #ALIASES}).
+     */
     public static Optional<Rule> find(String id) {
-        return id == null ? Optional.empty() : Optional.ofNullable(BY_ID.get(id));
+        return id == null ? Optional.empty() : Optional.ofNullable(BY_ID.get(current(id)));
+    }
+
+    /** The id a rule has now: the id itself, or the rule's new id when this is an id it had before a rename. */
+    public static String current(String id) {
+        return id != null ? ALIASES.getOrDefault(id, id) : null;
     }
 }

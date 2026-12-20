@@ -320,6 +320,14 @@ public class DoorRegistry implements SmartInitializingSingleton {
         return any(tenant, clientId).filter(Door::active);
     }
 
+    /**
+     * The name a door's sentences use for it (build order step 53): its display name, removed or not; empty for an app
+     * that has no door, and for the default door while it has only the placeholder name.
+     */
+    public Optional<String> nameOf(String tenant, String clientId) {
+        return any(tenant, clientId).map(Door::name).filter(n -> n != null && !n.isBlank() && !DEFAULT_NAME.equals(n));
+    }
+
     /** A tenant's door for an app, removed or not. */
     private Optional<Door> any(String tenant, String clientId) {
         if (tenant == null || tenant.isBlank() || clientId == null || clientId.isBlank()) {

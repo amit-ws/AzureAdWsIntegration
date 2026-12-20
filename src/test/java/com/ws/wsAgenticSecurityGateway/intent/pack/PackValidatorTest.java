@@ -32,7 +32,7 @@ class PackValidatorTest {
                     "\"A greeting\" isn't a text the gateway shows, so nobody would ever read it."}),
             entry("broken-text-fill", new String[]{PackValidator.TEXT_FILL,
                     "\"Another direction\" uses {verb}, which the gateway doesn't fill in for this text (it fills in "
-                            + "{asked}, {call}, {calls}, {found}), so people would read it as written."}),
+                            + "{asked}, {call}, {calls}, {door}, {found}), so people would read it as written."}),
             entry("broken-text-internal", new String[]{PackValidator.TEXT_INTERNAL,
                     "\"Another direction\" would show people a rule id, which is the gateway's own detail; word it in "
                             + "plain words."}),

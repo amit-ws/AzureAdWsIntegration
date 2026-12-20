@@ -159,6 +159,7 @@ public class AuthConfigService implements SmartInitializingSingleton {
                     .jwksUri(envJwksUri)
                     .effectiveMode(envAuthMode)
                     .configSource("environment")
+                    .machineAccountPrefix(DEFAULT_MACHINE_ACCOUNT_PREFIX)
                     .jwtDecoderActive("oauth2".equals(envAuthMode))
                     .gracePeriodActive(delegatingJwtDecoder != null && delegatingJwtDecoder.isGracePeriodActive())
                     .gracePeriodRemainingMinutes(delegatingJwtDecoder != null ? delegatingJwtDecoder.getGracePeriodRemainingMinutes() : null)
@@ -169,6 +170,7 @@ public class AuthConfigService implements SmartInitializingSingleton {
                 .authMode("none")
                 .effectiveMode("none")
                 .configSource("default")
+                .machineAccountPrefix(DEFAULT_MACHINE_ACCOUNT_PREFIX)
                 .jwtDecoderActive(false)
                 .gracePeriodActive(false)
                 .build();
@@ -178,6 +180,7 @@ public class AuthConfigService implements SmartInitializingSingleton {
     public AuthConfigResponse createAuthConfig(AuthConfigRequest request,
                                                 String adminIdentity, String sourceIp) {
         String tenant = TenantContext.get();
+        requirePlainPrefix(request.getMachineAccountPrefix());
         Optional<GatewayAuthConfigEntity> existingConfig = repository.findFirstByEnabledTrueAndWsTenantNameOrderByCreatedAtAsc(tenant);
         if (existingConfig.isPresent()) {
             throw new IllegalStateException("Auth config already exists — use update instead");
@@ -199,6 +202,7 @@ public class AuthConfigService implements SmartInitializingSingleton {
                 .supportedScopes(request.getSupportedScopes())
                 .audience(request.getAudience())
                 .tokenClassificationMode(request.getTokenClassificationMode())
+                .machineAccountPrefix(request.getMachineAccountPrefix())
                 .wsTenantName(tenant)
                 .introspectionClientId(request.getIntrospectionClientId())
                 .introspectionClientSecret(encryptSecret(request.getIntrospectionClientSecret()))
@@ -225,6 +229,7 @@ public class AuthConfigService implements SmartInitializingSingleton {
     @Transactional
     public AuthConfigResponse updateAuthConfig(AuthConfigRequest request,
                                                 String adminIdentity, String sourceIp) {
+        requirePlainPrefix(request.getMachineAccountPrefix());
         GatewayAuthConfigEntity existing = repository.findFirstByWsTenantNameOrderByCreatedAtAsc(TenantContext.get())
                 .orElseThrow(() -> new IllegalStateException("No auth config exists — create first"));
 
@@ -250,6 +255,13 @@ public class AuthConfigService implements SmartInitializingSingleton {
         }
         if (!Objects.equals(existing.getTokenClassificationMode(), request.getTokenClassificationMode())) {
             changedFields.put("tokenClassificationMode", Map.of("old", str(existing.getTokenClassificationMode()), "new", str(request.getTokenClassificationMode())));
+        }
+        // Left out of the change, the prefix in force stays (build order step 53).
+        if (request.getMachineAccountPrefix() != null
+                && !Objects.equals(machineAccountPrefixOf(existing), request.getMachineAccountPrefix())) {
+            changedFields.put("machineAccountPrefix", Map.of("old", machineAccountPrefixOf(existing),
+                    "new", request.getMachineAccountPrefix()));
+            existing.setMachineAccountPrefix(request.getMachineAccountPrefix());
         }
 
         existing.setAuthMode(request.getAuthMode());
@@ -522,6 +534,63 @@ public class AuthConfigService implements SmartInitializingSingleton {
         }
     }
 
+    /** Keycloak's start of a client's service-account user name: the prefix when the sign-in settings name none. */
+    public static final String DEFAULT_MACHINE_ACCOUNT_PREFIX = "service-account-";
+    private static final long PREFIX_KEPT_MILLIS = 30_000;
+    private final java.util.concurrent.ConcurrentHashMap<String, KeptPrefix> prefixes =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record KeptPrefix(String prefix, long at) {
+    }
+
+    private static final java.util.regex.Pattern PLAIN_PREFIX = java.util.regex.Pattern.compile("[A-Za-z0-9._@-]{0,64}");
+
+    /**
+     * A prefix to save must be the start of a plain user name: letters, digits, '.', '_', '@' and '-', up to 64 of
+     * them; left out (null) keeps the one in force. Checked here, before anything is read or saved, since the request's
+     * own annotations aren't enforced on this route.
+     */
+    static void requirePlainPrefix(String prefix) {
+        if (prefix != null && !PLAIN_PREFIX.matcher(prefix).matches()) {
+            throw new MachineAccountPrefixException();
+        }
+    }
+
+    /** The prefix a setting puts in force: its own, or the gateway's default when it names none. */
+    static String machineAccountPrefixOf(GatewayAuthConfigEntity e) {
+        return e != null && e.getMachineAccountPrefix() != null ? e.getMachineAccountPrefix()
+                : DEFAULT_MACHINE_ACCOUNT_PREFIX;
+    }
+
+    /**
+     * The start of the user names a tenant's sign-in provider gives machine accounts (build order step 53): the
+     * tenant's sign-in setting, or the gateway's default; empty when the provider names none. Kept for 30 seconds,
+     * and forgotten when the settings change; the default when they can't be read.
+     */
+    public String machineAccountPrefix(String tenant) {
+        if (tenant == null || tenant.isBlank()) {
+            return DEFAULT_MACHINE_ACCOUNT_PREFIX;
+        }
+        long now = System.currentTimeMillis();
+        KeptPrefix kept = prefixes.get(tenant);
+        if (kept != null && now - kept.at() < PREFIX_KEPT_MILLIS) {
+            return kept.prefix();
+        }
+        String prefix;
+        try {
+            prefix = machineAccountPrefixOf(repository.findFirstByWsTenantNameOrderByCreatedAtAsc(tenant).orElse(null));
+        } catch (RuntimeException e) {
+            log.warn("Auth config: the machine-account prefix couldn't be read ({}); the default is used",
+                    e.getClass().getSimpleName());
+            return DEFAULT_MACHINE_ACCOUNT_PREFIX;
+        }
+        if (prefixes.size() > 1000) {
+            prefixes.clear();
+        }
+        prefixes.put(tenant, new KeptPrefix(prefix, now));
+        return prefix;
+    }
+
     @Transactional(readOnly = true)
     public Optional<GatewayAuthConfigEntity> getActiveDbConfig() {
         return repository.findFirstByEnabledTrueOrderByCreatedAtAsc();
@@ -629,11 +698,13 @@ public class AuthConfigService implements SmartInitializingSingleton {
     /** The sign-in settings changed: the issuer list is read again now, and again once the change is committed. */
     private void tenantsChanged() {
         issuerTenants.invalidate();
+        prefixes.clear();
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCompletion(int status) {
                     issuerTenants.invalidate();
+                    prefixes.clear();
                 }
             });
         }
@@ -660,6 +731,7 @@ public class AuthConfigService implements SmartInitializingSingleton {
                 .supportedScopes(entity.getSupportedScopes())
                 .audience(entity.getAudience())
                 .tokenClassificationMode(entity.getTokenClassificationMode())
+                .machineAccountPrefix(machineAccountPrefixOf(entity))
                 .introspectionClientId(entity.getIntrospectionClientId())
                 .introspectionClientSecret(entity.getIntrospectionClientSecret() != null ? SECRET_MASK : null)
                 .gracePeriodMinutes(entity.getGracePeriodMinutes())

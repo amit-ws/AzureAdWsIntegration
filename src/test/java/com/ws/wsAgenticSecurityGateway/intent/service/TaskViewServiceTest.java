@@ -250,7 +250,8 @@ class TaskViewServiceTest {
             TaskState s = known();
             s.reserveStep();
             s.reserveStep();
-            assertThat(task(DURING).get("steps")).isEqualTo(Map.of("used", 2, "allowance", 30L, "detail", "full"));
+            assertThat(task(DURING).get("steps")).isEqualTo(Map.of("used", 2, "allowance", 30L, "detail", "full",
+                    "text", "2 of 30 lookups used"));
         }
 
         @Test
@@ -333,7 +334,7 @@ class TaskViewServiceTest {
             assertThat(rows).extracting(r -> r.get("status"))
                     .containsExactly("done", "failed", "blocked", "waiting", "not_run");
             assertThat(rows.get(0).keySet()).containsExactly("at", "lastAt", "count", "kind", "service", "action",
-                    "fromYou", "status", "reason", "reasonCode", "approvalId");
+                    "fromYou", "status", "reason", "reasonCode", "ruleKind", "approvalId");
             assertThat(rows.get(0).get("at")).isEqualTo(Instant.ofEpochSecond(IAT + 1).toString());
             assertThat(rows.get(0).get("approvalId")).isNull();
             assertThat(rows.get(3).get("approvalId")).isEqualTo(hold.toString());
@@ -414,7 +415,13 @@ class TaskViewServiceTest {
             List<Map<String, Object>> a = approvals(DURING);
             assertThat(a).extracting(m -> m.get("id")).containsExactly(first.id().toString(), second.id().toString());
             assertThat(a.get(0).keySet()).containsExactly("id", "ref", "kind", "title", "status", "message",
-                    "carriesCall", "expiresAt", "tool");
+                    "label", "meaning", "ruleKind", "carriesCall", "expiresAt", "tool");
+            // Build order step 53: the label and meaning every screen shows, in the request's door's words.
+            assertThat(a.get(0).get("label")).isEqualTo("Waiting for you");
+            assertThat(a.get(0).get("meaning")).isNull();
+            assertThat(a.get(1).get("label")).isEqualTo("Waiting for you");
+            assertThat(a.get(1).get("meaning")).isEqualTo("Continue allows more lookups for this request. Stop ends "
+                    + "this request.");
             assertThat(a.get(0).get("ref")).isEqualTo(first.id().toString().substring(0, 8));
             assertThat(a.get(0).get("kind")).isEqualTo("action");
             assertThat(a.get(0).get("carriesCall")).isEqualTo(true);

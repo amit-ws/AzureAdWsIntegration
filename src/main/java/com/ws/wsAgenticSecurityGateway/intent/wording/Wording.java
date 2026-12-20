@@ -19,7 +19,10 @@ import java.util.regex.Pattern;
 public final class Wording {
 
     /** The words of a door with no wording of its own in force. */
-    public static final Wording NEUTRAL = new Wording(Map.of(), null);
+    public static final Wording NEUTRAL = new Wording(Map.of(), null, null);
+
+    /** What {door} reads when the door's name isn't known (build order step 53). */
+    public static final String NO_DOOR_NAME = "the app";
 
     private static final Pattern FILL = Pattern.compile("\\{([a-zA-Z-]+)}");
 
@@ -34,10 +37,12 @@ public final class Wording {
 
     private final Map<WordingKey, Text> texts;
     private final String pack;
+    private final String door;
 
-    private Wording(Map<WordingKey, Text> texts, String pack) {
+    private Wording(Map<WordingKey, Text> texts, String pack, String door) {
         this.texts = texts;
         this.pack = pack;
+        this.door = door;
     }
 
     /**
@@ -48,7 +53,7 @@ public final class Wording {
      */
     public static Wording of(Map<WordingKey, Text> texts, String pack) {
         if (texts == null || texts.isEmpty()) {
-            return pack == null ? NEUTRAL : new Wording(Map.of(), pack);
+            return pack == null ? NEUTRAL : new Wording(Map.of(), pack, null);
         }
         Map<WordingKey, Text> copy = new EnumMap<>(WordingKey.class);
         texts.forEach((k, t) -> {
@@ -56,7 +61,27 @@ public final class Wording {
                 copy.put(k, new Text(t.text(), t.textOne() != null && !t.textOne().isBlank() ? t.textOne() : null));
             }
         });
-        return new Wording(Collections.unmodifiableMap(copy), pack);
+        return new Wording(Collections.unmodifiableMap(copy), pack, null);
+    }
+
+    /**
+     * These words, naming the door they belong to (build order step 53): its name fills {door}, so a sentence names
+     * the app the person used instead of a fixed word. A blank name, or one longer than 80 characters, leaves the
+     * neutral {@value #NO_DOOR_NAME}.
+     *
+     * @param name the door's display name
+     */
+    public Wording named(String name) {
+        String n = name != null ? name.strip() : "";
+        if (n.isEmpty() || n.length() > 80 || n.equals(door)) {
+            return this;
+        }
+        return new Wording(texts, pack, n);
+    }
+
+    /** The door's name, or {@value #NO_DOOR_NAME} when it isn't known. */
+    public String door() {
+        return door != null ? door : NO_DOOR_NAME;
     }
 
     /** The pack these words come from, or null for the neutral defaults. */
@@ -151,6 +176,8 @@ public final class Wording {
                 put = calls();
             } else if ("call".equals(name)) {
                 put = call();
+            } else if ("door".equals(name)) {
+                put = door();
             } else {
                 return null;
             }

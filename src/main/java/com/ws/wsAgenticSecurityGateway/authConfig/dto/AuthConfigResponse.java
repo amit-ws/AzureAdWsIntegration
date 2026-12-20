@@ -26,6 +26,8 @@ public class AuthConfigResponse {
     private String supportedScopes;
     private String audience;
     private String tokenClassificationMode;
+    /** The machine-account prefix in force (build order step 53): the setting, or the gateway's default; empty: none. */
+    private String machineAccountPrefix;
     private String introspectionClientId;
     private String introspectionClientSecret;
     private Integer gracePeriodMinutes;

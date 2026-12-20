@@ -143,9 +143,13 @@ public class TaskViewService {
         task.put("stopLimit", cause != null ? cause.limit(properties) : null);
         Map<String, Object> counts = new LinkedHashMap<>();
         if (state.isPresent() && state.get().isKnown()) {
-            counts.put("used", state.get().stepsUsed());
-            counts.put("allowance", facts.allowanceFor(env.task(), state.get()));
+            int used = state.get().stepsUsed();
+            long allowance = facts.allowanceFor(env.task(), state.get());
+            counts.put("used", used);
+            counts.put("allowance", allowance);
             counts.put("detail", "full");
+            // Build order step 53: the count as the box shows it, in the words of the app the request came through.
+            counts.put("text", used + " of " + allowance + " " + wordsOf(p, t).calls() + " used");
         } else {
             counts.put("used", null);
             counts.put("allowance", null);
@@ -244,16 +248,22 @@ public class TaskViewService {
         row.put("status", s.status().name().toLowerCase(Locale.ROOT));
         row.put("reason", s.reason());
         row.put("reasonCode", s.reasonCode());
+        row.put("ruleKind", s.ruleKind() != null ? s.ruleKind().name() : null); // build order step 53
         row.put("approvalId", s.holdId() != null ? s.holdId().toString() : null);
         return row;
+    }
+
+    /** The words of the door a request came through (build order step 52), else of the person's own app. */
+    private Wording wordsOf(ApprovalGuard.Person p, StoredTask t) {
+        String door = t.envelope() != null && t.envelope().owner() != null ? t.envelope().owner().azp() : null;
+        return wording.forDoor(p.tenant(), door != null && !door.isBlank() ? door : doorOf(p));
     }
 
     /** The task's approvals, oldest first: what each is and where it stands. Never values or results. */
     private List<Map<String, Object>> approvals(ApprovalGuard.Person p, StoredTask t, Instant now) {
         List<Map<String, Object>> out = new ArrayList<>();
         // The words of the door the request came through (build order step 52), as its cards read everywhere.
-        String door = t.envelope() != null && t.envelope().owner() != null ? t.envelope().owner().azp() : null;
-        Wording w = wording.forDoor(p.tenant(), door != null && !door.isBlank() ? door : doorOf(p));
+        Wording w = wordsOf(p, t);
         try {
             for (StoredHold row : holds.forTask(t.id())) {
                 ApprovalService.Owned o = ApprovalService.owned(p, holds.verify(row.id()));
@@ -270,6 +280,10 @@ public class TaskViewService {
                 a.put("title", ApprovalService.title(o.hold().card(), w));
                 a.put("status", ApprovalService.statusWord(o.hold(), now));
                 a.put("message", ApprovalService.statusMessage(o, now, w));
+                // Build order step 53: the label and its meaning every screen shows, and who asked.
+                a.put("label", ApprovalService.label(o, now, w));
+                a.put("meaning", ApprovalService.meaning(o, now, w));
+                a.put("ruleKind", ApprovalService.ruleKind(o.env()));
                 if (ApprovalService.withdrawn(o.hold())) {
                     a.put("withdrawn", true);
                 }

@@ -634,6 +634,7 @@ public class RunReportService {
         m.put("decidedBy", words.get("decidedBy"));
         m.put("reason", RunTexts.reason(policies, s.reasonFact(), s.reasonCode()));
         m.put("reasonCode", RunTexts.decisionCode(s.decision(), policies, s.reasonFact(), s.reasonCode()));
+        m.put("ruleKind", RunTexts.ruleKind(s.decision(), policies)); // build order step 53
         if (s.would() != null) {
             Map<String, Object> w = new LinkedHashMap<>();
             w.put("decision", s.would().decision());

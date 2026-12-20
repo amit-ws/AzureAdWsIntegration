@@ -1,12 +1,14 @@
 package com.ws.wsAgenticSecurityGateway.intent.wording;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -65,7 +67,8 @@ class WordingRendererTest {
         when(packs.wording(TENANT, "helpdesk-app")).thenReturn(Wording.NEUTRAL);
         IntentProperties props = new IntentProperties();
         props.setFrontDoorAzp("agent-console");
-        WordingRenderer r = new WordingRenderer(packs, props);
+        DoorRegistry doors = mock(DoorRegistry.class); // doors with no name: the words as the pack gives them
+        WordingRenderer r = new WordingRenderer(packs, props, doors);
         assertThat(r.forApp(TENANT, null)).isSameAs(FINANCE);
         assertThat(r.forApp(TENANT, "")).isSameAs(FINANCE);
         assertThat(r.forApp(TENANT, "helpdesk-app")).isSameAs(Wording.NEUTRAL);
@@ -74,8 +77,42 @@ class WordingRendererTest {
         IntentProperties noFrontDoor = new IntentProperties();
         noFrontDoor.setFrontDoorAzp(null);
         PackStore unused = mock(PackStore.class);
-        assertThat(new WordingRenderer(unused, noFrontDoor).forApp(TENANT, null)).isSameAs(Wording.NEUTRAL);
+        assertThat(new WordingRenderer(unused, noFrontDoor, doors).forApp(TENANT, null)).isSameAs(Wording.NEUTRAL);
         verify(unused, never()).wording(any(), any());
+    }
+
+    @Test
+    @DisplayName("a door's sentences name the door by its display name, else 'the app', never 'the console' (step 53)")
+    void doorNamed() {
+        PackStore packs = mock(PackStore.class);
+        when(packs.wording(TENANT, "agent-console")).thenReturn(FINANCE);
+        when(packs.wording(TENANT, "helpdesk-app")).thenReturn(Wording.NEUTRAL);
+        when(packs.wording(TENANT, "other-app")).thenReturn(Wording.NEUTRAL);
+        IntentProperties props = new IntentProperties();
+        props.setFrontDoorAzp("agent-console");
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.nameOf(TENANT, "agent-console")).thenReturn(Optional.of("Agent console"));
+        when(doors.nameOf(TENANT, "helpdesk-app")).thenReturn(Optional.of("Support desk"));
+        when(doors.nameOf(TENANT, "other-app")).thenThrow(new IllegalStateException("connection refused"));
+        WordingRenderer r = new WordingRenderer(packs, props, doors);
+
+        Wording console = r.forApp(TENANT, null);
+        assertThat(console.door()).isEqualTo("Agent console");
+        assertThat(console.reason(ReasonCode.WORDS_PASSED_ON).text())
+                .isEqualTo("your words were passed on by something other than Agent console");
+        assertThat(console.reason(ReasonCode.MORE_CALLS_NEEDED).text()).as("the pack's own words are kept")
+                .isEqualTo("this request needs more lookups");
+        assertThat(r.forDoor(TENANT, "helpdesk-app").reason(ReasonCode.NO_TASK).text())
+                .isEqualTo("this step isn't part of a request from Support desk");
+        assertThat(r.forDoor(TENANT, "other-app").reason(ReasonCode.WORDS_WRONG_PLACE).text())
+                .as("a name that can't be read").isEqualTo("the person's words came from somewhere other than the app");
+        assertThat(Wording.NEUTRAL.reason(ReasonCode.WORDS_PASSED_ON).text())
+                .isEqualTo("your words were passed on by something other than the app");
+        for (ReasonCode c : ReasonCode.values()) {
+            assertThat(c.text()).as(c.name()).doesNotContainIgnoringCase("console");
+            assertThat(console.reason(c, java.util.Map.of("tool", "t", "kinds", "k", "count", 3, "ticker", "X",
+                    "company", "X", "side", "buy")).text()).as(c.name()).doesNotContain("{door}");
+        }
     }
 
     @Test

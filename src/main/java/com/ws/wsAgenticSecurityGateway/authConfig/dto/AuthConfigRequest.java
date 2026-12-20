@@ -53,6 +53,14 @@ public class AuthConfigRequest {
     @Builder.Default
     private String tokenClassificationMode = "jwt-signals";
 
+    /**
+     * The start of the user names the provider gives machine accounts (build order step 53); empty for none. Left out,
+     * a new setting uses the gateway's default and a change keeps the one in force.
+     */
+    @Pattern(regexp = "^[A-Za-z0-9._@-]{0,64}$",
+            message = "The machine account prefix may use letters, digits, '.', '_', '@' and '-', up to 64 of them.")
+    private String machineAccountPrefix;
+
     @Size(max = 255)
     private String introspectionClientId;
 

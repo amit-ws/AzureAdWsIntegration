@@ -109,6 +109,8 @@ class DoorRefusalStepsTest {
             assertThat(step.action()).isEqualTo("quote");
             assertThat(step.status()).isEqualTo(TaskStep.Status.NOT_RUN);
             assertThat(step.reason()).isEqualTo("an administrator revoked this request's access");
+            assertThat(step.ruleKind()).as("the door decided (build order step 53)")
+                    .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.DOOR);
             assertThat(step.fromYou()).isFalse();
             assertThat(step.holdId()).isNull();
         });

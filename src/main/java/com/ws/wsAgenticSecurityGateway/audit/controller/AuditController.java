@@ -28,9 +28,12 @@ import java.util.*;
 public class AuditController {
 
     private final AuditQueryService auditQueryService;
+    private final com.ws.wsAgenticSecurityGateway.intent.service.AuditStepReasons stepReasons;
 
-    public AuditController(AuditQueryService auditQueryService) {
+    public AuditController(AuditQueryService auditQueryService,
+                           com.ws.wsAgenticSecurityGateway.intent.service.AuditStepReasons stepReasons) {
         this.auditQueryService = auditQueryService;
+        this.stepReasons = stepReasons;
     }
 
     @GetMapping("/logs")
@@ -108,6 +111,7 @@ public class AuditController {
     public ResponseEntity<List<GatewayAuditLog>> getByTraceId(@PathVariable String traceId) {
  log.info("GET /api/admin/audit/logs/trace/{}", traceId);
         List<GatewayAuditLog> records = auditQueryService.getTraceChain(traceId);
+        stepReasons.fill(records); // what every screen says about each step (build order step 53)
         return ResponseEntity.ok(records);
     }
 

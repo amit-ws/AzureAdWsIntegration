@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import com.ws.wsAgenticSecurityGateway.authConfig.dto.*;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.IssuerInUseException;
+import com.ws.wsAgenticSecurityGateway.authConfig.service.MachineAccountPrefixException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
@@ -43,6 +44,8 @@ public class AuthConfigController {
             AuthConfigResponse response = authConfigService.createAuthConfig(request, adminIdentity, sourceIp);
             log.info("Auth config created by {} from {}", adminIdentity, sourceIp);
             return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        } catch (MachineAccountPrefixException e) {
+            return ResponseEntity.badRequest().body(errorMap(e.getMessage()));
         } catch (IssuerInUseException e) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(errorMap(e.getMessage()));
         } catch (IllegalStateException e) {
@@ -62,6 +65,8 @@ public class AuthConfigController {
             AuthConfigResponse response = authConfigService.updateAuthConfig(request, adminIdentity, sourceIp);
             log.info("Auth config updated by {} from {}", adminIdentity, sourceIp);
             return ResponseEntity.ok(response);
+        } catch (MachineAccountPrefixException e) {
+            return ResponseEntity.badRequest().body(errorMap(e.getMessage()));
         } catch (IssuerInUseException e) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(errorMap(e.getMessage()));
         } catch (IllegalStateException e) {

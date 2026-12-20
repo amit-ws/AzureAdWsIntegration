@@ -84,7 +84,7 @@ class FinancePackMatchesWordingTest {
                 .isEqualTo("another assistant can't be asked to do this for you yet");
         assertThat(reason(ReasonCode.HANDOVER_CHANGE_OR_SEND))
                 .isEqualTo("another assistant can't be asked to change or send something for you yet");
-        assertThat(reason(ReasonCode.NO_TASK)).isEqualTo("this step isn't part of a request from the console");
+        assertThat(reason(ReasonCode.NO_TASK)).isEqualTo("this step isn't part of a request from the app");
         assertThat(reason(ReasonCode.TASK_CHECK_FAILED)).isEqualTo("the task couldn't be checked");
         assertThat(reason(ReasonCode.TASK_NOT_FOUND)).isEqualTo("the task wasn't found");
         assertThat(reason(ReasonCode.TASK_EXPIRED)).isEqualTo("the task expired");

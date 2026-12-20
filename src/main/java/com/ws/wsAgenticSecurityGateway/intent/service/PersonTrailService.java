@@ -155,16 +155,20 @@ public class PersonTrailService {
                 Map<String, Object> row = decisionRow(r);
                 @SuppressWarnings("unchecked")
                 Map<String, Object> outcome = (Map<String, Object>) row.get("responsePayload");
-                Map<String, Object> approval = approval(r, outcome, holdByCorr.get(corr), words);
+                GatewayAuditLog hold = holdByCorr.get(corr);
+                Map<String, Object> approval = approval(r, outcome, hold, words);
                 if (approval != null) {
                     outcome.put("approval", approval);
                 } else if (awaitsHold(r, outcome)) {
                     holdsNotWritten++;
                 }
-                Reason why = refusal(r, factsByCorr.get(corr), words);
-                if (why != null) {
-                    outcome.put("reason", why.text());
-                    outcome.put("reasonCode", why.code().name());
+                // What the person's screens say about the step, and who decided it (build order step 53): the same
+                // words their step list and the Audit page use, so the app shows them as they are.
+                StepReasons.Said said = said(r, factsByCorr.get(corr), hold, words);
+                if (said != null) {
+                    outcome.put("reason", said.reason().text());
+                    outcome.put("reasonCode", said.reason().code().name());
+                    outcome.put("ruleKind", said.kind() != null ? said.kind().name() : null);
                 }
                 out.add(row);
             } else if (type == AuditEventType.STS_TOKEN_MINTED
@@ -233,14 +237,71 @@ public class PersonTrailService {
      * @param words the words of the person's app
      */
     static Reason refusal(GatewayAuditLog r, JsonNode facts, Wording words) {
-        JsonNode d = object(r.getResponsePayload());
-        if (d == null) {
-            d = object(r.getRequestPayload()); // a decision restored from the policy ledger keeps it here
-        }
-        String decision = d != null && d.hasNonNull("decision") ? d.get("decision").asText() : r.getPdpDecision();
-        if (!"DENY".equalsIgnoreCase(decision)) {
+        JsonNode d = decisionOf(r);
+        if (!"DENY".equalsIgnoreCase(decisionWord(r, d))) {
             return null;
         }
+        StepReasons.Said said = said(r, facts, null, words);
+        return said != null ? said.reason() : null;
+    }
+
+    /**
+     * What the screens say about one of the person's decided steps, and who decided it (build order step 53): a
+     * refusal as {@link #refusal} says it; an ask, why the person is asked while its card waits, else why it wasn't
+     * run; an allowed step its hold kept from running, why. Null for a step nothing stopped, and for the re-check of an
+     * action the person approved (its card already showed).
+     *
+     * @param r     the decision's record
+     * @param facts the facts the gateway wrote on the step's check, or null
+     * @param hold  the hold step's record for the same step, or null
+     * @param words the words of the person's app
+     */
+    static StepReasons.Said said(GatewayAuditLog r, JsonNode facts, GatewayAuditLog hold, Wording words) {
+        JsonNode d = decisionOf(r);
+        if (d != null && d.path("answeredByApproval").asBoolean(false)) {
+            return null;
+        }
+        JsonNode h = hold != null ? object(hold.getRequestPayload()) : null;
+        HoldOutcome.Result held = hold != null ? resultOf(h != null ? text(h, "outcome") : null) : null;
+        CapabilityType type = typeOf(hold != null && hold.getCapabilityType() != null ? hold.getCapabilityType()
+                : r.getCapabilityType());
+        return StepReasons.of(decisionWord(r, d), decidingIds(d), factsOf(facts), held,
+                notEnforced(r.getIntentMode()), type, words);
+    }
+
+    /** The facts a check's record carries, as the gateway wrote them; null when it carries none. */
+    static JsonNode checkFacts(GatewayAuditLog check) {
+        JsonNode o = check != null ? object(check.getRequestPayload()) : null;
+        JsonNode f = o != null ? o.get("customAttributes") : null;
+        return f != null && f.isObject() ? f : null;
+    }
+
+    /**
+     * Why a hold kept a step from running, from the hold step's record, in a door's words (build order step 53); null
+     * when the record says the step was held or went to the same card.
+     */
+    static Reason heldReason(GatewayAuditLog hold, Wording words) {
+        JsonNode h = hold != null ? object(hold.getRequestPayload()) : null;
+        if (h == null) {
+            return null;
+        }
+        StepWords.Outcome o = StepWords.held(new HoldOutcome(resultOf(text(h, "outcome")), null, false, null),
+                typeOf(hold.getCapabilityType()), words);
+        return o.status() == TaskStep.Status.WAITING ? null : o.reason();
+    }
+
+    /** A decision's own record: its answer, or the request part of one restored from the policy ledger. */
+    private static JsonNode decisionOf(GatewayAuditLog r) {
+        JsonNode d = object(r.getResponsePayload());
+        return d != null ? d : object(r.getRequestPayload()); // a decision restored from the ledger keeps it here
+    }
+
+    private static String decisionWord(GatewayAuditLog r, JsonNode d) {
+        return d != null && d.hasNonNull("decision") ? d.get("decision").asText() : r.getPdpDecision();
+    }
+
+    /** The ids that decided: the rules that matched, else the basis (or EVAL_ERROR, or DEFAULT_DENY). */
+    private static List<String> decidingIds(JsonNode d) {
         List<String> ids = new ArrayList<>();
         JsonNode matched = d != null ? d.get("matchedPolicies") : null;
         if (matched != null && matched.isArray()) {
@@ -255,19 +316,19 @@ public class PersonTrailService {
             ids.add(basis != null && MARKER.matcher(basis).matches() ? basis
                     : d != null && d.path("hasErrors").asBoolean(false) ? "EVAL_ERROR" : "DEFAULT_DENY");
         }
-        if (ids.equals(List.of("EVAL_ERROR"))) {
-            return words.reason(ReasonCode.CHECK_FAILED);
-        }
-        return StepWords.blocked(ids, factsOf(facts), words);
+        return ids;
     }
 
-    /** The facts {@link StepWords#blocked} reads, as the gateway wrote them; never anything else from the record. */
+    /**
+     * The facts a step's reason reads ({@link StepWords#blocked}'s, and whether it repeated the same call), as the
+     * gateway wrote them; never anything else from the record.
+     */
     private static Map<String, Object> factsOf(JsonNode facts) {
         Map<String, Object> f = new HashMap<>();
         if (facts == null || !facts.isObject()) {
             return f;
         }
-        for (String key : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.TASK_VALID)) {
+        for (String key : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.TASK_VALID, IntentFacts.LOOP)) {
             JsonNode v = facts.get(key);
             if (v != null && v.isBoolean()) {
                 f.put(key, v.booleanValue());
@@ -351,10 +412,10 @@ public class PersonTrailService {
             StepWords.Outcome o = StepWords.held(new HoldOutcome(resultOf(payload != null
                     ? text(payload, "outcome") : null), null, false, null), typeOf(hold.getCapabilityType()),
                     words);
-            return approvalWords(o.status() == TaskStep.Status.WAITING, o.text());
+            return approvalWords(o.status() == TaskStep.Status.WAITING, o.reason());
         }
         if (isAsk(outcome) && notEnforced(decision.getIntentMode())) {
-            return approvalWords(false, StepWords.NOT_HELD); // only a step in On is ever held
+            return approvalWords(false, words.reason(ReasonCode.NOT_HELD)); // only a step in On is ever held
         }
         return null;
     }
@@ -365,11 +426,13 @@ public class PersonTrailService {
                 && "ON".equalsIgnoreCase(trimmed(decision.getIntentMode()));
     }
 
-    private static Map<String, Object> approvalWords(boolean waiting, String reason) {
+    private static Map<String, Object> approvalWords(boolean waiting, Reason reason) {
         Map<String, Object> a = new LinkedHashMap<>();
         a.put("waiting", waiting);
         if (!waiting) {
-            a.put("reason", reason != null ? reason : StepWords.NOT_HELD);
+            Reason why = reason != null ? reason : Wording.NEUTRAL.reason(ReasonCode.NOT_HELD);
+            a.put("reason", why.text());
+            a.put("reasonCode", why.code().name()); // build order step 53
         }
         return a;
     }

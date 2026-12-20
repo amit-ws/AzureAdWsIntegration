@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.RuleKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
@@ -28,7 +29,7 @@ import java.util.regex.Pattern;
  */
 public final class StepWords {
 
-    static final String WRONG_PLACE = ReasonCode.WORDS_PASSED_ON.text();
+    static final String WRONG_PLACE = Wording.NEUTRAL.reason(ReasonCode.WORDS_PASSED_ON).text();
     static final String STOPPED = ReasonCode.REQUEST_HAD_STOPPED.text();
     static final String RAN_WITH_CHECKS_OFF = ReasonCode.REQUEST_RAN_UNCHECKED.text();
     static final String ENDED = ReasonCode.REQUEST_HAD_ENDED.text();
@@ -103,7 +104,30 @@ public final class StepWords {
                 : plainName(hop.originalName() != null ? hop.originalName() : hop.publicName());
         Instant at = hop.intentFactsAt() != null ? hop.intentFactsAt() : Instant.now();
         return TaskStep.of(at, kindOf(type), plainName(hop.serverName()), action, fromYou, o.status(), o.text(),
-                o.code() != null ? o.code().name() : null, o.holdId());
+                o.code() != null ? o.code().name() : null,
+                hop.notSentAfterAll() ? null : ruleKind(o.status(), hop.policyDecision(), hop.decidedBy()),
+                o.holdId());
+    }
+
+    /**
+     * Who decided a step (build order step 53): the kind of rule that refused it or asked about it; a check that
+     * didn't finish; null for a step that was sent, or allowed but not sent (no rule stopped or held it).
+     *
+     * @param status    what happened to the step
+     * @param decision  the policy answer, or null
+     * @param decidedBy the rule ids (comma-separated) or basis that decided it
+     */
+    static RuleKind ruleKind(TaskStep.Status status, String decision, String decidedBy) {
+        if (status == null || status == TaskStep.Status.DONE || status == TaskStep.Status.FAILED) {
+            return null;
+        }
+        boolean known = "DENY".equalsIgnoreCase(decision) || "REQUIRE_APPROVAL".equalsIgnoreCase(decision)
+                || "ALLOW".equalsIgnoreCase(decision);
+        if (!known) {
+            // No answer the gateway knows: the step wasn't run because its check didn't finish (as of() says it).
+            return status == TaskStep.Status.NOT_RUN ? RuleKind.CHECK : null;
+        }
+        return RuleKind.of(decision, ids(decidedBy));
     }
 
     /**

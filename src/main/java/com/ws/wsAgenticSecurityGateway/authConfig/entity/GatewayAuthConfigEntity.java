@@ -62,6 +62,14 @@ public class GatewayAuthConfigEntity {
     @Builder.Default
     private String tokenClassificationMode = "jwt-signals";
 
+    /**
+     * The start of the user names this sign-in provider gives machine accounts (build order step 53): a token whose
+     * user name starts with it is never a person's, so it can't answer an approval. Null means the gateway's default
+     * ({@code service-account-}, as Keycloak names a client's service account); empty means the provider names none.
+     */
+    @Column(name = "machine_account_prefix", length = 64)
+    private String machineAccountPrefix;
+
     @Column(name = "introspection_client_id", length = 255)
     private String introspectionClientId;
 

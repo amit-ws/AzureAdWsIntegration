@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
+import com.ws.wsAgenticSecurityGateway.intent.model.RuleKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
@@ -165,7 +166,7 @@ public class DoorRefusalSteps {
             }
             state.get().recordStep(TaskStep.of(Instant.now(), StepWords.kindOf(type), StepWords.plainName(service),
                     StepWords.plainName(action), false, TaskStep.Status.NOT_RUN, reason.text(), reason.code().name(),
-                    null));
+                    RuleKind.DOOR, null));
             log.info("Door: a refused call was filed on request {} as not run ({})", ref.get().id(), code.name());
         } catch (RuntimeException e) {
             log.warn("Door: couldn't file a refused call on the person's request ({})", e.getClass().getSimpleName());

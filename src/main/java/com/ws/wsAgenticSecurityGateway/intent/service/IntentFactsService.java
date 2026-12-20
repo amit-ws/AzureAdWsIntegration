@@ -95,7 +95,8 @@ public class IntentFactsService {
     static final int MAX_REASON = IntentFacts.Values.MAX_REASON;
     static final int MAX_LISTED = 3;
     static final String ON_TASK = IntentFacts.Values.ON_TASK;
-    static final String WRONG_PLACE_REASON = ReasonCode.WORDS_WRONG_PLACE.text();
+    static final String WRONG_PLACE_REASON =
+            com.ws.wsAgenticSecurityGateway.intent.wording.Wording.NEUTRAL.reason(ReasonCode.WORDS_WRONG_PLACE).text();
     /** A step of a request that already ran a step while task checks were off (M0b). */
     public static final String OFF_STEP_REASON = IntentFacts.Values.OFF_STEP_REASON;
     static final String FALLBACK_REASON = IntentFacts.Values.FALLBACK_REASON;

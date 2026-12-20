@@ -1,0 +1,15 @@
+# Every id an intent rule has been released under (build order step 53). A record keeps the id its step was decided
+# by, so each of these must always resolve to a rule: a renamed rule keeps its old id here and gets an alias in
+# IntentRules.ALIASES. Ids are only ever added, when a rule ships.
+intent-words-wrong-place
+intent-no-valid-task
+intent-send-not-asked
+intent-off-task
+intent-loop
+intent-handover
+intent-unlabelled-value
+intent-unlabelled
+intent-change-in-research
+intent-change-not-confirmed
+intent-any-send
+intent-call-budget
