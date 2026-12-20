@@ -70,7 +70,9 @@ public @interface ThrowawayDatabaseTest {
             TestPropertyValues.of(
                     "spring.datasource.url=" + pg.jdbcUrl("ws_agentic_security"),
                     "spring.datasource.username=" + ThrowawayPostgres.USER,
-                    "spring.datasource.password=").applyTo(context.getEnvironment());
+                    "spring.datasource.password=",
+                    // A root key of the run's own, as the database is (build order step 55).
+                    "ws.gateway.keys.root=" + TestRootKey.reference()).applyTo(context.getEnvironment());
         }
     }
 }

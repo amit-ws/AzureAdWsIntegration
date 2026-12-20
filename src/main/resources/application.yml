@@ -210,6 +210,21 @@ ws:
           max-output-tokens: ${WS_INTENT_SETUP_MODEL_MAX_OUTPUT_TOKENS:300}  # The longest answer the model may give
           max-tries: ${WS_INTENT_SETUP_MODEL_MAX_TRIES:3}  # A draft whose questions keep failing is left alone after this many
           quiet-ms: ${WS_INTENT_SETUP_MODEL_QUIET_MS:1500}  # Start a question only when no request was read for this long
+    # The customer's root key (build order step 55). The gateway won't start without one: each tenant's data keys are
+    # wrapped by it, and every secret, sealed hold and task names the data key it was sealed with. Set root to one of
+    #   file:/path/to/key       a file holding 32 random bytes in base64 (a vault-mounted secret, say)
+    #   env:NAME                an environment variable holding 32 random bytes in base64
+    #   azure-keyvault:https://<vault>.vault.azure.net/keys/<name>[/<version>]   (the key never leaves the vault)
+    # For local development only, dev-generate makes a key file in the git-ignored config folder instead.
+    keys:
+      root: ${WS_GATEWAY_ROOT_KEY:}
+      previous-root: ${WS_GATEWAY_PREVIOUS_ROOT_KEY:}  # The root key before a change of root: its data keys are re-wrapped at start
+      dev-generate: ${WS_GATEWAY_DEV_KEY:false}  # Local development only: make and use config/gateway-root.key
+      dev-file: ${WS_GATEWAY_DEV_KEY_FILE:config/gateway-root.key}
+      active-cache-ttl: ${WS_GATEWAY_ACTIVE_KEY_CACHE_TTL:30s}  # How long a gateway keeps a tenant's active key id before reading it again
+      azure-algorithm: ${WS_GATEWAY_KEY_VAULT_ALGORITHM:RSA-OAEP-256}
+      azure-timeout: ${WS_GATEWAY_KEY_VAULT_TIMEOUT:10s}
+    # Read-only: opens values sealed before keys had ids (ENCv1). Nothing new is sealed with it.
     server-config-encryption:
       key: ${WS_GATEWAY_SERVER_CONFIG_ENCRYPTION_KEY:}
     pdp:

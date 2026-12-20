@@ -28,6 +28,10 @@ import java.lang.annotation.Target;
  * </ul>
  * Tests still create and delete their own rows, under their own tenant names.
  * <p>
+ * It uses the root key that gateway uses ({@code WS_GATEWAY_ROOT_KEY}, or the development key in its config folder):
+ * the keys stored in that database open only with it, and the context refuses to start without it (build order
+ * step 55).
+ * <p>
  * Tagged {@value #TAG}: CI has no database, so it leaves these tests out ({@code -DexcludedGroups=shared-dev-db});
  * a plain {@code ./mvnw test} on a dev machine still runs them.
  */

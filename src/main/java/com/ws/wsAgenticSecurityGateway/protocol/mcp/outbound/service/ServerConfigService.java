@@ -82,9 +82,9 @@ public class ServerConfigService implements ToolServerConnector {
         GatewayServerConfigEntity entity = GatewayServerConfigEntity.builder()
                 .serverName(request.getServerName())
                 .type(request.getType() != null ? request.getType() : "http")
-                .url(prepareUrlForStorage(request.getUrl(), null))
-                .headers(toJsonNode(prepareHeadersForStorage(request.getHeaders(), null)))
-                .serverConfig(toJsonNode(prepareServerConfigForStorage(request.getServerConfig(), null)))
+                .url(prepareUrlForStorage(tenant, request.getUrl(), null))
+                .headers(toJsonNode(prepareHeadersForStorage(tenant, request.getHeaders(), null)))
+                .serverConfig(toJsonNode(prepareServerConfigForStorage(tenant, request.getServerConfig(), null)))
                 .timeoutSeconds(request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : 30)
                 .enabled(request.getEnabled() != null ? request.getEnabled() : true)
                 .autoConnect(request.getAutoConnect() != null ? request.getAutoConnect() : true)
@@ -92,7 +92,7 @@ public class ServerConfigService implements ToolServerConnector {
                 .build();
 
         entity = configRepository.save(entity);
-        String maskedUrl = maskUrlForResponse(entity.getUrl());
+        String maskedUrl = maskUrlForResponse(entity.getWsTenantName(), entity.getUrl());
         log.info("Server config '{}' created (url={})", entity.getServerName(), maskedUrl);
 
         auditService.auditServerConfigCreated(entity.getServerName(), maskedUrl);
@@ -148,16 +148,16 @@ public class ServerConfigService implements ToolServerConnector {
             }
         }
 
-        if (request.getUrl() != null) entity.setUrl(prepareUrlForStorage(request.getUrl(), entity.getUrl()));
+        if (request.getUrl() != null) entity.setUrl(prepareUrlForStorage(entity.getWsTenantName(), request.getUrl(), entity.getUrl()));
         if (request.getType() != null) entity.setType(request.getType());
         if (request.getHeaders() != null) {
             Map<String, String> existingStoredHeaders = jsonNodeToStringMap(entity.getHeaders());
             Map<String, String> headersToStore =
-                    prepareHeadersForStorage(request.getHeaders(), existingStoredHeaders);
+                    prepareHeadersForStorage(entity.getWsTenantName(), request.getHeaders(), existingStoredHeaders);
             entity.setHeaders(toJsonNode(headersToStore));
         }
         if (request.getServerConfig() != null) {
-            entity.setServerConfig(toJsonNode(prepareServerConfigForStorage(
+            entity.setServerConfig(toJsonNode(prepareServerConfigForStorage(entity.getWsTenantName(),
                     request.getServerConfig(), jsonNodeToObjectMap(entity.getServerConfig()))));
         }
         if (request.getTimeoutSeconds() != null) entity.setTimeoutSeconds(request.getTimeoutSeconds());
@@ -167,7 +167,7 @@ public class ServerConfigService implements ToolServerConnector {
         entity = configRepository.save(entity);
         log.info("Server config '{}' updated", serverName);
 
-        auditService.auditServerConfigUpdated(serverName, maskUrlForResponse(entity.getUrl()), "Configuration updated");
+        auditService.auditServerConfigUpdated(serverName, maskUrlForResponse(entity.getWsTenantName(), entity.getUrl()), "Configuration updated");
 
         if (wasConnected && Boolean.TRUE.equals(entity.getEnabled())) {
             try {
@@ -255,7 +255,7 @@ public class ServerConfigService implements ToolServerConnector {
      */
     public ServerConfigTestResponse testConnection(ServerConfigRequest request) {
         if (namesStoredKey(request)) {
-            auditService.auditServerConfigTested(request.getServerName(), maskUrlForResponse(request.getUrl()), false,
+            auditService.auditServerConfigTested(request.getServerName(), maskUrlForResponse(TenantContext.get(), request.getUrl()), false,
                     "Test refused: it named a key from the gateway's settings, which is filled in only for a saved "
                             + "server");
             throw new IllegalArgumentException(UNSAVED_TEST_NAMES_A_KEY);
@@ -270,7 +270,7 @@ public class ServerConfigService implements ToolServerConnector {
         cfg.setHeaders(headers);
         cfg.setConfig(request.getServerConfig());
         cfg.setTimeout(request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : 30);
-        return runProbe(request.getServerName(), maskUrlForResponse(request.getUrl()), cfg);
+        return runProbe(request.getServerName(), maskUrlForResponse(TenantContext.get(), request.getUrl()), cfg);
     }
 
     /**
@@ -280,15 +280,15 @@ public class ServerConfigService implements ToolServerConnector {
      */
     public ServerConfigTestResponse testConnection(String serverName) {
         GatewayServerConfigEntity entity = loadForTenant(serverName);
-        Map<String, String> resolvedHeaders = buildRuntimeHeaders(jsonNodeToStringMap(entity.getHeaders()));
+        Map<String, String> resolvedHeaders = buildRuntimeHeaders(entity.getWsTenantName(), jsonNodeToStringMap(entity.getHeaders()));
 
         McpServerConfig cfg = new McpServerConfig();
         cfg.setType(entity.getType());
-        cfg.setUrl(buildRuntimeUrl(entity.getUrl()));
+        cfg.setUrl(buildRuntimeUrl(entity.getWsTenantName(), entity.getUrl()));
         cfg.setHeaders(resolvedHeaders);
-        cfg.setConfig(buildRuntimeServerConfig(jsonNodeToObjectMap(entity.getServerConfig())));
+        cfg.setConfig(buildRuntimeServerConfig(entity.getWsTenantName(), jsonNodeToObjectMap(entity.getServerConfig())));
         cfg.setTimeout(entity.getTimeoutSeconds());
-        return runProbe(serverName, maskUrlForResponse(entity.getUrl()), cfg);
+        return runProbe(serverName, maskUrlForResponse(entity.getWsTenantName(), entity.getUrl()), cfg);
     }
 
     /**
@@ -316,7 +316,7 @@ public class ServerConfigService implements ToolServerConnector {
 
         entity.setEnabled(enabled);
         entity = configRepository.save(entity);
-        auditService.auditServerConfigUpdated(serverName, maskUrlForResponse(entity.getUrl()),
+        auditService.auditServerConfigUpdated(serverName, maskUrlForResponse(entity.getWsTenantName(), entity.getUrl()),
                 enabled ? "Server enabled" : "Server disabled");
         log.info("Server config '{}' {}", serverName, enabled ? "enabled" : "disabled");
         return toResponse(entity);
@@ -398,13 +398,13 @@ public class ServerConfigService implements ToolServerConnector {
     /** The settings a connect uses: secrets decrypted and placeholders filled in, never stored this way. */
     private McpServerConfig runtimeConfig(GatewayServerConfigEntity entity) {
         Map<String, String> storedHeaders = jsonNodeToStringMap(entity.getHeaders());
-        Map<String, String> resolvedHeaders = buildRuntimeHeaders(storedHeaders);
+        Map<String, String> resolvedHeaders = buildRuntimeHeaders(entity.getWsTenantName(), storedHeaders);
 
-        Map<String, Object> config = buildRuntimeServerConfig(jsonNodeToObjectMap(entity.getServerConfig()));
+        Map<String, Object> config = buildRuntimeServerConfig(entity.getWsTenantName(), jsonNodeToObjectMap(entity.getServerConfig()));
 
         McpServerConfig mcpConfig = new McpServerConfig();
         mcpConfig.setType(entity.getType());
-        mcpConfig.setUrl(buildRuntimeUrl(entity.getUrl()));
+        mcpConfig.setUrl(buildRuntimeUrl(entity.getWsTenantName(), entity.getUrl()));
         mcpConfig.setHeaders(resolvedHeaders);
         mcpConfig.setConfig(config);
         mcpConfig.setTimeout(entity.getTimeoutSeconds());
@@ -448,7 +448,7 @@ public class ServerConfigService implements ToolServerConnector {
         return resolved;
     }
 
-    private Map<String, String> buildRuntimeHeaders(Map<String, String> storedHeaders) {
+    private Map<String, String> buildRuntimeHeaders(String tenant, Map<String, String> storedHeaders) {
         if (storedHeaders == null || storedHeaders.isEmpty()) {
             return storedHeaders;
         }
@@ -456,7 +456,7 @@ public class ServerConfigService implements ToolServerConnector {
         Map<String, String> decrypted = new LinkedHashMap<>();
         for (Map.Entry<String, String> entry : storedHeaders.entrySet()) {
             try {
-                String decryptedValue = cryptoService.decryptIfEncrypted(entry.getValue());
+                String decryptedValue = cryptoService.decryptIfEncrypted(tenant, entry.getValue());
                 // The header's name only: its value, stored or decrypted, is never logged, not even in part.
                 log.debug("Header '{}' prepared for the connect", entry.getKey());
                 decrypted.put(entry.getKey(), decryptedValue);
@@ -470,8 +470,8 @@ public class ServerConfigService implements ToolServerConnector {
 
     private ServerConfigResponse toResponse(GatewayServerConfigEntity entity) {
         Map<String, String> storedHeaders = jsonNodeToStringMap(entity.getHeaders());
-        Map<String, String> maskedHeaders = maskHeadersForResponse(storedHeaders);
-        Map<String, Object> serverConfigMap = maskServerConfigForResponse(jsonNodeToObjectMap(entity.getServerConfig()));
+        Map<String, String> maskedHeaders = maskHeadersForResponse(entity.getWsTenantName(), storedHeaders);
+        Map<String, Object> serverConfigMap = maskServerConfigForResponse(entity.getWsTenantName(), jsonNodeToObjectMap(entity.getServerConfig()));
 
         boolean connected = sessionManager.isConnected(entity.getServerName());
         String connectionSessionId = null;
@@ -497,7 +497,7 @@ public class ServerConfigService implements ToolServerConnector {
                 .id(entity.getId())
                 .serverName(entity.getServerName())
                 .type(entity.getType())
-                .url(maskUrlForResponse(entity.getUrl()))
+                .url(maskUrlForResponse(entity.getWsTenantName(), entity.getUrl()))
                 .headers(maskedHeaders)
                 .serverConfig(serverConfigMap)
                 .timeoutSeconds(entity.getTimeoutSeconds())
@@ -530,7 +530,7 @@ public class ServerConfigService implements ToolServerConnector {
         }
     }
 
-    private Map<String, String> prepareHeadersForStorage(Map<String, String> incomingHeaders,
+    private Map<String, String> prepareHeadersForStorage(String tenant, Map<String, String> incomingHeaders,
                                                          Map<String, String> existingStoredHeaders) {
         if (incomingHeaders == null) return null;
 
@@ -563,7 +563,7 @@ public class ServerConfigService implements ToolServerConnector {
             }
 
             if (isSecretHeaderKey(key) && !containsEnvPlaceholder(incomingValue)) {
-                headersToStore.put(key, cryptoService.encrypt(incomingValue.trim()));
+                headersToStore.put(key, cryptoService.encrypt(tenant, incomingValue.trim()));
             } else {
                 headersToStore.put(key, incomingValue.trim());
             }
@@ -571,7 +571,7 @@ public class ServerConfigService implements ToolServerConnector {
         return headersToStore;
     }
 
-    private Map<String, String> maskHeadersForResponse(Map<String, String> storedHeaders) {
+    private Map<String, String> maskHeadersForResponse(String tenant, Map<String, String> storedHeaders) {
         if (storedHeaders == null) return null;
 
         Map<String, String> masked = new LinkedHashMap<>();
@@ -581,7 +581,7 @@ public class ServerConfigService implements ToolServerConnector {
 
             String plainValue;
             try {
-                plainValue = cryptoService.decryptIfEncrypted(value);
+                plainValue = cryptoService.decryptIfEncrypted(tenant, value);
             } catch (Exception e) {
                 log.warn("Failed to decrypt header '{}' for response masking: {}", key, e.getMessage());
                 plainValue = null;
@@ -656,7 +656,7 @@ public class ServerConfigService implements ToolServerConnector {
     // API keys are commonly passed in the URL (e.g. ?apikey=KEY). Those must not sit in the DB in plaintext.
 
     /** Encrypt sensitive URL query params (apikey/token/key/…) for storage; preserve a masked/unchanged secret. */
-    private String prepareUrlForStorage(String incomingUrl, String existingStoredUrl) {
+    private String prepareUrlForStorage(String tenant, String incomingUrl, String existingStoredUrl) {
         if (incomingUrl == null) {
             return null;
         }
@@ -684,14 +684,14 @@ public class ServerConfigService implements ToolServerConnector {
             if (cryptoService.isEncryptedValue(decoded) || containsEnvPlaceholder(decoded)) {
                 p[1] = urlEncode(decoded);   // already encrypted, or an ${env:...} placeholder — store verbatim
             } else {
-                p[1] = urlEncode(cryptoService.encrypt(decoded.trim()));
+                p[1] = urlEncode(cryptoService.encrypt(tenant, decoded.trim()));
             }
         }
         return rebuildUrl(base, params);
     }
 
     /** Mask sensitive URL query params for API responses. Works for stored (encrypted) or plaintext URLs. */
-    private String maskUrlForResponse(String url) {
+    private String maskUrlForResponse(String tenant, String url) {
         if (url == null) {
             return null;
         }
@@ -707,7 +707,7 @@ public class ServerConfigService implements ToolServerConnector {
             }
             String plain;
             try {
-                plain = cryptoService.decryptIfEncrypted(urlDecode(p[1]));
+                plain = cryptoService.decryptIfEncrypted(tenant, urlDecode(p[1]));
             } catch (Exception e) {
                 continue;
             }
@@ -719,7 +719,7 @@ public class ServerConfigService implements ToolServerConnector {
     }
 
     /** Decrypt sensitive URL query params to their real values (+ resolve env vars) for the outbound connection. */
-    private String buildRuntimeUrl(String url) {
+    private String buildRuntimeUrl(String tenant, String url) {
         if (url == null) {
             return null;
         }
@@ -735,7 +735,7 @@ public class ServerConfigService implements ToolServerConnector {
             }
             String plain;
             try {
-                plain = cryptoService.decryptIfEncrypted(urlDecode(p[1]));
+                plain = cryptoService.decryptIfEncrypted(tenant, urlDecode(p[1]));
             } catch (Exception e) {
                 throw new IllegalStateException("Failed to decrypt URL parameter '" + p[0]
                         + "' for server config runtime use", e);
@@ -763,7 +763,8 @@ public class ServerConfigService implements ToolServerConnector {
 
     // ── server_config secret handling (top-level string values under secret-named keys) ──
 
-    private Map<String, Object> prepareServerConfigForStorage(Map<String, Object> incoming, Map<String, Object> existing) {
+    private Map<String, Object> prepareServerConfigForStorage(String tenant, Map<String, Object> incoming,
+                                                              Map<String, Object> existing) {
         if (incoming == null) {
             return null;
         }
@@ -780,13 +781,13 @@ public class ServerConfigService implements ToolServerConnector {
             } else if (cryptoService.isEncryptedValue(s) || containsEnvPlaceholder(s)) {
                 out.put(e.getKey(), s);
             } else {
-                out.put(e.getKey(), cryptoService.encrypt(s.trim()));
+                out.put(e.getKey(), cryptoService.encrypt(tenant, s.trim()));
             }
         }
         return out;
     }
 
-    private Map<String, Object> maskServerConfigForResponse(Map<String, Object> stored) {
+    private Map<String, Object> maskServerConfigForResponse(String tenant, Map<String, Object> stored) {
         if (stored == null) {
             return null;
         }
@@ -796,7 +797,7 @@ public class ServerConfigService implements ToolServerConnector {
             if (v instanceof String s && isSecretHeaderKey(e.getKey())) {
                 String plain;
                 try {
-                    plain = cryptoService.decryptIfEncrypted(s);
+                    plain = cryptoService.decryptIfEncrypted(tenant, s);
                 } catch (Exception ex) {
                     plain = null;
                 }
@@ -808,7 +809,7 @@ public class ServerConfigService implements ToolServerConnector {
         return out;
     }
 
-    private Map<String, Object> buildRuntimeServerConfig(Map<String, Object> stored) {
+    private Map<String, Object> buildRuntimeServerConfig(String tenant, Map<String, Object> stored) {
         if (stored == null) {
             return null;
         }
@@ -816,7 +817,7 @@ public class ServerConfigService implements ToolServerConnector {
         for (Map.Entry<String, Object> e : stored.entrySet()) {
             Object v = e.getValue();
             if (v instanceof String s && isSecretHeaderKey(e.getKey())) {
-                out.put(e.getKey(), resolveEnvVarInValue(cryptoService.decryptIfEncrypted(s)));
+                out.put(e.getKey(), resolveEnvVarInValue(cryptoService.decryptIfEncrypted(tenant, s)));
             } else {
                 out.put(e.getKey(), v);
             }

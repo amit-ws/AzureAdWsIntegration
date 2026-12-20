@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
@@ -35,8 +36,10 @@ class ServerConfigServiceUrlSecretTest {
     private final GatewayServerConfigRepository repo = mock(GatewayServerConfigRepository.class);
     private final McpSessionManager sessionManager = mock(McpSessionManager.class);
     private final GatewayAuditService audit = mock(GatewayAuditService.class);
-    // Real crypto with a fixed test key — exercises the actual encrypt/decrypt, not a stub.
-    private final SecretCryptoService crypto = new SecretCryptoService("unit-test-encryption-key-0123456789");
+    // Real crypto with test keys — exercises the actual encrypt/decrypt, not a stub. The old key setting opens what
+    // was encrypted before keys had ids (build order step 55).
+    private static final String OLD_SETTING = "unit-test-old-key-setting-0123456789";
+    private final SecretCryptoService crypto = TestCrypto.crypto(OLD_SETTING);
     private final ServerConfigService service =
             new ServerConfigService(repo, sessionManager, audit, crypto, new ObjectMapper(), event -> { });
 
@@ -65,12 +68,12 @@ class ServerConfigServiceUrlSecretTest {
 
         ServerConfigResponse resp = service.createServerConfig(req);
 
-        // 1) At rest: the persisted URL must NOT contain the plaintext key; it carries the ENCv1 token instead.
+        // 1) At rest: the persisted URL must NOT contain the plaintext key; it carries a token naming the tenant's key.
         ArgumentCaptor<GatewayServerConfigEntity> saved = ArgumentCaptor.forClass(GatewayServerConfigEntity.class);
         verify(repo).save(saved.capture());
         String storedUrl = saved.getValue().getUrl();
         assertThat(storedUrl).doesNotContain(SECRET);
-        assertThat(storedUrl).contains("ENCv1");
+        assertThat(storedUrl).contains("ENCv2%3A" + crypto.activeKeyId("acme") + "%3A");
 
         // 2) In the API response: masked, never the real key, and at most its last 4 characters.
         assertThat(resp.getUrl()).doesNotContain(SECRET);
@@ -82,6 +85,25 @@ class ServerConfigServiceUrlSecretTest {
         ArgumentCaptor<McpServerConfig> cfg = ArgumentCaptor.forClass(McpServerConfig.class);
         verify(sessionManager).connect(eq("alphavantage"), cfg.capture(), anyString());
         assertThat(cfg.getValue().getUrl()).contains(SECRET);
+    }
+
+    @Test
+    void aKeyEncryptedBeforeKeyIds_stillConnects_andIsNeverReadAsAnotherTenants() throws Exception {
+        String old = TestCrypto.encryptedBeforeKeyIds(OLD_SETTING, SECRET);
+        GatewayServerConfigEntity before = GatewayServerConfigEntity.builder().serverName("alphavantage").type("http")
+                .url("https://mcp.alphavantage.co/mcp?apikey=" + java.net.URLEncoder.encode(old,
+                        java.nio.charset.StandardCharsets.UTF_8))
+                .timeoutSeconds(30).enabled(true).autoConnect(false).wsTenantName("acme").build();
+        service.connectFromConfig(before);
+        ArgumentCaptor<McpServerConfig> cfg = ArgumentCaptor.forClass(McpServerConfig.class);
+        verify(sessionManager).connect(eq("alphavantage"), cfg.capture(), anyString());
+        assertThat(cfg.getValue().getUrl()).contains(SECRET);
+
+        // The same tenant's new value, copied onto another tenant's server: never read as that tenant's.
+        String mine = crypto.encrypt("acme", SECRET);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> crypto.decryptIfEncrypted("other", mine))
+                .isInstanceOf(com.ws.wsAgenticSecurityGateway.common.crypto.KeyUnavailableException.class);
+        assertThat(crypto.decryptIfEncrypted("acme", mine)).isEqualTo(SECRET);
     }
 
     @Test

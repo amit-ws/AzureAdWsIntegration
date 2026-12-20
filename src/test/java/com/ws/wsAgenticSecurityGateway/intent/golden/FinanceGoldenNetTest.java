@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.golden;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -703,7 +704,7 @@ class FinanceGoldenNetTest {
                 e.setStatusChangedAt(inv.getArgument(2));
                 return 1;
             });
-            SecretCryptoService crypto = new SecretCryptoService("test-only-key-material");
+            SecretCryptoService crypto = TestCrypto.crypto();
             taskStore = new TaskStore(taskRepository, crypto, props, registry);
 
             GatewayAuditService audit = mock(GatewayAuditService.class, inv -> {
@@ -797,7 +798,7 @@ class FinanceGoldenNetTest {
             // its handover agents marked as acting only through the gateway, as the development setup marks them (step 39).
             TestLabels.Fake pack = TestLabels.financePackFor(TENANT);
             ToolLabelCatalog labels = pack.catalog(capabilities);
-            HoldKeys keys = new HoldKeys(crypto, props);
+            HoldKeys keys = new HoldKeys(crypto, taskStore); // each call keyed with its stored task's key
             RecordingHoldStore store = new RecordingHoldStore(holdRows, crypto, keys, props);
             HoldService holdService = new HoldService(props, store, keys, registry, labels, audit);
             IntentFactsService facts = new IntentFactsService(props, taskStore, registry, labels);

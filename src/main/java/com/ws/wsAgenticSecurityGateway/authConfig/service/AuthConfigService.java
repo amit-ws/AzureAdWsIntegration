@@ -205,7 +205,7 @@ public class AuthConfigService implements SmartInitializingSingleton {
                 .machineAccountPrefix(request.getMachineAccountPrefix())
                 .wsTenantName(tenant)
                 .introspectionClientId(request.getIntrospectionClientId())
-                .introspectionClientSecret(encryptSecret(request.getIntrospectionClientSecret()))
+                .introspectionClientSecret(encryptSecret(tenant, request.getIntrospectionClientSecret()))
                 .gracePeriodMinutes(request.getGracePeriodMinutes())
                 .enabled(request.getEnabled() != null ? request.getEnabled() : true)
                 .build();
@@ -284,7 +284,8 @@ public class AuthConfigService implements SmartInitializingSingleton {
 
         if (request.getIntrospectionClientSecret() != null
                 && !SECRET_MASK.equals(request.getIntrospectionClientSecret())) {
-            existing.setIntrospectionClientSecret(encryptSecret(request.getIntrospectionClientSecret()));
+            existing.setIntrospectionClientSecret(encryptSecret(existing.getWsTenantName(),
+                    request.getIntrospectionClientSecret()));
             changedFields.put("introspectionClientSecret", "***changed***");
         }
 
@@ -747,9 +748,9 @@ public class AuthConfigService implements SmartInitializingSingleton {
                 .build();
     }
 
-    private String encryptSecret(String value) {
+    private String encryptSecret(String tenant, String value) {
         if (value == null || value.isBlank() || SECRET_MASK.equals(value)) return null;
-        return cryptoService.encrypt(value);
+        return cryptoService.encrypt(tenant, value);
     }
 
     private String str(String value) {

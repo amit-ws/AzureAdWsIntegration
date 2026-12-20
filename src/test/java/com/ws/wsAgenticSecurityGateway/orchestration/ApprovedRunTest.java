@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
+import com.ws.wsAgenticSecurityGateway.intent.service.TestHoldKeys;
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
@@ -689,7 +691,7 @@ class ApprovedRunTest {
         IntentProperties props = new IntentProperties();
         FakeHoldStore holdStore = new FakeHoldStore(props);
         HoldService realHolds = new HoldService(props, holdStore,
-                new HoldKeys(new SecretCryptoService("test-only-key-material"), props), registry, labels, auditService);
+                TestHoldKeys.of(TestCrypto.crypto(), TENANT), registry, labels, auditService);
         Hop order = new Hop(CapabilityType.TOOL, ORDER, Map.of("symbol", "TSLA", "side", "BUY", "quantity", 10), null,
                 RequestContext.empty());
         order.setTaskRef(new TaskRef(taskId, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256("t")));

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.capture;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
@@ -65,7 +66,7 @@ class IntentCaptureServiceTest {
         when(repo.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(any(), any(), any(), any()))
                 .thenReturn(Optional.empty());
         IntentProperties props = enabledProps("http://127.0.0.1:1");
-        store = new TaskStore(repo, new SecretCryptoService("test-key"), props, new TaskStateRegistry(props));
+        store = new TaskStore(repo, TestCrypto.crypto(), props, new TaskStateRegistry(props));
     }
 
     @AfterEach

@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
+import com.ws.wsAgenticSecurityGateway.intent.service.TestHoldKeys;
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
@@ -205,7 +207,7 @@ class IntentRulesOrchestrationTest {
     private FakeHoldStore holds() {
         FakeHoldStore store = new FakeHoldStore(props);
         hopOrchestrator.setHoldService(new HoldService(props, store,
-                new HoldKeys(new SecretCryptoService("test-only-key-material"), props), registry, labels,
+                TestHoldKeys.of(TestCrypto.crypto(), TENANT), registry, labels,
                 auditService));
         return store;
     }

@@ -675,8 +675,8 @@ class GovernedFlowCharacterizationTest {
 
     private static com.ws.wsAgenticSecurityGateway.intent.service.HoldKeys keys(
             com.ws.wsAgenticSecurityGateway.intent.IntentProperties props) {
-        return new com.ws.wsAgenticSecurityGateway.intent.service.HoldKeys(
-                new com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService("test-only-key-material"), props);
+        return com.ws.wsAgenticSecurityGateway.intent.service.TestHoldKeys.of(
+                com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto.crypto(), "governed-flow-test");
     }
 
     /** An approved label saying this tool or skill reads, under the server or agent the registry gives it. */

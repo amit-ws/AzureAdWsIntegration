@@ -11,8 +11,11 @@ import com.nimbusds.jwt.SignedJWT;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.sts.entity.GatewayStsKeyEntity;
 import com.ws.wsAgenticSecurityGateway.sts.repository.GatewayStsKeyRepository;
+import com.ws.wsAgenticSecurityGateway.common.crypto.KeyUnavailableException;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -22,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.AdditionalAnswers.returnsFirstArg;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -50,8 +53,8 @@ class StsKeyServiceTest {
         keyService = new StsKeyService(repo, crypto, audit);
 
         // crypto is a pass-through in the test (no real key material needed)
-        when(crypto.encrypt(anyString())).thenAnswer(returnsFirstArg());
-        when(crypto.decryptIfEncrypted(anyString())).thenAnswer(returnsFirstArg());
+        when(crypto.encrypt(any(), anyString())).thenAnswer(inv -> inv.getArgument(1));
+        when(crypto.decryptIfEncrypted(any(), anyString())).thenAnswer(inv -> inv.getArgument(1));
 
         // simulate persistence via the in-memory store
         when(repo.save(any())).thenAnswer(inv -> {
@@ -206,5 +209,23 @@ class StsKeyServiceTest {
 
         assertThat(second.getKeyID()).isEqualTo(first.getKeyID());
         assertThat(store).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("the private key is stored sealed under its tenant's key, and a fresh service opens it as that tenant only")
+    void privateKeySealedForItsTenant() {
+        SecretCryptoService real = TestCrypto.crypto();
+        RSAKey first = new StsKeyService(repo, real, audit).activeSigningKey("acme");
+        String stored = store.get(0).getPrivateKeyEnc();
+        assertThat(stored).startsWith("ENCv2:" + real.activeKeyId("acme") + ":")
+                .doesNotContain(first.getPrivateExponent().toString());
+
+        // nothing cached: the key is opened from the store again, as its own tenant
+        RSAKey again = new StsKeyService(repo, real, audit).activeSigningKey("acme");
+        assertThat(again.getKeyID()).isEqualTo(first.getKeyID());
+        assertThat(again.getPrivateExponent()).isEqualTo(first.getPrivateExponent());
+        assertThat(store).hasSize(1);
+
+        assertThatThrownBy(() -> real.decryptIfEncrypted("other", stored)).isInstanceOf(KeyUnavailableException.class);
     }
 }

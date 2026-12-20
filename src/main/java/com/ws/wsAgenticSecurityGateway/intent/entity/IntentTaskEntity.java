@@ -75,6 +75,13 @@ public class IntentTaskEntity {
     @Column(name = "words_enc", nullable = false, columnDefinition = "text")
     private String wordsEnc;
 
+    /**
+     * The key the task was sealed with (build order step 55): its words, and the identity of every call in it for the
+     * task's whole life. Empty for a task from before keys had ids, which only the old key opens.
+     */
+    @Column(name = "key_id", length = 40)
+    private String keyId;
+
     @Column(name = "words_s256", nullable = false, length = 43)
     private String wordsS256;
 

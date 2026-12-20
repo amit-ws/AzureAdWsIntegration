@@ -194,7 +194,7 @@ public class StsKeyService {
 
     private RSAKey toSigningKey(GatewayStsKeyEntity entity) {
         try {
-            return RSAKey.parse(crypto.decryptIfEncrypted(entity.getPrivateKeyEnc()));
+            return RSAKey.parse(crypto.decryptIfEncrypted(entity.getWsTenantName(), entity.getPrivateKeyEnc()));
         } catch (Exception e) {
             throw new IllegalStateException(
                     "Failed to load STS signing key for tenant " + entity.getWsTenantName(), e);
@@ -209,7 +209,7 @@ public class StsKeyService {
                     .wsTenantName(tenant)
                     .kid(kid)
                     .publicJwk(key.toPublicJWK().toJSONString())
-                    .privateKeyEnc(crypto.encrypt(key.toJSONString()))
+                    .privateKeyEnc(crypto.encrypt(tenant, key.toJSONString()))
                     .status(ACTIVE)
                     .build();
             repository.save(entity);

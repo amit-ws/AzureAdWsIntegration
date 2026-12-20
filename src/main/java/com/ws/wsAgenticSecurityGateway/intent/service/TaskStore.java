@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.ws.wsAgenticSecurityGateway.common.crypto.KeyRing;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
@@ -31,7 +32,9 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -55,7 +58,7 @@ import java.util.UUID;
  */
 @Slf4j
 @Service
-public class TaskStore {
+public class TaskStore implements TaskKeyIds {
 
     static final int FORMAT_VERSION = 1;
     static final int MAX_WORDS_BYTES = TurnWords.MAX_WORDS_BYTES;
@@ -93,6 +96,13 @@ public class TaskStore {
     private final SecretCryptoService crypto;
     private final IntentProperties properties;
     private final TaskStateRegistry states;
+    /** Recently read tasks' key ids ("" for a task from before keys had ids), the oldest dropped past 10,000. */
+    private final Map<UUID, String> keyIds = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<UUID, String> eldest) {
+            return size() > 10_000;
+        }
+    });
 
     /**
      * A task for a turn, and whether this call stored it (piece 13): false when the turn already had a task for the same
@@ -170,6 +180,8 @@ public class TaskStore {
         String taskJson = new String(CanonicalJson.bytes(envelope), StandardCharsets.UTF_8);
         String taskS256 = CanonicalJson.s256(taskJson);
 
+        // The task names its key (build order step 55): its words, and every call's identity in it for its whole life.
+        String keyId = crypto.activeKeyId(t.tenant());
         IntentTaskEntity row = IntentTaskEntity.builder()
                 .id(id)
                 .wsTenantName(t.tenant())
@@ -179,7 +191,8 @@ public class TaskStore {
                 .ownerEmail(t.ownerEmail())
                 .ownerUsername(t.ownerUsername())
                 .turnId(t.turnId())
-                .wordsEnc(crypto.encrypt(WORDS_WRAPPER + t.words()))
+                .wordsEnc(crypto.encryptWith(keyId, t.tenant(), WORDS_WRAPPER + t.words()))
+                .keyId(keyId)
                 .wordsS256(wordsS256)
                 .taskJson(taskJson)
                 .taskS256(taskS256)
@@ -308,6 +321,28 @@ public class TaskStore {
     }
 
     /**
+     * The key a task was sealed with (build order step 55), or null for a task from before keys had ids. Kept for the
+     * tasks read recently: a task's key never changes.
+     */
+    @Override
+    public String keyIdOf(UUID taskId) {
+        if (taskId == null) {
+            return null;
+        }
+        String known = keyIds.get(taskId);
+        if (known != null) {
+            return known.isEmpty() ? null : known;
+        }
+        Optional<IntentTaskEntity> row = repository.findById(taskId);
+        if (row.isEmpty()) {
+            return null; // not kept: a task that isn't there has no key to remember
+        }
+        String keyId = row.get().getKeyId();
+        keyIds.put(taskId, keyId == null ? "" : keyId);
+        return keyId;
+    }
+
+    /**
      * The person's exact words for a task, decrypted. For capture and screens only; never put them in a token.
      * Empty if there is no such task, or its stored words can't be read back (tampered or not written by this store).
      */
@@ -321,8 +356,14 @@ public class TaskStore {
                 log.warn("Task {} has stored words that aren't encrypted; not reading them", taskId);
                 return Optional.empty();
             }
+            if (!java.util.Objects.equals(SecretCryptoService.keyIdOf(enc),
+                    row.getKeyId() == null ? KeyRing.OLD_KEY : row.getKeyId())) {
+                // A task's words are encrypted with the one key it names (build order step 55).
+                log.warn("Task {} has stored words sealed with another key; not reading them", taskId);
+                return Optional.empty();
+            }
             try {
-                String plain = crypto.decryptIfEncrypted(enc);
+                String plain = crypto.decryptIfEncrypted(row.getWsTenantName(), enc);
                 if (plain == null || !plain.startsWith(WORDS_WRAPPER)) {
                     log.warn("Task {} has stored words in an unexpected form; not reading them", taskId);
                     return Optional.empty();

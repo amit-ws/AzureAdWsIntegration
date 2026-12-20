@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
@@ -44,7 +45,7 @@ class ServerConfigServiceTestConnectionTest {
     private final GatewayServerConfigRepository repo = mock(GatewayServerConfigRepository.class);
     private final McpSessionManager sessionManager = mock(McpSessionManager.class);
     private final GatewayAuditService audit = mock(GatewayAuditService.class);
-    private final SecretCryptoService crypto = new SecretCryptoService("unit-test-encryption-key-0123456789");
+    private final SecretCryptoService crypto = TestCrypto.crypto();
     private final ObjectMapper json = new ObjectMapper();
     private final ServerConfigService service =
             new ServerConfigService(repo, sessionManager, audit, crypto, json, event -> { });

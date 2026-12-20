@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.SharedDevDatabaseTest;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
@@ -54,6 +55,14 @@ class ApprovalDatabaseTest {
 
     private final String tenant = "test-intent-approval-" + UUID.randomUUID();
     private final UUID taskId = UUID.randomUUID();
+
+    @Autowired
+    private SecretCryptoService crypto;
+
+    /** This test's tasks aren't stored: their calls are keyed with the tenant's key, as a stored task's are (step 55). */
+    private String callId(byte[] identity) {
+        return TestHoldKeys.of(crypto, tenant).callId(taskId, identity);
+    }
     private final TaskState state = new TaskState(true, Instant.now().plusSeconds(900));
     private HoldService holds;
 
@@ -75,14 +84,14 @@ class ApprovalDatabaseTest {
         return new NewHold(tenant, taskId, TASK_S256, "sub-db", "https://idp.example/realms/r", HoldKind.CALL,
                 HoldCard.POLICY, List.of("POLICY"), List.of("admin-quotes"), "TOOL", "alphavantage_GLOBAL_QUOTE",
                 "alphavantage", "GLOBAL_QUOTE", "MCP", "advisor", "agent-id-1", "session-1", false,
-                keys.callId(("call:" + args).getBytes(java.nio.charset.StandardCharsets.UTF_8)), args,
+                callId(("call:" + args).getBytes(java.nio.charset.StandardCharsets.UTF_8)), args,
                 "{\"action\":\"toolCall\"}", new HoldEnvelope.Flags(false, null, false, false, false, "READ"), null, null,
                 "an approval rule asked for this action", "corr-db", null);
     }
 
     private NewHold question(String callArgs) {
         String mac = callArgs != null
-                ? keys.callId(("call:" + callArgs).getBytes(java.nio.charset.StandardCharsets.UTF_8)) : null;
+                ? callId(("call:" + callArgs).getBytes(java.nio.charset.StandardCharsets.UTF_8)) : null;
         return new NewHold(tenant, taskId, TASK_S256, "sub-db", "https://idp.example/realms/r", HoldKind.BUDGET,
                 HoldCard.BUDGET, List.of(), List.of("intent-call-budget"), "TOOL", "alphavantage_GLOBAL_QUOTE",
                 "alphavantage", "GLOBAL_QUOTE", "MCP", "advisor", "agent-id-1", "session-1", false, mac, callArgs,

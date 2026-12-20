@@ -1,9 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
-import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
-import jakarta.annotation.PostConstruct;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Mac;
@@ -15,65 +12,60 @@ import java.util.Base64;
 import java.util.UUID;
 
 /**
- * The keyed seal and fingerprints of holds (intent-authZ MVP, piece 8): HMAC-SHA256 with keys derived from the gateway's
- * encryption key, never stored in the database.
+ * The keyed seal and fingerprints of holds (intent-authZ MVP, piece 8): HMAC-SHA256 with keys made from a tenant's data
+ * key (engine plan, build order step 55), never stored in the database.
  *
  * <p>Two keys, never mixed. The <b>seal</b> key signs only a hold's own stored bytes, so someone who can write the
  * database but has no key can't change a hold and make it verify. The <b>fingerprint</b> key makes the call's identity
  * and the fingerprints that bind the encrypted copies; each input is tagged with what it is and bound to its task or
  * hold. So nothing an agent sends (arguments shaped like a hold, say) can ever produce a valid seal, the database can't
- * be used to guess arguments, and equal calls in different tasks don't look equal. Everything is deterministic, so the
- * same call in the same task always gets the same identity (the one-hold-per-call key relies on that).
+ * be used to guess arguments, and equal calls in different tasks don't look equal.
  *
- * <p>Only as strong as the key: with no key configured the gateway uses its built-in key from the source code, which
- * protects nothing against someone who has the source. It warns about that at startup.
+ * <p>Every seal names its key: a hold records the key it was sealed with and is checked with that key, so it still
+ * verifies after the tenant's key is rotated. A call's identity is made with the key its task was sealed with, for the
+ * task's whole life, so the same call in the same task always gets the same identity (the one-hold-per-call key and
+ * running an approved call rely on that), whatever was rotated in between. A hold or task from before keys had ids is
+ * checked with the old key, if its setting is set; otherwise it doesn't verify.
  */
-@Slf4j
 @Component
 public class HoldKeys {
 
     static final String SEAL_PURPOSE = "ws-intent-hold-seal/v1";
     static final String FINGERPRINT_PURPOSE = "ws-intent-hold-fingerprint/v1";
 
-    private final byte[] sealKey;
-    private final byte[] fingerprintKey;
-    private final boolean builtInKey;
-    private final IntentProperties properties;
+    private final SecretCryptoService crypto;
+    private final TaskKeyIds tasks;
 
-    public HoldKeys(SecretCryptoService crypto, IntentProperties properties) {
-        this.sealKey = crypto.derivePurposeKey(SEAL_PURPOSE);
-        this.fingerprintKey = crypto.derivePurposeKey(FINGERPRINT_PURPOSE);
-        this.builtInKey = crypto.usesBuiltInKey();
-        this.properties = properties;
+    public HoldKeys(SecretCryptoService crypto, TaskKeyIds tasks) {
+        this.crypto = crypto;
+        this.tasks = tasks;
     }
 
-    @PostConstruct
-    void warnOnBuiltInKey() {
-        if (builtInKey) { // in every state: a step may run in On whatever state the gateway started in
-            log.warn("Intent holds are sealed and their arguments encrypted with the gateway's built-in key, which is "
-                    + "in the source code. Set ws.gateway.server-config-encryption.key "
-                    + "(WS_GATEWAY_SERVER_CONFIG_ENCRYPTION_KEY) in any real deployment.");
-        }
+    /** The key a new hold of the tenant is sealed with: the tenant's ACTIVE key. */
+    public String keyIdFor(String tenant) {
+        return crypto.activeKeyId(tenant);
     }
 
-    /** The seal of a hold's stored bytes (the seal key; nothing else is ever signed with it). */
-    public String seal(String holdJson) {
-        return hmac(sealKey, "hold", holdJson.getBytes(StandardCharsets.UTF_8));
+    /** The seal of a hold's stored bytes with the hold's key (the seal key; nothing else is ever signed with it). */
+    public String seal(String keyId, String holdJson) {
+        return hmac(crypto.purposeKey(keyId, SEAL_PURPOSE), "hold", holdJson.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** A call's identity within its task: the canonical identity bytes, which name the task. */
-    public String callId(byte[] identity) {
-        return hmac(fingerprintKey, "call", identity);
+    /** A call's identity within its task: the canonical identity bytes, which name the task, with the task's key. */
+    public String callId(UUID taskId, byte[] identity) {
+        return hmac(crypto.purposeKey(tasks.keyIdOf(taskId), FINGERPRINT_PURPOSE), "call", identity);
     }
 
-    /** The fingerprint binding a hold's encrypted arguments to that hold. */
-    public String argsId(UUID holdId, String argsJson) {
-        return hmac(fingerprintKey, "args", (holdId + "\u0000" + argsJson).getBytes(StandardCharsets.UTF_8));
+    /** The fingerprint binding a hold's encrypted arguments to that hold, with the hold's key. */
+    public String argsId(String keyId, UUID holdId, String argsJson) {
+        return hmac(crypto.purposeKey(keyId, FINGERPRINT_PURPOSE), "args",
+                (holdId + "\u0000" + argsJson).getBytes(StandardCharsets.UTF_8));
     }
 
-    /** The fingerprint binding a hold's encrypted policy request to that hold. */
-    public String pdpId(UUID holdId, String pdpJson) {
-        return hmac(fingerprintKey, "pdp", (holdId + "\u0000" + pdpJson).getBytes(StandardCharsets.UTF_8));
+    /** The fingerprint binding a hold's encrypted policy request to that hold, with the hold's key. */
+    public String pdpId(String keyId, UUID holdId, String pdpJson) {
+        return hmac(crypto.purposeKey(keyId, FINGERPRINT_PURPOSE), "pdp",
+                (holdId + "\u0000" + pdpJson).getBytes(StandardCharsets.UTF_8));
     }
 
     /** Whether two seals or fingerprints are equal, compared in constant time. */

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.ThrowawayDatabaseTest;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
@@ -50,6 +51,8 @@ class ApprovalQueueDbTest {
     @Autowired
     private HoldKeys keys;
     @Autowired
+    private SecretCryptoService crypto;
+    @Autowired
     private ApprovalQueueService queue;
     @Autowired
     private GatewayHumanUserRepository people;
@@ -74,8 +77,10 @@ class ApprovalQueueDbTest {
     }
 
     private StoredHold order(String tenantName, String owner, String agentId, Instant at) {
-        String callMac = keys.callId(("call:" + UUID.randomUUID() + ARGS).getBytes(StandardCharsets.UTF_8));
-        NewHold h = new NewHold(tenantName, UUID.randomUUID(), TASK_S256, owner, "https://idp.example/realms/r",
+        UUID task = UUID.randomUUID(); // not stored: keyed with the tenant's key, as a stored task's calls are
+        String callMac = TestHoldKeys.of(crypto, tenantName).callId(task,
+                ("call:" + UUID.randomUUID() + ARGS).getBytes(StandardCharsets.UTF_8));
+        NewHold h = new NewHold(tenantName, task, TASK_S256, owner, "https://idp.example/realms/r",
                 HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, List.of("CHANGE_NOT_CONFIRMED"), List.of(), "TOOL",
                 "broker_place_order", "broker", "place_order", "MCP", "advisor", agentId, "session-1", false,
                 callMac, ARGS, PDP, new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, "quantity",

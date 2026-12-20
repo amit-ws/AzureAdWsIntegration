@@ -509,7 +509,7 @@ public class HoldService {
         identity.put("original", hop.originalName());
         identity.put("args", IntentFactsService.holdIdentityArgs(hop.arguments(), label,
                 IntentFactsService.schemaInputNames(inputSchema), ownerEmail));
-        return keys.callId(CanonicalJson.bytes(identity));
+        return keys.callId(taskId, CanonicalJson.bytes(identity)); // with the task's own key, for its whole life
     }
 
     private NewHold newHold(HoldRequest q, IntentReservation r, TaskRef ref, Map<String, Object> f, HoldKind kind,

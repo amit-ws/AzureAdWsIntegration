@@ -32,13 +32,15 @@ public final class AdminRoutes {
     public static final String A2A = "/api/admin/a2a/**";
     public static final String IDENTITIES = "/api/admin/nhis/**";
     public static final String SIGNING_KEYS = "/api/admin/sts/**";
+    /** The gateway's encryption keys: where the root key is, each tenant's data keys, and rotating them (step 55). */
+    public static final String KEYS = "/api/admin/keys/**";
     public static final String ACCESS_GRAPH = "/api/admin/access-graph/**";
     /** The calls running right now, with their arguments and who runs them (the dashboard's In-Flight page). */
     public static final String IN_FLIGHT = "/api/admin/dashboard/in-flight/**";
 
     /** The paths the admin browser rules (CORS) cover: exactly the admin chain's. */
     public static final List<String> CORS_PATHS = List.of(INTENT, AUTH_CONFIG, PEOPLE, POLICIES, CUSTOM_ATTRIBUTES,
-            CAPABILITY_PROFILES, MCP_SERVERS, DIRECT_TOOLS, AGENTS, A2A, IDENTITIES, SIGNING_KEYS, ACCESS_GRAPH,
+            CAPABILITY_PROFILES, MCP_SERVERS, DIRECT_TOOLS, AGENTS, A2A, IDENTITIES, SIGNING_KEYS, KEYS, ACCESS_GRAPH,
             IN_FLIGHT);
 
     private static final Set<String> READS = Set.of("GET", "HEAD");
@@ -57,14 +59,15 @@ public final class AdminRoutes {
     /**
      * What connects and runs things, and who they are: the tool servers and their settings, the dashboard's direct tool
      * runs, the agents and their sessions, service identities, people, the gateway's token-signing keys and revocations,
-     * the access map, and the calls running right now. Every call needs a gateway admin, reads included: a server's
+     * its encryption keys, the access map, and the calls running right now. Every call needs a gateway admin, reads included: a server's
      * settings say where its keys go, a direct run calls a tool with the server's own key, the session lists name who is
      * working, the access map shows who can reach what, and a running call shows its arguments.
      */
     public static final RequestMatcher OPERATIONS_ROUTES = new OrRequestMatcher(new AntPathRequestMatcher(MCP_SERVERS),
             new AntPathRequestMatcher(DIRECT_TOOLS), new AntPathRequestMatcher(AGENTS), new AntPathRequestMatcher(A2A),
             new AntPathRequestMatcher(IDENTITIES), PEOPLE_ROUTES, new AntPathRequestMatcher(SIGNING_KEYS),
-            new AntPathRequestMatcher(ACCESS_GRAPH), new AntPathRequestMatcher(IN_FLIGHT));
+            new AntPathRequestMatcher(KEYS), new AntPathRequestMatcher(ACCESS_GRAPH),
+            new AntPathRequestMatcher(IN_FLIGHT));
 
     /** Changes to the sign-in settings (create, update, remove, validate, discover, refresh the keys). */
     public static final RequestMatcher AUTH_CONFIG_WRITES =

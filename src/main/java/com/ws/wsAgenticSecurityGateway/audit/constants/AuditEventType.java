@@ -45,6 +45,9 @@ public enum AuditEventType {
     STS_KEY_ROTATED,
     STS_KEY_RETIRED,
 
+    /** A tenant's data key was rotated (build order step 55): a new key seals what's new; the old one still opens. */
+    GATEWAY_KEY_ROTATED,
+
     PDP_EVALUATION_REQUESTED,
     PDP_DECISION_RENDERED,
 

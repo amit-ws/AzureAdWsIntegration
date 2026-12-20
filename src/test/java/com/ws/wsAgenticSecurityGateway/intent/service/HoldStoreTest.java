@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.KeyUnavailableException;
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
@@ -89,9 +91,9 @@ class HoldStoreTest {
                 .filter(r -> r.getTaskId().equals(inv.getArgument(0)) && inv.getArgument(1).equals(r.getBudgetSlot()))
                 .findFirst());
 
-        crypto = new SecretCryptoService("test-only-key-material");
+        crypto = TestCrypto.crypto();
         props = new IntentProperties();
-        keys = new HoldKeys(crypto, props);
+        keys = TestHoldKeys.of(crypto, "tenant-a");
         store = new HoldStore(repository, crypto, keys, props);
         taskId = UUID.randomUUID();
     }
@@ -99,7 +101,7 @@ class HoldStoreTest {
     // ── Builders ───────────────────────────────────────────────────────────────────────────────────────────
 
     private String callMac(String argsJson) {
-        return keys.callId(("call:" + argsJson).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return keys.callId(taskId, ("call:" + argsJson).getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private NewHold call(String argsJson) {
@@ -134,7 +136,7 @@ class HoldStoreTest {
     /** Re-seals edited bytes with the gateway's own key: what only someone holding the key could do. */
     private void reseal(UUID id, String json) {
         row(id).setHoldJson(json);
-        row(id).setHoldMac(keys.seal(json));
+        row(id).setHoldMac(keys.seal(row(id).getKeyId(), json));
     }
 
     // ── Creating ───────────────────────────────────────────────────────────────────────────────────────────
@@ -151,10 +153,14 @@ class HoldStoreTest {
         assertThat(r.getStatus()).isEqualTo("PENDING");
         assertThat(r.getBudgetSlot()).isNull();
         assertThat(r.getCallMac()).isEqualTo(callMac(ARGS));
-        assertThat(r.getArgsEnc()).startsWith("ENCv1:").doesNotContain("7777").doesNotContain("TSLA");
-        assertThat(r.getPdpRequestEnc()).startsWith("ENCv1:").doesNotContain("toolCall");
+        assertThat(r.getKeyId()).as("sealed with the tenant's active key, which it names")
+                .isEqualTo(crypto.activeKeyId("tenant-a"));
+        assertThat(r.getArgsEnc()).startsWith("ENCv2:" + r.getKeyId() + ":").doesNotContain("7777")
+                .doesNotContain("TSLA");
+        assertThat(r.getPdpRequestEnc()).startsWith("ENCv2:" + r.getKeyId() + ":").doesNotContain("toolCall");
         assertThat(r.getHoldJson()).doesNotContain("7777").doesNotContain("BUY").doesNotContain("TSLA");
-        assertThat(r.getHoldMac()).isEqualTo(keys.seal(r.getHoldJson())).isNotEqualTo(CanonicalJson.s256(r.getHoldJson()));
+        assertThat(r.getHoldMac()).isEqualTo(keys.seal(r.getKeyId(), r.getHoldJson()))
+                .isNotEqualTo(CanonicalJson.s256(r.getHoldJson()));
         assertThat(r.getAskPolicies()).isEqualTo("ask-rule");
         assertThat(r.getCreatedAt()).isEqualTo(NOW_UTC);
         assertThat(r.getExpiresAt()).isEqualTo(NOW_UTC.plusMinutes(10));
@@ -165,8 +171,8 @@ class HoldStoreTest {
         assertThat(env.id()).isEqualTo(c.hold().id().toString());
         assertThat(env.task()).isEqualTo(new HoldEnvelope.Task(taskId.toString(), TASK_S256));
         assertThat(env.call().mac()).isEqualTo(r.getCallMac());
-        assertThat(env.call().argsMac()).isEqualTo(keys.argsId(c.hold().id(), ARGS));
-        assertThat(env.call().pdpMac()).isEqualTo(keys.pdpId(c.hold().id(), PDP));
+        assertThat(env.call().argsMac()).isEqualTo(keys.argsId(r.getKeyId(), c.hold().id(), ARGS));
+        assertThat(env.call().pdpMac()).isEqualTo(keys.pdpId(r.getKeyId(), c.hold().id(), PDP));
         assertThat(env.reason()).isEqualTo("an order in a research request");
         assertThat(env.correlationId()).isEqualTo("corr-1");
         assertThat(env.traceId()).isEqualTo("trace-1");
@@ -412,10 +418,17 @@ class HoldStoreTest {
         row(id).setArgsEnc(pdp);
         assertThat(store.argsJson(check)).isEmpty();
 
-        row(id).setArgsEnc(crypto.encrypt(HoldStore.ARGS_WRAPPER + "{\"quantity\":1,\"side\":\"BUY\",\"symbol\":\"TSLA\"}"));
+        row(id).setArgsEnc(crypto.encrypt("tenant-a",
+                HoldStore.ARGS_WRAPPER + "{\"quantity\":1,\"side\":\"BUY\",\"symbol\":\"TSLA\"}"));
         assertThat(store.argsJson(check)).isEmpty();
 
-        row(id).setArgsEnc(new SecretCryptoService("another-key").encrypt(HoldStore.ARGS_WRAPPER + ARGS));
+        row(id).setArgsEnc(TestCrypto.crypto().encrypt("tenant-a", HoldStore.ARGS_WRAPPER + ARGS));
+        assertThat(store.argsJson(check)).as("sealed by another gateway's key").isEmpty();
+
+        row(id).setArgsEnc(crypto.encrypt("tenant-b", HoldStore.ARGS_WRAPPER + ARGS));
+        assertThat(store.argsJson(check)).as("the same arguments, sealed as another tenant's").isEmpty();
+
+        row(id).setArgsEnc("ENCv2:" + row(id).getKeyId() + ":not-base64!");
         assertThat(store.argsJson(check)).isEmpty();
 
         row(id).setArgsEnc("ENCv1:not-base64!");
@@ -541,22 +554,93 @@ class HoldStoreTest {
     }
 
     @Test
+    @DisplayName("a key rotation: a hold sealed before it still verifies and its copies still open; new holds use the "
+            + "new key (step 55)")
+    void rotationKeepsOlderHolds() {
+        HoldStore.Created before = store.create(call(ARGS), NOW);
+        String oldKey = row(before.hold().id()).getKeyId();
+
+        KeyRingRotation r = rotate();
+        assertThat(r.retired()).isEqualTo(oldKey);
+
+        HoldCheck check = store.verify(before.hold().id());
+        assertThat(check.result()).as("sealed before the rotation").isEqualTo(HoldCheck.Result.VALID);
+        assertThat(store.argsJson(check)).contains(ARGS);
+        assertThat(store.policyRequestJson(check)).contains(PDP);
+
+        taskId = UUID.randomUUID();
+        HoldStore.Created after = store.create(call("{\"quantity\":3,\"side\":\"SELL\",\"symbol\":\"TSLA\"}"), NOW);
+        IntentHoldEntity a = row(after.hold().id());
+        assertThat(a.getKeyId()).isEqualTo(r.current()).isNotEqualTo(oldKey);
+        assertThat(a.getArgsEnc()).startsWith("ENCv2:" + r.current() + ":");
+        assertThat(store.verify(after.hold().id()).result()).isEqualTo(HoldCheck.Result.VALID);
+        assertThat(row(before.hold().id()).getKeyId()).as("an older hold keeps naming its own key").isEqualTo(oldKey);
+    }
+
+    @Test
+    @DisplayName("a hold naming a key the gateway doesn't have, another of its tenant's keys, or no key counts as "
+            + "changed and is never used (step 55)")
+    void holdNamingAnotherKey() {
+        UUID id = store.create(call(ARGS), NOW).hold().id();
+        String own = row(id).getKeyId();
+
+        row(id).setKeyId("dk-20261220-ZZZZZZZZ");
+        assertThat(store.verify(id).result()).isEqualTo(HoldCheck.Result.EDITED);
+
+        KeyRingRotation r = rotate();
+        row(id).setKeyId(r.current());
+        assertThat(store.verify(id).result()).as("relabelled with the tenant's newer key").isEqualTo(HoldCheck.Result.EDITED);
+
+        row(id).setKeyId(null);
+        assertThat(store.verify(id).result()).as("relabelled as made before keys had ids, with no old key setting")
+                .isEqualTo(HoldCheck.Result.EDITED);
+
+        row(id).setKeyId(own);
+        HoldCheck check = store.verify(id);
+        assertThat(check.result()).isEqualTo(HoldCheck.Result.VALID);
+        row(id).setArgsEnc(crypto.encryptWith(r.current(), "tenant-a", HoldStore.ARGS_WRAPPER + ARGS));
+        assertThat(store.argsJson(check)).as("the same arguments sealed with another key of the tenant: not this "
+                + "hold's copy").isEmpty();
+    }
+
+    private record KeyRingRotation(String current, String retired) {
+    }
+
+    private KeyRingRotation rotate() {
+        var r = crypto.keys().rotate("tenant-a", "admin", "a test rotation");
+        return new KeyRingRotation(r.newKeyId(), r.retiredKeyId());
+    }
+
+    @Test
     @DisplayName("the seal and the fingerprints never mix: different keys and tags, bound to their hold, never a plain hash")
     void keyedFingerprints() {
-        HoldKeys other = new HoldKeys(new SecretCryptoService("another-key"), props);
+        HoldKeys other = TestHoldKeys.of(TestCrypto.crypto(), "tenant-a");
+        String k = keys.keyIdFor("tenant-a");
+        String ok = other.keyIdFor("tenant-a");
         UUID a = UUID.randomUUID();
         byte[] bytes = ARGS.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        assertThat(keys.seal(ARGS)).hasSize(43).isEqualTo(keys.seal(ARGS)).isNotEqualTo(other.seal(ARGS))
-                .isNotEqualTo(CanonicalJson.s256(ARGS)).isNotEqualTo(keys.argsId(a, ARGS))
-                .isNotEqualTo(keys.callId(bytes)).isNotEqualTo(keys.pdpId(a, ARGS));
-        assertThat(keys.argsId(a, ARGS)).isNotEqualTo(keys.argsId(UUID.randomUUID(), ARGS))
-                .isNotEqualTo(keys.pdpId(a, ARGS));
-        assertThat(keys.callId(bytes)).isEqualTo(keys.callId(bytes)).isNotEqualTo(other.callId(bytes));
-        assertThat(HoldKeys.same(keys.seal(ARGS), keys.seal(ARGS))).isTrue();
-        assertThat(HoldKeys.same(keys.seal(ARGS), other.seal(ARGS))).isFalse();
-        assertThat(HoldKeys.same(null, keys.seal(ARGS))).isFalse();
-        assertThat(new SecretCryptoService("x").usesBuiltInKey()).isFalse();
-        assertThat(new SecretCryptoService("").usesBuiltInKey()).isTrue();
+        assertThat(keys.seal(k, ARGS)).hasSize(43).isEqualTo(keys.seal(k, ARGS)).isNotEqualTo(other.seal(ok, ARGS))
+                .isNotEqualTo(CanonicalJson.s256(ARGS)).isNotEqualTo(keys.argsId(k, a, ARGS))
+                .isNotEqualTo(keys.callId(taskId, bytes)).isNotEqualTo(keys.pdpId(k, a, ARGS));
+        assertThat(keys.argsId(k, a, ARGS)).isNotEqualTo(keys.argsId(k, UUID.randomUUID(), ARGS))
+                .isNotEqualTo(keys.pdpId(k, a, ARGS));
+        assertThat(keys.callId(taskId, bytes)).isEqualTo(keys.callId(taskId, bytes))
+                .isNotEqualTo(other.callId(taskId, bytes));
+        assertThat(HoldKeys.same(keys.seal(k, ARGS), keys.seal(k, ARGS))).isTrue();
+        assertThat(HoldKeys.same(keys.seal(k, ARGS), other.seal(ok, ARGS))).isFalse();
+        assertThat(HoldKeys.same(null, keys.seal(k, ARGS))).isFalse();
+
+        String before = keys.callId(taskId, bytes);
+        String rotated = crypto.keys().rotate("tenant-a", "admin", "test").newKeyId();
+        assertThat(keys.seal(rotated, ARGS)).as("another key of the same tenant seals differently")
+                .isNotEqualTo(keys.seal(k, ARGS));
+        assertThat(keys.callId(taskId, bytes)).as("a task's calls keep their identity across a rotation")
+                .isEqualTo(before);
+        assertThat(keys.callId(UUID.randomUUID(), bytes)).as("a new task's calls are keyed with the new key")
+                .isNotEqualTo(before);
+        assertThatThrownBy(() -> keys.seal(null, ARGS)).as("nothing opens what was sealed before keys had ids "
+                + "unless the old key setting is set").isInstanceOf(KeyUnavailableException.class);
+        assertThatThrownBy(() -> keys.seal("dk-20261220-ZZZZZZZZ", ARGS)).isInstanceOf(KeyUnavailableException.class);
     }
 
     @Test

@@ -2864,6 +2864,40 @@ public class GatewayAuditService {
         }
 
         /**
+         * Build order step 55: an admin rotated the tenant's data key. A new key now encrypts and seals what's new; the
+         * retired one keeps opening and checking what it sealed. Records who, why and both key ids, never a key.
+         */
+        @Async("auditExecutor")
+        public void auditGatewayKeyRotated(String tenant, String newKeyId, String retiredKeyId, String adminSubject,
+                        String adminName, String reason, String requestId) {
+                java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                payload.put("newKeyId", newKeyId != null ? newKeyId : "");
+                payload.put("retiredKeyId", retiredKeyId != null ? retiredKeyId : "");
+                payload.put("reason", reason != null ? cut(reason, 500) : "");
+                String what = retiredKeyId != null
+                                ? "Encryption key rotated: " + newKeyId + " now seals new records; " + retiredKeyId
+                                                + " is retired and still opens what it sealed"
+                                : "Encryption key " + newKeyId + " made";
+                persistStamped(GatewayAuditLog.builder()
+                                .eventType(AuditEventType.GATEWAY_KEY_ROTATED)
+                                .module(AuditModule.SYSTEM)
+                                .status(AuditStatus.SUCCESS)
+                                .severity(AuditSeverity.WARN)
+                                .wsTenantName(cut(tenant, 255))
+                                .capabilityName(cut(newKeyId, 255))
+                                .correlationId(generateCorrelationId())
+                                .requestId(cut(requestId, 64))
+                                .protocol("HTTP")
+                                .protocolMethod("admin")
+                                .userIdentity(cut(adminName != null && !adminName.isBlank() ? adminName : adminSubject,
+                                                255))
+                                .authIdentity(cut(adminSubject, 255))
+                                .requestPayload(toJson(payload))
+                                .comment(cut(what + (reason != null && !reason.isBlank() ? ": " + reason : ""), 1000))
+                                .build(), RunStamp.NONE);
+        }
+
+        /**
          * Build order step 45: an admin installed a config pack on a door, approved some of its items, or removed it.
          * Mirrors the change into the audit trail; the items' history is the record.
          *

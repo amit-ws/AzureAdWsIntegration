@@ -390,6 +390,16 @@ class AdminChainMvcTest {
             return seen(request);
         }
 
+        @GetMapping("/api/admin/keys")
+        Map<String, Object> encryptionKeys(HttpServletRequest request) {
+            return seen(request);
+        }
+
+        @PostMapping("/api/admin/keys/rotate")
+        Map<String, Object> rotateEncryptionKey(HttpServletRequest request) {
+            return seen(request);
+        }
+
         @GetMapping("/api/admin/access-graph")
         Map<String, Object> accessGraph(HttpServletRequest request) {
             return seen(request);
@@ -716,8 +726,8 @@ class AdminChainMvcTest {
                 post("/api/mcp/servers/broker/tools/broker_place_order"), get("/api/admin/agents"),
                 post("/api/admin/agents/a-1/approve"), delete("/api/admin/agents/a-1"), get("/api/admin/a2a/agents"),
                 get("/api/admin/nhis"), get("/api/admin/human-users"), get("/api/admin/sts/keys"),
-                post("/api/admin/sts/keys/rotate"), get("/api/admin/access-graph"),
-                get("/api/admin/dashboard/in-flight"))) {
+                post("/api/admin/sts/keys/rotate"), get("/api/admin/keys"), post("/api/admin/keys/rotate"),
+                get("/api/admin/access-graph"), get("/api/admin/dashboard/in-flight"))) {
             mvc.perform(call.header("X-WS-Tenant", TestTokens.TENANT))
                     .andExpect(status().isUnauthorized())
                     .andExpect(header().string("WWW-Authenticate", "Bearer"))
@@ -727,7 +737,7 @@ class AdminChainMvcTest {
                 .andExpect(status().isUnauthorized());
         for (String read : List.of("/api/admin/mcp-servers", "/api/mcp/servers", "/api/admin/agents",
                 "/api/admin/a2a/agents", "/api/admin/nhis", "/api/admin/human-users", "/api/admin/sts/keys",
-                "/api/admin/access-graph", "/api/admin/dashboard/in-flight")) {
+                "/api/admin/keys", "/api/admin/access-graph", "/api/admin/dashboard/in-flight")) {
             mvc.perform(bearer(get(read), admin()))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.actor").value("gw-admin"))
@@ -756,6 +766,7 @@ class AdminChainMvcTest {
         mvc.perform(bearer(post("/api/admin/mcp-servers/broker/reconnect"), pass)).andExpect(status().isOk());
         for (var call : List.of(get("/api/mcp/servers"), post("/api/mcp/servers/broker/tools/broker_place_order"),
                 get("/api/admin/nhis"), get("/api/admin/human-users"), get("/api/admin/sts/keys"),
+                get("/api/admin/keys"), post("/api/admin/keys/rotate"),
                 get("/api/admin/access-graph"), get("/api/admin/a2a/agents"), post("/api/admin/mcp-servers/test"),
                 get("/api/admin/dashboard/in-flight"),
                 post("/api/admin/mcp-servers"), post("/api/admin/agents/a-1/approve"))) {
@@ -926,7 +937,8 @@ class AdminChainMvcTest {
                 post("/api/admin/custom-attributes"), post("/api/admin/policies/validate/"),
                 post("/api/admin/mcp-servers"), post("/api/admin/mcp-servers/broker/connect"),
                 post("/api/admin/mcp-servers/test/connect"), post("/api/mcp/servers/broker/tools/broker_place_order"),
-                post("/api/admin/agents/a-1/approve"), post("/api/admin/sts/keys/rotate"))) {
+                post("/api/admin/agents/a-1/approve"), post("/api/admin/sts/keys/rotate"),
+                post("/api/admin/keys/rotate"))) {
             mvc.perform(bearer(change, stale)).andExpect(status().isUnauthorized())
                     .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
         }
@@ -1062,7 +1074,7 @@ class AdminChainMvcTest {
         for (String route : java.util.List.of("/api/admin/policies", "/api/admin/custom-attributes",
                 "/api/admin/capability-profiles", "/api/admin/mcp-servers", "/api/mcp/servers", "/api/admin/agents",
                 "/api/admin/a2a/agents", "/api/admin/nhis", "/api/admin/human-users", "/api/admin/sts/keys",
-                "/api/admin/access-graph", "/api/admin/dashboard/in-flight")) {
+                "/api/admin/keys", "/api/admin/access-graph", "/api/admin/dashboard/in-flight")) {
             mvc.perform(options(route).header("Origin", OLD_DASHBOARD)
                             .header("Access-Control-Request-Method", "GET")
                             .header("Access-Control-Request-Headers", "authorization"))

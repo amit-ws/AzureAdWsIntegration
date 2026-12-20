@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
@@ -55,6 +56,8 @@ class TaskStoreTest {
     private final Map<UUID, IntentTaskEntity> rows = new LinkedHashMap<>();
     private final AtomicInteger saves = new AtomicInteger();
     private IntentTaskRepository repository;
+    private static final String OLD_SETTING = "task-store-test-old-setting";
+    private com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService crypto;
     private TaskStateRegistry states;
     private TaskStore store;
 
@@ -97,7 +100,8 @@ class TaskStoreTest {
 
         IntentProperties props = new IntentProperties();
         states = new TaskStateRegistry(props);
-        store = new TaskStore(repository, new SecretCryptoService("test-only-key-material"), props, states);
+        crypto = TestCrypto.crypto(OLD_SETTING);
+        store = new TaskStore(repository, crypto, props, states);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
@@ -136,6 +140,64 @@ class TaskStoreTest {
     // ── create ───────────────────────────────────────────────────────────────────────────────────────
 
     @Nested
+    @DisplayName("keys (step 55)")
+    class Keys {
+
+        @Test
+        @DisplayName("a rotation: a task keeps its key and its words still read; a new task names the new key")
+        void rotation() {
+            TaskRef before = store.create(newTask("turn-k1"), NOW);
+            String key = rows.get(before.id()).getKeyId();
+            String rotated = crypto.keys().rotate("tenant-a", "admin", "test").newKeyId();
+
+            assertThat(store.keyIdOf(before.id())).isEqualTo(key).isNotEqualTo(rotated);
+            assertThat(store.findWords(before.id())).contains(WORDS);
+            TaskRef after = store.create(newTask("turn-k2"), NOW);
+            assertThat(store.keyIdOf(after.id())).isEqualTo(rotated);
+            assertThat(rows.get(after.id()).getWordsEnc()).startsWith("ENCv2:" + rotated + ":");
+        }
+
+        @Test
+        @DisplayName("a task from before keys had ids names no key; its words read with the old key setting only")
+        void beforeKeyIds() {
+            TaskRef ref = store.create(newTask("turn-k3"), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            row.setKeyId(null);
+            row.setWordsEnc(TestCrypto.encryptedBeforeKeyIds(OLD_SETTING, TaskStore.WORDS_WRAPPER + WORDS));
+            TaskStore fresh = new TaskStore(repository, crypto, new IntentProperties(), states);
+            assertThat(fresh.keyIdOf(ref.id())).isNull();
+            assertThat(fresh.findWords(ref.id())).contains(WORDS);
+
+            TaskStore withoutOld = new TaskStore(repository, TestCrypto.crypto(), new IntentProperties(), states);
+            assertThat(withoutOld.findWords(ref.id())).as("without the old key setting it can't be read").isEmpty();
+        }
+
+        @Test
+        @DisplayName("words sealed with another key than the task names aren't read (another task's, say)")
+        void wordsUnderAnotherKey() {
+            TaskRef ref = store.create(newTask("turn-k5"), NOW);
+            String rotated = crypto.keys().rotate("tenant-a", "admin", "test").newKeyId();
+            TaskRef other = store.create(newTask("turn-k6", WORDS + " Also the news.", readSpec()), NOW);
+            rows.get(ref.id()).setWordsEnc(rows.get(other.id()).getWordsEnc());
+            assertThat(rows.get(other.id()).getKeyId()).isEqualTo(rotated);
+            assertThat(store.findWords(ref.id())).isEmpty();
+        }
+
+        @Test
+        @DisplayName("a task that isn't stored has no key, and isn't remembered as having none")
+        void unknownTask() {
+            UUID id = UUID.randomUUID();
+            assertThat(store.keyIdOf(id)).isNull();
+            assertThat(store.keyIdOf(null)).isNull();
+            TaskRef ref = store.create(newTask("turn-k4"), NOW);
+            IntentTaskEntity row = rows.remove(ref.id());
+            row.setId(id);
+            rows.put(id, row);
+            assertThat(store.keyIdOf(id)).isEqualTo(row.getKeyId()).isNotNull();
+        }
+    }
+
+    @Nested
     @DisplayName("create")
     class Create {
 
@@ -150,8 +212,10 @@ class TaskStoreTest {
                     .isEqualTo(ref.s256());
             assertThat(row.getTaskJson()).doesNotContain(WORDS).contains(CanonicalJson.s256(WORDS));
             assertThat(row.getWordsS256()).isEqualTo(CanonicalJson.s256(WORDS));
-            assertThat(row.getWordsEnc()).startsWith("ENCv1:").doesNotContain("pricing");
+            assertThat(row.getKeyId()).as("sealed with the tenant's active key, which it names").isNotBlank();
+            assertThat(row.getWordsEnc()).startsWith("ENCv2:" + row.getKeyId() + ":").doesNotContain("pricing");
             assertThat(store.findWords(ref.id())).contains(WORDS);
+            assertThat(store.keyIdOf(ref.id())).isEqualTo(row.getKeyId());
             assertThat(row.getStatus()).isEqualTo("ACTIVE");
             assertThat(row.getCreatedAt()).isEqualTo(LocalDateTime.ofInstant(NOW, ZoneOffset.UTC));
         }
@@ -159,13 +223,16 @@ class TaskStoreTest {
         @Test
         @DisplayName("words that happen to look already encrypted are still encrypted, and read back exactly")
         void wordsLookingEncryptedAreStillEncrypted() {
-            String words = "ENCv1: what is going on today?";
             TaskSpec fallback = new TaskSpec(TaskMode.READ, true, List.of(), null, null, false, null,
                     new CaptureInfo(CaptureMethod.FALLBACK, "model-down", null, null, null, "v1"));
-            TaskRef ref = store.create(newTask("turn-enc", words, fallback), NOW);
-            IntentTaskEntity row = rows.get(ref.id());
-            assertThat(row.getWordsEnc()).startsWith("ENCv1:").isNotEqualTo(words).doesNotContain("going on");
-            assertThat(store.findWords(ref.id())).contains(words);
+            int n = 0;
+            for (String words : List.of("ENCv1: what is going on today?", "ENCv2:dk-20261220-AAAAAAAA: going on?")) {
+                TaskRef ref = store.create(newTask("turn-enc-" + n++, words, fallback), NOW);
+                IntentTaskEntity row = rows.get(ref.id());
+                assertThat(row.getWordsEnc()).startsWith("ENCv2:" + row.getKeyId() + ":").isNotEqualTo(words)
+                        .doesNotContain("going on");
+                assertThat(store.findWords(ref.id())).contains(words);
+            }
         }
 
         @Test

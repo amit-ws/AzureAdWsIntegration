@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.ws.wsAgenticSecurityGateway.common.crypto.KeyRing;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
@@ -118,8 +119,11 @@ public class HoldStore {
         long iat = now.getEpochSecond();
         long exp = iat + properties.getApprovalTtl().getSeconds();
 
+        // Sealed, fingerprinted and encrypted with one key, the tenant's active one, which the hold names (step 55).
+        String keyId = keys.keyIdFor(h.tenant());
         HoldEnvelope.Call call = h.hasCall()
-                ? new HoldEnvelope.Call(h.callMac(), keys.argsId(id, h.argsJson()), keys.pdpId(id, h.pdpRequestJson()))
+                ? new HoldEnvelope.Call(h.callMac(), keys.argsId(keyId, id, h.argsJson()),
+                        keys.pdpId(keyId, id, h.pdpRequestJson()))
                 : null;
         List<String> askedBy = h.askedBy().stream().sorted().toList();
         String reason = cut(h.reason(), MAX_REASON);
@@ -152,10 +156,12 @@ public class HoldStore {
                 .actorKey(h.actorKey())
                 .callMac(h.callMac())
                 .budgetSlot(h.kind() == HoldKind.BUDGET ? 1 : null)
-                .argsEnc(h.hasCall() ? crypto.encrypt(ARGS_WRAPPER + h.argsJson()) : null)
-                .pdpRequestEnc(h.hasCall() ? crypto.encrypt(PDP_WRAPPER + h.pdpRequestJson()) : null)
+                .argsEnc(h.hasCall() ? crypto.encryptWith(keyId, h.tenant(), ARGS_WRAPPER + h.argsJson()) : null)
+                .pdpRequestEnc(h.hasCall()
+                        ? crypto.encryptWith(keyId, h.tenant(), PDP_WRAPPER + h.pdpRequestJson()) : null)
                 .holdJson(holdJson)
-                .holdMac(keys.seal(holdJson))
+                .holdMac(keys.seal(keyId, holdJson))
+                .keyId(keyId)
                 .askPolicies(askPolicies(askedBy))
                 .reason(reason)
                 .createdAt(utc(iat))
@@ -346,7 +352,16 @@ public class HoldStore {
         }
         UUID id = row.getId();
         String json = row.getHoldJson();
-        if (json == null || !HoldKeys.same(keys.seal(json), row.getHoldMac())) {
+        String seal;
+        try {
+            seal = json == null ? null : keys.seal(row.getKeyId(), json);
+        } catch (RuntimeException e) {
+            // The key it names isn't one this gateway has (or the old key's setting isn't set): it can't be checked,
+            // so it counts as changed and is never used (build order step 55).
+            problem(quiet, "Hold {} can't be checked: {}", id, e.getMessage());
+            return HoldCheck.of(HoldCheck.Result.EDITED);
+        }
+        if (seal == null || !HoldKeys.same(seal, row.getHoldMac())) {
             problem(quiet, "Hold {} was changed after it was created (its seal no longer matches)", id);
             return HoldCheck.of(HoldCheck.Result.EDITED);
         }
@@ -410,14 +425,20 @@ public class HoldStore {
             problem(quiet, "Hold {} has a stored copy that isn't encrypted; not using it", id);
             return Optional.empty();
         }
+        if (!Objects.equals(SecretCryptoService.keyIdOf(enc), row.getKeyId() == null ? KeyRing.OLD_KEY : row.getKeyId())) {
+            // Everything in a hold is made with the one key it names (build order step 55).
+            problem(quiet, "Hold {} has a stored copy sealed with another key; not using it", id);
+            return Optional.empty();
+        }
         try {
-            String plain = crypto.decryptIfEncrypted(enc);
+            String plain = crypto.decryptIfEncrypted(row.getWsTenantName(), enc);
             if (plain == null || !plain.startsWith(wrapper)) {
                 problem(quiet, "Hold {} has a stored copy in an unexpected form; not using it", id);
                 return Optional.empty();
             }
             String value = plain.substring(wrapper.length());
-            if (!HoldKeys.same(args ? keys.argsId(id, value) : keys.pdpId(id, value), expected)) {
+            if (!HoldKeys.same(args ? keys.argsId(row.getKeyId(), id, value) : keys.pdpId(row.getKeyId(), id, value),
+                    expected)) {
                 problem(quiet, "Hold {} has a stored copy that doesn't match its seal; not using it", id);
                 return Optional.empty();
             }

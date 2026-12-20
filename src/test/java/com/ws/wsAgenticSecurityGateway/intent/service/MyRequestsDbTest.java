@@ -80,7 +80,7 @@ class MyRequestsDbTest {
 
     private void card(TaskRef ref) {
         String args = "{\"symbol\":\"QXSECRET\"}";
-        String callMac = keys.callId(("call:" + UUID.randomUUID() + args).getBytes(StandardCharsets.UTF_8));
+        String callMac = keys.callId(ref.id(), ("call:" + UUID.randomUUID() + args).getBytes(StandardCharsets.UTF_8));
         holds.create(new NewHold(tenant, ref.id(), ref.s256(), sub, IDP, HoldKind.CALL, HoldCard.SEND,
                 List.of("SEND"), List.of(), "TOOL", "mailer_send", "mailer", "send", "MCP", "advisor", null,
                 "session-1", false, callMac, args, "{\"action\":\"toolCall\"}",

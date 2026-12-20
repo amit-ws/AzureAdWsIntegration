@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
@@ -120,6 +121,7 @@ class ApprovalServiceTest {
     private final Map<UUID, IntentHoldEntity> rows = new LinkedHashMap<>();
     private IntentProperties props;
     private TestLabels.Fake fake;
+    private SecretCryptoService crypto;
     private HoldKeys keys;
     private ToolLabelCatalog labels;
     private GatewayAgentRepository agentRepo;
@@ -140,8 +142,8 @@ class ApprovalServiceTest {
     void setUp() {
         props = new IntentProperties();
         props.setMaxPendingHoldsPerTask(10);
-        SecretCryptoService crypto = new SecretCryptoService("test-only-key-material");
-        keys = new HoldKeys(crypto, props);
+        crypto = TestCrypto.crypto();
+        keys = TestHoldKeys.of(crypto, TENANT);
         store = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props);
         registry = new TaskStateRegistry(props);
         fake = TestLabels.fake()
@@ -285,7 +287,7 @@ class ApprovalServiceTest {
         tree.put("v", 1);
         String json = new String(CanonicalJson.bytes(tree), StandardCharsets.UTF_8);
         rows.get(old).setHoldJson(json);
-        rows.get(old).setHoldMac(keys.seal(json));
+        rows.get(old).setHoldMac(keys.seal(rows.get(old).getKeyId(), json));
         assertThat(store.verify(old).result()).isEqualTo(HoldCheck.Result.VALID);
         ApprovalService.Reply r = approve(old);
         assertThat(r.status()).isEqualTo(409);
@@ -482,6 +484,30 @@ class ApprovalServiceTest {
         assertThat(again.status()).isEqualTo(409);
         assertThat(again.body()).containsEntry("error", "This was already answered and handled.");
         verify(orchestrator).runApproved(any(), any(), any()); // still once
+    }
+
+    @Test
+    @DisplayName("a key rotation between the hold and the approval: the older hold still verifies and runs its exact "
+            + "call; a newer hold uses the new key (step 55)")
+    void approveAfterRotation() {
+        UUID before = quoteHold();
+        String oldKey = rows.get(before).getKeyId();
+        com.ws.wsAgenticSecurityGateway.common.crypto.KeyRing.Rotation r =
+                crypto.keys().rotate(TENANT, "admin", "a rotation while a card waits");
+        assertThat(r.retiredKeyId()).isEqualTo(oldKey);
+        runs(ApprovedRun.Outcome.DONE, ok());
+
+        ApprovalService.Reply reply = approve(before);
+        assertThat(reply.status()).isEqualTo(200);
+        assertThat(status(before)).isEqualTo(HoldStatus.DONE);
+        ArgumentCaptor<Hop> hop = ArgumentCaptor.forClass(Hop.class);
+        verify(orchestrator).runApproved(any(), hop.capture(), any());
+        assertThat(hop.getValue().arguments()).isEqualTo(Map.of("symbol", SECRET_VALUE));
+
+        UUID after = quoteHold("MSFT");
+        assertThat(rows.get(after).getKeyId()).isEqualTo(r.newKeyId());
+        assertThat(rows.get(after).getArgsEnc()).startsWith("ENCv2:" + r.newKeyId() + ":");
+        assertThat(store.verify(after).result()).isEqualTo(HoldCheck.Result.VALID);
     }
 
     @Test
@@ -1648,8 +1674,6 @@ class ApprovalServiceTest {
     @DisplayName("an expiry noticed by the sweep is filed under the held step's own trace and correlation id")
     void sweptExpiryUnderTheHeldTrace() {
         UUID id = quoteHold();
-        SecretCryptoService crypto = new SecretCryptoService("test-only-key-material");
-        HoldKeys keys = new HoldKeys(crypto, props);
         java.time.Duration ahead = java.time.Duration.ofHours(2);
         HoldStore later = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props) {
             @Override
@@ -1717,8 +1741,6 @@ class ApprovalServiceTest {
     void sweptEditedHold() {
         UUID id = quoteHold();
         rows.get(id).setPublicName("alphavantage_SOMETHING_ELSE");
-        SecretCryptoService crypto = new SecretCryptoService("test-only-key-material");
-        HoldKeys keys = new HoldKeys(crypto, props);
         java.time.Duration ahead = java.time.Duration.ofHours(2);
         HoldStore later = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props) {
             @Override

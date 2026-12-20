@@ -121,6 +121,13 @@ public class IntentHoldEntity {
     @Column(name = "hold_mac", nullable = false, length = 43)
     private String holdMac;
 
+    /**
+     * The key the hold was sealed with: its seal, the fingerprints of its copies, and the copies themselves (build order
+     * step 55). Empty for a hold from before keys had ids, which only the old key checks.
+     */
+    @Column(name = "key_id", length = 40)
+    private String keyId;
+
     /** The approval rule(s) that asked, comma-separated; a lookup copy (the sealed bytes hold the full list). */
     @Column(name = "ask_policies", length = 512)
     private String askPolicies;

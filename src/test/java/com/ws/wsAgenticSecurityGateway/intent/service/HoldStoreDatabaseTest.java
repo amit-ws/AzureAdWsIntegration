@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.SharedDevDatabaseTest;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
@@ -69,6 +70,14 @@ class HoldStoreDatabaseTest {
     private final String tenant = "test-intent-hold-" + UUID.randomUUID();
     private final UUID taskId = UUID.randomUUID();
 
+    @Autowired
+    private SecretCryptoService crypto;
+
+    /** This test's tasks aren't stored: their calls are keyed with the tenant's key, as a stored task's are (step 55). */
+    private String callId(byte[] identity) {
+        return TestHoldKeys.of(crypto, tenant).callId(taskId, identity);
+    }
+
     @AfterEach
     void cleanUp() {
         jdbc.update("delete from ws_agentic_security.intent_hold where ws_tenant_name = ?", tenant);
@@ -78,7 +87,7 @@ class HoldStoreDatabaseTest {
         return new NewHold(tenant, taskId, TASK_S256, "sub-db", "https://idp.example/realms/r", HoldKind.CALL,
                 HoldCard.CHANGE_IN_RESEARCH, List.of("CHANGE_IN_RESEARCH", "POLICY"), List.of("ask-rule"), "TOOL",
                 "broker_place_order", "broker", "place_order", "MCP", "advisor", "agent-id-1", "session-1", false,
-                keys.callId(("call:" + argsJson).getBytes(java.nio.charset.StandardCharsets.UTF_8)), argsJson, PDP,
+                callId(("call:" + argsJson).getBytes(java.nio.charset.StandardCharsets.UTF_8)), argsJson, PDP,
                 new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, "quantity",
                 "an order in a research request", "corr-db", null);
     }
@@ -115,7 +124,10 @@ class HoldStoreDatabaseTest {
         UUID id = c.hold().id();
 
         IntentHoldEntity row = repository.findById(id).orElseThrow();
-        assertThat(keys.seal(row.getHoldJson())).isEqualTo(row.getHoldMac());
+        assertThat(row.getKeyId()).as("sealed with the tenant's active key, which it names")
+                .isEqualTo(crypto.activeKeyId(tenant));
+        assertThat(keys.seal(row.getKeyId(), row.getHoldJson())).isEqualTo(row.getHoldMac());
+        assertThat(row.getArgsEnc()).startsWith("ENCv2:" + row.getKeyId() + ":");
         HoldCheck check = verified(id);
         assertThat(check.hold().envelope()).isEqualTo(c.hold().envelope());
         assertThat(store.argsJson(check)).contains(ARGS);
@@ -124,7 +136,7 @@ class HoldStoreDatabaseTest {
         LocalDateTime stored = jdbc.queryForObject(
                 "select expires_at from ws_agentic_security.intent_hold where id = ?", LocalDateTime.class, id);
         assertThat(stored).isEqualTo(HoldStore.utc(now.getEpochSecond() + 600));
-        assertThat(jdbc.queryForObject("select args_enc like 'ENCv1:%' and pdp_request_enc like 'ENCv1:%' "
+        assertThat(jdbc.queryForObject("select args_enc like 'ENCv2:%' and pdp_request_enc like 'ENCv2:%' "
                 + "and hold_json not like '%7777%' and hold_json not like '%TSLA%' "
                 + "from ws_agentic_security.intent_hold where id = ?", Boolean.class, id)).isTrue();
     }
@@ -354,7 +366,7 @@ class HoldStoreDatabaseTest {
         NewHold carrying = new NewHold(tenant, taskId, TASK_S256, "sub-db", "https://idp.example/realms/r",
                 HoldKind.BUDGET, HoldCard.BUDGET, List.of(), List.of("intent-call-budget"), "TOOL",
                 "alphavantage_GLOBAL_QUOTE", "alphavantage", "GLOBAL_QUOTE", "MCP", "advisor", null, null, false,
-                keys.callId("q".getBytes(java.nio.charset.StandardCharsets.UTF_8)), ARGS, PDP,
+                callId("q".getBytes(java.nio.charset.StandardCharsets.UTF_8)), ARGS, PDP,
                 new HoldEnvelope.Flags(false, null, false, true, false, "READ"), null, null, "needs more lookups", "corr-db",
                 null);
         UUID withCall = store.create(carrying, now).hold().id();

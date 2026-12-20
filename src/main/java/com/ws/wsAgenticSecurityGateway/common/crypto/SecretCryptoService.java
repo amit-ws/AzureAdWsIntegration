@@ -1,157 +1,159 @@
 package com.ws.wsAgenticSecurityGateway.common.crypto;
 
-import com.ws.azureAdIntegration.constants.Constant;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Cipher;
-import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Base64;
 
+/**
+ * Encrypts the secrets and requests the gateway keeps (tool-server keys, sign-in secrets, token-signing keys, held
+ * inputs, people's words) with AES-256-GCM under the tenant's data key (engine plan, build order step 55).
+ *
+ * <p>Every value names its key: {@code ENCv2:<key id>:<base64 of nonce and sealed bytes>}, with the key id and the
+ * tenant bound to the sealed bytes, so a value can't be read as another tenant's or under another key's name, and a
+ * value sealed before a rotation still opens after it. {@code ENCv1:} values (from before keys had ids) open only
+ * with the old key setting, and nothing new is written that way. There is no key in the code.
+ */
 @Service
 @Slf4j
 public class SecretCryptoService {
 
-    private static final String ENC_PREFIX = "ENCv1:";
-    private static final String CIPHER_TRANSFORMATION = "AES/GCM/NoPadding";
-    private static final String KEY_ALGORITHM = "AES";
-    private static final int GCM_TAG_BITS = 128;
-    private static final int IV_LENGTH_BYTES = 12;
+    static final String V1 = "ENCv1:";
+    static final String V2 = "ENCv2:";
+    static final String VALUES_PURPOSE = "ws-gateway-values/v2";
+    private static final String TRANSFORMATION = "AES/GCM/NoPadding";
+    private static final int TAG_BITS = 128;
+    private static final int IV_BYTES = 12;
 
-    private final SecretKey secretKey;
-    private final boolean builtInKey;
-    private final SecureRandom secureRandom = new SecureRandom();
+    private final KeyRing keys;
+    private final SecureRandom random = new SecureRandom();
 
-    public SecretCryptoService(
-            @Value("${ws.gateway.server-config-encryption.key:}") String keyMaterial) {
-        String effectiveKey = keyMaterial;
-        boolean fallback = false;
-        if (effectiveKey == null || effectiveKey.isBlank()) {
-            effectiveKey = Constant.ENCRYPTION_KEY;
-            fallback = true;
-            log.warn("ws.gateway.server-config-encryption.key not set. Falling back to Constant.ENCRYPTION_KEY.");
-        }
-        if (effectiveKey == null || effectiveKey.isBlank()) {
-            throw new IllegalStateException(
-                    "Server config encryption key is missing. Set ws.gateway.server-config-encryption.key " +
-                    "or configure Constant.ENCRYPTION_KEY.");
-        }
+    public SecretCryptoService(KeyRing keys) {
+        this.keys = keys;
+    }
 
-        this.secretKey = deriveKey(effectiveKey);
-        this.builtInKey = fallback;
-        log.info("Server config crypto service initialized");
+    /** The gateway's keys. */
+    public KeyRing keys() {
+        return keys;
+    }
+
+    /** The tenant's ACTIVE key id: what new values and seals are made with. */
+    public String activeKeyId(String tenant) {
+        return keys.activeKeyId(tenant);
     }
 
     /**
-     * Whether no key was configured, so the built-in key from the source code is in use. Anyone with the source can
-     * then read what this service encrypts; a real deployment must set {@code ws.gateway.server-config-encryption.key}.
+     * A key for one purpose made from a data key, so a feature can seal or fingerprint its own records without using
+     * the encryption key itself. {@code keyId} null or {@link KeyRing#OLD_KEY} means the old key.
      */
-    public boolean usesBuiltInKey() {
-        return builtInKey;
-    }
-
-    /**
-     * A separate key for one purpose, derived from this service's key (HMAC-SHA256 of the purpose), so a feature can
-     * sign or fingerprint its own records without ever using the encryption key itself. The same purpose always gives
-     * the same key.
-     */
-    public byte[] derivePurposeKey(String purpose) {
-        if (purpose == null || purpose.isBlank()) {
-            throw new IllegalArgumentException("A derived key needs a purpose");
-        }
-        ensureKeyAvailable();
-        try {
-            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secretKey.getEncoded(), "HmacSHA256"));
-            return mac.doFinal(purpose.getBytes(StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to derive a key", e);
-        }
+    public byte[] purposeKey(String keyId, String purpose) {
+        return keys.purposeKey(keyId, purpose);
     }
 
     public boolean isEncryptedValue(String value) {
-        return value != null && value.startsWith(ENC_PREFIX);
+        return value != null && (value.startsWith(V2) || value.startsWith(V1));
     }
 
-    public String encrypt(String plainText) {
-        if (plainText == null || plainText.isBlank()) {
+    /**
+     * The key an encrypted value names: its key id, {@link KeyRing#OLD_KEY} for a value from before keys had ids, or
+     * null when the value isn't encrypted.
+     */
+    public static String keyIdOf(String value) {
+        if (value == null) {
+            return null;
+        }
+        if (value.startsWith(V1)) {
+            return KeyRing.OLD_KEY;
+        }
+        if (value.startsWith(V2)) {
+            int end = value.indexOf(':', V2.length());
+            return end > V2.length() ? value.substring(V2.length(), end) : null;
+        }
+        return null;
+    }
+
+    /** Encrypts with the tenant's ACTIVE key. Empty and already encrypted values are returned as they are. */
+    public String encrypt(String tenant, String plainText) {
+        if (plainText == null || plainText.isBlank() || isEncryptedValue(plainText)) {
             return plainText;
         }
-        if (isEncryptedValue(plainText)) {
-            return plainText;
+        return encryptWith(keys.activeKeyId(tenant), tenant, plainText);
+    }
+
+    /** Encrypts with a given key of the tenant (one record sealed and encrypted with the same key, say). */
+    public String encryptWith(String keyId, String tenant, String plainText) {
+        if (plainText == null) {
+            return null;
         }
-        ensureKeyAvailable();
+        if (tenant == null || !tenant.equals(keys.tenantOf(keyId))) {
+            throw new IllegalArgumentException("A key encrypts only for its own tenant");
+        }
         try {
-            byte[] iv = new byte[IV_LENGTH_BYTES];
-            secureRandom.nextBytes(iv);
-
-            Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_BITS, iv));
-            byte[] encrypted = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
-
-            ByteBuffer packed = ByteBuffer.allocate(iv.length + encrypted.length);
-            packed.put(iv);
-            packed.put(encrypted);
-
-            return ENC_PREFIX + Base64.getEncoder().encodeToString(packed.array());
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to encrypt server config value", e);
+            byte[] iv = new byte[IV_BYTES];
+            random.nextBytes(iv);
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(keys.purposeKey(keyId, VALUES_PURPOSE), "AES"),
+                    new GCMParameterSpec(TAG_BITS, iv));
+            cipher.updateAAD(aad(keyId, tenant));
+            byte[] sealed = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
+            byte[] packed = ByteBuffer.allocate(iv.length + sealed.length).put(iv).put(sealed).array();
+            return V2 + keyId + ":" + Base64.getEncoder().encodeToString(packed);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("A value couldn't be encrypted", e);
         }
     }
 
-    public String decryptIfEncrypted(String value) {
-        if (value == null || value.isBlank()) {
+    /**
+     * The plain value of an encrypted one, read as the given tenant's; other values are returned as they are. Throws
+     * when the value can't be read: changed, another tenant's, or sealed with a key the gateway doesn't have.
+     */
+    public String decryptIfEncrypted(String tenant, String value) {
+        if (value == null || value.isBlank() || !isEncryptedValue(value)) {
             return value;
         }
-        if (!isEncryptedValue(value)) {
-            return value;
+        if (value.startsWith(V1)) {
+            return open(keys.oldKey(), null, value.substring(V1.length()));
         }
-        ensureKeyAvailable();
+        String keyId = keyIdOf(value);
+        if (keyId == null) {
+            throw new IllegalStateException("This stored value names no key");
+        }
+        if (tenant == null || !tenant.equals(keys.tenantOf(keyId))) {
+            throw new KeyUnavailableException("This stored value belongs to another tenant");
+        }
+        return open(keys.purposeKey(keyId, VALUES_PURPOSE), aad(keyId, tenant),
+                value.substring(V2.length() + keyId.length() + 1));
+    }
 
+    private static String open(byte[] key, byte[] aad, String payload) {
         try {
-            String payload = value.substring(ENC_PREFIX.length());
             byte[] packed = Base64.getDecoder().decode(payload);
-            if (packed.length <= IV_LENGTH_BYTES) {
-                throw new IllegalStateException("Encrypted payload is invalid");
+            if (packed.length <= IV_BYTES) {
+                throw new IllegalStateException("This stored value is too short to be encrypted");
             }
-
-            ByteBuffer buffer = ByteBuffer.wrap(packed);
-            byte[] iv = new byte[IV_LENGTH_BYTES];
-            buffer.get(iv);
-            byte[] cipherBytes = new byte[buffer.remaining()];
-            buffer.get(cipherBytes);
-
-            Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
-            cipher.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_BITS, iv));
-            byte[] plain = cipher.doFinal(cipherBytes);
-            return new String(plain, StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to decrypt server config value", e);
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
+                    new GCMParameterSpec(TAG_BITS, packed, 0, IV_BYTES));
+            if (aad != null) {
+                cipher.updateAAD(aad);
+            }
+            return new String(cipher.doFinal(Arrays.copyOfRange(packed, IV_BYTES, packed.length)),
+                    StandardCharsets.UTF_8);
+        } catch (GeneralSecurityException | IllegalArgumentException e) {
+            throw new IllegalStateException("This stored value can't be read: it was changed, or sealed with "
+                    + "another key", e);
         }
     }
 
-    private SecretKey deriveKey(String keyMaterial) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] keyBytes = digest.digest(keyMaterial.getBytes(StandardCharsets.UTF_8));
-            return new SecretKeySpec(keyBytes, KEY_ALGORITHM);
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to derive encryption key", e);
-        }
-    }
-
-    private void ensureKeyAvailable() {
-        if (secretKey == null) {
-            throw new IllegalStateException(
-                    "Server config encryption key is missing. Set ws.gateway.server-config-encryption.key " +
-                    "or configure Constant.ENCRYPTION_KEY.");
-        }
+    private static byte[] aad(String keyId, String tenant) {
+        return (V2 + keyId + "|" + tenant).getBytes(StandardCharsets.UTF_8);
     }
 }

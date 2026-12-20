@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
@@ -104,8 +105,8 @@ class HoldFlowTest {
                 .count());
 
         IntentProperties props = new IntentProperties();
-        SecretCryptoService crypto = new SecretCryptoService("test-only-key-material");
-        HoldKeys keys = new HoldKeys(crypto, props);
+        SecretCryptoService crypto = TestCrypto.crypto();
+        HoldKeys keys = TestHoldKeys.of(crypto, TENANT);
         store = new HoldStore(repository, crypto, keys, props);
         TaskStateRegistry registry = new TaskStateRegistry(props);
         ToolLabelCatalog labels = TestLabels.fake()

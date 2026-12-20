@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityOwnerRemovedEvent;
@@ -34,7 +35,7 @@ class ServerConfigServiceRemovalTest {
     private final McpSessionManager sessionManager = mock(McpSessionManager.class);
     private final List<Object> published = new ArrayList<>();
     private final ServerConfigService service = new ServerConfigService(repo, sessionManager,
-            mock(GatewayAuditService.class), new SecretCryptoService("unit-test-encryption-key-0123456789"),
+            mock(GatewayAuditService.class), TestCrypto.crypto(),
             new ObjectMapper(), published::add);
 
     @BeforeEach

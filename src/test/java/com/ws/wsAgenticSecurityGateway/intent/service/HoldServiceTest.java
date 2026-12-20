@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
@@ -123,7 +124,7 @@ class HoldServiceTest {
                 .put("server", SEND, new ToolLabel(CapabilityType.TOOL, SEND,
                         ToolEffect.SEND, null, false, null, null, "to", false, "n"))
                 .catalog();
-        keys = new HoldKeys(new SecretCryptoService("test-only-key-material"), props);
+        keys = TestHoldKeys.of(TestCrypto.crypto(), TENANT);
         audit = mock(GatewayAuditService.class);
         service = new HoldService(props, store, keys, registry, labels, audit);
         newTask();
@@ -869,7 +870,7 @@ class HoldServiceTest {
         holdTool(QUOTE, args("symbol", "TSLA"));
         String first = store.created.get(0).callMac();
         FakeHoldStore otherKeyStore = new FakeHoldStore(props);
-        new HoldService(props, otherKeyStore, new HoldKeys(new SecretCryptoService("another-key"), props), registry,
+        new HoldService(props, otherKeyStore, TestHoldKeys.of(TestCrypto.crypto(), TENANT), registry,
                 labels, audit).hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts()));
         assertThat(otherKeyStore.created.get(0).callMac()).isNotEqualTo(first)
                 .isNotEqualTo(CanonicalJson.s256("TSLA"));
