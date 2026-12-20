@@ -402,7 +402,7 @@ public class PolicyController {
             m.put("policy", PolicyService.DRAFT_NAME.equals(a.id()) ? "this policy" : a.id());
             m.put("value", a.value());
             m.put("why", a.notNumber() ? "It compares " + a.value() + " as a number, and the value isn't one."
-                    : "It reads " + a.value() + ", which this test step has no value for.");
+                    : "It reads " + a.value() + ", which this test step has no value for. " + skipHint(a.value()));
             out.add(m);
         }
         return out;
@@ -674,7 +674,20 @@ public class PolicyController {
     /** Shown by the check when the policy reads a value the check has none for. */
     static String untestedValueNote(String value) {
         return "This check couldn't try it: it reads " + value + ", which the check has no value for. Run a test "
-                + "giving that value to see it decide.";
+                + "giving that value to see it decide. " + skipHint(value);
+    }
+
+    /**
+     * How a policy skips steps without a value (engine plan M6): a step that lacks a value a policy reads is refused
+     * whenever that policy could change the decision, unless the policy tests for the value first, as in Cedar.
+     */
+    static String skipHint(String value) {
+        int dot = value == null ? -1 : value.indexOf('.');
+        if (dot <= 0) {
+            return "";
+        }
+        return "To have the policy skip steps without it, start its condition with \"" + value.substring(0, dot)
+                + " has " + value.substring(dot + 1) + " &&\".";
     }
 
     private static String extractCedarId(String text) {

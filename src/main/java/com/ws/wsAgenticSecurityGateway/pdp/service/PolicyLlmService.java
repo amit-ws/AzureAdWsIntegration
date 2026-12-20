@@ -346,8 +346,10 @@ public class PolicyLlmService {
                 | LTE | `source.attr <= N` | `context.hour <= 22` |
                 | LIKE | `source.attr like "pattern"` | `context.argumentsFlat like "*production*"` |
                 | CONTAINS | `source.attr.contains("val")` | `context.argumentsFlat.contains("secret")` |
+                | HAS | `source has attr` | `context has region`, `principal has version` |
 
                 Value types: `"string"` (quoted, never empty), `123` / `-5` (whole numbers, no quotes, no leading zeros), `true`/`false` (boolean, no quotes)
+                A value some steps don't have (an agent's version, the session, the source address, a custom attribute read from a header): a policy that reads it refuses a step without it whenever that could change the decision. To skip such steps instead, test for the value first: `context has region && context.region == "us"`.
                 Wildcard: `*` matches any sequence of characters in `like` patterns.
 
                 ### Combining Conditions

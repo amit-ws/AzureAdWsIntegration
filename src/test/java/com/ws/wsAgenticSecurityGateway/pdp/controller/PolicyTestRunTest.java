@@ -225,7 +225,8 @@ class PolicyTestRunTest {
                 "forbid(principal, action, resource) when { context.region == \"us\" };"));
         assertThat(r.get("decision")).isEqualTo("DENY");
         assertThat(list(r, "couldNotCheck")).containsExactly(Map.of("policy", "this policy", "value",
-                "context.region", "why", "It reads context.region, which this test step has no value for."));
+                "context.region", "why", "It reads context.region, which this test step has no value for. To have the "
+                        + "policy skip steps without it, start its condition with \"context has region &&\"."));
 
         when(attributes.resolveAttributes(anyString(), anyMap(), anyMap(), any())).thenReturn(Map.of("region", "eu"));
         Map<String, Object> eu = run(quoteStep("draftPolicyText",
@@ -306,7 +307,8 @@ class PolicyTestRunTest {
                 .getBody();
         assertThat(custom.get("untested")).isEqualTo(true);
         assertThat(custom.get("untestedNote")).isEqualTo("This check couldn't try it: it reads context.region, which "
-                + "the check has no value for. Run a test giving that value to see it decide.");
+                + "the check has no value for. Run a test giving that value to see it decide. To have the policy skip "
+                + "steps without it, start its condition with \"context has region &&\".");
 
         Map<String, Object> plain = controller.checkPolicy(Map.of("policyText", PERMIT_QUOTE)).getBody();
         assertThat(plain).doesNotContainKeys("untested", "untestedNote");

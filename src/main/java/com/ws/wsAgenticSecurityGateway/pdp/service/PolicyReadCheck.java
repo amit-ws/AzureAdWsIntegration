@@ -32,6 +32,7 @@ import java.util.Set;
  *            | principal == Agent::"TEXT" | resource == KIND::"TEXT"
  *            | NAME (== | !=) ("TEXT" | NUMBER | true | false) | NAME (&gt; | &gt;= | &lt; | &lt;=) NUMBER
  *            | NAME like "TEXT" | NAME.contains("TEXT")
+ *            | (context | principal | resource) has N                    whether the step has the value at all
  * NAME       = context.N | principal.N | resource.N                      N: a name a policy may read
  * TEXT       = one or more characters, none of " \ } and holding neither // nor &amp;&amp;
  * NUMBER     = a whole number without a leading zero that fits in 64 bits
@@ -148,24 +149,26 @@ public final class PolicyReadCheck {
         return differs == null ? List.of() : List.of(differs);
     }
 
-    /** True when the text names one of {@code names} as a context value (for the note on test answers). */
+    /**
+     * True when the text names one of {@code names} as a context value, read (context.N) or tested for (context has N):
+     * for the note on test answers, policies that decide only with intent checks on, and attributes a policy uses.
+     */
     public static boolean namesAnyOf(String text, Set<String> names) {
         if (text == null || names == null || names.isEmpty()) {
             return false;
         }
-        String clean = withoutComments(text);
-        for (String name : names) {
-            int at = clean.indexOf("context." + name);
-            while (at >= 0) {
-                int end = at + "context.".length() + name.length();
-                if (end >= clean.length() || !isWordChar(clean.charAt(end))) {
-                    return true;
-                }
-                at = clean.indexOf("context." + name, end);
+        java.util.regex.Matcher m = CONTEXT_NAME.matcher(withoutComments(text));
+        while (m.find()) {
+            if (names.contains(m.group(1))) {
+                return true;
             }
         }
         return false;
     }
+
+    /** A context value a text names: context.N or context has N. */
+    private static final java.util.regex.Pattern CONTEXT_NAME =
+            java.util.regex.Pattern.compile("(?<![A-Za-z0-9_])context(?:\\.|\\s+has\\s+)([A-Za-z0-9_]+)(?![A-Za-z0-9_])");
 
     /** The first message of a non-empty list, for answers that carry one error text. */
     public static String firstMessage(List<Problem> problems) {
@@ -236,20 +239,37 @@ public final class PolicyReadCheck {
     }
 
     static String r22(String name, String suggestion) {
-        return "The gateway has no value called \"context." + name + "\", so no step has it and this condition could "
-                + "never be checked." + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : ADD_ATTRIBUTE);
+        return r22(name, suggestion, false);
+    }
+
+    static String r22(String name, String suggestion, boolean presence) {
+        return "The gateway has no value called \"context." + name + "\", so no step has it and " + never(presence)
+                + "." + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : ADD_ATTRIBUTE);
     }
 
     static String r23(String name, String suggestion) {
-        return "The gateway has no agent detail called \"principal." + name + "\", so no step has it and this condition "
-                + "could never be checked." + AGENT_DETAIL_LIST
+        return r23(name, suggestion, false);
+    }
+
+    static String r23(String name, String suggestion, boolean presence) {
+        return "The gateway has no agent detail called \"principal." + name + "\", so no step has it and "
+                + never(presence) + "." + AGENT_DETAIL_LIST
                 + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : "");
     }
 
     static String r24(String name, String suggestion) {
-        return "The gateway has no resource detail called \"resource." + name + "\", so no step has it and this "
-                + "condition could never be checked." + RESOURCE_DETAIL_LIST
+        return r24(name, suggestion, false);
+    }
+
+    static String r24(String name, String suggestion, boolean presence) {
+        return "The gateway has no resource detail called \"resource." + name + "\", so no step has it and "
+                + never(presence) + "." + RESOURCE_DETAIL_LIST
                 + (suggestion != null ? " Did you mean \"" + suggestion + "\"?" : "");
+    }
+
+    /** Why an unknown name is refused: a comparison on it could never be checked; a has test on it is always false. */
+    private static String never(boolean presence) {
+        return presence ? "this test would always be false" : "this condition could never be checked";
     }
 
     static String r25(String name) {
@@ -297,8 +317,12 @@ public final class PolicyReadCheck {
     }
 
     static String r26(String name) {
-        return "The custom attribute \"" + name + "\" is switched off, so no step gets its value and this condition could "
-                + "never be checked. Switch it on first.";
+        return r26(name, false);
+    }
+
+    static String r26(String name, boolean presence) {
+        return "The custom attribute \"" + name + "\" is switched off, so no step gets its value and " + never(presence)
+                + ". Switch it on first.";
     }
 
     static String r30(int length) {
@@ -1034,6 +1058,18 @@ public final class PolicyReadCheck {
                 return;
             }
             String next = peekWord();
+            if (spaced && keyword(next, "has")) {
+                // The presence test (engine plan M6): always told, so a policy can skip a step without the value.
+                i += next.length();
+                requireSpace(start);
+                String name = word();
+                if (name.isEmpty()) {
+                    throw unreadable(start);
+                }
+                nameCheck(source, name, source + " has " + name, true);
+                into.add(new CedarPolicyEngine.ReadCondition(source.toUpperCase(Locale.ROOT), "HAS", name, null, null));
+                return;
+            }
             if (spaced && !source.equals("context") && keyword(next, "in")) {
                 i += next.length();
                 requireSpace(start);
@@ -1112,7 +1148,7 @@ public final class PolicyReadCheck {
                     }
                 }
             }
-            if (nameCheck(source, name, written) && !valueRefused) {
+            if (nameCheck(source, name, written, false) && !valueRefused) {
                 // A value refused on its own is reported once, not again for its kind.
                 typeCheck(source, name, op, value, written, s.substring(start, i));
             }
@@ -1242,35 +1278,44 @@ public final class PolicyReadCheck {
             throw stop(partFrom(start), R18);
         }
 
-        /** The name must be one a policy may read here; true when it is. */
-        boolean nameCheck(String source, String name, String written) {
+        /**
+         * The name must be one a policy may read here; true when it is. {@code presence}: it is named in a has test, which
+         * an unknown name would leave always false rather than never checked.
+         */
+        boolean nameCheck(String source, String name, String written, boolean presence) {
             switch (source) {
                 case "context" -> {
                     if (CedarPolicyEngine.CONTEXT_NAMES.contains(name) || names.context().contains(name)) {
                         return true;
                     }
                     if (names.switchedOff().contains(name)) {
-                        problem(written, r26(name));
+                        problem(written, r26(name, presence));
                         return false;
                     }
-                    problem(written, r22(name, suggestion(source, name)));
+                    problem(written, r22(name, suggest(source, name, presence), presence));
                     return false;
                 }
                 case "principal" -> {
                     if (!CedarPolicyEngine.AGENT_DETAILS.contains(name)) {
-                        problem(written, r23(name, suggestion(source, name)));
+                        problem(written, r23(name, suggest(source, name, presence), presence));
                         return false;
                     }
                     return true;
                 }
                 default -> {
                     if (!CedarPolicyEngine.RESOURCE_DETAILS.contains(name)) {
-                        problem(written, r24(name, suggestion(source, name)));
+                        problem(written, r24(name, suggest(source, name, presence), presence));
                         return false;
                     }
                     return true;
                 }
             }
+        }
+
+        /** The suggestion written the way the condition was: "context has region" in a has test. */
+        String suggest(String source, String name, boolean presence) {
+            String hint = suggestion(source, name);
+            return hint != null && presence ? hint.replaceFirst("\\.", " has ") : hint;
         }
 
         /**

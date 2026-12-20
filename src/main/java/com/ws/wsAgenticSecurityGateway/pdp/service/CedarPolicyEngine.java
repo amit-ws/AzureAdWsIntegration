@@ -94,7 +94,9 @@ public class CedarPolicyEngine implements AskReasons {
             CONTAINS,
             IN_GROUP,
             IN_SERVER,
-            EQ_ENTITY
+            EQ_ENTITY,
+            /** {@code context has N}: whether the step has the value at all (Cedar's presence test). */
+            HAS
         }
 
         Source source;
@@ -187,6 +189,8 @@ public class CedarPolicyEngine implements AskReasons {
     private static final Pattern ATTR_EQ_STRING = Pattern.compile("(context|principal|resource)\\.(\\w+)\\s*==\\s*\"([^\"]+)\"");
 
     private static final Pattern ATTR_EQ_LONG = Pattern.compile("(context|principal|resource)\\.(\\w+)\\s*==\\s*(-?\\d+)");
+    /** {@code context has N}, {@code principal has N} or {@code resource has N}: the presence test (engine plan M6). */
+    private static final Pattern ATTR_HAS = Pattern.compile("^\\(?\\s*(context|principal|resource)\\s+has\\s+(\\w+)\\s*\\)?$");
 
     /**
      * What the engine compiles for one tenant (or the fallback set), as two views of the same rows: {@code full} has
@@ -1004,6 +1008,12 @@ public class CedarPolicyEngine implements AskReasons {
             return buildAttrCondition(m.group(1), m.group(2), m.group(3), Condition.Operator.EQ);
         }
 
+        // Last, and only as the whole condition, so a quoted value that happens to read "context has x" stays a value.
+        m = ATTR_HAS.matcher(fragment);
+        if (m.find()) {
+            return buildAttrCondition(m.group(1), m.group(2), null, Condition.Operator.HAS);
+        }
+
         return null;
     }
 
@@ -1435,6 +1445,11 @@ public class CedarPolicyEngine implements AskReasons {
 
         Map<String, Object> attrs = resolveAttrMap(cond.source, ctx);
         Object val = attrs.get(cond.field);
+        if (cond.operator == Condition.Operator.HAS) {
+            // Always told: a policy written "context has region && context.region == ..." skips a step without the
+            // value instead of refusing it, as in Cedar.
+            return Answer.of(val != null);
+        }
         if (val == null) {
             return new Answer(Truth.MISSING, written(cond), false);
         }
