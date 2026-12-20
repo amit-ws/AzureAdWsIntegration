@@ -1445,8 +1445,8 @@ Steps 1 to 24 close the open admin routes and put what's built on screens; a few
 | 56 | Decision and approval records that must be written | M7b | M |
 | 57 | Chained records and signed report files | M7b | M |
 | 58 | Inputs masked; no tool replies or fixed secrets in logs | M7b | M |
-| 59 | A feed to the customer's SIEM | M7b | M |
-| 60 | Intent controls in the SOC 2 and SOX packs | M7b | S |
+| 59 | A feed to the customer's SIEM (not needed here, section 19.5) | M7b | M |
+| 60 | Intent controls in the SOC 2 and SOX packs (not needed here, section 19.5) | M7b | S |
 | 61 | Kinds of values from the config pack | M8 | M |
 | 62 | Limits and lifetimes from the config pack | M8 | M |
 | 63 | Handovers scanned for planted addresses | M8 | S |
@@ -1486,7 +1486,7 @@ Steps 1 to 24 close the open admin routes and put what's built on screens; a few
 | 97 | Record numbers bound to trusted system data | M17 | M |
 | 98 | Withheld results and resolvers | M17 | M |
 | 99 | Request state in the database, across restarts and copies | M18 | M |
-| 100 | A revoke reaches every gateway copy at once | M18 (added: revocations across copies) | S |
+| 100 | A revoke reaches every gateway copy at once (not needed here, section 19.5) | M18 (added: revocations across copies) | S |
 | 101 | Money totals that hold | M18 | M |
 | 102 | Caps per period, payee and currency | M18 | M |
 | 103 | Lifetime from the riskiest action | M18 | S |
@@ -1496,7 +1496,7 @@ Steps 1 to 24 close the open admin routes and put what's built on screens; a few
 | 107 | Support setup measured | M19 | S |
 | 108 | Proof suite and Proof page | M20 | L |
 | 109 | Pilot review | M20 | M |
-| 110 | Pilot kit | M20 | M |
+| 110 | Pilot kit (not needed here, section 19.5) | M20 | M |
 | 111 | Harder tests, capacity and speed | M20 | M |
 | 112 | Batch cards | M21 | M |
 | 113 | Follow-ups and pick cards | M21 | M |
@@ -2273,6 +2273,8 @@ Every intent decision and answer, with its reason code, streams to the customer'
 - **Console:** None needed
 - **Shown live when:** Stream to a local test receiver: every decision arrives once.
 
+**Status (2026-12-21): not needed here (section 19.5).** Not a core part of intent authZ, by the owner's call. Its gateway part was written but taken out before any commit; the code is kept outside the repositories for later, so nothing of it is in the build.
+
 #### Step 60. Intent controls in the SOC 2 and SOX packs
 
 *M7b. Size S. Needs: Step 59. Basis: Control evidence (SOC 2 CC6 and CC7; SOX ITGC).*
@@ -2283,6 +2285,8 @@ The compliance tab shows the intent evidence an auditor asks for: every step che
 - **Dashboard:** CISO Compliance shows the intent controls with evidence and CSV export.
 - **Console:** None needed
 - **Shown live when:** The compliance tab shows intent evidence for the demo runs.
+
+**Status (2026-12-21): not needed here (section 19.5).** Not a core part of intent authZ, by the owner's call; it also needs Step 59.
 
 #### Step 61. Kinds of values from the config pack
 
@@ -2724,6 +2728,8 @@ When an admin revokes a pass or a session, every gateway copy refuses it at once
 - **Console:** None needed
 - **Shown live when:** With two gateway copies on one database, a session revoked on one copy is refused on the other within 5 seconds.
 
+**Status (2026-12-21): not needed here (section 19.5).** Not a core part of intent authZ, by the owner's call: it is about passes and sessions, not the request check.
+
 #### Step 101. Money totals that hold
 
 *M18. Size M. Needs: Step 99. Basis: Cumulative limits on standing consents (Open Banking VRP).*
@@ -2834,6 +2840,8 @@ The proof runs on any customer's config pack: their own requests, flipped pairs 
 - **Console:** None needed
 - **Shown live when:** A fresh tenant runs the kit with the support pack.
 
+**Status (2026-12-21): not needed here (section 19.5).** Not a core part of intent authZ, by the owner's call: it is pilot tooling around the proof run, which Step 108 keeps.
+
 #### Step 111. Harder tests, capacity and speed
 
 *M20. Size M. Needs: Step 108. Basis: Adversarial testing (NIST AI 100-2; AgentDojo).*
@@ -2942,6 +2950,7 @@ The person sees which confirmed steps will run without another card.
 ### 19.5 Parked, and outside the plan
 
 - **The gateway's own admin sign-in (Steps 5, 6, 10 and 11).** Parked by the owner on 2026-12-19. The WS backend already signs in the admin on the gateway and the person on the console, and this code moves into the WS backend, so the gateway doesn't need a sign-in of its own. What is built stays: Steps 1 to 4 (the person's trail from their own sign-in, the demo tools' machine sign-in, and the admin sign-in on the policy, server, agent and identity pages). Step 5 was built, tested and shown live on a copy of the gateway, but not committed; its changes are kept as patch files outside the repositories. Intent needs no stronger sign-in: its records already name the admin behind every intent change (labels, drafts and the intent setting), and the two-admin rule for loosening stays in the plan as Step 38, which builds its own second-admin inbox. **When this code moves into the WS backend:** keep the backend's sign-ins in place of the gateway's admin sign-in (the `security/admin` package: the admin chain and its routes list, first-setup rule, token decoder, refused-call records and the demo tools' machine sign-in), and have `AdminActor`, which the intent, policy, agent and identity routes read to name the admin, come from the backend's signed-in user.
+- **Steps that aren't a core part of intent authZ (Steps 59, 60, 100 and 110).** Set aside by the owner on 2026-12-21: the build keeps to the intent engine itself. Step 59 (a feed to the customer's SIEM) was taken out before any commit and its code is kept outside the repositories for later; Step 60 (intent controls in the SOC 2 and SOX packs) needs it. Step 100 (revokes reaching every gateway copy) is about passes and sessions, and Step 110 (the pilot kit) is pilot tooling; Step 108's proof run stays. Each later step is checked the same way before it is built.
 - **The stateless tool door (`/stateless/mcp`).** Parked by the owner on 2026-12-13. What is built stays: its own pass, the agent's credential check, person and service-identity checks in every state, and lists of the agent's own tools. No more work: it gets no titles or output schemas (M5), no published templates (M14) and no new checks beyond shared code (M6); it keeps today's lists, the safer side, and its tests stay as regression checks. Its list records also keep lacking the caller's address (features doc: "A few records can miss a detail").
 - **Other front doors (ChatGPT, Copilot, Claude).** Outside the plan, unchanged: needs its own design after the plan, most likely through Netskope's proxy plus vendor hooks (section 15).
 - **Automated jobs (no person typing).** Outside the plan, unchanged: a separate track with standing mandates an admin approves; M9 reserves the source, and runs with no person stay blocked while intent is on.
