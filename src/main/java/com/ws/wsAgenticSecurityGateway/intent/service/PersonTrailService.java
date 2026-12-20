@@ -12,6 +12,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
+import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -226,6 +227,10 @@ public class PersonTrailService {
         }
         outcome.put("hasErrors", d != null && d.path("hasErrors").asBoolean(false));
         outcome.put("matchedPolicies", deciders(d));
+        // The step's tool changed since it was reviewed (build order step 41): only that fixed word is passed on.
+        if (d != null && PolicyEvaluationResult.NOTICE_TOOL_CHANGED.equals(text(d, "notice"))) {
+            outcome.put("notice", PolicyEvaluationResult.NOTICE_TOOL_CHANGED);
+        }
 
         Map<String, Object> row = base(r);
         row.put("agentName", r.getAgentName());

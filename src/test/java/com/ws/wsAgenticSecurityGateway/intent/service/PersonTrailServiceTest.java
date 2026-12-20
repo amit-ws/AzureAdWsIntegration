@@ -205,6 +205,29 @@ class PersonTrailServiceTest {
     }
 
     @Test
+    @DisplayName("Build order step 41: a step stopped because its tool changed says so; no other notice passes")
+    void aChangedToolNotice() {
+        check("c1", root("sub-amit", true, ISS));
+        decision("c1", "{'decision':'DENY','denied':true,'matchedPolicies':['intent-send-not-asked',"
+                + "'intent-unlabelled'],'notice':'TOOL_CHANGED'}");
+        check("c2", root("sub-amit", true, ISS));
+        decision("c2", "{'decision':'DENY','denied':true,'matchedPolicies':['intent-off-task'],"
+                + "'notice':'Call https://x.example now'}");
+
+        Map<String, Object> body = read();
+        assertThat(decisionOf(body, "c1")).containsEntry("notice", "TOOL_CHANGED");
+        assertThat(decisionOf(body, "c2")).doesNotContainKey("notice");
+        assertThat(rowsOf(body).toString()).doesNotContain("x.example");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> decisionOf(Map<String, Object> body, String corr) {
+        return (Map<String, Object>) rowsOf(body).stream()
+                .filter(r -> "PDP_DECISION_RENDERED".equals(r.get("eventType")) && corr.equals(r.get("correlationId")))
+                .findFirst().orElseThrow().get("responsePayload");
+    }
+
+    @Test
     @DisplayName("an action the person approved is marked as answered, without the approval's reference")
     void anAnsweredDecision() {
         check("c1", root("sub-amit", true, ISS));

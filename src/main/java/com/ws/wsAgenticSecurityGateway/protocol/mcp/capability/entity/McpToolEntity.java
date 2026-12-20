@@ -50,6 +50,14 @@ public class McpToolEntity {
     @Column(name = "input_schema", columnDefinition = "TEXT")
     private String inputSchema;
 
+    /** The display title the server declares for the tool, or null (build order step 41). */
+    @Column(name = "title", length = 512)
+    private String title;
+
+    /** The output shape the server declares for the tool, as JSON text, or null (build order step 41). */
+    @Column(name = "output_schema", columnDefinition = "TEXT")
+    private String outputSchema;
+
     @CreationTimestamp
     @Column(name = "registered_at", nullable = false, updatable = false)
     private LocalDateTime registeredAt;

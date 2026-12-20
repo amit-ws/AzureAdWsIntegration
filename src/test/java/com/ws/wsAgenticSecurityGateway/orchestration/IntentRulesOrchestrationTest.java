@@ -16,6 +16,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -317,6 +318,98 @@ class IntentRulesOrchestrationTest {
         assertThat(orchestrator.orchestrate(exchange, ORDER, Map.of("symbol", "NVDA", "side", "BUY", "quantity", 5))
                 .isError()).isFalse();
         verify(mcpClientService, times(2)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
+    }
+
+    // ── A tool that changed since it was reviewed (build order step 41) ─────────────────────────────────
+
+    @Test
+    @DisplayName("Build order step 41: a tool whose wording alone changed keeps working; once it changed beyond "
+            + "wording it is unknown again, refused in words that say it changed, never sent; approved again, it runs")
+    void changedToolIsUnknownUntilApprovedAgain() {
+        start(true);
+        labelStore.changed(SERVER, "quote", StoredLabel.WORDING, "description");
+        assertThat(quote("TSLA").isError()).as("wording only: still decides").isFalse();
+
+        StoredLabel changed = labelStore.changed(SERVER, "quote", StoredLabel.CHANGED, "inputSchema");
+        McpSchema.CallToolResult refused = quote("TSLA");
+        assertThat(refused.isError()).isTrue();
+        assertThat(text(refused)).startsWith("[-33003]")
+                .contains("This tool changed since it was reviewed and needs an admin's approval before it can be "
+                        + "used this way, so this step was not run.")
+                .doesNotContain("intent-").doesNotContain("TSLA");
+        labelStore.changed(SERVER, "quote", StoredLabel.UNCLEAR, null);
+        assertThat(text(quote("TSLA"))).as("a change that can't be told is as strict")
+                .contains("This tool changed since it was reviewed");
+        verify(mcpClientService, times(1)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
+
+        labelStore.set(changed.id(), 2, com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus.APPROVED);
+        assertThat(quote("TSLA").isError()).as("approved again").isFalse();
+        verify(mcpClientService, times(2)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("Build order step 41: in a request that asked for a send, a changed tool's step waits for the person "
+            + "on a card that says the tool changed, not that nobody reviewed it")
+    void changedToolAsksOnItsOwnCard() {
+        start(true, true);
+        FakeHoldStore store = holds();
+        labelStore.changed(SERVER, "quote", StoredLabel.CHANGED, "inputSchema");
+        McpSchema.CallToolResult held = quote("TSLA");
+        assertThat(text(held)).startsWith("[-33020]");
+        assertThat(store.created).hasSize(1);
+        assertThat(store.created.get(0).card()).isEqualTo(HoldCard.CHANGED_TOOL);
+        assertThat(store.created.get(0).askedBy()).contains(IntentRules.UNLABELLED);
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
+
+        // A tool nobody ever reviewed still gets the 'nobody reviewed' card (another call: the same one waits on its
+        // first card).
+        labelStore.clear();
+        McpSchema.CallToolResult unreviewed = quote("tsla");
+        assertThat(text(unreviewed)).startsWith("[-33020]");
+        assertThat(store.created).hasSize(2);
+        assertThat(store.created.get(1).card()).isEqualTo(HoldCard.UNLABELLED);
+    }
+
+    @Test
+    @DisplayName("Build order step 41: the changed-tool notice goes only on an On refusal or ask that the change's "
+            + "own rules decided alone, and never changes the decision")
+    void changedToolNotice() {
+        PolicyEvaluationRequest changed = PolicyEvaluationRequest.builder()
+                .customAttributes(Map.of(IntentFacts.TOOL_CHANGED, true)).build();
+        PolicyEvaluationResult deny = PolicyEvaluationResult.deny(Set.of(IntentRules.SEND_NOT_ASKED,
+                IntentRules.UNLABELLED), "r", 1);
+        PolicyEvaluationResult noticed = HopOrchestrator.noticed(deny, changed);
+        assertThat(noticed.getNotice()).isEqualTo(PolicyEvaluationResult.NOTICE_TOOL_CHANGED);
+        assertThat(noticed.getDecision()).isEqualTo(deny.getDecision());
+        assertThat(noticed.getMatchedPolicies()).isEqualTo(deny.getMatchedPolicies());
+        assertThat(noticed.getReason()).isEqualTo(deny.getReason());
+        assertThat(deny.getNotice()).as("the decision given is left as it was").isNull();
+        assertThat(HopOrchestrator.agentDenyReason(noticed)).isEqualTo(HopOrchestrator.TOOL_CHANGED_TEXT);
+        assertThat(HopOrchestrator.agentDenyReason(deny)).as("without the notice, the rule's own words")
+                .isNotEqualTo(HopOrchestrator.TOOL_CHANGED_TEXT);
+
+        PolicyEvaluationResult ask = PolicyEvaluationResult.requireApproval(Set.of(IntentRules.UNLABELLED), 1);
+        assertThat(HopOrchestrator.noticed(ask, changed).getNotice()).isEqualTo(
+                PolicyEvaluationResult.NOTICE_TOOL_CHANGED);
+        assertThat(HopOrchestrator.noticed(ask, changed).isApprovalRequired()).isTrue();
+
+        // Another rule decided too: it is about more than the change.
+        assertThat(HopOrchestrator.noticed(PolicyEvaluationResult.deny(Set.of(IntentRules.UNLABELLED,
+                IntentRules.OFF_TASK), "r", 1), changed).getNotice()).isNull();
+        assertThat(HopOrchestrator.noticed(PolicyEvaluationResult.deny(Set.of("admin-rule"), "r", 1), changed)
+                .getNotice()).isNull();
+        assertThat(HopOrchestrator.noticed(PolicyEvaluationResult.deny(Set.of(), "r", 1), changed).getNotice())
+                .as("no rule decided").isNull();
+        // Allowed, failed, or not a changed tool: nothing to say.
+        assertThat(HopOrchestrator.noticed(PolicyEvaluationResult.allow(Set.of("allow-all"), 1), changed)
+                .getNotice()).isNull();
+        PolicyEvaluationResult failed = deny.toBuilder().hasErrors(true).build();
+        assertThat(HopOrchestrator.noticed(failed, changed).getNotice()).isNull();
+        assertThat(HopOrchestrator.noticed(deny, PolicyEvaluationRequest.builder()
+                .customAttributes(Map.of(IntentFacts.TOOL_CHANGED, false)).build()).getNotice()).isNull();
+        assertThat(HopOrchestrator.noticed(deny, PolicyEvaluationRequest.builder().build()).getNotice()).isNull();
+        assertThat(HopOrchestrator.noticed(deny, null).getNotice()).isNull();
+        assertThat(HopOrchestrator.noticed(null, changed)).isNull();
     }
 
     // ── A Stop between a step's decision and its sending (M1 D20) ───────────────────────────────────────

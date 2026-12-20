@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.pdp.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -10,7 +11,7 @@ import java.util.Set;
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
-@Builder
+@Builder(toBuilder = true)
 public class PolicyEvaluationResult {
 
     private String decision;
@@ -32,6 +33,17 @@ public class PolicyEvaluationResult {
      * denial attribute to <em>something</em> instead of pointing at zero policies.
      */
     private String decisionBasis;
+
+    /**
+     * A plain notice beside the decision, for the person's trail and the agent, or null (never written then): today
+     * only {@link #NOTICE_TOOL_CHANGED}, when a step in On was blocked or asked only because its tool changed beyond
+     * wording since it was reviewed (build order step 41).
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String notice;
+
+    /** {@link #notice}: the step's tool changed since it was reviewed and needs an admin's approval. */
+    public static final String NOTICE_TOOL_CHANGED = "TOOL_CHANGED";
 
     public boolean isAllowed() {
         return "ALLOW".equalsIgnoreCase(decision);

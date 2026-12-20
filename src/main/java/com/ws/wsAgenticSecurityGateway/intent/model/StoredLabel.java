@@ -26,21 +26,47 @@ import java.util.UUID;
  * @param reason      why it stands where it stands (the approval's reason, or a draft's note)
  * @param endpointS256   the fingerprint of the address of the server or agent the label was reviewed at
  * @param endpointOrigin that address's scheme://host[:port], for display (never the address itself)
- * @param inputsChanged  the tool or skill changed since approval and its inputs changed too: it counts as not reviewed
- *                       until approved again (engine plan Step 40), so the label decides nothing meanwhile
+ * @param changeKind     while Stale, how the tool or skill differs from the version the label was approved for
+ *                       (engine plan, build order step 41): WORDING (the label still decides), CHANGED or UNCLEAR (it
+ *                       decides nothing: the tool counts as unknown until approved again); null in any other state, and
+ *                       on a Stale label not compared yet (it decides nothing until it is)
+ * @param changedParts   while Stale, which parts differ, comma-separated, when that can be told; else null
  */
 public record StoredLabel(UUID id, String tenant, String protocol, String owner, String key, int version,
                           LabelStatus status, LabelRiskTier riskTier, ToolLabel label, String pinFormat, String pin,
                           String source, String approvedBy, Instant approvedAt, String reason,
-                          String endpointS256, String endpointOrigin, boolean inputsChanged) {
+                          String endpointS256, String endpointOrigin, String changeKind, String changedParts) {
 
-    /** A label whose inputs are not flagged as changed. */
+    /** While Stale: only the tool's wording changed (the label still decides). */
+    public static final String WORDING = "WORDING";
+    /** While Stale: the tool changed beyond wording (the label decides nothing). */
+    public static final String CHANGED = "CHANGED";
+    /** While Stale: whether it changed beyond wording can't be told (as CHANGED). */
+    public static final String UNCLEAR = "UNCLEAR";
+
+    /** A label that is not Stale, or whose change isn't recorded. */
     public StoredLabel(UUID id, String tenant, String protocol, String owner, String key, int version,
                        LabelStatus status, LabelRiskTier riskTier, ToolLabel label, String pinFormat, String pin,
                        String source, String approvedBy, Instant approvedAt, String reason,
                        String endpointS256, String endpointOrigin) {
         this(id, tenant, protocol, owner, key, version, status, riskTier, label, pinFormat, pin, source, approvedBy,
-                approvedAt, reason, endpointS256, endpointOrigin, false);
+                approvedAt, reason, endpointS256, endpointOrigin, null, null);
+    }
+
+    /**
+     * Whether the label decides steps: Approved, or Stale with only its tool's wording changed (build order step 41).
+     * A Stale label whose tool changed beyond wording, or not compared yet, decides nothing.
+     */
+    public boolean decides() {
+        return status == LabelStatus.APPROVED || (status == LabelStatus.STALE && WORDING.equals(changeKind));
+    }
+
+    /**
+     * Whether the label was approved for a version of its tool that differs now beyond wording, or can't be compared:
+     * Stale and not deciding. Its tool counts as unknown until someone approves it again.
+     */
+    public boolean changedSinceApproval() {
+        return status == LabelStatus.STALE && !WORDING.equals(changeKind);
     }
 
     /** The name the gateway publishes the tool or skill under. */

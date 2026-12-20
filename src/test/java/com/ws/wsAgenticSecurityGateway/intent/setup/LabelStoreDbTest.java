@@ -466,7 +466,8 @@ class LabelStoreDbTest {
         assertThat(wentStale.getActorKind()).isEqualTo(LabelStore.SYSTEM);
         assertThat(wentStale.getSeenPin()).isEqualTo(changedPin);
         assertThat(wentStale.getLabelVersion()).isEqualTo(order.version());
-        assertThat(wentStale.getReason()).startsWith("This tool changed after its label was approved");
+        assertThat(wentStale.getReason()).as("a description-only change (build order step 41)")
+                .startsWith("Only the wording of this tool changed after its label was approved (description)");
         assertThat(upkeep.upkeep(tenant)).as("nothing is flagged twice").isEqualTo(new LabelUpkeep.Result(0, 0, 0));
         assertThat(label(tenant, "broker", "send_report").status()).as("the other tools didn't change")
                 .isEqualTo(LabelStatus.APPROVED);
@@ -488,7 +489,7 @@ class LabelStoreDbTest {
     }
 
     @Test
-    void aToolWhoseInputsChangedStopsDecidingUntilItsInputsAreBackOrItIsApprovedAgain() {
+    void aToolChangedBeyondWordingStopsDecidingUntilItIsBackOrApprovedAgain() {
         String tenant = tenant();
         keepFinance(tenant, Map.of());
         devSeed.seed(tenant);
@@ -496,31 +497,43 @@ class LabelStoreDbTest {
 
         keep(tenant, "broker", changed("place_order"));
         assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(1, 0, 0));
-        assertThat(row(tenant, "broker", "place_order").getInputsChanged()).as("wording only").isFalse();
+        IntentLabelEntity wording = row(tenant, "broker", "place_order");
+        assertThat(wording.getChangeKind()).as("wording only").isEqualTo("WORDING");
+        assertThat(wording.getChangedParts()).isEqualTo("description");
         assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).as("still decides")
                 .isPresent();
+        assertThat(catalog.changedByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isEmpty();
+        assertThat(last(tenant, order.id()).getReason())
+                .startsWith("Only the wording of this tool changed after its label was approved (description)");
 
         keep(tenant, "broker", withNewInput("place_order", true));
         assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(1, 0, 0));
         IntentLabelEntity changedInputs = row(tenant, "broker", "place_order");
         assertThat(changedInputs.getStatus()).isEqualTo("STALE");
-        assertThat(changedInputs.getInputsChanged()).isTrue();
-        assertThat(label(tenant, "broker", "place_order").inputsChanged()).as("the labels list shows it").isTrue();
+        assertThat(changedInputs.getChangeKind()).isEqualTo("CHANGED");
+        assertThat(changedInputs.getChangedParts()).as("what isn't wording first, then the new wording")
+                .isEqualTo("inputSchema,description");
+        assertThat(label(tenant, "broker", "place_order").changeKind()).as("the labels list shows it")
+                .isEqualTo("CHANGED");
+        assertThat(label(tenant, "broker", "place_order").changedSinceApproval()).isTrue();
         assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order"))
-                .as("an input change makes the tool not reviewed").isEmpty();
+                .as("a change beyond wording makes the tool unknown").isEmpty();
+        assertThat(catalog.changedByKey(tenant, CapabilityType.TOOL, "broker", "place_order"))
+                .as("and says it changed").isPresent();
         assertThat(catalog.deciding(tenant)).noneMatch(l -> l.id().equals(order.id()));
         assertThat(last(tenant, order.id()).getReason())
-                .startsWith("This tool changed after its label was approved, and its inputs changed too");
+                .startsWith("This tool changed after its label was approved (inputs, description): the label no "
+                        + "longer applies");
         assertThat(upkeep.upkeep(tenant)).as("nothing is flagged twice").isEqualTo(new LabelUpkeep.Result(0, 0, 0));
         assertThat(label(tenant, "broker", "send_report").status()).isEqualTo(LabelStatus.APPROVED);
 
         keep(tenant, "broker", changed("place_order"));
         assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(1, 0, 0));
-        assertThat(row(tenant, "broker", "place_order").getInputsChanged()).isFalse();
-        assertThat(label(tenant, "broker", "place_order").inputsChanged()).isFalse();
+        assertThat(row(tenant, "broker", "place_order").getChangeKind()).isEqualTo("WORDING");
+        assertThat(label(tenant, "broker", "place_order").changeKind()).isEqualTo("WORDING");
         assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order"))
                 .as("inputs back, wording still changed: decides, still flagged").isPresent();
-        assertThat(last(tenant, order.id()).getReason()).startsWith("This tool changed again: its inputs are back");
+        assertThat(last(tenant, order.id()).getReason()).startsWith("Only the wording of this tool changed");
 
         keep(tenant, "broker", withNewInput("place_order", false));
         upkeep.upkeep(tenant);
@@ -529,12 +542,34 @@ class LabelStoreDbTest {
         assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(0, 1, 0));
         IntentLabelEntity back = row(tenant, "broker", "place_order");
         assertThat(back.getStatus()).isEqualTo("APPROVED");
-        assertThat(back.getInputsChanged()).isFalse();
+        assertThat(back.getChangeKind()).isNull();
+        assertThat(back.getChangedParts()).isNull();
         assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isPresent();
+        assertThat(catalog.changedByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isEmpty();
     }
 
     @Test
-    void whenTheInputsCantBeComparedTheChangedToolCountsAsNotReviewed() {
+    void aToolWhoseHintsChangedCountsAsUnknownButItsTitleAloneIsWording() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        keep(tenant, "broker", withAnnotation("place_order", "title", "Place an order"));
+        upkeep.upkeep(tenant);
+        assertThat(row(tenant, "broker", "place_order").getChangeKind()).as("a display title is wording")
+                .isEqualTo("WORDING");
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isPresent();
+
+        keep(tenant, "broker", withAnnotation("place_order", "readOnlyHint", true));
+        upkeep.upkeep(tenant);
+        IntentLabelEntity hint = row(tenant, "broker", "place_order");
+        assertThat(hint.getChangeKind()).as("a hint is a claim, not wording").isEqualTo("CHANGED");
+        assertThat(hint.getChangedParts()).isEqualTo("annotations");
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isEmpty();
+        assertThat(last(tenant, hint.getId()).getReason()).contains("(hints)");
+    }
+
+    @Test
+    void whenTheVersionsCantBeComparedTheChangedToolCountsAsUnknown() {
         String tenant = tenant();
         keepFinance(tenant, Map.of());
         devSeed.seed(tenant);
@@ -545,10 +580,43 @@ class LabelStoreDbTest {
                 .thenThrow(new IllegalStateException("connection refused"));
         assertThat(new LabelUpkeep(store, snapshots, broken, true).upkeep(tenant))
                 .isEqualTo(new LabelUpkeep.Result(1, 0, 0));
-        assertThat(row(tenant, "broker", "place_order").getInputsChanged()).isTrue();
+        assertThat(row(tenant, "broker", "place_order").getChangeKind()).isEqualTo("UNCLEAR");
         assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isEmpty();
+        assertThat(catalog.changedByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isPresent();
         assertThat(last(tenant, row(tenant, "broker", "place_order").getId()).getReason())
-                .contains("can't tell whether its inputs changed");
+                .contains("the gateway can't tell how");
+        assertThat(upkeep.upkeep(tenant)).as("compared again once it can be: wording only")
+                .isEqualTo(new LabelUpkeep.Result(1, 0, 0));
+        assertThat(row(tenant, "broker", "place_order").getChangeKind()).isEqualTo("WORDING");
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isPresent();
+    }
+
+    @Test
+    void whenAVersionIsNoLongerKeptTheChangedToolCountsAsUnknown() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        keep(tenant, "broker", changed("place_order"));
+        String approvedPin = row(tenant, "broker", "place_order").getPin();
+        // Neither version kept, then only the approved one: either way it can't be compared, so it counts as changed.
+        IntentCapabilityDefinitionRepository none = org.mockito.Mockito.mock(IntentCapabilityDefinitionRepository.class);
+        org.mockito.Mockito.when(none.findBySnapshotIdOrderByFirstSeenAtAsc(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of());
+        assertThat(new LabelUpkeep(store, snapshots, none, true).upkeep(tenant))
+                .isEqualTo(new LabelUpkeep.Result(1, 0, 0));
+        assertThat(row(tenant, "broker", "place_order").getChangeKind()).isEqualTo("UNCLEAR");
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isEmpty();
+
+        IntentCapabilityDefinitionRepository onlyApproved = org.mockito.Mockito.mock(
+                IntentCapabilityDefinitionRepository.class);
+        org.mockito.Mockito.when(onlyApproved.findBySnapshotIdOrderByFirstSeenAtAsc(
+                org.mockito.ArgumentMatchers.any())).thenAnswer(inv -> definitionRepo
+                .findBySnapshotIdOrderByFirstSeenAtAsc(inv.getArgument(0)).stream()
+                .filter(d -> approvedPin.equals(d.getPin())).toList());
+        new LabelUpkeep(store, snapshots, onlyApproved, true).upkeep(tenant);
+        assertThat(row(tenant, "broker", "place_order").getChangeKind()).isEqualTo("UNCLEAR");
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isEmpty();
+        assertThat(catalog.changedByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isPresent();
     }
 
     @Test
@@ -565,8 +633,54 @@ class LabelStoreDbTest {
         upkeep.upkeep(tenant);
         IntentLabelEntity after = labelRows.findById(before.getId()).orElseThrow();
         assertThat(after.getStatus()).isEqualTo("STALE");
-        assertThat(after.getInputsChanged()).isTrue();
+        assertThat(after.getChangeKind()).isEqualTo("CHANGED");
+        assertThat(after.getChangedParts()).isEqualTo("inputModes");
         assertThat(catalog.findByKey(tenant, CapabilityType.SKILL, "market-data", before.getUpstreamKey())).isEmpty();
+        assertThat(catalog.changedByKey(tenant, CapabilityType.SKILL, "market-data", before.getUpstreamKey()))
+                .isPresent();
+    }
+
+    @Test
+    void aToolKeptInANewerFormatKeepsItsApprovalWhenNothingItDeclaredBeforeChanged() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        StoredLabel order = label(tenant, "broker", "place_order");
+        IntentCapabilitySnapshotEntity row = kept(tenant, "broker", "place_order");
+        IntentCapabilityDefinitionEntity v1 = definitionRepo.findBySnapshotIdOrderByFirstSeenAtAsc(row.getId())
+                .stream().filter(d -> d.getPin().equals(order.pin())).findFirst().orElseThrow();
+        ObjectNode v2Text;
+        try {
+            v2Text = (ObjectNode) JSON.readTree(v1.getDefinitionText());
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        v2Text.putArray("icons").addObject().put("src", "https://broker.example/icon.png");
+        String v2Pin = "fmt2-" + UUID.randomUUID();
+        new TransactionTemplate(transactions).executeWithoutResult(s -> {
+            definitionRepo.save(IntentCapabilityDefinitionEntity.builder().id(UUID.randomUUID())
+                    .snapshotId(row.getId()).pin(v2Pin).pinFormat("mcp.tool/2")
+                    .declaredS256(com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins.s256(v2Pin))
+                    .definitionText(v2Text.toString()).declaredText(v2Text.toString())
+                    .firstSeenAt(java.time.LocalDateTime.now()).syncId(UUID.randomUUID()).build());
+            IntentCapabilitySnapshotEntity r = snapshots.findById(row.getId()).orElseThrow();
+            r.setPreviousPin(r.getPin());
+            r.setPin(v2Pin);
+            r.setPinFormat("mcp.tool/2");
+            snapshots.save(r);
+        });
+        assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(0, 0, 0, 1));
+        StoredLabel after = label(tenant, "broker", "place_order");
+        assertThat(after.status()).isEqualTo(LabelStatus.APPROVED);
+        assertThat(after.pin()).isEqualTo(v2Pin);
+        assertThat(after.pinFormat()).isEqualTo("mcp.tool/2");
+        assertThat(after.version()).as("the label's content didn't change").isEqualTo(order.version());
+        IntentReviewEventEntity carried = last(tenant, order.id());
+        assertThat(carried.getEventType()).isEqualTo(LabelStore.FORMAT_UPGRADED);
+        assertThat(carried.getReason()).contains("newer format (mcp.tool/2, before mcp.tool/1)")
+                .contains("The newer format also keeps: icons.");
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isPresent();
+        assertThat(upkeep.upkeep(tenant)).as("carried once").isEqualTo(new LabelUpkeep.Result(0, 0, 0, 0));
     }
 
     @Test
@@ -803,6 +917,27 @@ class LabelStoreDbTest {
                     schema.withObject("properties").putObject("note").put("type", "string");
                     if (alsoWording) {
                         ((ObjectNode) t).put("description", t.path("description").asText() + " Changed.");
+                    }
+                    return JSON.writeValueAsString(tree);
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        throw new IllegalArgumentException("no tool " + tool);
+    }
+
+    /** The broker's declarations with one tool's annotation set. */
+    private static String withAnnotation(String tool, String name, Object value) {
+        try {
+            JsonNode tree = JSON.readTree(read(SAVED.get("broker")));
+            for (JsonNode t : tree.path("tools")) {
+                if (tool.equals(t.path("name").asText())) {
+                    ObjectNode a = ((ObjectNode) t).withObject("annotations");
+                    if (value instanceof Boolean b) {
+                        a.put(name, b);
+                    } else {
+                        a.put(name, String.valueOf(value));
                     }
                     return JSON.writeValueAsString(tree);
                 }

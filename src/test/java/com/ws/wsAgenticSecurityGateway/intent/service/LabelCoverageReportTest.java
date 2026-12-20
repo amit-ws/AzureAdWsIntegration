@@ -9,8 +9,11 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayAgentRepo
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityProfileChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityRegistryChangedEvent;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.ToolListingChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPack;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
@@ -52,7 +55,8 @@ class LabelCoverageReportTest {
     private static final String TOOLS_SENTENCE = " While task checks are on, these tools are refused unless the person "
             + "asked for something to be sent; even then each step waits for the person's approval, and one that would "
             + "pass on an address, a destination, an account number or an amount of money is refused.";
-    private static final String FIX = " To clear this, take them out of the agent's capability profile.";
+    private static final String FIX = " To clear this, have an admin approve them on the dashboard's setup page, or "
+            + "take them out of the agent's capability profile.";
 
     private final AgentCapabilityFilterService grants = mock(AgentCapabilityFilterService.class);
     private final CapabilityRegistryService registry = mock(CapabilityRegistryService.class);
@@ -186,11 +190,58 @@ class LabelCoverageReportTest {
         report().onReady();
 
         assertThat(warnings()).containsExactlyInAnyOrder(
-                "Agent 'research-assistant' (tenant 'acme.example') can use tools or skills nobody has reviewed: "
+                "Agent 'research-assistant' (tenant 'acme.example') can use tools or skills not reviewed as they "
+                        + "are now: "
                         + "crm_export (no review), mail_forward (no review)." + TOOLS_SENTENCE + FIX,
-                "Agent '00000000-0000-0000-0000-0000000000ff' (tenant 'unknown') can use tools or skills nobody "
-                        + "has reviewed: mail_forward (no review)." + TOOLS_SENTENCE + FIX);
+                "Agent '00000000-0000-0000-0000-0000000000ff' (tenant 'unknown') can use tools or skills not "
+                        + "reviewed as they are now: mail_forward (no review)." + TOOLS_SENTENCE + FIX);
         assertThat(lines()).noneMatch(l -> l.startsWith("Every tool and skill"));
+    }
+
+    @Test
+    @DisplayName("a tool that changed beyond wording since it was reviewed is named as changed, and one whose wording "
+            + "alone changed still counts as reviewed (build order step 41)")
+    void changedToolNamedAsChanged() {
+        tool("broker_place_order", schema("symbol", "side", "quantity"));
+        tool("broker_market_data", schema("symbol"));
+        grant(AGENT, Set.of("broker_place_order", "broker_market_data"), Set.of());
+        TestLabels.Fake pack = TestLabels.financePack();
+        pack.changed("broker", "place_order", StoredLabel.CHANGED, "inputSchema");
+        pack.changed("broker", "market_data", StoredLabel.WORDING, "description");
+
+        new LabelCoverageReport(grants, registry, pack.catalog(registry), agents, servers).onReady();
+
+        assertThat(warnings()).containsExactly("Agent 'research-assistant' (tenant 'acme.example') can use tools or "
+                + "skills not reviewed as they are now: broker_place_order (it changed since it was reviewed)."
+                + TOOLS_SENTENCE + FIX);
+    }
+
+    @Test
+    @DisplayName("runs again when a label is approved, changes or is approved again (build order steps 37 and 41)")
+    void rerunsWhenALabelChanges() {
+        tool("broker_place_order", schema("symbol", "side", "quantity"));
+        grant(AGENT, Set.of("broker_place_order"), Set.of());
+        TestLabels.Fake pack = TestLabels.financePack();
+        LabelCoverageReport report = new LabelCoverageReport(grants, registry, pack.catalog(registry), agents,
+                servers);
+        report.onListingChanged(new ToolListingChangedEvent("labels changed", null));
+        assertThat(lines()).as("before startup is over the startup report covers it").isEmpty();
+
+        report.onReady();
+        assertThat(lines()).containsExactly(
+                "Every tool and skill granted to an agent has been reviewed (1 tool, 0 skills).");
+
+        logs.list.clear();
+        StoredLabel changed = pack.changed("broker", "place_order", StoredLabel.CHANGED, "inputSchema");
+        report.onListingChanged(new ToolListingChangedEvent("labels changed", null));
+        assertThat(warnings()).singleElement().asString()
+                .contains("broker_place_order (it changed since it was reviewed)");
+
+        logs.list.clear();
+        pack.set(changed.id(), changed.version() + 1, LabelStatus.APPROVED);
+        report.onListingChanged(new ToolListingChangedEvent("labels changed", null));
+        assertThat(lines()).containsExactly(
+                "Every tool and skill granted to an agent has been reviewed (1 tool, 0 skills).");
     }
 
     @Test
@@ -203,7 +254,7 @@ class LabelCoverageReportTest {
         report().onReady();
 
         assertThat(warnings()).containsExactly("Agent 'research-assistant' (tenant 'acme.example') can use tools or "
-                + "skills nobody has reviewed: broker_place_order (its review doesn't match the tool), "
+                + "skills not reviewed as they are now: broker_place_order (its review doesn't match the tool), "
                 + "broker_send_report (its review doesn't match the tool)." + TOOLS_SENTENCE + FIX);
     }
 
@@ -215,7 +266,8 @@ class LabelCoverageReportTest {
         grant(AGENT, Set.of(), Set.of("advisor.analyze", "billing.refund"));
         report().onReady();
         assertThat(warnings()).containsExactly("Agent 'research-assistant' (tenant 'acme.example') can use tools or "
-                + "skills nobody has reviewed: billing.refund (no review). While task checks are on, these skills "
+                + "skills not reviewed as they are now: billing.refund (no review). While task checks are on, these "
+                + "skills "
                 + "are refused." + FIX);
 
         logs.list.clear();
@@ -223,7 +275,8 @@ class LabelCoverageReportTest {
         grant(OTHER, Set.of("mail_forward"), Set.of("billing.refund"));
         report().onReady();
         assertThat(warnings()).containsExactly("Agent 'billing-helper' (tenant 'acme.example') can use tools or "
-                + "skills nobody has reviewed: mail_forward (no review), billing.refund (no review)." + TOOLS_SENTENCE
+                + "skills not reviewed as they are now: mail_forward (no review), billing.refund (no review)."
+                + TOOLS_SENTENCE
                 + " These skills are refused." + FIX);
     }
 
@@ -263,7 +316,7 @@ class LabelCoverageReportTest {
         when(agents.findById(AGENT)).thenReturn(Optional.of(elsewhere));
         new LabelCoverageReport(grants, registry, onlyAcme.catalog(registry), agents, servers).onReady();
         assertThat(warnings()).containsExactly("Agent 'research-assistant' (tenant 'other.example') can use tools or "
-                + "skills nobody has reviewed: broker_place_order (no review)." + TOOLS_SENTENCE + FIX);
+                + "skills not reviewed as they are now: broker_place_order (no review)." + TOOLS_SENTENCE + FIX);
     }
 
     @Test

@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -80,6 +81,58 @@ class ResultConformanceCheckerTest {
         verify(repo).count(any(UUID.class), eq(TENANT), eq("MCP"), eq(SERVER), eq(item.upstreamKeyS256()),
                 eq(item.pin()), eq(conforming), eq(missing), eq(nonconforming), eq(unchecked), eq(toolErrors),
                 eq(WHEN), ok ? eq(WHEN) : isNull(), ok ? isNull() : eq(WHEN), eq(reason));
+    }
+
+    private IntentCapabilityResultCheckEntity counts(DeclaredCapability item, long conforming, long missing,
+                                                    long nonconforming, long unchecked) {
+        return IntentCapabilityResultCheckEntity.builder().id(UUID.randomUUID()).wsTenantName(TENANT).protocol("MCP")
+                .ownerName(SERVER).upstreamKeyS256(item.upstreamKeyS256()).pin(item.pin())
+                .results(conforming + missing + nonconforming + unchecked).conforming(conforming)
+                .missingStructured(missing).nonconforming(nonconforming).unchecked(unchecked).lastReason("X").build();
+    }
+
+    @Test
+    @DisplayName("Build order step 41: the doors are told when a version's answers start, or stop, all matching its "
+            + "shape; not again while that stays so, and never for the tool's own errors")
+    void tellsTheDoorsWhenMatchingChanges() {
+        ListingRefresh refresh = mock(ListingRefresh.class);
+        checker.setListingRefresh(refresh);
+        McpSchema.Tool t = tool("check_output_conforming", ECHO);
+        DeclaredCapability item = McpDefinitions.tool(SERVER, t);
+        when(repo.findByWsTenantNameAndProtocolAndOwnerName(TENANT, "MCP", SERVER))
+                .thenReturn(List.of(counts(item, 1, 0, 0, 0)));
+        checkNow(t, structured(Map.of("echo", "hello")));
+        verify(refresh, times(1)).changed(any());
+        checkNow(t, structured(Map.of("echo", "again")));
+        verify(refresh, times(1)).changed(any());
+        checkNow(t, new McpSchema.CallToolResult(List.of(new McpSchema.TextContent("failed")), true, null));
+        verify(refresh, times(1)).changed(any());
+
+        checkNow(t, structured(Map.of("echo", 5)));
+        verify(refresh, times(2)).changed(any());
+        checkNow(t, structured(Map.of("echo", 7)));
+        checkNow(t, structured(Map.of("echo", "fine again")));
+        verify(refresh, times(2)).changed(any()); // once a version didn't match, it can't be shown: nothing to tell
+    }
+
+    @Test
+    @DisplayName("Build order step 41: a version whose counts say it doesn't all match isn't told as matching; a "
+            + "count that can't be read is read again on the next answer")
+    void notMatchingOrUnreadable() {
+        ListingRefresh refresh = mock(ListingRefresh.class);
+        checker.setListingRefresh(refresh);
+        McpSchema.Tool t = tool("check_output_conforming", ECHO);
+        DeclaredCapability item = McpDefinitions.tool(SERVER, t);
+        when(repo.findByWsTenantNameAndProtocolAndOwnerName(TENANT, "MCP", SERVER))
+                .thenThrow(new IllegalStateException("database down"))
+                .thenReturn(List.of(counts(item, 2, 1, 0, 0)))
+                .thenReturn(List.of(counts(item, 3, 0, 0, 0)));
+        checkNow(t, structured(Map.of("echo", "a")));
+        checkNow(t, structured(Map.of("echo", "b")));
+        verify(refresh, never()).changed(any());
+        checkNow(t, structured(Map.of("echo", "c")));
+        verify(refresh, never()).changed(any()); // decided not matching on the second read: stays so
+        verify(repo, times(2)).findByWsTenantNameAndProtocolAndOwnerName(TENANT, "MCP", SERVER);
     }
 
     @Test

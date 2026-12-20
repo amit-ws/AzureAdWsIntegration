@@ -72,6 +72,11 @@ public class LabelStore {
     public static final String WENT_STALE = "WENT_STALE";
     /** The tool is back to the version a stale label was approved for. */
     public static final String MATCHES_AGAIN = "MATCHES_AGAIN";
+    /**
+     * The gateway keeps the tool in a newer format, and nothing the approved version's format kept changed: the
+     * approval carries over to the version in the new format (build order step 41).
+     */
+    public static final String FORMAT_UPGRADED = "FORMAT_UPGRADED";
 
     /** The unique keys the labels rely on (the label's registration key and each history entry's place). */
     static final int LABEL_KEYS = 2;
@@ -158,20 +163,37 @@ public class LabelStore {
         }
         generations.computeIfAbsent(tenant, t -> new AtomicLong()).incrementAndGet();
         cache.remove(tenant);
+        ListingRefresh r = listingRefresh;
+        if (r != null) {
+            r.changed("labels changed"); // agents may be shown other wording now (build order step 41)
+        }
+    }
+
+    /** Tells the doors when labels change (build order step 41); none in tests that build the store directly. */
+    private volatile ListingRefresh listingRefresh;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setListingRefresh(ListingRefresh listingRefresh) {
+        this.listingRefresh = listingRefresh;
     }
 
     private TenantLabels load(String tenant, long now) {
         List<StoredLabel> list = new ArrayList<>();
+        List<StoredLabel> changed = new ArrayList<>();
         for (IntentLabelEntity e : labels.findByWsTenantNameAndStatusIn(tenant, DECIDING)) {
-            if (LabelStatus.STALE.name().equals(e.getStatus()) && Boolean.TRUE.equals(e.getInputsChanged())) {
-                continue; // its tool's inputs changed since it was approved: not reviewed until approved again
-            }
             StoredLabel s = stored(e);
-            if (s != null) {
+            if (s == null) {
+                continue;
+            }
+            if (s.decides()) {
                 list.add(s);
+            } else if (s.changedSinceApproval()) {
+                // Its tool changed beyond wording since it was approved (build order step 41): it decides nothing, so
+                // the tool counts as unknown until someone approves it again, and a step through it is told why.
+                changed.add(s);
             }
         }
-        return new TenantLabels(list, keptAddresses(tenant), now);
+        return new TenantLabels(list, changed, keptAddresses(tenant), now);
     }
 
     /**
@@ -267,7 +289,8 @@ public class LabelStore {
                     e.getUpstreamKey(), e.getVersion(), status, LabelRiskTier.valueOf(e.getRiskTier()), label,
                     e.getPinFormat(), e.getPin(), e.getSource(), e.getApprovedBy(), instant(e.getApprovedAt()),
                     e.getReason(), e.getEndpointS256(), e.getEndpointOrigin(),
-                    status == LabelStatus.STALE && Boolean.TRUE.equals(e.getInputsChanged()));
+                    status == LabelStatus.STALE ? e.getChangeKind() : null,
+                    status == LabelStatus.STALE ? e.getChangedParts() : null);
         } catch (RuntimeException ex) {
             log.warn("Label {} of tenant '{}' can't be read as a label ({}); it decides nothing", e.getId(),
                     e.getWsTenantName(), ex.getMessage());
@@ -335,6 +358,8 @@ public class LabelStore {
             LocalDateTime at = utc(now);
             String from = e.getStatus();
             e.setStatus(LabelStatus.APPROVED.name());
+            e.setChangeKind(null);
+            e.setChangedParts(null);
             e.setApprovedBy(actor);
             e.setApprovedByKind(actorKind);
             e.setApprovedAt(at);
@@ -376,6 +401,8 @@ public class LabelStore {
             content(e, p);
             e.setSource(source);
             e.setStatus(LabelStatus.DRAFT.name());
+            e.setChangeKind(null);
+            e.setChangedParts(null);
             e.setApprovedBy(null);
             e.setApprovedByKind(null);
             e.setApprovedAt(null);
@@ -388,6 +415,8 @@ public class LabelStore {
             record(e, EDITED, from, actor, SYSTEM, reason, seenPin, at);
             if (approveNow) {
                 e.setStatus(LabelStatus.APPROVED.name());
+                e.setChangeKind(null);
+                e.setChangedParts(null);
                 e.setApprovedBy(actor);
                 e.setApprovedByKind(SYSTEM);
                 e.setApprovedAt(at);
@@ -492,6 +521,8 @@ public class LabelStore {
             e.setPublishedName(seen.getPublishedName());
             e.setSource(source);
             e.setStatus(LabelStatus.DRAFT.name());
+            e.setChangeKind(null);
+            e.setChangedParts(null);
             e.setApprovedBy(null);
             e.setApprovedByKind(null);
             e.setApprovedAt(null);
@@ -511,6 +542,8 @@ public class LabelStore {
     private void approveRow(IntentLabelEntity e, String actor, String requester, String reason, String seenPin,
                             LocalDateTime at) {
         e.setStatus(LabelStatus.APPROVED.name());
+        e.setChangeKind(null);
+        e.setChangedParts(null);
         e.setApprovedBy(actor);
         e.setApprovedByKind(ADMIN);
         e.setApprovedAt(at);
@@ -534,6 +567,8 @@ public class LabelStore {
             LocalDateTime at = utc(now);
             String from = e.getStatus();
             e.setStatus(LabelStatus.RETIRED.name());
+            e.setChangeKind(null);
+            e.setChangedParts(null);
             e.setReason(reason);
             e.setUpdatedAt(at);
             e.setStatusChangedAt(at);
@@ -555,34 +590,72 @@ public class LabelStore {
      */
     public boolean markStale(String tenant, UUID id, int version, String actor, String reason, String seenPin,
                              Instant now) {
-        return markStale(tenant, id, version, actor, reason, seenPin, now, false);
+        return markStale(tenant, id, version, actor, reason, seenPin, now, StoredLabel.WORDING, null);
     }
 
     /**
-     * {@link #markStale}, saying whether the tool's inputs changed too (engine plan Step 40): a Stale label whose
-     * inputs changed decides nothing until someone approves it again.
+     * {@link #markStale}, saying how the tool differs from the approved version (build order step 41): WORDING (the
+     * label still decides), CHANGED or UNCLEAR (it decides nothing until someone approves it again), and which parts.
      */
     public boolean markStale(String tenant, UUID id, int version, String actor, String reason, String seenPin,
-                             Instant now, boolean inputsChanged) {
+                             Instant now, String changeKind, String changedParts) {
         return flip(tenant, id, version, LabelStatus.APPROVED, LabelStatus.STALE, WENT_STALE, actor, reason, seenPin,
-                now, inputsChanged);
+                now, changeKind, changedParts);
     }
 
     /**
-     * Records that a Stale label's tool changed again and its inputs now differ from the approved version, or are back
-     * to them (Step 40). False, changing nothing, when the label isn't Stale at this version or already says so.
+     * Records that a Stale label's tool changed again and now differs from the approved version in another way (only
+     * its wording, beyond wording, or it can't be told), or in other parts (build order step 41). False, changing
+     * nothing, when the label isn't Stale at this version or already says so.
      */
-    public boolean markInputs(String tenant, UUID id, int version, boolean inputsChanged, String actor, String reason,
-                              String seenPin, Instant now) {
+    public boolean markChange(String tenant, UUID id, int version, String changeKind, String changedParts,
+                              String actor, String reason, String seenPin, Instant now) {
         boolean done = change(tenant, id, version, e -> {
             if (!LabelStatus.STALE.name().equals(e.getStatus())
-                    || Boolean.TRUE.equals(e.getInputsChanged()) == inputsChanged) {
+                    || (Objects.equals(e.getChangeKind(), changeKind)
+                    && Objects.equals(e.getChangedParts(), changedParts))) {
                 return false;
             }
             LocalDateTime at = utc(now);
-            e.setInputsChanged(inputsChanged);
+            e.setChangeKind(changeKind);
+            e.setChangedParts(changedParts);
             e.setUpdatedAt(at);
             record(e, WENT_STALE, LabelStatus.STALE.name(), actor, SYSTEM, reason, seenPin, at);
+            return true;
+        });
+        if (done) {
+            forget(tenant);
+        }
+        return done;
+    }
+
+    /**
+     * Moves an Approved or Stale label to the version its tool is kept as now in a newer format, where nothing the
+     * approved version's format kept changed (build order step 41): the approval carries over, the label is Approved
+     * at the new version, and the history says what the new format keeps besides. False, changing nothing, when the
+     * label isn't Approved or Stale at this version, or is already at that version.
+     */
+    public boolean markRepinned(String tenant, UUID id, int version, String pinFormat, String pin, String actor,
+                                String reason, Instant now) {
+        boolean done = change(tenant, id, version, e -> {
+            boolean approved = LabelStatus.APPROVED.name().equals(e.getStatus());
+            boolean stale = LabelStatus.STALE.name().equals(e.getStatus());
+            if ((!approved && !stale) || pin == null || pinFormat == null
+                    || (pin.equals(e.getPin()) && pinFormat.equals(e.getPinFormat()))) {
+                return false;
+            }
+            LocalDateTime at = utc(now);
+            String from = e.getStatus();
+            e.setPinFormat(pinFormat);
+            e.setPin(pin);
+            e.setStatus(LabelStatus.APPROVED.name());
+            e.setChangeKind(null);
+            e.setChangedParts(null);
+            e.setUpdatedAt(at);
+            if (stale) {
+                e.setStatusChangedAt(at);
+            }
+            record(e, FORMAT_UPGRADED, from, actor, SYSTEM, reason, pin, at);
             return true;
         });
         if (done) {
@@ -598,19 +671,21 @@ public class LabelStore {
     public boolean markCurrent(String tenant, UUID id, int version, String actor, String reason, String seenPin,
                                Instant now) {
         return flip(tenant, id, version, LabelStatus.STALE, LabelStatus.APPROVED, MATCHES_AGAIN, actor, reason,
-                seenPin, now, false);
+                seenPin, now, null, null);
     }
 
     /** A change of state only: the label's content, version and approver stay as they are. */
     private boolean flip(String tenant, UUID id, int version, LabelStatus from, LabelStatus to, String type,
-                         String actor, String reason, String seenPin, Instant now, boolean inputsChanged) {
+                         String actor, String reason, String seenPin, Instant now, String changeKind,
+                         String changedParts) {
         boolean done = change(tenant, id, version, e -> {
             if (!from.name().equals(e.getStatus())) {
                 return false;
             }
             LocalDateTime at = utc(now);
             e.setStatus(to.name());
-            e.setInputsChanged(to == LabelStatus.STALE && inputsChanged);
+            e.setChangeKind(to == LabelStatus.STALE ? changeKind : null);
+            e.setChangedParts(to == LabelStatus.STALE ? changedParts : null);
             // The label keeps the reason it was approved with: a flag is not a decision, and its reason is kept in
             // the history entry.
             e.setUpdatedAt(at);
@@ -789,9 +864,13 @@ public class LabelStore {
      */
     public static final class TenantLabels {
 
-        static final TenantLabels EMPTY = new TenantLabels(List.of(), Map.of(), 0);
+        static final TenantLabels EMPTY = new TenantLabels(List.of(), List.of(), Map.of(), 0);
 
         private final Map<String, List<StoredLabel>> byKey = new HashMap<>();
+        /** Labels that decide nothing because their tool changed beyond wording since approval (build order step 41). */
+        private final Map<String, List<StoredLabel>> changedByKey = new HashMap<>();
+        private final Map<String, String> changedByName = new HashMap<>();
+        private final Set<String> changedSharedNames = new HashSet<>();
         private final Map<String, String> byName = new HashMap<>();
         private final Set<String> sharedNames = new HashSet<>();
         private final Map<String, String> keptAddresses;
@@ -799,7 +878,29 @@ public class LabelStore {
         final long loadedAt;
 
         TenantLabels(List<StoredLabel> labels, Map<String, String> keptAddresses, long loadedAt) {
+            this(labels, List.of(), keptAddresses, loadedAt);
+        }
+
+        TenantLabels(List<StoredLabel> labels, List<StoredLabel> changed, Map<String, String> keptAddresses,
+                     long loadedAt) {
             this.loadedAt = loadedAt;
+            for (StoredLabel s : changed == null ? List.<StoredLabel>of() : changed) {
+                if (s == null || s.label() == null) {
+                    continue;
+                }
+                CapabilityType type = s.label().type();
+                String reg = regKey(type, s.owner(), s.key());
+                changedByKey.computeIfAbsent(reg, k -> new ArrayList<>()).add(s);
+                String name = nameKey(type, s.publicName());
+                if (changedSharedNames.contains(name)) {
+                    continue;
+                }
+                String before = changedByName.putIfAbsent(name, reg);
+                if (before != null && !before.equals(reg)) {
+                    changedByName.remove(name);
+                    changedSharedNames.add(name);
+                }
+            }
             this.keptAddresses = keptAddresses == null ? Map.of() : Map.copyOf(keptAddresses);
             List<StoredLabel> sorted = new ArrayList<>(labels);
             sorted.sort(SORTING);
@@ -818,6 +919,26 @@ public class LabelStore {
                     sharedNames.add(name);
                 }
             }
+        }
+
+        /**
+         * Every label of the tool or skill with this registration key that decides nothing because its tool changed
+         * beyond wording since it was approved (build order step 41), one per address it was reviewed at.
+         */
+        public List<StoredLabel> changedByKey(CapabilityType type, String owner, String key) {
+            if (type == null || owner == null || key == null) {
+                return List.of();
+            }
+            return List.copyOf(changedByKey.getOrDefault(regKey(type, owner, key), List.of()));
+        }
+
+        /** {@link #changedByKey} by published name: empty when none, or when two registrations share the name. */
+        public List<StoredLabel> changedByName(CapabilityType type, String publicName) {
+            if (type == null || publicName == null || changedSharedNames.contains(nameKey(type, publicName))) {
+                return List.of();
+            }
+            String reg = changedByName.get(nameKey(type, publicName));
+            return reg == null ? List.of() : List.copyOf(changedByKey.getOrDefault(reg, List.of()));
         }
 
         /** Every deciding label of the tool or skill with this registration key, one per address it was reviewed at. */

@@ -50,6 +50,14 @@ public class StdioMcpServerInitializer implements ApplicationRunner {
     private McpSyncServer server;
     private SessionManager sessionManager;
 
+    /** What agents are shown for each tool (build order step 41); as each tool declares itself until one is set. */
+    private volatile ToolListing toolListing = ToolListing.PLAIN;
+
+    @Autowired(required = false)
+    public void setToolListing(ToolListing toolListing) {
+        this.toolListing = toolListing == null ? ToolListing.PLAIN : toolListing;
+    }
+
     public StdioMcpServerInitializer(CapabilityRegistryService registryService,
                                 GatewayAuditService auditService,
                                 ToolCallOrchestrator orchestrator,
@@ -106,7 +114,8 @@ public class StdioMcpServerInitializer implements ApplicationRunner {
 
             List<McpServerFeatures.SyncToolSpecification> toolSpecs = new ArrayList<>();
             for (CapabilityDescriptor descriptor : toolDescriptors) {
-                toolSpecs.add(new McpServerFeatures.SyncToolSpecification(ListedTool.of(descriptor), null,
+                toolSpecs.add(new McpServerFeatures.SyncToolSpecification(
+                        ListedTool.of(descriptor, ListedTool.view(toolListing, descriptor)), null,
                         this::handleToolCall));
  log.info("Registered tool: {} (from server '{}')", descriptor.getPublicName(), descriptor.getServerConfigName());
             }

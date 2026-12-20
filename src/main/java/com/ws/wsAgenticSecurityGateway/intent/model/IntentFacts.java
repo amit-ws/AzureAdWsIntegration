@@ -90,6 +90,12 @@ public final class IntentFacts {
      * account number, an amount of money or a recipient or destination, or couldn't be checked (M1).
      */
     public static final String UNLABELLED_VALUE = "intentUnlabelledValue";
+    /**
+     * The step's tool or skill was reviewed, but it changed beyond wording since (its inputs, output shape, hints, modes,
+     * security or signers): its label decides nothing until an admin approves it again, so the step is also
+     * {@link #UNLABELLED} (build order step 41). Read with it to tell the person the tool changed.
+     */
+    public static final String TOOL_CHANGED = "intentToolChanged";
 
     private static final Set<String> NAMES = readNames();
 

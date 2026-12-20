@@ -60,7 +60,8 @@ class IntentFactContractTest {
             1, "6973ccfc093eee5a737d85626a2c04abbd7976e575b9dd844867d53052f307f5",
             2, "a9d3c9d1df4fe7461def5bdce6c4114e008cea182529f7cb674bbe2fd2efb7ad",
             3, "c60205a0903e7e73ae4b9d4893b3bbc094f563e46e769a3723e817680279e1c7",
-            4, "6e3550c02f23e3009df448e7f9f593ba56c1af81b9315204e297ab3de790ab79");
+            4, "6e3550c02f23e3009df448e7f9f593ba56c1af81b9315204e297ab3de790ab79",
+            5, "94eae159ee14c6a18c527be110dd4ec948d4c78cc83a3492e5ee6ec803d4b619");
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")
@@ -600,7 +601,7 @@ class IntentFactContractTest {
             for (String b : List.of("intentOpenTask", "intentFallback", "intentUnlabelled", "intentLabelBroken",
                     "intentOffTask", "intentSendNotAsked", "intentChangeInResearch", "intentChangeNotConfirmed",
                     "intentAnySend", "intentLoop", "intentBudgetReached", "intentBudgetQuestionPending",
-                    "intentOutsideContentRead", "intentHandover", "intentUnlabelledValue")) {
+                    "intentOutsideContentRead", "intentHandover", "intentUnlabelledValue", "intentToolChanged")) {
                 f.put(b, false);
             }
             f.put("intentEffect", "READ");

@@ -95,4 +95,13 @@ public class IntentCapabilityResultCheckEntity {
      */
     @Column(name = "last_reason", nullable = false, length = 32)
     private String lastReason;
+
+    /**
+     * Whether every answer of this version so far matched its declared output shape, at least one: none without a
+     * structured part, none that didn't match, none that couldn't be checked (build order step 41). Answers the tool
+     * flagged as its errors don't count either way. Once false it stays false for this version: counts only grow.
+     */
+    public boolean allMatched() {
+        return conforming >= 1 && missingStructured == 0 && nonconforming == 0 && unchecked == 0;
+    }
 }

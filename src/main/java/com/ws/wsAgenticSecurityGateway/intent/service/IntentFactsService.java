@@ -509,6 +509,9 @@ public class IntentFactsService {
         Optional<ToolLabel> label = readByKind ? Optional.empty() : labels.labelForHop(hop, tenant);
         boolean broken = label.isPresent() && labelBroken(label.get(), inputSchema);
         boolean unlabelled = !readByKind && (label.isEmpty() || broken);
+        // Reviewed once, but changed beyond wording since (build order step 41): its label decides nothing until an
+        // admin approves it again, so it is unreviewed like any other, and the person is told it changed.
+        boolean toolChanged = !readByKind && label.isEmpty() && labels.changedForHop(hop, tenant).isPresent();
         ToolEffect effect = readByKind ? ToolEffect.READ : label.map(ToolLabel::effect).orElse(null);
 
         // The task
@@ -601,6 +604,7 @@ public class IntentFactsService {
             facts.put(IntentFacts.EFFECT, effect != null ? effect.name() : IntentFacts.Values.UNKNOWN);
             facts.put(IntentFacts.UNLABELLED, unlabelled);
             facts.put(IntentFacts.LABEL_BROKEN, broken);
+            facts.put(IntentFacts.TOOL_CHANGED, toolChanged);
             facts.put(IntentFacts.OFF_TASK, offTask);
             facts.put(IntentFacts.SEND_NOT_ASKED, sendNotAsked);
             facts.put(IntentFacts.CHANGE_IN_RESEARCH, changeInResearch);
@@ -617,8 +621,8 @@ public class IntentFactsService {
             facts.put(IntentFacts.HANDOVER, handover);
             facts.put(IntentFacts.UNLABELLED_VALUE, unlabelledValue);
             facts.put(IntentFacts.REASON, cap(firstReason(hop, new Why(fallback, sendNotAsked, offTask, offWhy, loop,
-                    unlabelled, broken, unknownTool, handover, unmarked, unlabelledValue, scan, changeInResearch,
-                    changeNotConfirmed, anySend, budgetReached))));
+                    unlabelled, broken, toolChanged, unknownTool, handover, unmarked, unlabelledValue, scan,
+                    changeInResearch, changeNotConfirmed, anySend, budgetReached))));
             // Last: only now has every fact been worked out.
             facts.put(IntentFacts.TASK_VALID, true);
             hop.setIntentReservation(reservation);
@@ -761,10 +765,17 @@ public class IntentFactsService {
 
     /** What a valid step's facts found, for its reason. */
     private record Why(boolean fallback, boolean sendNotAsked, boolean offTask, String offWhy, boolean loop,
-                       boolean unlabelled, boolean broken, boolean unknownTool, boolean handover, boolean unmarked,
+                       boolean unlabelled, boolean broken, boolean toolChanged, boolean unknownTool,
+                       boolean handover, boolean unmarked,
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInResearch,
                        boolean changeNotConfirmed, boolean anySend, boolean budgetReached) {
     }
+
+    /**
+     * The plain reason for a step through a tool that changed beyond wording since it was reviewed (build order step
+     * 41; also what the console says for one).
+     */
+    public static final String TOOL_CHANGED_REASON = "this tool changed and needs an admin's approval";
 
     /** The plain reason for a handover to an agent nobody marked (also what the console says for one). */
     static final String HANDOVER_UNMARKED_REASON = "another assistant can't be asked to do this for you yet";
@@ -792,7 +803,8 @@ public class IntentFactsService {
         if (wrongPlace(hop)) {
             return WRONG_PLACE_REASON;
         }
-        String unreviewed = w.broken() ? "this tool's review doesn't match the tool" : "this tool hasn't been reviewed";
+        String unreviewed = w.toolChanged() ? TOOL_CHANGED_REASON
+                : w.broken() ? "this tool's review doesn't match the tool" : "this tool hasn't been reviewed";
         if (w.sendNotAsked()) {
             if (w.fallback()) {
                 return FALLBACK_REASON; // "didn't ask to send" may be untrue when the request couldn't be read
@@ -808,7 +820,8 @@ public class IntentFactsService {
         }
         if (w.handover()) {
             if (w.unlabelled()) {
-                return "this step for another assistant hasn't been reviewed, so it can't run yet";
+                return w.toolChanged() ? "this step for another assistant changed and needs an admin's approval, so "
+                        + "it can't run yet" : "this step for another assistant hasn't been reviewed, so it can't run yet";
             }
             return w.unmarked() ? HANDOVER_UNMARKED_REASON
                     : "another assistant can't be asked to change or send something for you yet";

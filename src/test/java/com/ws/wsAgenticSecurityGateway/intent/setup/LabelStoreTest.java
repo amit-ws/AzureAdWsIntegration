@@ -51,6 +51,19 @@ class LabelStoreTest {
     }
 
     @Test
+    @DisplayName("Build order step 41: a label change tells the doors, which list tools again (no tenant: nothing)")
+    void forgetTellsTheDoors() {
+        LabelStore store = store(5000);
+        store.forget(TENANT); // no doors in this test: nothing to tell, and nothing throws
+        ListingRefresh refresh = mock(ListingRefresh.class);
+        store.setListingRefresh(refresh);
+        store.forget(TENANT);
+        verify(refresh, times(1)).changed("labels changed");
+        store.forget(null);
+        verify(refresh, times(1)).changed(any());
+    }
+
+    @Test
     @DisplayName("A step with no tenant reads no labels, without touching the database")
     void blankTenant() {
         LabelStore store = store(5000);

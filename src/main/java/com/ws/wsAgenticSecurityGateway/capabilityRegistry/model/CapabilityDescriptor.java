@@ -23,6 +23,18 @@ public class CapabilityDescriptor {
 
     private final String inputSchema;
 
+    /**
+     * The tool's display title as its server declares it now, or null (build order step 41). Agents see a title only
+     * for a version an admin approved, so doors never list this one as it is.
+     */
+    private final String title;
+
+    /**
+     * The tool's declared output shape as JSON text, or null (build order step 41). Agents see an output shape only for
+     * a version an admin approved whose answers matched it, so doors never list this one as it is.
+     */
+    private final String outputSchema;
+
     private final String resourceUri;
 
     private final String mimeType;

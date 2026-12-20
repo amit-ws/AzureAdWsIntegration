@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.setup.DefinitionChange;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentCapabilityDefinitionEntity;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentCapabilityDefinitionRepository;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentCapabilitySnapshotEntity;
@@ -90,7 +91,10 @@ public class SetupDraftView {
         this.changes = changes;
     }
 
-    /** The tenant's queues, one per server or agent, in name order. */
+    /**
+     * The tenant's queues, one per server or agent: the ones with tools that changed since they were reviewed and are
+     * blocked or ask until approved again first (build order step 41), then in name order.
+     */
     public Map<String, Object> queues(String tenant) {
         Map<String, Map<String, Object>> byOwner = new TreeMap<>();
         Map<String, StoredLabel> reviewedAt = new HashMap<>();
@@ -116,6 +120,11 @@ public class SetupDraftView {
             }
             StoredLabel l = reviewedAt.get(at(s.getProtocol(), s.getOwnerName(), s.getKind(), s.getUpstreamKey(),
                     s.getEndpointS256()));
+            if (l != null && l.changedSinceApproval()) {
+                bump(q, "changedBlocked"); // changed beyond wording: blocked or asks until approved again
+            } else if (l != null && l.status() == LabelStatus.STALE) {
+                bump(q, "changedWording"); // only its wording changed: still works, agents get the approved wording
+            }
             if (l != null && s.getPin() != null && s.getPin().equals(l.pin())) {
                 reviewed++;
                 bump(q, "reviewed");
@@ -145,26 +154,35 @@ public class SetupDraftView {
         totals.put("open", open);
         totals.put("rejected", rejected);
         totals.put("addressUnknown", unknownAddress);
+        List<Map<String, Object>> owners = new ArrayList<>(byOwner.values());
+        owners.sort(Comparator.comparing((Map<String, Object> q) -> (Integer) q.get("changedBlocked") == 0));
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("owners", new ArrayList<>(byOwner.values()));
+        out.put("owners", owners);
         out.put("totals", totals);
         out.put("note", DRAFTS_DECIDE_NOTHING);
         return out;
     }
 
-    /** One server's or agent's open drafts: the ones with questions first, then the least sure, then by name. */
+    /**
+     * One server's or agent's open drafts: tools that changed since they were reviewed and are blocked or ask until
+     * approved again first, then ones whose wording only changed (build order step 41), then the ones with questions,
+     * then the least sure, then by name.
+     */
     public List<Map<String, Object>> drafts(String tenant, String protocol, String owner) {
         List<IntentLabelDraftEntity> rows = new ArrayList<>(drafts.findByWsTenantNameAndStatusAndProtocolAndOwnerName(
                 tenant, IntentLabelDraftEntity.OPEN, protocol, owner));
-        rows.sort(Comparator.comparing((IntentLabelDraftEntity d) -> d.getQuestionCount() == 0)
+        Map<String, StoredLabel> inForceAt = inForceAt(tenant);
+        rows.sort(Comparator.comparing((IntentLabelDraftEntity d) -> changeRank(inForceAt.get(at(d.getProtocol(),
+                        d.getOwnerName(), d.getKind(), d.getUpstreamKey(), d.getEndpointS256()))))
+                .thenComparing(d -> d.getQuestionCount() == 0)
                 .thenComparing(d -> confidenceRank(d.getConfidence()))
                 .thenComparing(IntentLabelDraftEntity::getUpstreamKey));
-        Map<String, StoredLabel> inForceAt = inForceAt(tenant);
         List<Map<String, Object>> out = new ArrayList<>();
         for (IntentLabelDraftEntity d : rows) {
             Map<String, Object> m = row(d);
             StoredLabel inForce = inForceAt.get(at(d.getProtocol(), d.getOwnerName(), d.getKind(), d.getUpstreamKey(),
                     d.getEndpointS256()));
+            putChange(m, inForce);
             // As far as the page can tell: the approval checks again, against the label in force then.
             m.put("bulkReady", SetupReviewService.bulkCandidate(d) && (inForce == null || inForce.label() == null
                     || LabelStrictness.looser(inForce.label(), inForce.riskTier(), asDraft(d)).isEmpty()));
@@ -258,6 +276,7 @@ public class SetupDraftView {
         Map<String, Object> current = inForce == null ? null : label(inForce);
         m.put("current", current);
         m.put("inForceVersion", here == null ? null : here.getVersion());
+        putChange(m, inForce);
         boolean deciding = inForce != null && inForce.label() != null
                 && (inForce.status() == LabelStatus.APPROVED || inForce.status() == LabelStatus.STALE);
         // Where approving the draft as it stands would loosen the checks the label in force makes: a call it stops or
@@ -426,6 +445,8 @@ public class SetupDraftView {
             q.put("addressUnknown", 0);
             q.put("highRisk", 0);
             q.put("withQuestions", 0);
+            q.put("changedBlocked", 0);
+            q.put("changedWording", 0);
             Map<String, Object> conf = new LinkedHashMap<>();
             conf.put("high", 0);
             conf.put("medium", 0);
@@ -460,6 +481,24 @@ public class SetupDraftView {
             case "CHANGED" -> "changed";
             default -> "notReviewed";
         };
+    }
+
+    /**
+     * Where a draft's tool stands in its queue by how it changed since its label was approved (build order step 41):
+     * blocked or asking until approved again first, then wording only, then the rest.
+     */
+    static int changeRank(StoredLabel inForce) {
+        if (inForce == null || inForce.status() != LabelStatus.STALE) {
+            return 2;
+        }
+        return inForce.changedSinceApproval() ? 0 : 1;
+    }
+
+    /** How the tool changed since its label in force was approved, as the screens show it; null when it didn't. */
+    static void putChange(Map<String, Object> m, StoredLabel inForce) {
+        boolean stale = inForce != null && inForce.status() == LabelStatus.STALE;
+        m.put("change", stale ? LabelReviewView.changeWord(inForce.changeKind()) : null);
+        m.put("changedParts", stale ? DefinitionChange.wordsOf(inForce.changedParts()) : List.of());
     }
 
     private static int confidenceRank(String c) {

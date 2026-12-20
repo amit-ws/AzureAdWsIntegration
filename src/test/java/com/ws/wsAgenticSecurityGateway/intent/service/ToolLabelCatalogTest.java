@@ -56,6 +56,75 @@ class ToolLabelCatalogTest {
         return h;
     }
 
+    // ── A tool changed since its label was approved (build order step 41) ─────────────────────────────
+
+    @Nested
+    @DisplayName("a tool changed since its label was approved")
+    class Changed {
+
+        @Test
+        @DisplayName("wording only: the label still decides, and nothing reads as changed")
+        void wordingDecides() {
+            TestLabels.Fake labels = TestLabels.fake();
+            labels.putFor(A, "srv", "order", ORDER, LabelStatus.APPROVED);
+            labels.changed("srv", "order", StoredLabel.WORDING, "description");
+            ToolLabelCatalog catalog = labels.catalog();
+            Hop h = resolved(CapabilityType.TOOL, "srv_order", "srv", "order");
+            assertThat(catalog.labelForHop(h, A)).contains(ORDER);
+            assertThat(catalog.changedForHop(h, A)).isEmpty();
+            assertThat(catalog.changedByKey(A, CapabilityType.TOOL, "srv", "order")).isEmpty();
+        }
+
+        @Test
+        @DisplayName("beyond wording, or can't be told: no label decides, and the changed one is read with the step")
+        void beyondWordingDecidesNothing() {
+            for (String kind : new String[]{StoredLabel.CHANGED, StoredLabel.UNCLEAR, null}) {
+                TestLabels.Fake labels = TestLabels.fake();
+                labels.putFor(A, "srv", "order", ORDER, LabelStatus.APPROVED);
+                labels.changed("srv", "order", kind, "inputSchema");
+                ToolLabelCatalog catalog = labels.catalog();
+                Hop h = resolved(CapabilityType.TOOL, "srv_order", "srv", "order");
+                assertThat(catalog.labelForHop(h, A)).as(String.valueOf(kind)).isEmpty();
+                assertThat(catalog.changedForHop(h, A)).as(String.valueOf(kind)).hasValueSatisfying(c -> assertThat(c)
+                        .extracting(StoredLabel::owner, StoredLabel::key).containsExactly("srv", "order"));
+                assertThat(catalog.changedByKey(A, CapabilityType.TOOL, "srv", "order")).isPresent();
+                // Another tenant, or another tool, reads nothing.
+                assertThat(catalog.changedByKey(B, CapabilityType.TOOL, "srv", "order")).isEmpty();
+                assertThat(catalog.changedForHop(resolved(CapabilityType.TOOL, "srv_quote", "srv", "quote"), A))
+                        .isEmpty();
+            }
+        }
+
+        @Test
+        @DisplayName("approved again, the label decides and nothing reads as changed")
+        void approvedAgain() {
+            TestLabels.Fake labels = TestLabels.fake();
+            StoredLabel s = labels.putFor(A, "srv", "order", ORDER, LabelStatus.APPROVED);
+            labels.changed(s.id(), StoredLabel.CHANGED, "inputSchema");
+            labels.set(s.id(), 2, LabelStatus.APPROVED);
+            ToolLabelCatalog catalog = labels.catalog();
+            Hop h = resolved(CapabilityType.TOOL, "srv_order", "srv", "order");
+            assertThat(catalog.labelForHop(h, A)).contains(ORDER);
+            assertThat(catalog.changedForHop(h, A)).isEmpty();
+            assertThat(catalog.changedByKey(A, CapabilityType.TOOL, "srv", "order")).isEmpty();
+        }
+
+        @Test
+        @DisplayName("labels that can't be read: nothing reads as changed, and nothing throws")
+        void unreadable() {
+            LabelStore broken = new LabelStore(null, null, null, null, null) {
+                @Override
+                public TenantLabels deciding(String tenant) {
+                    throw new IllegalStateException("database down");
+                }
+            };
+            ToolLabelCatalog catalog = new ToolLabelCatalog(broken, null);
+            assertThat(catalog.changedByKey(A, CapabilityType.TOOL, "srv", "order")).isEmpty();
+            assertThat(catalog.changedForHop(resolved(CapabilityType.TOOL, "srv_order", "srv", "order"), A)).isEmpty();
+            assertThat(catalog.changedForHop(null, A)).isEmpty();
+        }
+    }
+
     // ── Whose labels ────────────────────────────────────────────────────────────────────────────────────
 
     @Nested

@@ -471,7 +471,9 @@ public class HoldService {
     private static List<HoldCard> asks(Map<String, Object> f, List<String> askedBy) {
         List<HoldCard> asks = new ArrayList<>(5);
         if (isTrue(f, IntentFacts.UNLABELLED)) {
-            asks.add(HoldCard.UNLABELLED);
+            // A tool reviewed once that changed since (build order step 41) says so; any other unreviewed tool asks
+            // as one nobody reviewed.
+            asks.add(isTrue(f, IntentFacts.TOOL_CHANGED) ? HoldCard.CHANGED_TOOL : HoldCard.UNLABELLED);
         }
         if (isTrue(f, IntentFacts.CHANGE_IN_RESEARCH)) {
             asks.add(HoldCard.CHANGE_IN_RESEARCH);

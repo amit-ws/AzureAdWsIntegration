@@ -234,7 +234,8 @@ class LabelReviewViewTest {
         Map<String, Object> out = view.forTenant(MINE);
         Map<String, Object> quote = byPublicName(rows(out.get("labels")), "alphavantage_GLOBAL_QUOTE");
         assertThat(quote).containsEntry("origin", TestLabels.origin("alphavantage"))
-                .containsEntry("atCurrentAddress", true).containsEntry("inputsChanged", false);
+                .containsEntry("atCurrentAddress", true).containsEntry("change", null)
+                .containsEntry("changedParts", List.of());
         assertThat(byPublicName(rows(out.get("registered")), "alphavantage_GLOBAL_QUOTE"))
                 .containsEntry("review", "reviewed").containsEntry("labelVersion", 1);
 
@@ -264,6 +265,48 @@ class LabelReviewViewTest {
         assertThat(LabelReviewView.sourceWords("copy:not-an-id", byId))
                 .isEqualTo("label it had under an earlier name");
         assertThat(LabelReviewView.sourceWords("pack:finance/1", byId)).isEqualTo("Finance reference pack");
+    }
+
+    @Test
+    @DisplayName("Build order step 41: a stale label's change reads WORDING only for a wording-only change; any other "
+            + "kind, an unclear one or none yet reads CHANGED")
+    void changeWords() {
+        assertThat(LabelReviewView.changeWord("WORDING")).isEqualTo("WORDING");
+        assertThat(LabelReviewView.changeWord("CHANGED")).isEqualTo("CHANGED");
+        assertThat(LabelReviewView.changeWord("UNCLEAR")).isEqualTo("CHANGED");
+        assertThat(LabelReviewView.changeWord(null)).isEqualTo("CHANGED");
+        assertThat(LabelReviewView.changeWord("wording")).as("exact, never loosened by case").isEqualTo("CHANGED");
+    }
+
+    @Test
+    @DisplayName("Build order step 41: a tool whose wording alone changed still reads reviewed and says so; one changed "
+            + "beyond its wording reads not reviewed, says how it changed, and is named so on the agents granted it")
+    void changedTools() {
+        byAgent.put(HELPER, granted(Set.of("alphavantage_GLOBAL_QUOTE"), Set.of()));
+        labels.changed("alphavantage", "GLOBAL_QUOTE", StoredLabel.WORDING, "description");
+        Map<String, Object> out = view.forTenant(MINE);
+        assertThat(byPublicName(rows(out.get("registered")), "alphavantage_GLOBAL_QUOTE"))
+                .containsEntry("review", "reviewed").containsEntry("labelStatus", "STALE")
+                .containsEntry("change", "WORDING").containsEntry("changedParts", List.of("description"));
+        assertThat(byPublicName(rows(out.get("labels")), "alphavantage_GLOBAL_QUOTE"))
+                .containsEntry("change", "WORDING");
+        assertThat(rows(map(out.get("notReviewed")).get("agents"))).isEmpty();
+
+        labels.changed("alphavantage", "GLOBAL_QUOTE", StoredLabel.CHANGED, "inputSchema,annotations");
+        out = view.forTenant(MINE);
+        assertThat(byPublicName(rows(out.get("registered")), "alphavantage_GLOBAL_QUOTE"))
+                .containsEntry("review", "none").containsEntry("effect", null).containsEntry("labelStatus", "STALE")
+                .containsEntry("change", "CHANGED").containsEntry("changedParts", List.of("inputs", "hints"));
+        List<Map<String, Object>> helper = rows(rows(map(out.get("notReviewed")).get("agents")).get(0).get("tools"));
+        assertThat(helper).singleElement().satisfies(t -> assertThat(t)
+                .containsEntry("publicName", "alphavantage_GLOBAL_QUOTE").containsEntry("review", "none")
+                .containsEntry("change", "CHANGED").containsEntry("changedParts", List.of("inputs", "hints")));
+
+        labels.changed("alphavantage", "GLOBAL_QUOTE", StoredLabel.UNCLEAR, null);
+        out = view.forTenant(MINE);
+        assertThat(byPublicName(rows(out.get("registered")), "alphavantage_GLOBAL_QUOTE"))
+                .containsEntry("review", "none").containsEntry("change", "CHANGED")
+                .containsEntry("changedParts", List.of());
     }
 
     private UUID idOf(String publicName) {

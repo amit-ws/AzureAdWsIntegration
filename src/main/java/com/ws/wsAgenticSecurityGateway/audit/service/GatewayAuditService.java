@@ -975,6 +975,19 @@ public class GatewayAuditService {
                 if (promptsNotified) notified.add("prompts");
                 if (resourcesNotified) notified.add("resources");
 
+                // A listing worked out again for every server (a label approved or changed, build order step 41) has
+                // no one server: the record is kept without it rather than lost.
+                Map<String, Object> payload = new java.util.LinkedHashMap<>();
+                if (reason != null) payload.put("reason", reason);
+                if (serverConfigName != null) payload.put("serverConfigName", serverConfigName);
+                Map<String, Object> changes = new java.util.LinkedHashMap<>();
+                changes.put("tools", counts(toolsAdded, toolsUpdated, toolsRemoved));
+                changes.put("prompts", counts(promptsAdded, promptsUpdated, promptsRemoved));
+                changes.put("resources", counts(resourcesAdded, resourcesUpdated, resourcesRemoved));
+                payload.put("changes", changes);
+                payload.put("notificationsSent", notified);
+                payload.put("notifiedAgents", notifiedAgents != null ? notifiedAgents : List.of());
+
                 persist(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.REGISTRY_NOTIFICATION_BROADCAST)
                                 .module(AuditModule.CAPABILITY_REGISTRY)
@@ -982,16 +995,16 @@ public class GatewayAuditService {
                                 .severity(AuditSeverity.INFO)
                                 .serverName(serverConfigName)
                                 .correlationId(generateCorrelationId())
-                                .requestPayload(toJson(Map.of(
-                                                "reason", reason,
-                                                "serverConfigName", serverConfigName,
-                                                "changes", Map.of(
-                                                                "tools", Map.of("added", toolsAdded, "updated", toolsUpdated, "removed", toolsRemoved),
-                                                                "prompts", Map.of("added", promptsAdded, "updated", promptsUpdated, "removed", promptsRemoved),
-                                                                "resources", Map.of("added", resourcesAdded, "updated", resourcesUpdated, "removed", resourcesRemoved)),
-                                                "notificationsSent", notified,
-                                                "notifiedAgents", notifiedAgents != null ? notifiedAgents : List.of())))
+                                .requestPayload(toJson(payload))
                                 .build());
+        }
+
+        private static Map<String, Integer> counts(int added, int updated, int removed) {
+                Map<String, Integer> m = new java.util.LinkedHashMap<>();
+                m.put("added", added);
+                m.put("updated", updated);
+                m.put("removed", removed);
+                return m;
         }
 
         @Async("auditExecutor")

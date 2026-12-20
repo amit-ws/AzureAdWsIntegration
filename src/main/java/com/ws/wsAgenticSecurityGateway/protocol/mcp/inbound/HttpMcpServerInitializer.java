@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryServic
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityProfileChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityRegistryChangedEvent;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.ToolListingChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.ToolCallOrchestrator;
@@ -20,6 +21,7 @@ import io.modelcontextprotocol.server.transport.HttpServletStreamableServerTrans
 import io.modelcontextprotocol.spec.McpSchema;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -29,6 +31,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,6 +59,14 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
     private final Object capabilityRefreshLock = new Object();
 
     private McpSyncServer server;
+
+    /** What agents are shown for each tool (build order step 41); as each tool declares itself until one is set. */
+    private volatile ToolListing toolListing = ToolListing.PLAIN;
+
+    @Autowired(required = false)
+    public void setToolListing(ToolListing toolListing) {
+        this.toolListing = toolListing == null ? ToolListing.PLAIN : toolListing;
+    }
 
     public HttpMcpServerInitializer(HttpServletStreamableServerTransportProvider transportProvider,
                                      CapabilityRegistryService registryService,
@@ -90,9 +101,12 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
 
             List<CapabilityDescriptor> toolDescriptors = registryService.getToolDescriptors();
             List<McpServerFeatures.SyncToolSpecification> toolSpecs = new ArrayList<>();
+            Map<String, ToolListing.View> toolViews = new HashMap<>();
 
             for (CapabilityDescriptor descriptor : toolDescriptors) {
-                toolSpecs.add(toToolSpec(descriptor));
+                ToolListing.View view = ListedTool.view(toolListing, descriptor);
+                toolViews.put(descriptor.getPublicName(), view);
+                toolSpecs.add(toToolSpec(descriptor, view));
  log.info("Registered tool: {} (from '{}')",
                         descriptor.getPublicName(), descriptor.getServerConfigName());
             }
@@ -126,7 +140,7 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
             }
 
             server = serverBuilder.build();
-            primeRegisteredSignatures(toolDescriptors, promptDescriptors, resourceDescriptors);
+            primeRegisteredSignatures(toolDescriptors, toolViews, promptDescriptors, resourceDescriptors);
 
  log.info("WS MCP SERVER STARTED (HTTP MODE)");
             log.info("Server: ws-mcp-gateway v1.0.0");
@@ -159,6 +173,16 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
     @EventListener
     public void onCapabilityRegistryChanged(CapabilityRegistryChangedEvent event) {
         refreshCapabilitiesFromRegistry(event.getReason(), event.getServerConfigName());
+    }
+
+    /**
+     * What agents should be shown for some tool may have changed (a label approved, changed or flagged; answers that
+     * started or stopped matching a tool's output shape; build order step 41): only tools whose listing changed are
+     * listed again.
+     */
+    @EventListener
+    public void onToolListingChanged(ToolListingChangedEvent event) {
+        refreshCapabilitiesFromRegistry(event.reason(), null);
     }
 
     @EventListener
@@ -242,11 +266,14 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
     }
 
     private void primeRegisteredSignatures(List<CapabilityDescriptor> toolDescriptors,
+                                           Map<String, ToolListing.View> toolViews,
                                            List<CapabilityDescriptor> promptDescriptors,
                                            List<CapabilityDescriptor> resourceDescriptors) {
         registeredToolSignatures.clear();
         for (CapabilityDescriptor descriptor : toolDescriptors) {
-            registeredToolSignatures.put(descriptor.getPublicName(), signatureForTool(descriptor));
+            ToolListing.View view = toolViews.get(descriptor.getPublicName());
+            registeredToolSignatures.put(descriptor.getPublicName(), signatureForTool(descriptor,
+                    view != null ? view : ListedTool.view(toolListing, descriptor)));
         }
 
         registeredPromptSignatures.clear();
@@ -288,17 +315,18 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
             }
             for (CapabilityDescriptor descriptor : desiredTools.values()) {
                 String name = descriptor.getPublicName();
-                String desiredSignature = signatureForTool(descriptor);
+                ToolListing.View view = ListedTool.view(toolListing, descriptor);
+                String desiredSignature = signatureForTool(descriptor, view);
                 String existingSignature = registeredToolSignatures.get(name);
                 if (existingSignature == null) {
-                    if (safeAddTool(descriptor)) {
+                    if (safeAddTool(descriptor, view)) {
                         registeredToolSignatures.put(name, desiredSignature);
                         toolAdded++;
                     }
                 } else if (!existingSignature.equals(desiredSignature)) {
                     if (safeRemoveTool(name)) {
                         registeredToolSignatures.remove(name);
-                        if (safeAddTool(descriptor)) {
+                        if (safeAddTool(descriptor, view)) {
                             registeredToolSignatures.put(name, desiredSignature);
                             toolUpdated++;
                         }
@@ -428,10 +456,9 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
         return out;
     }
 
-    private String signatureForTool(CapabilityDescriptor descriptor) {
-        return descriptor.getPublicName() + "|"
-                + Objects.toString(descriptor.getDescription(), "") + "|"
-                + Objects.toString(descriptor.getInputSchema(), "");
+    /** What is compared to tell whether a listed tool changed: what agents are shown for it (build order step 41). */
+    private static String signatureForTool(CapabilityDescriptor descriptor, ToolListing.View view) {
+        return view.signature(descriptor.getPublicName());
     }
 
     private String signatureForPrompt(CapabilityDescriptor descriptor) {
@@ -447,8 +474,10 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
                 + Objects.toString(descriptor.getMimeType(), "");
     }
 
-    private McpServerFeatures.SyncToolSpecification toToolSpec(CapabilityDescriptor descriptor) {
-        return new McpServerFeatures.SyncToolSpecification(ListedTool.of(descriptor), null, this::handleToolCall);
+    private McpServerFeatures.SyncToolSpecification toToolSpec(CapabilityDescriptor descriptor,
+                                                               ToolListing.View view) {
+        return new McpServerFeatures.SyncToolSpecification(ListedTool.of(descriptor, view), null,
+                this::handleToolCall);
     }
 
     private McpServerFeatures.SyncPromptSpecification toPromptSpec(CapabilityDescriptor descriptor) {
@@ -470,9 +499,9 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
         return new McpServerFeatures.SyncResourceSpecification(resourceDef, this::handleReadResource);
     }
 
-    private boolean safeAddTool(CapabilityDescriptor descriptor) {
+    private boolean safeAddTool(CapabilityDescriptor descriptor, ToolListing.View view) {
         try {
-            server.addTool(toToolSpec(descriptor));
+            server.addTool(toToolSpec(descriptor, view));
             return true;
         } catch (Exception e) {
             log.error("Failed to add tool '{}' during runtime refresh: {}",

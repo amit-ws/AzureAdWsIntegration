@@ -92,16 +92,23 @@ public final class TestLabels {
                     return TenantLabels.EMPTY;
                 }
                 List<StoredLabel> out = new ArrayList<>();
+                List<StoredLabel> changed = new ArrayList<>();
                 Map<String, String> kept = new HashMap<>();
                 for (StoredLabel s : labels) {
-                    if ((s.tenant() == null || s.tenant().equals(tenant)) && s.status().applies()) {
-                        out.add(forTenant(s, tenant));
+                    if (s.tenant() == null || s.tenant().equals(tenant)) {
+                        // As the real store splits them (build order step 41): a Stale label decides only while its
+                        // tool's wording alone changed; otherwise it says the tool changed.
+                        if (s.decides()) {
+                            out.add(forTenant(s, tenant));
+                        } else if (s.changedSinceApproval()) {
+                            changed.add(forTenant(s, tenant));
+                        }
                     }
                     kept.put(TenantLabels.ownerKey(s.protocol(), s.owner()), where(s.protocol(), s.owner()));
                 }
                 moved.forEach((k, a) -> kept.put(k, a));
                 unclear.forEach(kept::remove);
-                return new TenantLabels(out, kept, System.nanoTime());
+                return new TenantLabels(out, changed, kept, System.nanoTime());
             }
 
             @Override
@@ -130,7 +137,13 @@ public final class TestLabels {
         private static StoredLabel forTenant(StoredLabel s, String tenant) {
             return s.tenant() != null ? s : new StoredLabel(s.id(), tenant, s.protocol(), s.owner(), s.key(),
                     s.version(), s.status(), s.riskTier(), s.label(), s.pinFormat(), s.pin(), s.source(),
-                    s.approvedBy(), s.approvedAt(), s.reason(), s.endpointS256(), s.endpointOrigin());
+                    s.approvedBy(), s.approvedAt(), s.reason(), s.endpointS256(), s.endpointOrigin(), s.changeKind(),
+                    s.changedParts());
+        }
+
+        /** A Stale label here is one whose tool's wording alone changed (it still decides), unless a test says how. */
+        private static String kindFor(LabelStatus status) {
+            return status == LabelStatus.STALE ? StoredLabel.WORDING : null;
         }
 
         /** Where the server or agent is now: where a test moved it, else {@link #address(String)}. */
@@ -198,7 +211,7 @@ public final class TestLabels {
                     label.type() == CapabilityType.SKILL ? "a2a.skill/1" : "mcp.tool/1", pin, source,
                     approved ? approvedBy : null, approved ? Instant.parse("2026-12-14T00:00:00Z") : null, reason,
                     address, moved.containsKey(LabelStore.TenantLabels.ownerKey(protocol, owner)) ? "https://elsewhere.test"
-                            : origin(owner));
+                            : origin(owner), kindFor(status), null);
             labels.add(s);
             return s;
         }
@@ -208,9 +221,29 @@ public final class TestLabels {
             StoredLabel s = raw(id);
             StoredLabel with = new StoredLabel(s.id(), s.tenant(), s.protocol(), s.owner(), s.key(), version, status,
                     s.riskTier(), s.label(), s.pinFormat(), s.pin(), s.source(), s.approvedBy(), s.approvedAt(),
-                    s.reason(), s.endpointS256(), s.endpointOrigin());
+                    s.reason(), s.endpointS256(), s.endpointOrigin(), kindFor(status), null);
             restore(with);
             return with;
+        }
+
+        /**
+         * The label made Stale because its tool changed (build order step 41): {@code kind} WORDING (it still decides),
+         * CHANGED or UNCLEAR (it decides nothing, and says the tool changed), with the parts that differ.
+         */
+        public StoredLabel changed(UUID id, String kind, String parts) {
+            StoredLabel s = raw(id);
+            StoredLabel with = new StoredLabel(s.id(), s.tenant(), s.protocol(), s.owner(), s.key(), s.version(),
+                    LabelStatus.STALE, s.riskTier(), s.label(), s.pinFormat(), s.pin(), s.source(), s.approvedBy(),
+                    s.approvedAt(), s.reason(), s.endpointS256(), s.endpointOrigin(), kind, parts);
+            restore(with);
+            return with;
+        }
+
+        /** {@link #changed(UUID, String, String)} for the label of this server's or agent's tool or skill. */
+        public StoredLabel changed(String owner, String key, String kind, String parts) {
+            StoredLabel s = labels.stream().filter(x -> x.owner().equals(owner) && x.key().equals(key)).findFirst()
+                    .orElseThrow();
+            return changed(s.id(), kind, parts);
         }
 
         /** The label with this id as it is stored here (for every tenant when its tenant is null). */

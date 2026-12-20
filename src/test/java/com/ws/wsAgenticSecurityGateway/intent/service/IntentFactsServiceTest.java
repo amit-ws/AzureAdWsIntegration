@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TrustMarks;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -699,6 +700,44 @@ class IntentFactsServiceTest {
         assertThat(facts(tool(SEND, args("recipient", "me")), "news", renamedTo))
                 .as("a send nobody asked for is still refused: that doesn't depend on input names")
                 .containsEntry(IntentFacts.SEND_NOT_ASKED, true).containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("Build order step 41: a tool reviewed once that changed beyond wording is unreviewed again and says it "
+            + "changed; a change of wording alone changes nothing")
+    void changedTool() {
+        givenTask(research("TSLA"));
+        fake.changed("alphavantage", "GLOBAL_QUOTE", StoredLabel.WORDING, "description");
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.UNLABELLED, false)
+                .containsEntry(IntentFacts.TOOL_CHANGED, false).containsEntry(IntentFacts.EFFECT, "READ")
+                .containsEntry(IntentFacts.REASON, IntentFacts.Values.ON_TASK);
+
+        fake.changed("alphavantage", "GLOBAL_QUOTE", StoredLabel.CHANGED, "inputSchema");
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.UNLABELLED, true)
+                .containsEntry(IntentFacts.TOOL_CHANGED, true).containsEntry(IntentFacts.EFFECT, "UNKNOWN")
+                .containsEntry(IntentFacts.SEND_NOT_ASKED, true)
+                .containsEntry(IntentFacts.REASON, IntentFactsService.TOOL_CHANGED_REASON
+                        + ", and your request didn't ask to send anything");
+
+        fake.changed("alphavantage", "GLOBAL_QUOTE", StoredLabel.UNCLEAR, null);
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).as("a change that can't be told")
+                .containsEntry(IntentFacts.TOOL_CHANGED, true).containsEntry(IntentFacts.UNLABELLED, true);
+
+        // A tool nobody ever reviewed is unreviewed, never 'changed'.
+        fake.clear();
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.UNLABELLED, true)
+                .containsEntry(IntentFacts.TOOL_CHANGED, false)
+                .containsEntry(IntentFacts.REASON, "this tool hasn't been reviewed, and your request didn't ask to "
+                        + "send anything");
+    }
+
+    @Test
+    @DisplayName("Build order step 41: a step for another assistant that changed beyond wording says so")
+    void changedHandover() {
+        givenTask(research("TSLA"));
+        fake.changed("market-data", "quote", StoredLabel.CHANGED, "inputModes");
+        Map<String, Object> f = facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA")));
+        assertThat(f).containsEntry(IntentFacts.TOOL_CHANGED, true).containsEntry(IntentFacts.UNLABELLED, true);
     }
 
     @Test

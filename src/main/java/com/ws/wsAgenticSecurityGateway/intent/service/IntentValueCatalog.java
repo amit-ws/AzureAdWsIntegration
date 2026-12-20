@@ -84,6 +84,8 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.SEND_NOT_ASKED, "A send in a request that didn't ask for one."));
         e.add(yesNo(IntentFacts.UNLABELLED, "The step uses a tool or skill nobody has reviewed yet, or whose review is broken."));
         e.add(yesNo(IntentFacts.LABEL_BROKEN, "The tool's review names an input the tool doesn't have."));
+        e.add(yesNo(IntentFacts.TOOL_CHANGED, "The tool or skill was reviewed, but it changed since, beyond its "
+                + "wording, so it counts as not reviewed until an admin approves it again."));
         e.add(yesNo(IntentFacts.UNLABELLED_VALUE, "An unreviewed tool whose inputs carry an email address, a phone "
                 + "number, a web link, an account number, an amount of money, or a recipient or destination, or couldn't be checked."));
         e.add(yesNo(IntentFacts.HANDOVER, "A step handed to another assistant that nobody marked as acting only "

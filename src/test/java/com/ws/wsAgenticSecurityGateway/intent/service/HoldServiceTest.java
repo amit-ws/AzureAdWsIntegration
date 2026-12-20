@@ -288,10 +288,16 @@ class HoldServiceTest {
     // ── Holding a call ────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("the card is the first reason to ask: unreviewed > order in research > order > send > an approval rule")
+    @DisplayName("the card is the first reason to ask: changed or unreviewed > order in research > order > send > an "
+            + "approval rule")
     void cardPrecedence() {
         Map<String[], HoldCard> cases = new LinkedHashMap<>();
+        // Build order step 41: an unreviewed tool that was reviewed once and changed since says so.
+        cases.put(new String[]{IntentFacts.UNLABELLED, IntentFacts.TOOL_CHANGED, IntentFacts.CHANGE_IN_RESEARCH},
+                HoldCard.CHANGED_TOOL);
         cases.put(new String[]{IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_RESEARCH}, HoldCard.UNLABELLED);
+        cases.put(new String[]{IntentFacts.TOOL_CHANGED, IntentFacts.CHANGE_IN_RESEARCH},
+                HoldCard.CHANGE_IN_RESEARCH); // the fact alone is never a reason to ask
         cases.put(new String[]{IntentFacts.CHANGE_IN_RESEARCH}, HoldCard.CHANGE_IN_RESEARCH);
         cases.put(new String[]{IntentFacts.CHANGE_NOT_CONFIRMED}, HoldCard.CHANGE_NOT_CONFIRMED);
         cases.put(new String[]{IntentFacts.ANY_SEND}, HoldCard.SEND);

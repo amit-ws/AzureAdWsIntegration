@@ -139,8 +139,56 @@ public class ResultConformanceChecker implements ToolResultObserver {
                     one(outcome == Outcome.TOOL_ERROR), when, outcome == Outcome.CONFORMING ? when : null,
                     outcome.problem() ? when : null, outcome.name()));
             log.debug("Tool '{}' on '{}': answer {}", tool.name(), serverName, outcome);
+            noteShape(tenant, serverName, item, outcome);
         } catch (Exception e) {
             warnFailure("The shape check of an answer from '" + serverName + "' couldn't be kept", e);
+        }
+    }
+
+    /**
+     * Whether each version's answers all matched its shape so far, as last seen here (build order step 41): a version
+     * starts or stops being one whose output shape agents may be shown. False stays false (counts only grow).
+     */
+    private final Map<String, Boolean> allMatched = new ConcurrentHashMap<>();
+
+    /** Tells the doors when a version starts or stops matching its shape; none in tests that build the checker. */
+    private volatile ListingRefresh listingRefresh;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setListingRefresh(ListingRefresh listingRefresh) {
+        this.listingRefresh = listingRefresh;
+    }
+
+    /** Tells the doors when this answer made its version start or stop matching its shape. Never throws. */
+    void noteShape(String tenant, String owner, DeclaredCapability item, Outcome outcome) {
+        ListingRefresh r = listingRefresh;
+        if (r == null || outcome == Outcome.TOOL_ERROR) {
+            return;
+        }
+        String key = tenant + "|" + owner + "|" + item.upstreamKeyS256() + "|" + item.pin();
+        try {
+            if (outcome.problem()) {
+                if (!Boolean.FALSE.equals(allMatched.put(key, false))) {
+                    r.changed("a tool's answers stopped matching its output shape");
+                }
+                return;
+            }
+            if (allMatched.containsKey(key)) {
+                return; // already matching, or a problem seen before: that stays
+            }
+            boolean now = false;
+            for (IntentCapabilityResultCheckEntity row : checks.findByWsTenantNameAndProtocolAndOwnerName(tenant,
+                    "MCP", owner)) {
+                if (item.upstreamKeyS256().equals(row.getUpstreamKeyS256()) && item.pin().equals(row.getPin())) {
+                    now = row.allMatched();
+                }
+            }
+            allMatched.put(key, now);
+            if (now) {
+                r.changed("a tool's answers match its output shape");
+            }
+        } catch (RuntimeException e) {
+            allMatched.remove(key); // read again on the next answer
         }
     }
 

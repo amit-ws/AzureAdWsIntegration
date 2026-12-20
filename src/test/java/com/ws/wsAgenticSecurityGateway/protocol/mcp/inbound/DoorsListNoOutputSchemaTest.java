@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Field;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -35,10 +34,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * No output schema reaches agents before M5 (M2 Stage 6, O7). The library makes a tool's answer carry a structured
- * part only when the listed tool has an output schema, and turns a text-only answer into an error otherwise. The doors
- * list none, even for a tool whose server declares one, so its text-only answer reaches the agent as that text.
- * The stdio door lists tools through the same {@link ListedTool} at startup.
+ * No output schema reaches agents unless an admin approved it (M2 Stage 6, O7; build order step 41). The library makes
+ * a tool's answer carry a structured part only when the listed tool has an output schema, and turns a text-only answer
+ * into an error otherwise. Without a listing that says so, the doors list none, even for a tool whose server declares
+ * one, so its text-only answer reaches the agent as that text. With one (the gateway's approved wording), a door lists
+ * what it shows, and lists a tool again when what it shows changes. The stdio door lists tools through the same
+ * {@link ListedTool} at startup.
  */
 class DoorsListNoOutputSchemaTest {
 
@@ -78,14 +79,97 @@ class DoorsListNoOutputSchemaTest {
     }
 
     @Test
-    @DisplayName("the registry keeps no output schema for a tool, so no door can list one")
-    void registryKeepsNone() {
-        assertThat(Arrays.stream(CapabilityDescriptor.class.getDeclaredFields()).map(Field::getName))
-                .noneMatch(name -> name.toLowerCase().contains("outputschema"));
-        McpSchema.Tool listed = ListedTool.of(registry.lookupByPublicName("broker_place_order").orElseThrow());
+    @DisplayName("as a tool declares itself, a door lists no title and no output schema, even when it declares them")
+    void plainListsNone() {
+        CapabilityDescriptor declared = CapabilityDescriptor.builder().publicName("broker_place_order")
+                .originalName("place_order").serverConfigName("broker").type(CapabilityDescriptor.CapabilityType.TOOL)
+                .title("Place order").description("Place an order")
+                .inputSchema("{\"type\":\"object\",\"properties\":{\"symbol\":{\"type\":\"string\"}}}")
+                .outputSchema("{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}").build();
+        McpSchema.Tool listed = ListedTool.of(declared);
         assertThat(listed.outputSchema()).isNull();
+        assertThat(listed.title()).isNull();
         assertThat(listed.name()).isEqualTo("broker_place_order");
+        assertThat(listed.description()).isEqualTo("Place an order");
         assertThat(listed.inputSchema().properties()).containsKey("symbol");
+        assertThat(ListedTool.of(registry.lookupByPublicName("broker_place_order").orElseThrow()).outputSchema())
+                .isNull();
+    }
+
+    /** A listing as the gateway's approved wording gives it: an approved title, description and output schema. */
+    private static final ToolListing APPROVED = d -> new ToolListing.View("Place order", "Places an order.",
+            d.getInputSchema(), "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}");
+
+    @Test
+    @DisplayName("Build order step 41: the HTTP door lists what the listing shows, again only when that changes, and "
+            + "tells agents the list changed")
+    void httpDoorListsWhatTheListingShows() {
+        org.mockito.Mockito.clearInvocations(httpServer);
+        httpDoor.setToolListing(APPROVED);
+        httpDoor.onToolListingChanged(new com.ws.wsAgenticSecurityGateway.capabilityRegistry.event
+                .ToolListingChangedEvent("labels changed", null));
+        ArgumentCaptor<McpServerFeatures.SyncToolSpecification> spec =
+                ArgumentCaptor.forClass(McpServerFeatures.SyncToolSpecification.class);
+        verify(httpServer).removeTool("broker_place_order");
+        verify(httpServer).addTool(spec.capture());
+        verify(httpServer).notifyToolsListChanged();
+        McpSchema.Tool listed = spec.getValue().tool();
+        assertThat(listed.title()).isEqualTo("Place order");
+        assertThat(listed.description()).isEqualTo("Places an order.");
+        assertThat(listed.outputSchema()).containsKey("properties");
+
+        org.mockito.Mockito.clearInvocations(httpServer);
+        httpDoor.onToolListingChanged(new com.ws.wsAgenticSecurityGateway.capabilityRegistry.event
+                .ToolListingChangedEvent("labels changed", null));
+        verify(httpServer, org.mockito.Mockito.never()).addTool(any());
+        verify(httpServer, org.mockito.Mockito.never()).notifyToolsListChanged();
+
+        // A listing that fails shows the tool as it declares itself, as before.
+        httpDoor.setToolListing(d -> {
+            throw new IllegalStateException("broken");
+        });
+        httpDoor.onToolListingChanged(new com.ws.wsAgenticSecurityGateway.capabilityRegistry.event
+                .ToolListingChangedEvent("labels changed", null));
+        verify(httpServer).addTool(spec.capture());
+        assertThat(spec.getValue().tool().outputSchema()).isNull();
+        assertThat(spec.getValue().tool().description()).isEqualTo("Place an order");
+    }
+
+    @Test
+    @DisplayName("Build order step 41: the stateless door lists what the listing shows, again only when that changes")
+    void statelessDoorListsWhatTheListingShows() {
+        org.mockito.Mockito.clearInvocations(statelessServer);
+        statelessDoor.setToolListing(APPROVED);
+        statelessDoor.onToolListingChanged(new com.ws.wsAgenticSecurityGateway.capabilityRegistry.event
+                .ToolListingChangedEvent("labels changed", null));
+        ArgumentCaptor<McpStatelessServerFeatures.SyncToolSpecification> spec =
+                ArgumentCaptor.forClass(McpStatelessServerFeatures.SyncToolSpecification.class);
+        verify(statelessServer).addTool(spec.capture());
+        assertThat(spec.getValue().tool().title()).isEqualTo("Place order");
+        assertThat(spec.getValue().tool().outputSchema()).containsKey("properties");
+        org.mockito.Mockito.clearInvocations(statelessServer);
+        statelessDoor.onToolListingChanged(new com.ws.wsAgenticSecurityGateway.capabilityRegistry.event
+                .ToolListingChangedEvent("labels changed", null));
+        verify(statelessServer, org.mockito.Mockito.never()).addTool(any());
+    }
+
+    @Test
+    @DisplayName("Build order step 41: a listing signature tells every part apart")
+    void signatures() {
+        // Text that could pass for the boundary between two parts never makes two listings read the same.
+        for (String sep : new String[]{"|", ";", ":", ",", "\n", "-;"}) {
+            ToolListing.View a = new ToolListing.View("a" + sep + "b", "c", "{}", null);
+            ToolListing.View b = new ToolListing.View("a", "b" + sep + "c", "{}", null);
+            assertThat(a.signature("t")).as(sep).isNotEqualTo(b.signature("t"));
+            assertThat(new ToolListing.View("x", "y" + sep, "{}", null).signature("t")).as(sep)
+                    .isNotEqualTo(new ToolListing.View("x", "y", sep + "{}", null).signature("t"));
+        }
+        assertThat(new ToolListing.View(null, "-", "{}", null).signature("t"))
+                .isNotEqualTo(new ToolListing.View("-", null, "{}", null).signature("t"));
+        assertThat(new ToolListing.View(null, "", "{}", null).signature("t"))
+                .isNotEqualTo(new ToolListing.View("", null, "{}", null).signature("t"));
+        assertThat(new ToolListing.View("x", "y", "{}", "{}").signature("t"))
+                .isEqualTo(new ToolListing.View("x", "y", "{}", "{}").signature("t"));
     }
 
     @Test

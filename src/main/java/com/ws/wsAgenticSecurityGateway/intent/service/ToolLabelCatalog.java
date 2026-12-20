@@ -91,6 +91,45 @@ public class ToolLabelCatalog {
         return Optional.ofNullable(label);
     }
 
+    /**
+     * When no label decides this step because its tool or skill changed beyond wording since its label was approved
+     * (build order step 41): that label, which decides nothing, read with the step's label and kept with it. Empty
+     * otherwise, and when the labels can't be read. Never throws.
+     */
+    public Optional<StoredLabel> changedForHop(Hop hop, String tenant) {
+        if (hop == null || forHop(hop, tenant).isPresent()) {
+            return Optional.empty();
+        }
+        LabelRead read = hop.labelRead();
+        if (read == null || read.changed() == null) {
+            return Optional.empty();
+        }
+        StoredLabel changed = read.changed();
+        if (hop.serverName() != null && hop.originalName() != null
+                && !(hop.serverName().equals(changed.owner()) && hop.originalName().equals(changed.key()))) {
+            return Optional.empty(); // read for another registration: says nothing about this one
+        }
+        return Optional.of(changed);
+    }
+
+    /**
+     * The tenant's label of the tool or skill with this registration key that decides nothing because the tool changed
+     * beyond wording since it was approved (build order step 41), bound where its server or agent is now. Empty when
+     * there is none, when an approved label applies, or when the labels can't be read.
+     */
+    public Optional<StoredLabel> changedByKey(String tenant, CapabilityType type, String owner, String key) {
+        try {
+            LabelStore.TenantLabels labels = store.deciding(tenant);
+            if (applying(labels, tenant, labels.byKey(type, owner, key)).isPresent()) {
+                return Optional.empty();
+            }
+            return applying(labels, tenant, labels.changedByKey(type, owner, key));
+        } catch (RuntimeException e) {
+            log.warn("Labels of tenant '{}' couldn't be read ({})", tenant, e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
     /** {@link #forHop} as the role label the checks read. */
     public Optional<ToolLabel> labelForHop(Hop hop, String tenant) {
         return forHop(hop, tenant).map(StoredLabel::label);
@@ -115,12 +154,16 @@ public class ToolLabelCatalog {
                 }
             }
             if (owner != null && key != null) {
-                return new LabelRead(applying(labels, t, labels.byKey(type, owner, key)).orElse(null));
+                StoredLabel deciding = applying(labels, t, labels.byKey(type, owner, key)).orElse(null);
+                return new LabelRead(deciding, deciding != null ? null
+                        : applying(labels, t, labels.changedByKey(type, owner, key)).orElse(null));
             }
             if (labels.sharedName(type, hop.publicName())) {
                 return null;
             }
-            return new LabelRead(applying(labels, t, labels.byName(type, hop.publicName())).orElse(null));
+            StoredLabel deciding = applying(labels, t, labels.byName(type, hop.publicName())).orElse(null);
+            return new LabelRead(deciding, deciding != null ? null
+                    : applying(labels, t, labels.changedByName(type, hop.publicName())).orElse(null));
         } catch (RuntimeException e) {
             log.warn("Labels of tenant '{}' couldn't be read ({}); '{}' counts as not reviewed for this step", t,
                     e.getClass().getSimpleName(), hop.publicName());

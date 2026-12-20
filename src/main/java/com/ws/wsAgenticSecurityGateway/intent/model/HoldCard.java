@@ -2,6 +2,11 @@ package com.ws.wsAgenticSecurityGateway.intent.model;
 
 /** Why the person is asked: the card the approvals panel shows (intent-authZ MVP, piece 8). First match wins. */
 public enum HoldCard {
+    /**
+     * A tool that was reviewed but changed beyond its wording since (build order step 41): it counts as not reviewed
+     * until an admin approves it again, and the card says so. Leads instead of {@link #UNLABELLED}.
+     */
+    CHANGED_TOOL("Uses a tool that changed since it was reviewed"),
     /** A tool nobody has reviewed (no label, or a label that doesn't match the tool). */
     UNLABELLED("Uses a tool nobody has reviewed"),
     /** An order while the request was research-only. */

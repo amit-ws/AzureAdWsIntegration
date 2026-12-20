@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.DeclaredBaseline;
+import com.ws.wsAgenticSecurityGateway.intent.setup.DefinitionChange;
 import com.ws.wsAgenticSecurityGateway.intent.setup.DevSeed;
 import com.ws.wsAgenticSecurityGateway.intent.setup.IntentReviewEventEntity;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPack;
@@ -198,7 +199,7 @@ public class LabelReviewView {
             }
             granted.addAll(g.getOrDefault("TOOL", Set.of()));
             granted.addAll(g.getOrDefault("SKILL", Set.of()));
-            Map<String, Object> row = gapRow(tenant, a.getId(), a.getAgentName(), g, byPublicName);
+            Map<String, Object> row = gapRow(tenant, a.getId(), a.getAgentName(), g, byPublicName, labelByKey);
             if (row != null) {
                 agentRows.add(row);
             }
@@ -213,7 +214,7 @@ public class LabelReviewView {
                 continue;
             }
             Map<String, Object> row = gapRow(tenant, p.getId(), p.getName(), grants.grantsOfProfile(p.getId()),
-                    byPublicName);
+                    byPublicName, labelByKey);
             if (row != null) {
                 profileRows.add(row);
             }
@@ -305,9 +306,10 @@ public class LabelReviewView {
         m.put("riskTier", s.riskTier() == null ? null : s.riskTier().name().toLowerCase(Locale.ROOT));
         m.put("note", l.note());
         m.put("status", s.status().name());
-        // The tool changed and its inputs changed too (engine plan Step 40): it counts as not reviewed, so the label
-        // decides nothing until it is approved again.
-        m.put("inputsChanged", s.inputsChanged());
+        // While Stale, how the tool differs from the version the label was approved for (build order step 41): WORDING
+        // keeps the label deciding (agents get the approved wording), CHANGED or UNCLEAR stops it until approved again.
+        m.put("change", s.status() == LabelStatus.STALE ? changeWord(s.changeKind()) : null);
+        m.put("changedParts", s.status() == LabelStatus.STALE ? DefinitionChange.wordsOf(s.changedParts()) : List.of());
         m.put("version", s.version());
         m.put("source", sourceWords(s.source(), byId));
         m.put("approvedBy", s.approvedBy());
@@ -374,19 +376,33 @@ public class LabelReviewView {
         m.put("labelId", label == null ? null : label.id().toString());
         m.put("labelStatus", label == null ? null : label.status().name());
         m.put("labelVersion", label == null ? null : label.version());
-        // Its inputs changed since the label was approved (engine plan Step 40): not reviewed until approved again.
-        m.put("inputsChanged", label != null && label.inputsChanged());
+        // How it changed since the label was approved (build order step 41): only its wording (still decides), or
+        // beyond wording (blocked or asks until approved again).
+        boolean stale = label != null && label.status() == LabelStatus.STALE;
+        m.put("change", stale ? changeWord(label.changeKind()) : null);
+        m.put("changedParts", stale ? DefinitionChange.wordsOf(label.changedParts()) : List.of());
         return m;
+    }
+
+    /**
+     * How a Stale label's tool changed, as the screens show it: WORDING (only its wording), CHANGED (beyond wording,
+     * or it can't be told, or not compared yet: all three decide nothing until approved again).
+     */
+    static String changeWord(String changeKind) {
+        return StoredLabel.WORDING.equals(changeKind) ? "WORDING" : "CHANGED";
     }
 
     /** One agent's or profile's granted tools and skills nobody reviewed, or null when there are none. */
     private Map<String, Object> gapRow(String tenant, UUID id, String name, Map<String, Set<String>> granted,
-                                       Map<String, CapabilityDescriptor> byPublicName) {
+                                       Map<String, CapabilityDescriptor> byPublicName,
+                                       Map<String, StoredLabel> labelByKey) {
         if (granted == null) {
             return null;
         }
-        List<Map<String, Object>> tools = gaps(tenant, granted.get("TOOL"), CapabilityType.TOOL, byPublicName);
-        List<Map<String, Object>> skills = gaps(tenant, granted.get("SKILL"), CapabilityType.SKILL, byPublicName);
+        List<Map<String, Object>> tools = gaps(tenant, granted.get("TOOL"), CapabilityType.TOOL, byPublicName,
+                labelByKey);
+        List<Map<String, Object>> skills = gaps(tenant, granted.get("SKILL"), CapabilityType.SKILL, byPublicName,
+                labelByKey);
         if (tools.isEmpty() && skills.isEmpty()) {
             return null;
         }
@@ -399,7 +415,8 @@ public class LabelReviewView {
     }
 
     private List<Map<String, Object>> gaps(String tenant, Set<String> names, CapabilityType type,
-                                           Map<String, CapabilityDescriptor> byPublicName) {
+                                           Map<String, CapabilityDescriptor> byPublicName,
+                                           Map<String, StoredLabel> labelByKey) {
         List<Map<String, Object>> out = new ArrayList<>();
         if (names == null) {
             return out;
@@ -415,6 +432,12 @@ public class LabelReviewView {
             m.put("server", d.map(CapabilityDescriptor::getServerConfigName).orElse(null));
             m.put("name", d.map(CapabilityDescriptor::getOriginalName).orElse(null));
             m.put("review", review(why));
+            // A tool changed beyond its wording since its label was approved says so (build order step 41).
+            StoredLabel label = d.isEmpty() ? null
+                    : labelByKey.get(key(type, d.get().getServerConfigName(), d.get().getOriginalName()));
+            boolean stale = label != null && label.status() == LabelStatus.STALE;
+            m.put("change", stale ? changeWord(label.changeKind()) : null);
+            m.put("changedParts", stale ? DefinitionChange.wordsOf(label.changedParts()) : List.of());
             out.add(m);
         }
         return out;

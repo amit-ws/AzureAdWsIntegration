@@ -43,6 +43,9 @@ import java.util.UUID;
 @Slf4j
 public class McpCapabilityRegistrar {
 
+    /** The longest tool title kept (the stored column's size); a longer one is not kept at all. */
+    static final int MAX_TITLE = 512;
+
     private final McpServerRepository serverRepository;
     private final McpToolRepository toolRepository;
     private final McpResourceRepository resourceRepository;
@@ -178,12 +181,25 @@ public class McpCapabilityRegistrar {
                         }
                     }
 
+                    String outputSchemaStr = null;
+                    if (tool.outputSchema() != null) {
+                        try {
+                            outputSchemaStr = objectMapper.writeValueAsString(tool.outputSchema());
+                        } catch (Exception e) {
+                            log.warn("Failed to serialize outputSchema for tool '{}': {}",
+                                    tool.name(), e.getMessage());
+                        }
+                    }
+                    String title = tool.title() == null || tool.title().length() > MAX_TITLE ? null : tool.title();
+
                     McpToolEntity entity = McpToolEntity.builder()
                             .server(serverEntity)
                             .toolName(tool.name())
                             .publicName(publicName)
                             .description(tool.description())
                             .inputSchema(inputSchemaStr)
+                            .title(title)
+                            .outputSchema(outputSchemaStr)
                             .wsTenantName(tenant)
                             .build();
                     toolRepository.save(entity);
@@ -195,6 +211,8 @@ public class McpCapabilityRegistrar {
                             .type(CapabilityType.TOOL)
                             .description(tool.description())
                             .inputSchema(inputSchemaStr)
+                            .title(title)
+                            .outputSchema(outputSchemaStr)
                             .serverId(serverId)
                             .build());
                     toolCount++;
@@ -332,6 +350,8 @@ public class McpCapabilityRegistrar {
                 .type(CapabilityType.TOOL)
                 .description(entity.getDescription())
                 .inputSchema(entity.getInputSchema())
+                .title(entity.getTitle())
+                .outputSchema(entity.getOutputSchema())
                 .serverId(entity.getServer().getId())
                 .build();
     }

@@ -243,12 +243,38 @@ public class HopOrchestrator {
                                 Instant at, String inputSchema) {
         StepMode step = hop.stepMode();
         return switch (step.mode()) {
-            case ON -> new Checked(cedarPolicyEngine.evaluate(step.tenant(), onRequest,
-                    CedarPolicyEngine.RuleView.FULL, at), null);
+            case ON -> new Checked(noticed(cedarPolicyEngine.evaluate(step.tenant(), onRequest,
+                    CedarPolicyEngine.RuleView.FULL, at), onRequest), null);
             case OFF -> new Checked(cedarPolicyEngine.evaluate(step.tenant(), offRequest,
                     CedarPolicyEngine.RuleView.WITHOUT_INTENT, at), null);
             case WATCH -> watchCheck(hop, offRequest, onRequest, at, inputSchema);
         };
+    }
+
+    /**
+     * The task rules a tool that changed beyond wording since it was reviewed sets off by itself (build order step 41):
+     * it counts as unknown, a change and a send. A step blocked or asked by these alone was stopped by the change.
+     */
+    static final Set<String> CHANGED_TOOL_RULES = Set.of(IntentRules.SEND_NOT_ASKED, IntentRules.HANDOVER,
+            IntentRules.UNLABELLED_VALUE, IntentRules.UNLABELLED, IntentRules.CHANGE_IN_RESEARCH,
+            IntentRules.CHANGE_NOT_CONFIRMED, IntentRules.ANY_SEND);
+
+    /**
+     * An On decision with the changed-tool notice (build order step 41) when the step was blocked or asked only by the
+     * rules its tool's change sets off: the person and the agent are then told the tool changed and needs an admin's
+     * approval, not that nobody reviewed it. Any other decision as it is. Never changes the decision itself.
+     */
+    static PolicyEvaluationResult noticed(PolicyEvaluationResult r, PolicyEvaluationRequest onRequest) {
+        if (r == null || r.isAllowed() || r.isHasErrors() || onRequest == null
+                || onRequest.getCustomAttributes() == null
+                || !Boolean.TRUE.equals(onRequest.getCustomAttributes().get(IntentFacts.TOOL_CHANGED))) {
+            return r;
+        }
+        Set<String> ids = r.getMatchedPolicies();
+        if (ids == null || ids.isEmpty() || !CHANGED_TOOL_RULES.containsAll(ids)) {
+            return r;
+        }
+        return r.toBuilder().notice(PolicyEvaluationResult.NOTICE_TOOL_CHANGED).build();
     }
 
     /**
@@ -573,6 +599,13 @@ public class HopOrchestrator {
         return held.waiting() ? GatewayErrorCode.APPROVAL_REQUIRED : GatewayErrorCode.PDP_DENIED;
     }
 
+    /**
+     * What the agent is told when a step was blocked only because its tool changed beyond wording since it was reviewed
+     * (build order step 41).
+     */
+    static final String TOOL_CHANGED_TEXT = "This tool changed since it was reviewed and needs an admin's approval "
+            + "before it can be used this way, so this step was not run.";
+
     /** The agent's plain-words detail (for a step in Off, exactly as before). */
     static String approvalDetail(HoldOutcome held) {
         return held.detail() != null ? held.detail() : APPROVAL_REQUIRED_DETAIL;
@@ -603,6 +636,11 @@ public class HopOrchestrator {
             if (loop.isPresent() && loop.get().agentReason() != null) {
                 return loop.get().agentReason();
             }
+        }
+        // Blocked only by what its tool's change sets off (build order step 41): say the tool changed, not that nobody
+        // reviewed it. After the repeat limit, which ends the request whatever else is true.
+        if (result.isDenied() && PolicyEvaluationResult.NOTICE_TOOL_CHANGED.equals(result.getNotice())) {
+            return TOOL_CHANGED_TEXT;
         }
         java.util.Set<String> ids = result.getMatchedPolicies();
         if (result.isDenied() && ids != null && ids.size() == 1) {

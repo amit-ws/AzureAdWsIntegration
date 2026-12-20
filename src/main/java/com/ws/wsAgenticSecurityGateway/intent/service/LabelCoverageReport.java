@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayAgentRepo
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityProfileChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityRegistryChangedEvent;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.ToolListingChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
@@ -29,10 +30,11 @@ import java.util.TreeSet;
 import java.util.UUID;
 
 /**
- * Which tools and skills granted to an agent nobody has reviewed (M1): at startup, and again whenever grants or the
- * registered tools change. A tool or skill with no label, or with a label that no longer fits the tool, counts as
- * unreviewed; while task checks are on, such a tool is refused unless the person asked for something to be sent (and
- * even then it waits for the person, and is refused when it would pass on an address or an amount), and such a skill
+ * Which tools and skills granted to an agent nobody has reviewed as they are now (M1): at startup, and again whenever
+ * grants, the registered tools or the labels change. A tool or skill with no label, with a label that no longer fits
+ * the tool, or that changed beyond wording since its label was approved (build order step 41) counts as unreviewed;
+ * while task checks are on, such a tool is refused unless the person asked for something to be sent (and even then it
+ * waits for the person, and is refused when it would pass on an address or an amount), and such a skill
  * is refused. The report says so before anyone meets it.
  *
  * <p>Advisory only: it changes no decision, and runs whatever the intent setting is. A re-run is logged only when its
@@ -44,6 +46,7 @@ public class LabelCoverageReport {
 
     static final String NO_REVIEW = "no review";
     static final String MISMATCH = "its review doesn't match the tool";
+    static final String CHANGED = "it changed since it was reviewed";
 
     private final AgentCapabilityFilterService grants;
     private final CapabilityRegistryService registry;
@@ -99,6 +102,18 @@ public class LabelCoverageReport {
     @EventListener(CapabilityProfileChangedEvent.class)
     @Order(200)
     public void onProfileChanged(CapabilityProfileChangedEvent event) {
+        if (started) {
+            run();
+        }
+    }
+
+    /**
+     * A label was approved, changed or flagged (build order steps 37 and 41), so what counts as reviewed may differ:
+     * the doors are told the same way. Several changes within a second come as one.
+     */
+    @EventListener(ToolListingChangedEvent.class)
+    @Order(200)
+    public void onListingChanged(ToolListingChangedEvent event) {
         if (started) {
             run();
         }
@@ -203,19 +218,21 @@ public class LabelCoverageReport {
     }
 
     /**
-     * Why a tool or skill counts as unreviewed for a tenant ({@link #NO_REVIEW} or {@link #MISMATCH}), or null when
+     * Why a tool or skill counts as unreviewed for a tenant ({@link #NO_REVIEW}, {@link #CHANGED} or {@link #MISMATCH}),
+     * or null when
      * the tenant has an approved label that fits it. Found by the server or agent and name the gateway registered it
      * under, so a name two servers could share never picks the wrong label. The admin's view of the labels
      * ({@code LabelReviewView}) uses the same judgement.
      */
     String why(String tenant, CapabilityType type, String publicName) {
         Optional<CapabilityDescriptor> d = registry.lookupByPublicName(publicName);
-        Optional<StoredLabel> label = d.isPresent() && d.get().getServerConfigName() != null
-                && d.get().getOriginalName() != null
+        boolean keyed = d.isPresent() && d.get().getServerConfigName() != null && d.get().getOriginalName() != null;
+        Optional<StoredLabel> label = keyed
                 ? labels.findByKey(tenant, type, d.get().getServerConfigName(), d.get().getOriginalName())
                 : labels.find(tenant, type, publicName);
         if (label.isEmpty()) {
-            return NO_REVIEW;
+            return keyed && labels.changedByKey(tenant, type, d.get().getServerConfigName(),
+                    d.get().getOriginalName()).isPresent() ? CHANGED : NO_REVIEW;
         }
         if (d.isPresent() && !ToolLabelCatalog.matchesSchema(label.get().label(), d.get().getInputSchema())) {
             return MISMATCH;
@@ -249,9 +266,9 @@ public class LabelCoverageReport {
                 text.append(g.tools().isEmpty() ? " While task checks are on, these skills are refused."
                         : " These skills are refused.");
             }
-            log.warn("Agent '{}' (tenant '{}') can use tools or skills nobody has reviewed: {}.{} To clear this, take "
-                    + "them out of the agent's capability profile.", g.agent(), g.tenant(), String.join(", ", items),
-                    text);
+            log.warn("Agent '{}' (tenant '{}') can use tools or skills not reviewed as they are now: {}.{} To clear "
+                    + "this, have an admin approve them on the dashboard's setup page, or take them out of the agent's "
+                    + "capability profile.", g.agent(), g.tenant(), String.join(", ", items), text);
         }
         if (r.gaps().isEmpty()) {
             log.info("Every tool and skill granted to an agent has been reviewed ({}, {}).",

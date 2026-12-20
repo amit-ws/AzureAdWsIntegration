@@ -165,12 +165,18 @@ public class IntentLabelEntity {
     private int historyCount;
 
     /**
-     * Set while the label is Stale and the tool's inputs differ from the version it was approved for, or that can't be
-     * told (engine plan Step 40): then the label decides nothing and the tool counts as not reviewed until someone
-     * approves it again. Means nothing in any other state.
+     * While the label is Stale, how its tool differs from the version it was approved for (engine plan, build order
+     * step 41): WORDING (only wording: the label still decides, and agents get the approved wording), CHANGED (the
+     * label decides nothing: the tool counts as unknown, a change and a send, until someone approves it again) or
+     * UNCLEAR (that can't be told: as CHANGED). Null in any other state, and on a Stale label not compared yet, which
+     * decides nothing until it is. Replaces the inputs-only flag of Step 40.
      */
-    @Column(name = "inputs_changed")
-    private Boolean inputsChanged;
+    @Column(name = "change_kind", length = 16)
+    private String changeKind;
+
+    /** While Stale, which parts of the tool differ (comma-separated member names), when they can be told. */
+    @Column(name = "changed_parts", length = 256)
+    private String changedParts;
 
     /** Optimistic lock: two changes to one label never both apply. */
     @Version

@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound;
 
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.ToolListingChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilityRegistryChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
@@ -17,6 +18,7 @@ import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransp
 import io.modelcontextprotocol.spec.McpSchema;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -65,6 +67,14 @@ public class StatelessMcpServerInitializer implements ApplicationRunner {
     private final Map<String, String> registeredPromptSignatures = new HashMap<>();
     private final Map<String, String> registeredResourceSignatures = new HashMap<>();
 
+    /** What agents are shown for each tool (build order step 41); as each tool declares itself until one is set. */
+    private volatile ToolListing toolListing = ToolListing.PLAIN;
+
+    @Autowired(required = false)
+    public void setToolListing(ToolListing toolListing) {
+        this.toolListing = toolListing == null ? ToolListing.PLAIN : toolListing;
+    }
+
     public StatelessMcpServerInitializer(HttpServletStatelessServerTransport transport,
                                          CapabilityRegistryService registryService,
                                          ToolCallOrchestrator orchestrator,
@@ -93,8 +103,9 @@ public class StatelessMcpServerInitializer implements ApplicationRunner {
             List<CapabilityDescriptor> toolDescriptors = registryService.getToolDescriptors();
             List<McpStatelessServerFeatures.SyncToolSpecification> toolSpecs = new ArrayList<>();
             for (CapabilityDescriptor descriptor : toolDescriptors) {
-                toolSpecs.add(toStatelessToolSpec(descriptor));
-                registeredToolSignatures.put(descriptor.getPublicName(), toolSignature(descriptor));
+                ToolListing.View view = ListedTool.view(toolListing, descriptor);
+                toolSpecs.add(toStatelessToolSpec(descriptor, view));
+                registeredToolSignatures.put(descriptor.getPublicName(), toolSignature(descriptor, view));
             }
             if (!toolSpecs.isEmpty()) {
                 builder.tools(toolSpecs);
@@ -151,6 +162,12 @@ public class StatelessMcpServerInitializer implements ApplicationRunner {
         reconcileCapabilities(event.getReason(), event.getServerConfigName());
     }
 
+    /** What agents should be shown for some tool may have changed (build order step 41): re-list the ones that did. */
+    @EventListener
+    public void onToolListingChanged(ToolListingChangedEvent event) {
+        reconcileCapabilities(event.reason(), null);
+    }
+
     private void reconcileCapabilities(String reason, String serverConfigName) {
         synchronized (refreshLock) {
             if (server == null) {
@@ -174,12 +191,13 @@ public class StatelessMcpServerInitializer implements ApplicationRunner {
                 }
             }
             for (CapabilityDescriptor d : desiredTools.values()) {
-                String name = d.getPublicName(), sig = toolSignature(d), cur = registeredToolSignatures.get(name);
+                ToolListing.View view = ListedTool.view(toolListing, d);
+                String name = d.getPublicName(), sig = toolSignature(d, view), cur = registeredToolSignatures.get(name);
                 if (cur == null) {
-                    if (safeAddTool(d)) { registeredToolSignatures.put(name, sig); tAdd++; }
+                    if (safeAddTool(d, view)) { registeredToolSignatures.put(name, sig); tAdd++; }
                 } else if (!cur.equals(sig) && safeRemoveTool(name)) {
                     registeredToolSignatures.remove(name);
-                    if (safeAddTool(d)) { registeredToolSignatures.put(name, sig); tUpd++; }
+                    if (safeAddTool(d, view)) { registeredToolSignatures.put(name, sig); tUpd++; }
                 }
             }
 
@@ -222,8 +240,8 @@ public class StatelessMcpServerInitializer implements ApplicationRunner {
         }
     }
 
-    private boolean safeAddTool(CapabilityDescriptor d) {
-        try { server.addTool(toStatelessToolSpec(d)); return true; }
+    private boolean safeAddTool(CapabilityDescriptor d, ToolListing.View view) {
+        try { server.addTool(toStatelessToolSpec(d, view)); return true; }
         catch (Exception e) { log.error("stateless addTool '{}' failed: {}", d.getPublicName(), e.getMessage()); return false; }
     }
     private boolean safeRemoveTool(String name) {
@@ -247,8 +265,9 @@ public class StatelessMcpServerInitializer implements ApplicationRunner {
         catch (Exception e) { log.error("stateless removeResource '{}' failed: {}", uri, e.getMessage()); return false; }
     }
 
-    private static String toolSignature(CapabilityDescriptor d) {
-        return String.join("", nz(d.getServerConfigName()), nz(d.getOriginalName()), nz(d.getDescription()), nz(d.getInputSchema()));
+    /** What is compared to tell whether a listed tool changed: its registration and what agents are shown for it. */
+    private static String toolSignature(CapabilityDescriptor d, ToolListing.View view) {
+        return String.join("", nz(d.getServerConfigName()), nz(d.getOriginalName()), view.signature(d.getPublicName()));
     }
     private static String promptSignature(CapabilityDescriptor d) {
         return String.join("", nz(d.getServerConfigName()), nz(d.getOriginalName()), nz(d.getDescription()), nz(d.getArguments()));
@@ -260,8 +279,9 @@ public class StatelessMcpServerInitializer implements ApplicationRunner {
         return s == null ? "" : s;
     }
 
-    private McpStatelessServerFeatures.SyncToolSpecification toStatelessToolSpec(CapabilityDescriptor descriptor) {
-        return new McpStatelessServerFeatures.SyncToolSpecification(ListedTool.of(descriptor),
+    private McpStatelessServerFeatures.SyncToolSpecification toStatelessToolSpec(CapabilityDescriptor descriptor,
+                                                                                 ToolListing.View view) {
+        return new McpStatelessServerFeatures.SyncToolSpecification(ListedTool.of(descriptor, view),
                 this::handleStatelessToolCall);
     }
 

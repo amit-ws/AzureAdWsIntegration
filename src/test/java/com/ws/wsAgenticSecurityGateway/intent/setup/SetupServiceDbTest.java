@@ -158,7 +158,11 @@ class SetupServiceDbTest {
         StoredLabel after = label(tenant, "broker", "place_order");
         assertThat(after.version()).isEqualTo(before.version());
         assertThat(after.status()).isEqualTo(LabelStatus.STALE);
+        assertThat(after.changeKind()).as("its wording alone changed (build order step 41)")
+                .isEqualTo(StoredLabel.WORDING);
         assertThat(store.deciding(tenant).size()).as("every label still decides").isEqualTo(16);
+        assertThat(view.drafts(tenant, "MCP", "broker").get(0)).containsEntry("change", "WORDING")
+                .containsEntry("changedParts", List.of("description"));
 
         // The view shows it beside the label in force, with the side-by-side of the two versions.
         Map<String, Object> shown = view.draft(tenant, d.getId()).orElseThrow();
@@ -185,6 +189,53 @@ class SetupServiceDbTest {
         assertThat(closedView.get("reasonNeeded")).isEqualTo(false);
         assertThat(closedView.get("note")).isEqualTo("This draft is closed and decides nothing. What decides for it "
                 + "now is the label in force, if it has one.");
+    }
+
+    @Test
+    void aToolChangedBeyondWordingComesFirstInTheQueueAndSaysItIsBlockedUntilApprovedAgain() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        setup.reconcile(tenant, null, null, Instant.now());
+        devSeed.seed(tenant);
+        setup.reconcile(tenant, null, null, Instant.now());
+        assertThat(open(tenant)).isEmpty();
+
+        // Two broker tools change: one in wording only, one gets a new input.
+        keep(tenant, "broker", withNewInput(changed("broker", "market_data"), "send_report"));
+        upkeep.upkeep(tenant);
+        setup.reconcile(tenant, "MCP", "broker", Instant.now());
+        assertThat(store.deciding(tenant).size()).as("the tool with a new input decides nothing").isEqualTo(15);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> owners = (List<Map<String, Object>>) view.queues(tenant).get("owners");
+        assertThat(owners.get(0)).as("servers with a blocked tool come first").containsEntry("server", "broker")
+                .containsEntry("changedBlocked", 1).containsEntry("changedWording", 1);
+        assertThat(owners.subList(1, owners.size())).allSatisfy(q -> assertThat(q).containsEntry("changedBlocked", 0));
+
+        List<Map<String, Object>> broker = view.drafts(tenant, "MCP", "broker");
+        assertThat(broker).extracting(m -> m.get("name")).containsExactly("send_report", "market_data");
+        assertThat(broker.get(0)).containsEntry("change", "CHANGED").containsEntry("changedParts", List.of("inputs"));
+        assertThat(broker.get(1)).containsEntry("change", "WORDING")
+                .containsEntry("changedParts", List.of("description"));
+        UUID blocked = UUID.fromString((String) broker.get(0).get("id"));
+        assertThat(view.draft(tenant, blocked).orElseThrow()).containsEntry("change", "CHANGED");
+    }
+
+    /** An owner's saved tool list (as given) with one tool given a new input. */
+    private static String withNewInput(String saved, String tool) {
+        try {
+            JsonNode tree = JSON.readTree(saved);
+            for (JsonNode t : tree.path("tools")) {
+                if (tool.equals(t.path("name").asText())) {
+                    ((ObjectNode) t.path("inputSchema")).withObject("properties").putObject("note")
+                            .put("type", "string");
+                    return JSON.writeValueAsString(tree);
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        throw new IllegalArgumentException("no tool " + tool);
     }
 
     @Test
