@@ -194,7 +194,7 @@ Paths: `GW` = `AzureAdWsIntegration/src/main/java/com/ws/wsAgenticSecurityGatewa
 - **The check** (`TaskStore.check`):
   - It reads the row fresh every time (no cache, so a database edit can't hide) and re-hashes the bytes. A mismatch gives EDITED; a fingerprint that doesn't match the token gives TOKEN_MISMATCH.
   - It then reads owner, tenant and expiry **from the verified bytes**, never from the plain columns. Any status other than ACTIVE stops the task.
-  - Results: VALID / NONE / EDITED / TOKEN_MISMATCH / STOPPED / REVOKED / WRONG_OWNER / WRONG_TENANT / EXPIRED. Anything but VALID means No valid task.
+  - Results: VALID / NONE / EDITED / TOKEN_MISMATCH / STOPPED / REVOKED / WRONG_OWNER / WRONG_TENANT / EXPIRED, and since engine build order step 65 NO_PERSON (no signed-in person behind the step, or a request no person made). Anything but VALID means No valid task.
   - Piece 7 passes the chain's root person only when the root is a verified human. When running an approved action, expiry is skipped and the approval's own expiry applies instead.
 - **One task per turn.** The same words return the same task. Different words in the same turn are refused (the console sends the same words all turn). An expired or stopped task is returned as it is, so a turn can't be refreshed; the next message is a new turn.
 - **Expiry.** 15 min for a read task, 5 min for a write task **or a task that asks for a send**. It is fixed at creation and never extended (`ws.gateway.intent.read-task-ttl`, `write-task-ttl`, `approval-ttl`).
@@ -332,7 +332,7 @@ Paths: `GW` = `AzureAdWsIntegration/src/main/java/com/ws/wsAgenticSecurityGatewa
   | Fact | Meaning | Rule (piece 12) |
   |---|---|---|
   | `intentTaskValid` | The step's task checked out (`TaskStore.check` VALID: stored bytes intact, matches the token, active, same owner and tenant, not expired) **and** every other fact was worked out. Set last; any error leaves it false | No valid task (gate) |
-  | `intentTaskStatus`, `intentTaskId` | VALID, NONE, EDITED, TOKEN_MISMATCH, STOPPED, REVOKED, WRONG_OWNER, WRONG_TENANT, EXPIRED or ERROR; the task id | screens |
+  | `intentTaskStatus`, `intentTaskId` | VALID, NONE, EDITED, TOKEN_MISMATCH, STOPPED, REVOKED, WRONG_OWNER, WRONG_TENANT, EXPIRED, NO_PERSON (since engine step 65) or ERROR; the task id | screens |
   | `intentWordsOutcome`, `intentSealOutcome` | What the front door and the seal reader found | screens |
   | `intentWordsWrongPlace` | The person's words arrived on a call that isn't the console's own | Words from the wrong place |
   | `intentTaskMode`, `intentOpenTask`, `intentFallback`, `intentEffect` | READ/WRITE; no company named (or fallback); fallback task; READ/WRITE/SEND/UNKNOWN for this step | screens |
