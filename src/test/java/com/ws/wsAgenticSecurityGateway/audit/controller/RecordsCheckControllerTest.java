@@ -82,7 +82,7 @@ class RecordsCheckControllerTest {
         assertThat(r.getHeaders().getCacheControl()).isEqualTo("no-store");
         assertThat(b.get("clean")).isEqualTo(true);
         assertThat(b.get("summary")).isEqualTo("All 120 records in the chain check out, and so do the statuses of 7 "
-                + "requests.");
+                + "requests and their answers about values to add.");
         assertThat(b.get("since")).isEqualTo("2026-12-20T04:00:00Z");
         assertThat((List<?>) b.get("byKind")).isEmpty();
         ArgumentCaptor<Map<String, Object>> found = ArgumentCaptor.forClass(Map.class);

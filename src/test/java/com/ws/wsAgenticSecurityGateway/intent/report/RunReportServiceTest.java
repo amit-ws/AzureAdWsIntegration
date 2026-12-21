@@ -341,6 +341,90 @@ class RunReportServiceTest {
         return s;
     }
 
+    // ── The request's record of answers about values to add (build order step 70) ─────────────────────────
+
+    private static GatewayAuditLog chainedAnswer(UUID task, UUID hold, String answer) {
+        ObjectNode p = JSON.createObjectNode();
+        p.put("holdId", hold.toString());
+        p.put("taskId", task.toString());
+        p.put("kind", "ADD");
+        p.put("card", "ADD");
+        p.put("answer", answer);
+        p.set("value", hidden());
+        return GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_HOLD_ANSWERED).module(AuditModule.INTENT).runId(RUN)
+                .correlationId("corr-answer").requestPayload(p).timestamp(LocalDateTime.parse("2026-12-13T05:21:30"))
+                .build();
+    }
+
+    private static com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.Check chain(
+            com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.State state,
+            Map<UUID, com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.Answer> answers) {
+        return new com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.Check(state,
+                state == com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.State.CHANGED
+                        ? com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.Problem.MISSING : null,
+                answers, answers.size(), null);
+    }
+
+    @Test
+    @DisplayName("step 70: Runs says whether the request's record of answers about values to add checks out, with how "
+            + "many were added and not added; changed, or missing one of this run's recorded answers, it says so; "
+            + "unreadable, it says it can't be checked; with no such answer, nothing is shown")
+    void grantRecord() {
+        var chains = mock(com.ws.wsAgenticSecurityGateway.intent.service.GrantChainStore.class);
+        var intact = com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.State.INTACT;
+        var added = com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.Answer.ADDED;
+        var notAdded = com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.Answer.NOT_ADDED;
+        UUID gm = UUID.randomUUID();
+        UUID f = UUID.randomUUID();
+        List<GatewayAuditLog> byRun = List.of(chainedAnswer(TASK, gm, "APPROVE"), chainedAnswer(TASK, f, "REJECT"));
+        List<Map<String, Object>> grants = List.of(Map.of("value", "x"));
+
+        assertThat(service.grantRecord(TASK, byRun, grants)).as("no record kept on this gateway").isNull();
+        service.setGrantChains(chains);
+        assertThat(service.grantRecord(null, byRun, grants)).as("a run with no request").isNull();
+
+        Map<UUID, com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.Answer> both = new java.util.LinkedHashMap<>();
+        both.put(gm, added);
+        both.put(f, notAdded);
+        when(chains.check(TASK)).thenReturn(chain(intact, both));
+        assertThat(service.grantRecord(TASK, byRun, grants)).containsEntry("state", "intact")
+                .containsEntry("added", 1).containsEntry("notAdded", 1)
+                .containsEntry("text", "The request's record of the values the person added or chose not to add "
+                        + "checks out: 1 added, 1 not added.");
+
+        when(chains.check(TASK)).thenReturn(chain(intact, Map.of(gm, added)));
+        assertThat(service.grantRecord(TASK, byRun, grants)).as("this run's decline isn't in it")
+                .containsEntry("state", "changed").containsEntry("added", 0)
+                .containsEntry("text", RunTexts.GRANT_RECORD_CHANGED);
+        when(chains.check(TASK)).thenReturn(chain(intact, Map.of(gm, notAdded, f, notAdded)));
+        assertThat(service.grantRecord(TASK, byRun, grants)).as("an answer turned around")
+                .containsEntry("state", "changed");
+        assertThat(service.grantRecord(TASK, List.of(chainedAnswer(UUID.randomUUID(), gm, "REJECT")), grants))
+                .as("another request's answer isn't this one's").containsEntry("state", "intact");
+
+        when(chains.check(TASK)).thenReturn(chain(
+                com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.State.CHANGED, Map.of()));
+        assertThat(service.grantRecord(TASK, List.of(), List.of())).containsEntry("state", "changed")
+                .containsEntry("text", RunTexts.GRANT_RECORD_CHANGED);
+
+        when(chains.check(TASK)).thenReturn(chain(
+                com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.State.KEY_UNAVAILABLE, Map.of()));
+        assertThat(service.grantRecord(TASK, byRun, grants)).containsEntry("state", "unchecked")
+                .containsEntry("text", RunTexts.GRANT_RECORD_UNCHECKED);
+        when(chains.check(TASK)).thenThrow(new IllegalStateException("database down"));
+        assertThat(service.grantRecord(TASK, byRun, grants)).containsEntry("state", "unchecked");
+
+        org.mockito.Mockito.reset(chains);
+        when(chains.check(TASK)).thenReturn(chain(intact, Map.of()));
+        assertThat(service.grantRecord(TASK, List.of(), List.of())).as("no answer about a value to add").isNull();
+        assertThat(service.report(run("ON"))).containsEntry("grantRecord", null);
+        when(chains.check(TASK)).thenReturn(chain(
+                com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.State.CHANGED, Map.of()));
+        assertThat(service.report(run("ON")).get("grantRecord")).isEqualTo(Map.of("state", "changed", "added", 0,
+                "notAdded", 0, "text", RunTexts.GRANT_RECORD_CHANGED));
+    }
+
     private static ObjectNode hidden() {
         ObjectNode v = JSON.createObjectNode();
         v.put("hidden", "text");

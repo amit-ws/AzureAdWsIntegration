@@ -108,6 +108,10 @@ public class ApprovalService {
     static final String USE_ADD = "Answer this one with Add or Don't add.";
     static final String NOT_ADDED = "Not added. It won't be used in this request.";
     static final String ADDED = "Added to your request.";
+    /** Build order step 70: an Add refused because the request's record of answers doesn't check out. */
+    static final String ADD_RECORD_CHANGED = "This request's record of the values you added or chose not to add "
+            + "couldn't be verified, so nothing more can be added to it. Send your message again to start a new "
+            + "request.";
     /** After Continue (build order step 52: in the words of the person's app, "more steps" when it has none). */
     static final String CONTINUED = "Continued: more %s are allowed for this request.";
     /** "Recent" on the approvals page (piece 13): answered or ended actions of the last day, newest first. */
@@ -502,8 +506,9 @@ public class ApprovalService {
         }
         boolean closed;
         try {
-            closed = store.close(o.check(), HoldStatus.REJECTED, add ? "not added by the person" : "declined by the person",
-                    now);
+            // Build order step 70: a value left out joins its request's chain of answers as it closes.
+            closed = add ? store.markNotAdded(o.check(), "not added by the person", now)
+                    : store.close(o.check(), HoldStatus.REJECTED, "declined by the person", now);
         } catch (RuntimeException e) {
             log.warn("Intent approval: couldn't decline hold {} ({})", o.hold().id(), e.getClass().getSimpleName());
             return error(503, BUSY, true, true);
@@ -855,17 +860,7 @@ public class ApprovalService {
 
     /** The value an ADD hold asks to add, as the door's kind shows it; null when it can't be read. */
     private String shownOf(HoldCheck check) {
-        String json = store.addValueJson(check).orElse(null);
-        if (json == null) {
-            return null;
-        }
-        try {
-            Object shown = READER.readValue(json, new TypeReference<Map<String, Object>>() {
-            }).get("shown");
-            return shown instanceof String s ? s : null;
-        } catch (Exception e) {
-            return null;
-        }
+        return store.addValueShown(check).orElse(null);
     }
 
     private static Map<String, Object> toolOf(HoldEnvelope env) {
@@ -1102,6 +1097,11 @@ public class ApprovalService {
         }
         if (claim == HoldService.Claim.STOPPED) {
             return refused(p, o, answer, 409, "REQUEST_ENDED", stoppedReply(o.hold().taskId()));
+        }
+        if (claim == HoldService.Claim.RECORD_CHANGED) {
+            // Build order step 70: nothing changed; the card still waits and can only be left out.
+            recordRefused(p, o, answer, "RECORD_CHANGED", ADD_RECORD_CHANGED);
+            return error(409, ADD_RECORD_CHANGED, true, false);
         }
         return afterLost(p, o, answer, now);
     }

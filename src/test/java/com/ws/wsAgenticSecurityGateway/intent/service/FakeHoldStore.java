@@ -39,7 +39,7 @@ public class FakeHoldStore extends HoldStore {
     private final IntentProperties properties;
 
     public FakeHoldStore(IntentProperties properties) {
-        super(null, null, null, properties);
+        super(null, null, null, properties, null);
         this.properties = properties;
     }
 
@@ -95,6 +95,11 @@ public class FakeHoldStore extends HoldStore {
     private final Map<UUID, String> addArgs = new ConcurrentHashMap<>();
     /** Added rows whose answer a test marked as not matching its seal: they count as not added. */
     public final Set<UUID> forgedAdds = ConcurrentHashMap.newKeySet();
+    /**
+     * Requests whose record of answers a test marked as changed (build order step 70): no value counts as added, an
+     * add is refused and a value left out isn't kept in it.
+     */
+    public final Set<UUID> changedChains = ConcurrentHashMap.newKeySet();
 
     private static HoldEnvelope addEnvelope(UUID id, NewHold h, Instant now, Instant exp) {
         return new HoldEnvelope(HoldStore.FORMAT_VERSION, id.toString(), h.tenant(),
@@ -118,12 +123,30 @@ public class FakeHoldStore extends HoldStore {
         Map<String, AddAnswer> answers = new LinkedHashMap<>();
         List<StoredHold> mine = rows.values().stream().filter(r -> r.taskId().equals(taskId)
                 && r.kind() == HoldKind.ADD).sorted(java.util.Comparator.comparing(r -> r.envelope().iat())).toList();
+        boolean intact = !changedChains.contains(taskId);
         for (StoredHold r : mine) {
-            boolean added = r.status().isAdded() && !forgedAdds.contains(r.id());
+            boolean added = intact && r.status().isAdded() && !forgedAdds.contains(r.id());
             answers.put(r.envelope().add().key(), new AddAnswer(r, added));
         }
-        return new AddLedger(Collections.unmodifiableMap(answers), mine.size());
+        return new AddLedger(Collections.unmodifiableMap(answers), mine.size(), intact);
     }
+
+    /** Each request's answers in the order given (build order step 70), unless a test marked its record changed. */
+    @Override
+    public GrantChain.Check answersChain(UUID taskId) {
+        if (changedChains.contains(taskId)) {
+            return new GrantChain.Check(GrantChain.State.CHANGED, GrantChain.Problem.LINK_CHANGED, Map.of(), 0, null);
+        }
+        Map<UUID, GrantChain.Answer> answers = new LinkedHashMap<>();
+        answerOrder.stream().filter(id -> rows.containsKey(id) && rows.get(id).taskId().equals(taskId))
+                .forEach(id -> answers.put(id, rows.get(id).status() == HoldStatus.REJECTED
+                        ? GrantChain.Answer.NOT_ADDED : GrantChain.Answer.ADDED));
+        return new GrantChain.Check(GrantChain.State.INTACT, null, Collections.unmodifiableMap(answers),
+                answers.size(), null);
+    }
+
+    /** The values the person answered, in the order they did. */
+    private final List<UUID> answerOrder = Collections.synchronizedList(new ArrayList<>());
 
     @Override
     public Optional<String> addValueJson(HoldCheck check) {
@@ -146,7 +169,28 @@ public class FakeHoldStore extends HoldStore {
         if (r != null && r.kind() != HoldKind.ADD) {
             return false;
         }
-        return move(check, HoldStatus.APPROVED, now);
+        if (r != null && changedChains.contains(r.taskId())) {
+            throw new GrantChainStore.Changed(r.taskId());
+        }
+        boolean moved = move(check, HoldStatus.APPROVED, now);
+        if (moved) {
+            answerOrder.add(r.id());
+        }
+        return moved;
+    }
+
+    /** Like the real update: only a waiting value to add before its expiry, to REJECTED, whatever its record says. */
+    @Override
+    public synchronized boolean markNotAdded(HoldCheck check, String reason, Instant now) {
+        StoredHold r = check != null && check.hold() != null ? rows.get(check.hold().id()) : null;
+        if (r != null && r.kind() != HoldKind.ADD) {
+            throw new IllegalArgumentException("Only a value to add is left out");
+        }
+        boolean moved = move(check, HoldStatus.REJECTED, now);
+        if (moved && !changedChains.contains(r.taskId())) {
+            answerOrder.add(r.id());
+        }
+        return moved;
     }
 
     /** Like the real update: only an added value that keeps a waiting call, before its expiry, to EXECUTING. */

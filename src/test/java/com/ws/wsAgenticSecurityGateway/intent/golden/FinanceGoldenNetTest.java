@@ -684,7 +684,8 @@ class FinanceGoldenNetTest {
 
         RecordingHoldStore(Map<UUID, IntentHoldEntity> rows, SecretCryptoService crypto, HoldKeys keys,
                            IntentProperties props) {
-            super(InMemoryHoldRepository.over(rows), crypto, keys, props);
+            super(InMemoryHoldRepository.over(rows), crypto, keys, props,
+                    com.ws.wsAgenticSecurityGateway.intent.service.TestHoldKeys.chains(rows, crypto, keys));
         }
 
         @Override

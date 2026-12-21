@@ -134,6 +134,8 @@ public class HoldService {
             + "not run.";
     static final String ADD_LIMIT = "This request has already asked the person to add as many values as it may, so "
             + "this step was not run.";
+    static final String ADD_RECORD_CHANGED = "This request's record of the values the person added or chose not to "
+            + "add couldn't be verified, so no value the request doesn't name can be used. This step was not run.";
     static final String ADD_REASON = "a value your request doesn't name";
     static final String ALREADY_HANDLED = "This exact action was already approved and handled for this request (ref %s)."
             + " It will not run again.";
@@ -508,6 +510,11 @@ public class HoldService {
         UUID taskId = ref.id();
         TaskState state = r.state();
         HoldStore.AddLedger ledger = store.addLedger(taskId);
+        if (!ledger.intact()) {
+            // Build order step 70: the request's record of the person's answers doesn't check out, so no value it
+            // doesn't name is used, and none is offered to the person again (no new card).
+            return refused(HoldOutcome.Result.ADD_RECORD_CHANGED, ADD_RECORD_CHANGED);
+        }
         state.noteAdded(addedKeys(ledger));
         // Each value by its identity in the request, with the card it waits on, in the order of the values' keys: the
         // same in every gateway copy and every run, so the value that keeps the step's call, and the answer given for a
@@ -857,7 +864,12 @@ public class HoldService {
          * The answer's record couldn't be saved, so its change was undone with it: the hold still waits, nothing ran
          * (build order step 56).
          */
-        NOT_RECORDED
+        NOT_RECORDED,
+        /**
+         * A value can't be added: its request's record of the person's answers doesn't check out (build order step 70).
+         * Nothing changed; the card still waits, and can only be left out.
+         */
+        RECORD_CHANGED
     }
 
     /**
@@ -940,6 +952,10 @@ public class HoldService {
                 state.questionClosed(h.id());
             }
             return Claim.WON;
+        } catch (GrantChainStore.Changed e) {
+            // Build order step 70: the request's record of answers doesn't check out, so nothing joins it.
+            log.warn("Intent hold: hold {} wasn't answered: its request's record of answers doesn't check out", h.id());
+            return Claim.RECORD_CHANGED;
         } catch (RecordNotSavedException e) {
             // The record and the change were in one transaction, so the change was undone: the hold still waits.
             log.warn("Intent hold: the answer to hold {} couldn't be recorded, so it wasn't used; it still waits",
@@ -1479,6 +1495,9 @@ public class HoldService {
             return new WouldHave.Projection(HoldOutcome.Result.NOT_HELD, null);
         }
         HoldStore.AddLedger ledger = store.addLedger(ref.id());
+        if (!ledger.intact()) {
+            return new WouldHave.Projection(HoldOutcome.Result.ADD_RECORD_CHANGED, null);
+        }
         java.util.Set<String> wanted = new java.util.LinkedHashSet<>(); // in the order askToAdd reads them
         values.keySet().forEach(key -> wanted.add(keys.addId(ref.id(), key)));
         // Values earlier Watch only steps would have asked about: On would have rows for them, still waiting.
@@ -1749,7 +1768,8 @@ public class HoldService {
         return switch (o.result()) {
             case HELD -> HoldKind.CALL.name();
             case BUDGET_ASKED, BUDGET_WAITING -> HoldKind.BUDGET.name();
-            case ADD_ASKED, ADD_WAITING, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT, ADD_RETRY -> HoldKind.ADD.name();
+            case ADD_ASKED, ADD_WAITING, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT, ADD_RETRY, ADD_RECORD_CHANGED ->
+                    HoldKind.ADD.name();
             default -> null;
         };
     }

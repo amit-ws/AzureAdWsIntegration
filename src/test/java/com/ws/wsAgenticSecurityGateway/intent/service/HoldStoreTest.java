@@ -95,7 +95,7 @@ class HoldStoreTest {
         crypto = TestCrypto.crypto();
         props = new IntentProperties();
         keys = TestHoldKeys.of(crypto, "tenant-a");
-        store = new HoldStore(repository, crypto, keys, props);
+        store = new HoldStore(repository, crypto, keys, props, TestHoldKeys.chains(rows, crypto, keys));
         taskId = UUID.randomUUID();
     }
 

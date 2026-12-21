@@ -122,6 +122,22 @@ public class IntentTaskEntity {
     @Column(name = "status_key_id", length = 40)
     private String statusKeyId;
 
+    /*
+     * Build order step 70: the end of the request's chain of the person's answers about values to add (see
+     * GrantChain): how many answers it holds, the last link, and a keyed check over both with the request's key. Set
+     * when the request is made (no answers yet) and moved with every answer, under the request's row lock; never by a
+     * save of the row.
+     */
+
+    @Column(name = "grants_count", updatable = false)
+    private Integer grantsCount;
+
+    @Column(name = "grants_head", length = 43, updatable = false)
+    private String grantsHead;
+
+    @Column(name = "grants_seal", length = 43, updatable = false)
+    private String grantsSeal;
+
     /** The trace id the task was created under, for linking screens only; never a key. */
     @Column(name = "trace_id_hint", length = 128)
     private String traceIdHint;

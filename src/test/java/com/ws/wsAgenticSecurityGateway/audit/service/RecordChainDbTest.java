@@ -502,6 +502,8 @@ class RecordChainDbTest {
                 .frontDoorAzp("console").turnId("turn-" + id).wordsEnc("x").keyId(keyId).wordsS256(s256)
                 .taskJson("{}").taskS256(s256).createdAt(now).expiresAt(now.plusHours(1)).status("ACTIVE")
                 .statusKeyId(keyId).statusSeal(TaskStatusSeal.seal(crypto, keyId, id, s256, "ACTIVE", null, null))
+                .grantsCount(0).grantsSeal(com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.end(crypto, keyId,
+                        id, 0, null)) // its record of answers starts with it (build order step 70)
                 .build();
         tasks.saveAndFlush(row);
         return id;

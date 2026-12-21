@@ -532,6 +532,22 @@ class TaskStoreTest {
         }
 
         @Test
+        @DisplayName("step 70: a request starts its record of answers about values to add when it is made: no answer "
+                + "yet, its end sealed with the request's own key")
+        void answersRecordStartsWithTheRequest() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            assertThat(row.getGrantsCount()).isZero();
+            assertThat(row.getGrantsHead()).isNull();
+            assertThat(row.getGrantsSeal()).isEqualTo(GrantChain.end(crypto, row.getKeyId(), ref.id(), 0, null));
+            assertThat(GrantChain.check(crypto, row.getKeyId(), ref.id(), new GrantChain.End(row.getGrantsCount(),
+                    row.getGrantsHead(), row.getGrantsSeal()), java.util.List.of()).intact()).isTrue();
+            assertThat(GrantChain.check(crypto, row.getKeyId(), UUID.randomUUID(), new GrantChain.End(
+                    row.getGrantsCount(), row.getGrantsHead(), row.getGrantsSeal()), java.util.List.of()).intact())
+                    .as("another request's end").isFalse();
+        }
+
+        @Test
         @DisplayName("step 57: a task is sealed with its status when it is made; a stop seals the new status")
         void statusSealedFromTheStart() {
             TaskRef ref = store.create(newTask("turn-1"), NOW);

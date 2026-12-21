@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * The person's own view of one chat turn's request (intent-authZ MVP, piece 13): the task as captured, each step the
@@ -177,7 +179,55 @@ public class TaskViewService {
         List<Map<String, Object>> approvals = approvals(p, t, now);
         task.put("nextStep", nextStep(status, cause, approvals));
         body.put("approvals", approvals);
+        body.put("values", values(p, t));
         return new ApprovalService.Reply(200, body, null);
+    }
+
+    /** Build order step 70: the box's words when the request's record of answers can't be relied on. */
+    static final String VALUES_CHANGED = "The record of the values you added or chose not to add for this request "
+            + "couldn't be verified, so no value your request doesn't name can be used. Send your message again to "
+            + "start a new request.";
+    static final String VALUES_UNCHECKED = "The record of the values you added or chose not to add for this request "
+            + "couldn't be checked right now.";
+
+    /**
+     * The values the person added to the request and the ones they chose not to add, each in the order they answered
+     * (build order step 70), read from the request's record of answers and listed only while it checks out; when it
+     * doesn't, none is listed and the box says why ({@code record}: intact, changed or unchecked).
+     */
+    private Map<String, Object> values(ApprovalGuard.Person p, StoredTask t) {
+        List<Map<String, Object>> added = new ArrayList<>();
+        List<Map<String, Object>> notAdded = new ArrayList<>();
+        String record;
+        try {
+            GrantChain.Check chain = holds.answersChain(t.id());
+            record = chain.intact() ? "intact"
+                    : chain.state() == GrantChain.State.KEY_UNAVAILABLE ? "unchecked" : "changed";
+            for (Map.Entry<UUID, GrantChain.Answer> e : chain.intact() ? chain.answers().entrySet()
+                    : Map.<UUID, GrantChain.Answer>of().entrySet()) {
+                HoldCheck c = holds.verify(e.getKey());
+                ApprovalService.Owned o = ApprovalService.owned(p, c);
+                if (o == null || !t.id().equals(o.hold().taskId())) {
+                    continue;
+                }
+                Map<String, Object> v = new LinkedHashMap<>();
+                v.put("value", holds.addValueShown(c).orElse(null));
+                v.put("ref", ApprovalService.ref(o.hold().id()));
+                (e.getValue() == GrantChain.Answer.ADDED ? added : notAdded).add(v);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Task view: couldn't read the request's record of answers ({})", e.getClass().getSimpleName());
+            added.clear();
+            notAdded.clear();
+            record = "unchecked";
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("added", added);
+        out.put("notAdded", notAdded);
+        out.put("record", record);
+        out.put("note", "changed".equals(record) ? VALUES_CHANGED : "unchecked".equals(record) ? VALUES_UNCHECKED
+                : null);
+        return out;
     }
 
     /**

@@ -123,6 +123,25 @@ public class IntentHoldEntity {
     @Column(name = "add_grant_mac", length = 43)
     private String addGrantMac;
 
+    /*
+     * Build order step 70: an ADD hold's place in its request's chain of the person's answers (see GrantChain), set
+     * once, with the answer, in the answer's transaction: where it is in the chain, the answer (ADDED or NOT_ADDED),
+     * when it was given and the keyed link over them and the link before it. Null until the person answers, and for
+     * every other hold. Only the chain's own update writes them, never a save of the row.
+     */
+
+    @Column(name = "grant_seq", insertable = false, updatable = false)
+    private Integer grantSeq;
+
+    @Column(name = "grant_answer", length = 12, insertable = false, updatable = false)
+    private String grantAnswer;
+
+    @Column(name = "grant_at", insertable = false, updatable = false)
+    private LocalDateTime grantAt;
+
+    @Column(name = "grant_link", length = 43, insertable = false, updatable = false)
+    private String grantLink;
+
     /** The held call's exact arguments, encrypted. */
     @Column(name = "args_enc", columnDefinition = "text")
     private String argsEnc;

@@ -9,6 +9,8 @@ import com.ws.wsAgenticSecurityGateway.audit.service.MustWriteRecords;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
+import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
+import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
@@ -33,6 +35,8 @@ import org.springframework.web.context.request.ServletWebRequest;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
@@ -78,6 +82,9 @@ class AddedValueRequestDbTest {
     @Autowired
     private PdpAuditLogRepository ledger;
 
+    @Autowired
+    private IntentTaskRepository tasks;
+
     private final String tenant = "test-added-value-" + UUID.randomUUID();
     private final UUID taskId = UUID.randomUUID();
     private final TaskState state = new TaskState(true, Instant.now().plusSeconds(900));
@@ -93,11 +100,26 @@ class AddedValueRequestDbTest {
         holds = new HoldService(on, store, keys, new TaskStateRegistry(on), mock(ToolLabelCatalog.class), audit);
         holds.setKinds(TestKinds.financeEverywhere());
         holds.setAnswerTransactions(transactions, Duration.ofSeconds(5));
+        request();
     }
 
     @AfterEach
     void cleanUp() {
         jdbc.update("delete from ws_agentic_security.intent_hold where ws_tenant_name = ?", tenant);
+        jdbc.update("delete from ws_agentic_security.intent_task where ws_tenant_name = ?", tenant);
+    }
+
+    /** The request the values are added to, made as the gateway makes one: its record of answers started (step 70). */
+    private void request() {
+        String keyId = crypto.activeKeyId(tenant);
+        LocalDateTime made = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS);
+        tasks.saveAndFlush(IntentTaskEntity.builder()
+                .id(taskId).wsTenantName(tenant).ownerSub("sub-db").ownerIdp("https://idp.example/realms/r")
+                .frontDoorAzp("console").turnId("turn-" + taskId).wordsEnc("x").keyId(keyId).wordsS256(TASK_S256)
+                .taskJson("{}").taskS256(TASK_S256).createdAt(made).expiresAt(made.plusMinutes(15)).status("ACTIVE")
+                .statusKeyId(keyId).statusSeal(TaskStatusSeal.seal(crypto, keyId, taskId, TASK_S256, "ACTIVE", null,
+                        null))
+                .grantsCount(0).grantsSeal(GrantChain.end(crypto, keyId, taskId, 0, null)).build());
     }
 
     /** Runs the body as one web request does: one place for the rows it reads, open from start to end. */
@@ -207,8 +229,9 @@ class AddedValueRequestDbTest {
         UUID f = created(add("F", List.of(key("F"))));
 
         inOneRequest(() -> {
-            assertThat(store.close(verified(gm), HoldStatus.REJECTED, "not added by the person", now())).isTrue();
+            assertThat(store.markNotAdded(verified(gm), "not added by the person", now())).isTrue();
             assertThat(verified(gm).hold().status()).isEqualTo(HoldStatus.REJECTED);
+            assertThat(store.answersChain(taskId).answers()).containsEntry(gm, GrantChain.Answer.NOT_ADDED);
             verified(f);
             assertThat(store.cancelPendingForTask(taskId, "the request was stopped", now())).isEqualTo(1);
             assertThat(verified(f).hold().status()).isEqualTo(HoldStatus.CANCELLED);

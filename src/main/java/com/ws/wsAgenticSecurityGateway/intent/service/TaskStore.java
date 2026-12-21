@@ -276,6 +276,9 @@ public class TaskStore implements TaskKeyIds {
                 // Its status sealed from the start (build order step 57), with the same key as its words.
                 .statusSeal(TaskStatusSeal.seal(crypto, keyId, id, taskS256, ACTIVE, null, null))
                 .statusKeyId(keyId)
+                // Build order step 70: the end of its chain of the person's answers about values to add, none yet.
+                .grantsCount(0)
+                .grantsSeal(GrantChain.end(crypto, keyId, id, 0, null))
                 .traceIdHint(t.traceIdHint())
                 .watchOnly(t.watchOnly())
                 .captureMs(t.captureMs())

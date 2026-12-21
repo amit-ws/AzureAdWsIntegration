@@ -80,6 +80,19 @@
       "same": "The same call was already waiting for the person",
       "refused": "Couldn't be held for the person, so it was refused"
     },
+    "holdRefused": {
+      "ADD_WAITING": "Waited on the card already asking the person to add the values it uses",
+      "ADD_DECLINED": "Refused without asking again: the person chose not to add a value it uses",
+      "ADD_EXPIRED": "Refused without asking again: nobody added a value it uses in time, or its card was withdrawn",
+      "ADD_RETRY": "Not kept: every value it needed was added while it was checked, so it can be tried again",
+      "ADD_RECORD_CHANGED": "Refused without asking: the request's record of the person's answers about values to add was changed outside the gateway",
+      "DECLINED": "Refused without asking again: the person declined this exact call",
+      "EXPIRED": "Refused without asking again: nobody answered this exact call in time",
+      "ALREADY_HANDLED": "Refused: this exact call was already approved and handled",
+      "CANCELLED": "Refused: the request was stopped",
+      "BUDGET_WAITING": "Refused without a new card: the request's question about going on is already waiting",
+      "NOT_CHECKED": "Refused: it couldn't be checked against the person's earlier answers about it"
+    },
     "holdOther": "Held",
     "holdReference": " (reference ",
     "effect": {
@@ -3082,6 +3095,143 @@
         "wouldNote": null,
         "outcomeLabel": "Not sent",
         "hold": null,
+        "effect": "Reads information"
+      }
+    },
+    {
+      "name": "support-lookup-add-declined",
+      "about": "On, support refunds: a lookup of a ticket the request doesn't name, after the person chose not to add it to the request: refused at once with no new card, and its hold line says why instead of \"couldn't be held\" (found in build order step 70's live check). No error record follows, as in the live trail.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:21:02.100",
+        "eventSequence": 4,
+        "correlationId": "corr-23-add-declined",
+        "protocolMethod": "toolCall",
+        "agentName": "support-assistant v0.9.0",
+        "capabilityName": "get_ticket",
+        "serverName": "helpdesk-desk",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "support-assistant",
+          "resourceName": "get_ticket",
+          "resourceType": "TOOL",
+          "serverName": "helpdesk-desk",
+          "arguments": {
+            "ticket": "T-4907"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "a value the request doesn't name",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "CAPABILITY_ACCESS_GRANTED",
+          "module": "CAPABILITY_PROFILES",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:02.050",
+          "eventSequence": 1,
+          "correlationId": "corr-23-add-declined"
+        },
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:21:02.100",
+          "eventSequence": 4,
+          "correlationId": "corr-23-add-declined",
+          "protocolMethod": "toolCall",
+          "agentName": "support-assistant v0.9.0",
+          "capabilityName": "get_ticket",
+          "serverName": "helpdesk-desk",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "support-assistant",
+            "resourceName": "get_ticket",
+            "resourceType": "TOOL",
+            "serverName": "helpdesk-desk",
+            "arguments": {
+              "ticket": "T-4907"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "a value the request doesn't name",
+              "intentEffect": "READ"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:21:02.110",
+          "eventSequence": 5,
+          "correlationId": "corr-23-add-declined",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "REQUIRE_APPROVAL",
+          "pdpPolicyId": "intent-add-offered",
+          "responsePayload": null
+        },
+        {
+          "eventType": "INTENT_HOLD_REFUSED",
+          "module": "INTENT",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:21:02.120",
+          "eventSequence": 6,
+          "correlationId": "corr-23-add-declined",
+          "protocolMethod": "intent/hold",
+          "errorCode": -33003,
+          "requestPayload": {
+            "kind": "ADD",
+            "holdId": "7d2c4e19-3b6a-4f0e-8c21-5a9d0e6b4f12",
+            "taskId": "2b8f6c1e-0d4a-4e7b-9f35-6c1a8e2d7b90",
+            "outcome": "ADD_DECLINED"
+          }
+        }
+      ],
+      "expect": {
+        "correlation": "corr-23-add-declined",
+        "agent": "support-assistant",
+        "resource": "get_ticket",
+        "kind": "tool",
+        "server": "helpdesk-desk",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "effect": "READ",
+        "decision": "REQUIRE_APPROVAL",
+        "policy": [
+          "intent-add-offered"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "refused",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": "refused",
+        "holdCode": -33003,
+        "holdOutcome": "ADD_DECLINED",
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Asked the person",
+        "decidedBy": "Intent rule: A value to add to the request",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Refused",
+        "hold": "Refused without asking again: the person chose not to add a value it uses (reference 7d2c4e19)",
         "effect": "Reads information"
       }
     }

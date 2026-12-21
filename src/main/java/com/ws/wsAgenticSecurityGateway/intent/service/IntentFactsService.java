@@ -455,7 +455,7 @@ public class IntentFactsService {
         if (held != null && held.result() != null) {
             return switch (held.result()) {
                 case ALREADY_HANDLED, DECLINED, EXPIRED, CANCELLED, NOT_HOLDABLE, CAP_REACHED, HOLD_LIMIT, TOO_LARGE,
-                     DENY_FACT, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT -> true;
+                     DENY_FACT, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT, ADD_RECORD_CHANGED -> true;
                 case OFF, HELD, SAME, BUDGET_ASKED, BUDGET_WAITING, NOT_HELD, NO_TASK, NOT_CHECKED, ADD_ASKED,
                      ADD_WAITING, ADD_RETRY -> false;
             };

@@ -80,6 +80,8 @@ class TaskViewServiceTest {
         view = new TaskViewService(tasks, registry, holds, facts, props);
         view.setWording(FinanceWording.renderer()); // the finance demo's words (build order step 52)
         when(holds.forTask(any())).thenReturn(List.of());
+        when(holds.answersChain(any())).thenReturn(new GrantChain.Check(GrantChain.State.INTACT, null, Map.of(), 0,
+                null));
     }
 
     private StoredTask given(TaskSpec spec, String status) {
@@ -196,7 +198,11 @@ class TaskViewServiceTest {
         ApprovalService.Reply r = reply(DURING);
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.retryAfter()).isNull();
-        assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals");
+        assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals", "values");
+        Map<String, Object> values = map(r.body().get("values"));
+        assertThat(values.keySet()).containsExactly("added", "notAdded", "record", "note");
+        assertThat(values).containsEntry("added", List.of()).containsEntry("notAdded", List.of())
+                .containsEntry("record", "intact").containsEntry("note", null);
         assertThat(map(r.body().get("task")).keySet()).containsExactly("kind", "named", "moreNamed", "open",
                 "openLimit", "fallback", "direction", "quantity", "send", "parts", "ceilings", "offer", "excluded",
                 "checks", "createdAt", "expiresAt", "line", "safeDefaults",
@@ -392,6 +398,108 @@ class TaskViewServiceTest {
             ApprovalService.Reply r = reply(DURING);
             assertThat(r.body().get("stepsDropped")).isEqualTo(5);
             assertThat(list(r.body().get("steps"))).hasSize(TaskState.MAX_STEP_ROWS);
+        }
+    }
+
+    // ── Values the person added or chose not to add (build order step 70) ─────────────────────────────────
+
+    @Nested
+    @DisplayName("values added and not added")
+    class Values {
+
+        private StoredHold add(HoldStatus status, String shown, String ownerSub, UUID forTask) {
+            UUID id = UUID.randomUUID();
+            HoldEnvelope env = new HoldEnvelope(HoldStore.FORMAT_VERSION, id.toString(), TENANT,
+                    new HoldEnvelope.Task(forTask.toString(), "s"), new HoldEnvelope.Owner(ownerSub, IDP),
+                    HoldKind.ADD.name(), HoldCard.ADD.name(), List.of(), List.of(), null,
+                    new HoldEnvelope.Capability("TOOL", "alphavantage_quote", "alphavantage", "quote", "MCP"),
+                    new HoldEnvelope.Actor("k", null, "session", false), null,
+                    new HoldEnvelope.Flags(false, null, false, false, false, "READ"), null, null, "corr", "trace",
+                    new HoldEnvelope.Add("add:" + shown, "value-mac", List.of()), IAT, IAT + 600);
+            StoredHold h = new StoredHold(id, HoldKind.ADD, HoldCard.ADD, status, forTask, null,
+                    "alphavantage_quote", TENANT, Instant.ofEpochSecond(IAT + 600), env);
+            HoldCheck c = new HoldCheck(HoldCheck.Result.VALID, h);
+            when(holds.verify(id)).thenReturn(c);
+            when(holds.addValueShown(c)).thenReturn(Optional.of(shown));
+            return h;
+        }
+
+        private void chain(GrantChain.State state, Map<UUID, GrantChain.Answer> answers) {
+            when(holds.answersChain(taskId)).thenReturn(new GrantChain.Check(state,
+                    state == GrantChain.State.CHANGED ? GrantChain.Problem.LINK_CHANGED : null, answers,
+                    answers.size(), null));
+        }
+
+        private Map<String, Object> values() {
+            return map(reply(DURING).body().get("values"));
+        }
+
+        @BeforeEach
+        void task() {
+            given(research("TSLA").open().build());
+            known();
+        }
+
+        @Test
+        @DisplayName("each value the person added, and each they chose not to add, in the order they answered, with "
+                + "its card's reference")
+        void addedAndNotAdded() {
+            StoredHold msft = add(HoldStatus.APPROVED, "MSFT", SUB, taskId);
+            StoredHold nvda = add(HoldStatus.REJECTED, "NVDA", SUB, taskId);
+            StoredHold aapl = add(HoldStatus.DONE, "AAPL", SUB, taskId);
+            Map<UUID, GrantChain.Answer> answers = new java.util.LinkedHashMap<>();
+            answers.put(aapl.id(), GrantChain.Answer.ADDED);
+            answers.put(nvda.id(), GrantChain.Answer.NOT_ADDED);
+            answers.put(msft.id(), GrantChain.Answer.ADDED);
+            chain(GrantChain.State.INTACT, answers);
+            Map<String, Object> v = values();
+            assertThat(list(v.get("added"))).containsExactly(
+                    Map.of("value", "AAPL", "ref", ApprovalService.ref(aapl.id())),
+                    Map.of("value", "MSFT", "ref", ApprovalService.ref(msft.id())));
+            assertThat(list(v.get("notAdded"))).containsExactly(
+                    Map.of("value", "NVDA", "ref", ApprovalService.ref(nvda.id())));
+            assertThat(v.get("record")).isEqualTo("intact");
+            assertThat(v.get("note")).isNull();
+        }
+
+        @Test
+        @DisplayName("a record of answers that doesn't check out: no value is listed, and the box says why")
+        void changedRecord() {
+            StoredHold msft = add(HoldStatus.APPROVED, "MSFT", SUB, taskId);
+            chain(GrantChain.State.CHANGED, Map.of(msft.id(), GrantChain.Answer.ADDED));
+            Map<String, Object> v = values();
+            assertThat(list(v.get("added"))).isEmpty();
+            assertThat(list(v.get("notAdded"))).isEmpty();
+            assertThat(v.get("record")).isEqualTo("changed");
+            assertThat(v.get("note")).isEqualTo(TaskViewService.VALUES_CHANGED);
+        }
+
+        @Test
+        @DisplayName("a record this gateway can't check (its key isn't here, or it can't be read now): nothing listed")
+        void uncheckedRecord() {
+            chain(GrantChain.State.KEY_UNAVAILABLE, Map.of());
+            assertThat(values()).containsEntry("record", "unchecked")
+                    .containsEntry("note", TaskViewService.VALUES_UNCHECKED);
+            when(holds.answersChain(taskId)).thenThrow(new IllegalStateException("database down"));
+            Map<String, Object> v = values();
+            assertThat(v).containsEntry("record", "unchecked").containsEntry("note", TaskViewService.VALUES_UNCHECKED);
+            assertThat(list(v.get("added"))).isEmpty();
+        }
+
+        @Test
+        @DisplayName("an answer on someone else's card, or another request's, is never listed")
+        void onlyTheirOwn() {
+            StoredHold theirs = add(HoldStatus.APPROVED, "MSFT", "someone-else", taskId);
+            StoredHold other = add(HoldStatus.APPROVED, "AAPL", SUB, UUID.randomUUID());
+            StoredHold mine = add(HoldStatus.REJECTED, "NVDA", SUB, taskId);
+            Map<UUID, GrantChain.Answer> answers = new java.util.LinkedHashMap<>();
+            answers.put(theirs.id(), GrantChain.Answer.ADDED);
+            answers.put(other.id(), GrantChain.Answer.ADDED);
+            answers.put(mine.id(), GrantChain.Answer.NOT_ADDED);
+            chain(GrantChain.State.INTACT, answers);
+            Map<String, Object> v = values();
+            assertThat(list(v.get("added"))).isEmpty();
+            assertThat(list(v.get("notAdded"))).extracting(m -> m.get("value")).containsExactly("NVDA");
         }
     }
 

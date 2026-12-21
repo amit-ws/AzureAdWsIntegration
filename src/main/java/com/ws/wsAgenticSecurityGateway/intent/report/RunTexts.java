@@ -157,6 +157,14 @@ final class RunTexts {
     static final String GRANT_ADDED = "Added to the request by the person";
     static final String GRANT_NOT_ADDED = "Not added: the person chose not to add it";
 
+    /** The request's record of the person's answers about values to add (build order step 70). */
+    static final String GRANT_RECORD_INTACT = "The request's record of the values the person added or chose not to "
+            + "add checks out: %d added, %d not added.";
+    static final String GRANT_RECORD_CHANGED = "The request's record of the values the person added or chose not to "
+            + "add was changed outside the gateway, so no value the request doesn't name is used in it.";
+    static final String GRANT_RECORD_UNCHECKED = "The request's record of the values the person added or chose not "
+            + "to add can't be checked right now.";
+
     /** How a run started: a person's message through a front door, or a call the gateway gave a run of its own (a
      *  joined call never starts a run, but is named if one is ever stored). */
     static String origin(String stored) {
@@ -310,6 +318,30 @@ final class RunTexts {
         return null;
     }
 
+    /**
+     * What happened to a step the hold stage refused, by why, where "couldn't be held" would be wrong (build order
+     * step 70): one the person had already said no to, one that only waited on a card already open, one in a stopped
+     * request. A step that really couldn't be held (too many waiting, too large, no request, a kind that can't wait),
+     * an outcome not listed here, and an older record with none keep the general line.
+     */
+    static final Map<String, String> HOLD_REFUSED = Map.ofEntries(
+            Map.entry("ADD_WAITING", "Waited on the card already asking the person to add the values it uses"),
+            Map.entry("ADD_DECLINED", "Refused without asking again: the person chose not to add a value it uses"),
+            Map.entry("ADD_EXPIRED", "Refused without asking again: nobody added a value it uses in time, or its "
+                    + "card was withdrawn"),
+            Map.entry("ADD_RETRY", "Not kept: every value it needed was added while it was checked, so it can be "
+                    + "tried again"),
+            Map.entry("ADD_RECORD_CHANGED", "Refused without asking: the request's record of the person's answers "
+                    + "about values to add was changed outside the gateway"),
+            Map.entry("DECLINED", "Refused without asking again: the person declined this exact call"),
+            Map.entry("EXPIRED", "Refused without asking again: nobody answered this exact call in time"),
+            Map.entry("ALREADY_HANDLED", "Refused: this exact call was already approved and handled"),
+            Map.entry("CANCELLED", "Refused: the request was stopped"),
+            Map.entry("BUDGET_WAITING", "Refused without a new card: the request's question about going on is "
+                    + "already waiting"),
+            Map.entry("NOT_CHECKED", "Refused: it couldn't be checked against the person's earlier answers about "
+                    + "it"));
+
     /** A hold, in a line. */
     static String hold(RunSteps.Hold hold) {
         if (hold == null) {
@@ -319,7 +351,8 @@ final class RunTexts {
         return switch (hold.event() == null ? "" : hold.event()) {
             case "new" -> "Held for the person's answer" + ref;
             case "same" -> "The same call was already waiting for the person" + ref;
-            case "refused" -> "Couldn't be held for the person, so it was refused" + ref;
+            case "refused" -> HOLD_REFUSED.getOrDefault(hold.outcome() == null ? "" : hold.outcome(),
+                    "Couldn't be held for the person, so it was refused") + ref;
             default -> "Held" + ref;
         };
     }

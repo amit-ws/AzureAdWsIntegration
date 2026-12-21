@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.audit.service;
 
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.intent.service.GrantChain;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStatusSeal;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -13,6 +14,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -64,7 +66,12 @@ public class RecordsCheckService {
         /** A request the gateway stopped is open again. */
         REOPENED,
         /** A request's status was changed outside the gateway. */
-        STATUS_CHANGED
+        STATUS_CHANGED,
+        /**
+         * A request's record of the person's answers about values to add was changed outside the gateway, or misses
+         * an answer that is on record (build order step 70).
+         */
+        ANSWERS_CHANGED
     }
 
     /**
@@ -225,6 +232,7 @@ public class RecordsCheckService {
             }
             addedOutside(name, counts, findings);
             requests = requests(name, counts, findings);
+            answers(name, counts, findings);
         }
         LocalDateTime startedAt = h.startedAt();
         long to = last != null ? last.seq() : Math.max(0, start - 1);
@@ -324,6 +332,88 @@ public class RecordsCheckService {
             }
         });
         return read[0];
+    }
+
+    /**
+     * Every request's record of the person's answers about values to add (build order step 70) must check out, and
+     * must hold each such answer on record (the answers' own records, in the chain checked above) as recorded.
+     */
+    void answers(String name, Map<Problem, Long> counts, List<Finding> findings) {
+        boolean system = "system".equals(name);
+        String auditTenant = system ? "(g.ws_tenant_name = ? or g.ws_tenant_name is null)" : "g.ws_tenant_name = ?";
+        Map<UUID, Map<UUID, GrantChain.Answer>> onRecord = new HashMap<>();
+        jdbc.query("select g.request_payload ->> 'taskId' as task, g.request_payload ->> 'holdId' as hold, "
+                + "g.request_payload ->> 'answer' as answer from " + SCHEMA + ".gateway_audit_log g where "
+                + "g.event_type = 'INTENT_HOLD_ANSWERED' and g.request_payload ->> 'kind' = 'ADD' and " + auditTenant,
+                rs -> {
+                    UUID task = uuid(rs.getString("task"));
+                    UUID hold = uuid(rs.getString("hold"));
+                    String answer = rs.getString("answer");
+                    GrantChain.Answer a = "APPROVE".equals(answer) ? GrantChain.Answer.ADDED
+                            : "REJECT".equals(answer) ? GrantChain.Answer.NOT_ADDED : null;
+                    if (task != null && hold != null && a != null) {
+                        onRecord.computeIfAbsent(task, k -> new HashMap<>()).put(hold, a);
+                    }
+                }, name);
+        String taskTenant = system ? "(t.ws_tenant_name = ? or t.ws_tenant_name is null)" : "t.ws_tenant_name = ?";
+        RequestAnswers[] current = {null};
+        jdbc.query(con -> {
+            // The same requests the status check reads (its first MAX_REQUESTS), each with its values to add.
+            var ps = con.prepareStatement("select t.id, t.key_id, t.created_at, t.grants_count, t.grants_head, "
+                    + "t.grants_seal, h.id as hold_id, h.add_key, h.status, h.grant_seq, h.grant_answer, h.grant_at, "
+                    + "h.grant_link from (select t.id, t.key_id, t.created_at, t.grants_count, t.grants_head, "
+                    + "t.grants_seal from " + SCHEMA + ".intent_task t where " + taskTenant + " order by t.created_at "
+                    + "limit " + MAX_REQUESTS + ") t left join " + SCHEMA + ".intent_hold h on h.task_id = t.id and "
+                    + "h.kind = 'ADD' order by t.created_at, t.id, h.created_at, h.id");
+            ps.setString(1, name);
+            ps.setFetchSize(1000);
+            return ps;
+        }, rs -> {
+            UUID id = rs.getObject("id", UUID.class);
+            if (current[0] == null || !current[0].id().equals(id)) {
+                if (current[0] != null) {
+                    checkAnswers(current[0], onRecord, counts, findings);
+                }
+                LocalDateTime created = rs.getObject("created_at", LocalDateTime.class);
+                current[0] = new RequestAnswers(id, rs.getString("key_id"),
+                        created == null ? "" : StoredRows.MICROS.format(created),
+                        new GrantChain.End(rs.getObject("grants_count", Integer.class), rs.getString("grants_head"),
+                                rs.getString("grants_seal")), new ArrayList<>());
+            }
+            UUID hold = rs.getObject("hold_id", UUID.class);
+            if (hold != null) {
+                current[0].rows().add(new GrantChain.Row(hold, rs.getString("add_key"), rs.getString("status"),
+                        rs.getObject("grant_seq", Integer.class), rs.getString("grant_answer"),
+                        rs.getObject("grant_at", LocalDateTime.class), rs.getString("grant_link")));
+            }
+        });
+        if (current[0] != null) {
+            checkAnswers(current[0], onRecord, counts, findings);
+        }
+    }
+
+    /** One request's record of answers, as read. */
+    private record RequestAnswers(UUID id, String keyId, String madeAt, GrantChain.End end,
+                                  List<GrantChain.Row> rows) {
+    }
+
+    private void checkAnswers(RequestAnswers r, Map<UUID, Map<UUID, GrantChain.Answer>> onRecord,
+                              Map<Problem, Long> counts, List<Finding> findings) {
+        GrantChain.Check c = GrantChain.check(crypto, r.keyId(), r.id(), r.end(), r.rows());
+        String when = RecordWords.instantOf(r.madeAt(), ZoneOffset.UTC);
+        if (c.state() == GrantChain.State.KEY_UNAVAILABLE) {
+            note(counts, findings, new Finding(Problem.KEY_MISSING, null, "A request", r.id(), when,
+                    "The record of the values the person added or chose not to add in a request made "
+                            + RecordWords.atUtc(r.madeAt()) + " can't be checked: its key isn't available."));
+            return;
+        }
+        boolean holdsRecorded = c.intact() && onRecord.getOrDefault(r.id(), Map.of()).entrySet().stream()
+                .allMatch(e -> c.answers().get(e.getKey()) == e.getValue());
+        if (!holdsRecorded) {
+            note(counts, findings, new Finding(Problem.ANSWERS_CHANGED, null, "A request", r.id(), when,
+                    "The record of the values the person added or chose not to add in a request made "
+                            + RecordWords.atUtc(r.madeAt()) + " was changed outside the gateway."));
+        }
     }
 
     /** When the chain's first records happened, in the records' own clock (the earliest of its first entries). */

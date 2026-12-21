@@ -85,7 +85,12 @@ public record HoldOutcome(Result result, UUID holdId, boolean waiting, String de
          * Every value the step needed added was added while it was checked: nothing is kept, and the step can be tried
          * again now.
          */
-        ADD_RETRY
+        ADD_RETRY,
+        /**
+         * The request's record of the person's answers about values to add doesn't check out (build order step 70): no
+         * value it doesn't name is used, and none is offered to the person again.
+         */
+        ADD_RECORD_CHANGED
     }
 
     /** Intent off: the unchanged reply. */

@@ -11,6 +11,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
+import com.ws.wsAgenticSecurityGateway.intent.service.GrantChain;
+import com.ws.wsAgenticSecurityGateway.intent.service.GrantChainStore;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
@@ -422,7 +424,9 @@ public class RunReportService {
         totals.put("refusedAtDoor", gateway.values().stream().filter(r -> DoorRefusalSteps.isRefusedStep(
                 r.getEventType(), r.getProtocolMethod(), r.getErrorCode())).count());
         out.put("counts", totals);
-        out.put("grants", grants(byRun)); // values the person added, or chose not to (build order step 69)
+        List<Map<String, Object>> grants = grants(byRun);
+        out.put("grants", grants); // values the person added, or chose not to (build order step 69)
+        out.put("grantRecord", grantRecord(run.getTaskId(), byRun, grants)); // build order step 70
 
         Set<String> processed = processed(tenant, steps);
         Map<String, List<Map<String, Object>>> previewed = previewed(tenant, steps);
@@ -905,6 +909,80 @@ public class RunReportService {
                     out.add(g);
                 });
         return out;
+    }
+
+    /** The request chains of build order step 70; none until it is set (then Runs shows no record line). */
+    private volatile GrantChainStore grantChains;
+
+    @Autowired(required = false)
+    void setGrantChains(GrantChainStore grantChains) {
+        this.grantChains = grantChains;
+    }
+
+    /**
+     * Whether the request's record of the person's answers about values to add checks out (build order step 70), and
+     * holds every such answer this run recorded, as recorded: {@code state} intact, changed or unchecked, with how many
+     * values were added and not added, and the line Runs shows. Null when the request never had such an answer and
+     * its record checks out (nothing to show).
+     */
+    Map<String, Object> grantRecord(UUID taskId, List<GatewayAuditLog> byRun, List<Map<String, Object>> grants) {
+        GrantChainStore chains = grantChains;
+        if (chains == null || taskId == null) {
+            return null;
+        }
+        GrantChain.Check c;
+        try {
+            c = chains.check(taskId);
+        } catch (RuntimeException e) {
+            return grantRecord("unchecked", 0, 0, RunTexts.GRANT_RECORD_UNCHECKED);
+        }
+        if (c.state() == GrantChain.State.KEY_UNAVAILABLE) {
+            return grantRecord("unchecked", 0, 0, RunTexts.GRANT_RECORD_UNCHECKED);
+        }
+        if (!c.intact() || !holdsRecordedAnswers(c, taskId, byRun)) {
+            return grantRecord("changed", 0, 0, RunTexts.GRANT_RECORD_CHANGED);
+        }
+        if (c.count() == 0 && grants.isEmpty()) {
+            return null;
+        }
+        int added = c.count(GrantChain.Answer.ADDED);
+        int notAdded = c.count(GrantChain.Answer.NOT_ADDED);
+        return grantRecord("intact", added, notAdded, String.format(java.util.Locale.ROOT,
+                RunTexts.GRANT_RECORD_INTACT, added, notAdded));
+    }
+
+    /** Whether every answer about a value to add of the request that this run recorded is in its chain, as recorded. */
+    private static boolean holdsRecordedAnswers(GrantChain.Check c, UUID taskId, List<GatewayAuditLog> byRun) {
+        for (GatewayAuditLog r : byRun) {
+            JsonNode p = r.getRequestPayload();
+            if (r.getEventType() != AuditEventType.INTENT_HOLD_ANSWERED || p == null || !p.isObject()
+                    || !HoldKind.ADD.name().equals(p.path("kind").asText(""))
+                    || !taskId.toString().equals(p.path("taskId").asText(""))) {
+                continue;
+            }
+            UUID hold;
+            try {
+                hold = UUID.fromString(p.path("holdId").asText(""));
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+            String answer = p.path("answer").asText("");
+            GrantChain.Answer expected = "APPROVE".equals(answer) ? GrantChain.Answer.ADDED
+                    : "REJECT".equals(answer) ? GrantChain.Answer.NOT_ADDED : null;
+            if (expected == null || c.answers().get(hold) != expected) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Map<String, Object> grantRecord(String state, int added, int notAdded, String text) {
+        Map<String, Object> g = new LinkedHashMap<>();
+        g.put("state", state);
+        g.put("added", added);
+        g.put("notAdded", notAdded);
+        g.put("text", text);
+        return g;
     }
 
     private static final java.util.regex.Pattern GRANT_REF =

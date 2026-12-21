@@ -245,6 +245,7 @@ public final class StepWords {
             case ADD_EXPIRED -> notRun(words.reason(ReasonCode.ADD_EXPIRED_EARLIER), id);
             case ADD_LIMIT -> notRun(words.reason(ReasonCode.ADD_LIMIT_REACHED), null);
             case ADD_RETRY -> notRun(words.reason(ReasonCode.ADD_RETRY), null);
+            case ADD_RECORD_CHANGED -> notRun(words.reason(ReasonCode.ADD_RECORD_CHANGED), null);
         };
     }
 

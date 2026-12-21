@@ -51,6 +51,9 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
     /** Build order step 57: whether any task's status is sealed yet (once one is, every task's must be). */
     boolean existsByStatusSealIsNotNull();
 
+    /** Build order step 70: whether any task's chain of answers has an end yet (once one has, every task's must). */
+    boolean existsByGrantsSealIsNotNull();
+
     /** Build order step 57: seals the status of a task from before status seals. Returns 1 if it was sealed now. */
     @Modifying
     @Transactional

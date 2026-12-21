@@ -109,7 +109,7 @@ class HoldFlowTest {
         IntentProperties props = new IntentProperties();
         SecretCryptoService crypto = TestCrypto.crypto();
         HoldKeys keys = TestHoldKeys.of(crypto, TENANT);
-        store = new HoldStore(repository, crypto, keys, props);
+        store = new HoldStore(repository, crypto, keys, props, TestHoldKeys.chains(rows, crypto, keys));
         TaskStateRegistry registry = new TaskStateRegistry(props);
         ToolLabelCatalog labels = TestLabels.fake()
                 .put("broker", "place_order", new ToolLabel(CapabilityType.TOOL, ORDER,

@@ -140,9 +140,11 @@ public class RecordsCheckController {
         if (r.clean() && r.next() == null) {
             return r.from() <= 1
                     ? "All " + entries + " records in the chain check out, and so do the statuses of "
-                            + String.format(Locale.ROOT, "%,d", r.requestsChecked()) + " requests."
+                            + String.format(Locale.ROOT, "%,d", r.requestsChecked()) + " requests and their answers "
+                            + "about values to add."
                     : "Records " + r.from() + " to " + r.to() + " check out, and so do the statuses of "
-                            + String.format(Locale.ROOT, "%,d", r.requestsChecked()) + " requests.";
+                            + String.format(Locale.ROOT, "%,d", r.requestsChecked()) + " requests and their answers "
+                            + "about values to add.";
         }
         if (r.clean()) {
             return "Records " + r.from() + " to " + r.to() + " check out. Check the rest to finish.";
@@ -164,6 +166,8 @@ public class RecordsCheckController {
         m.put(RecordsCheckService.Problem.ADDED, "Records not in the chain");
         m.put(RecordsCheckService.Problem.REOPENED, "Stopped requests open again");
         m.put(RecordsCheckService.Problem.STATUS_CHANGED, "Request statuses changed outside the gateway");
+        m.put(RecordsCheckService.Problem.ANSWERS_CHANGED,
+                "Records of values added to requests changed outside the gateway");
         return m;
     }
 

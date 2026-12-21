@@ -154,7 +154,8 @@ class ApprovalServiceTest {
         props.setMaxPendingHoldsPerTask(10);
         crypto = TestCrypto.crypto();
         keys = TestHoldKeys.of(crypto, TENANT);
-        store = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props);
+        store = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props,
+                TestHoldKeys.chains(rows, crypto, keys));
         registry = new TaskStateRegistry(props);
         fake = TestLabels.fake()
                 .put("alphavantage", QUOTE, new ToolLabel(CapabilityType.TOOL, QUOTE,
@@ -1938,7 +1939,8 @@ class ApprovalServiceTest {
     void sweptExpiryUnderTheHeldTrace() {
         UUID id = quoteHold();
         java.time.Duration ahead = java.time.Duration.ofHours(2);
-        HoldStore later = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props) {
+        HoldStore later = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props,
+                TestHoldKeys.chains(rows, crypto, keys)) {
             @Override
             public List<com.ws.wsAgenticSecurityGateway.intent.model.StoredHold> expiredPending(Instant now) {
                 return super.expiredPending(now.plus(ahead));
@@ -2005,7 +2007,8 @@ class ApprovalServiceTest {
         UUID id = quoteHold();
         rows.get(id).setPublicName("alphavantage_SOMETHING_ELSE");
         java.time.Duration ahead = java.time.Duration.ofHours(2);
-        HoldStore later = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props) {
+        HoldStore later = new HoldStore(InMemoryHoldRepository.over(rows), crypto, keys, props,
+                TestHoldKeys.chains(rows, crypto, keys)) {
             @Override
             public List<com.ws.wsAgenticSecurityGateway.intent.model.StoredHold> expiredPending(Instant now) {
                 return super.expiredPending(now.plus(ahead));
@@ -2366,6 +2369,61 @@ class ApprovalServiceTest {
             assertThat(((Map<String, Object>) m.get("value"))).containsEntry("hidden", "text");
         });
         assertThat(payload.getAllValues().toString()).doesNotContain("NVDA").doesNotContain("AMD");
+    }
+
+    @Test
+    @DisplayName("step 70: each answer about a value joins the request's record in the order given, and a value left "
+            + "out isn't offered again in that request: the step needing it is refused with no new card")
+    void addAnswersChained() {
+        runs(ApprovedRun.Outcome.DONE, ok());
+        addHold(BATCH, new HashMap<>(Map.of("symbols", "NVDA,AMD")), BATCH_SCHEMA, "NVDA", "AMD");
+        UUID nvda = addRow("NVDA");
+        UUID amd = addRow("AMD");
+        assertThat(service.decline(person, nvda.toString(), Instant.now()).status()).isEqualTo(200);
+        assertThat(approve(amd).status()).isEqualTo(200);
+        GrantChain.Check chain = store.answersChain(taskId);
+        assertThat(chain.intact()).isTrue();
+        assertThat(chain.answers()).containsExactly(Map.entry(nvda, GrantChain.Answer.NOT_ADDED),
+                Map.entry(amd, GrantChain.Answer.ADDED));
+        assertThat(rows.get(nvda).getGrantSeq()).isEqualTo(1);
+        assertThat(rows.get(amd).getGrantSeq()).isEqualTo(2);
+        int stored = rows.size();
+        HoldOutcome again = addHold(QUOTE, new HashMap<>(Map.of("symbol", "NVDA")), QUOTE_SCHEMA, "NVDA");
+        assertThat(again.result()).isEqualTo(HoldOutcome.Result.ADD_DECLINED);
+        assertThat(again.waiting()).isFalse();
+        assertThat(rows).as("no new card").hasSize(stored);
+        assertThat(listed()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("step 70: a record of answers changed outside the gateway: Add is refused with a plain reason and "
+            + "nothing is added, Don't add still leaves the value out, and no value is offered again")
+    void addRecordChanged() {
+        addHold(BATCH, new HashMap<>(Map.of("symbols", "NVDA,AMD,TSLA")), BATCH_SCHEMA, "NVDA", "AMD", "TSLA");
+        UUID nvda = addRow("NVDA");
+        UUID amd = addRow("AMD");
+        UUID tsla = addRow("TSLA");
+        assertThat(service.decline(person, nvda.toString(), Instant.now()).status()).isEqualTo(200);
+        rows.get(nvda).setStatus("PENDING"); // the answer turned back in the database
+
+        ApprovalService.Reply add = approve(amd);
+        assertThat(add.status()).isEqualTo(409);
+        assertThat(add.body()).containsEntry("error", ApprovalService.ADD_RECORD_CHANGED)
+                .containsEntry("stillWaiting", true);
+        assertThat(status(amd)).isEqualTo(HoldStatus.PENDING);
+        assertThat(rows.get(amd).getGrantLink()).isNull();
+        assertThat(state.addedCount()).isZero();
+        assertThat(store.answersChain(taskId).intact()).isFalse();
+
+        assertThat(service.decline(person, tsla.toString(), Instant.now()).status()).isEqualTo(200);
+        assertThat(status(tsla)).isEqualTo(HoldStatus.REJECTED);
+        assertThat(rows.get(tsla).getGrantLink()).as("not joined to a record that doesn't check out").isNull();
+
+        int stored = rows.size();
+        HoldOutcome o = addHold(QUOTE, new HashMap<>(Map.of("symbol", "MSFT")), QUOTE_SCHEMA, "MSFT");
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ADD_RECORD_CHANGED);
+        assertThat(rows).as("no new card").hasSize(stored);
+        verify(orchestrator, never()).runApproved(any(), any(), any());
     }
 
     @Test

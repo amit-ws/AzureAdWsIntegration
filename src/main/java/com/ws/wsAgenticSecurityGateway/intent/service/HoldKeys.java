@@ -41,6 +41,11 @@ public class HoldKeys {
         this.tasks = tasks;
     }
 
+    /** Which key each task was sealed with (the same answer every part of a task's checks uses). */
+    TaskKeyIds tasks() {
+        return tasks;
+    }
+
     /** The key a new hold of the tenant is sealed with: the tenant's ACTIVE key. */
     public String keyIdFor(String tenant) {
         return crypto.activeKeyId(tenant);

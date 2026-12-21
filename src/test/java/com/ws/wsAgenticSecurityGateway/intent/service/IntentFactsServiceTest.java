@@ -489,7 +489,7 @@ class IntentFactsServiceTest {
                 added.add(id);
             }
         });
-        HoldStore.AddLedger ledger = new HoldStore.AddLedger(answers, asked);
+        HoldStore.AddLedger ledger = new HoldStore.AddLedger(answers, asked, true);
         HoldService holds = org.mockito.Mockito.mock(HoldService.class);
         when(holds.answersFor(any(), any(), anyBoolean())).thenAnswer(inv -> {
             TaskState s = inv.getArgument(1);

@@ -23,6 +23,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.orm.jpa.EntityManagerFactoryUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -91,6 +92,7 @@ public class HoldStore {
     private final SecretCryptoService crypto;
     private final HoldKeys keys;
     private final IntentProperties properties;
+    private final GrantChainStore chains;
     private EntityManagerFactory entityManagers;
 
     /** A stored hold, and whether this call created it (false: an existing one won). */
@@ -98,11 +100,12 @@ public class HoldStore {
     }
 
     public HoldStore(IntentHoldRepository repository, SecretCryptoService crypto, HoldKeys keys,
-                     IntentProperties properties) {
+                     IntentProperties properties, GrantChainStore chains) {
         this.repository = repository;
         this.crypto = crypto;
         this.keys = keys;
         this.properties = properties;
+        this.chains = chains;
     }
 
     /**
@@ -234,8 +237,9 @@ public class HoldStore {
 
     /**
      * Where one value to add stands (build order step 69), as a decision may use it: the hold, verified, and whether the
-     * person really added it (its status says so and its answer's keyed fingerprint matches). A status that says added
-     * without a matching fingerprint was edited in the database: the value counts as not added, and never as waiting.
+     * person really added it (its status says so, its answer's keyed fingerprint matches, and, from build order step
+     * 70, its request's chain of answers checks out and keeps it as added). A status that says added without all of
+     * that was edited in the database: the value counts as not added, and never as waiting.
      */
     public record AddAnswer(StoredHold hold, boolean added) {
 
@@ -249,11 +253,12 @@ public class HoldStore {
      * A task's values to add, each checked as a decision checks it (build order step 69), by its identity in the
      * request, oldest first, and how many it has asked for in all ({@code asked}, every row, so a row that doesn't verify still
      * counts against the most a request may ask for). A row that doesn't verify is left out of {@code answers}: its
-     * value never counts as added.
+     * value never counts as added. {@code intact} (build order step 70): whether the request's chain of the person's
+     * answers checks out; when it doesn't, no value counts as added and none may be offered to the person again.
      */
-    public record AddLedger(Map<String, AddAnswer> answers, int asked) {
+    public record AddLedger(Map<String, AddAnswer> answers, int asked, boolean intact) {
 
-        public static final AddLedger EMPTY = new AddLedger(Map.of(), 0);
+        public static final AddLedger EMPTY = new AddLedger(Map.of(), 0, true);
 
         /** How many values the person added. */
         public int added() {
@@ -261,12 +266,16 @@ public class HoldStore {
         }
     }
 
-    /** A task's values to add, read fresh and checked (build order step 69). */
+    /**
+     * A task's values to add, read fresh and checked (build order step 69), with the request's chain of the person's
+     * answers (build order step 70).
+     */
     public AddLedger addLedger(UUID taskId) {
         if (taskId == null) {
             return AddLedger.EMPTY;
         }
         List<IntentHoldEntity> rows = repository.findByTaskIdAndKindOrderByCreatedAtAsc(taskId, HoldKind.ADD.name());
+        GrantChain.Check chain = chains.check(taskId);
         Map<String, AddAnswer> out = new LinkedHashMap<>(); // oldest first
         for (IntentHoldEntity row : rows) {
             HoldCheck c = check(row, false);
@@ -282,10 +291,12 @@ public class HoldStore {
                     log.warn("Hold {} says its value was added, but the answer doesn't match its seal; it counts as "
                             + "not added", h.id());
                 }
+                // Build order step 70: and only while the request's chain checks out and keeps this answer as added.
+                granted = granted && chain.intact() && chain.answers().get(h.id()) == GrantChain.Answer.ADDED;
             }
             out.put(h.envelope().add().key(), new AddAnswer(h, granted));
         }
-        return new AddLedger(Collections.unmodifiableMap(out), rows.size());
+        return new AddLedger(Collections.unmodifiableMap(out), rows.size(), chain.intact());
     }
 
 
@@ -508,6 +519,26 @@ public class HoldStore {
         return repository.findById(check.hold().id()).flatMap(row -> addValueFrom(check, row, false));
     }
 
+    /** The value a verified ADD hold asks to add, as the door's kind shows it; empty when it can't be read. */
+    public Optional<String> addValueShown(HoldCheck check) {
+        return addValueJson(check).flatMap(json -> {
+            try {
+                return Optional.ofNullable(READER.readTree(json).get("shown")).filter(n -> n.isTextual())
+                        .map(n -> n.asText());
+            } catch (Exception e) {
+                return Optional.empty();
+            }
+        });
+    }
+
+    /**
+     * A request's chain of the person's answers about values to add, read fresh and checked (build order step 70), for
+     * the screens. Throws only when the rows can't be read.
+     */
+    public GrantChain.Check answersChain(UUID taskId) {
+        return chains.check(taskId);
+    }
+
     /** As {@link #addValueJson(HoldCheck)}, from a hold already read and checked (lists). */
     Optional<String> addValueJsonFrom(HoldCheck check, IntentHoldEntity row) {
         if (check == null || !check.isValid() || check.hold().envelope() == null
@@ -606,19 +637,68 @@ public class HoldStore {
 
     /**
      * A verified value to add, added by the person: PENDING to APPROVED, only before its sealed expiry (build order step
-     * 69). True for the one caller that added it.
+     * 69), and kept as the next link of its request's chain of answers (build order step 70), in one transaction (the
+     * caller's, which also records the answer). True for the one caller that added it. Throws
+     * {@link GrantChainStore.Changed}, changing nothing, when the request's chain doesn't check out.
      */
+    @Transactional
     public boolean markAdded(HoldCheck check, String reason, Instant now) {
         StoredHold h = verified(check);
         if (h.kind() != HoldKind.ADD) {
             throw new IllegalArgumentException("Only a value to add is added");
         }
         // The answer's fingerprint uses the hold's own key, as its seal does.
-        String keyId = repository.findById(h.id()).map(IntentHoldEntity::getKeyId)
+        IntentHoldEntity row = repository.findById(h.id())
                 .orElseThrow(() -> new IllegalArgumentException("No such hold"));
+        GrantChainStore.Next next = chains.lockNext(h.taskId());
+        if (next == null) {
+            throw new GrantChainStore.Changed(h.taskId());
+        }
+        LocalDateTime at = utc(now.getEpochSecond());
         try {
-            return repository.markAdded(h.id(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
-                    utc(h.envelope().exp()), keys.addGrantId(keyId, h.id())) == 1;
+            boolean added = repository.markAdded(h.id(), cut(reason, MAX_REASON), at, utc(h.envelope().exp()),
+                    keys.addGrantId(row.getKeyId(), h.id())) == 1;
+            if (added) {
+                chains.append(next, h.id(), row.getAddKey(), GrantChain.Answer.ADDED, at);
+            }
+            return added;
+        } finally {
+            forget(h.id());
+        }
+    }
+
+    /**
+     * A verified value to add, not added by the person: PENDING to REJECTED, only before its sealed expiry, kept as the
+     * next link of its request's chain of answers (build order step 70) in one transaction. The answer counts whatever
+     * the chain says: when the chain doesn't check out (no value counts as added in it then), the value is closed
+     * without joining it. True for the one caller that closed it.
+     */
+    @Transactional
+    public boolean markNotAdded(HoldCheck check, String reason, Instant now) {
+        StoredHold h = verified(check);
+        if (h.kind() != HoldKind.ADD) {
+            throw new IllegalArgumentException("Only a value to add is left out");
+        }
+        IntentHoldEntity row = repository.findById(h.id())
+                .orElseThrow(() -> new IllegalArgumentException("No such hold"));
+        GrantChainStore.Next next = chains.lockNext(h.taskId());
+        LocalDateTime at = utc(now.getEpochSecond());
+        try {
+            boolean closed = repository.markClosed(h.id(), HoldStatus.REJECTED.name(), cut(reason, MAX_REASON), at,
+                    utc(h.envelope().exp())) == 1;
+            if (closed && next != null) {
+                try {
+                    chains.append(next, h.id(), row.getAddKey(), GrantChain.Answer.NOT_ADDED, at);
+                } catch (GrantChainStore.Changed e) {
+                    // Rows changed outside the gateway: the value is still left out; the chain no longer checks out.
+                    log.warn("Hold {}: counted as not added, but its request's record of answers was changed, so the "
+                            + "answer isn't kept in it", h.id());
+                }
+            } else if (closed) {
+                log.warn("Hold {}: counted as not added, but its request's record of answers doesn't check out, so the "
+                        + "answer isn't kept in it", h.id());
+            }
+            return closed;
         } finally {
             forget(h.id());
         }

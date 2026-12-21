@@ -1765,6 +1765,61 @@ class HoldServiceTest {
         assertThat(state.addedCount()).as("noted for the allowance").isEqualTo(1);
     }
 
+    /** The request of {@link #addStep}, for Watch only's projection. */
+    private HoldRequest addRequest(String name, Map<String, Object> args, String... values) {
+        Hop h = hop(CapabilityType.TOOL, name, args);
+        Map<String, String> toAdd = new LinkedHashMap<>();
+        for (String v : values) {
+            toAdd.put(key(v), v);
+        }
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, toAdd, false, false, name,
+                envelope, 3));
+        return request(h, facts(IntentFacts.ADD_OFFERED), IntentRules.ADD_OFFERED);
+    }
+
+    @Test
+    @DisplayName("step 70: when the request's record of answers doesn't check out, no value it doesn't name is used or "
+            + "offered again: added, declined or never asked, the step is refused with no new card, nothing waits, "
+            + "and Watch only would have refused it the same")
+    void addRecordChanged() {
+        addStep(QUOTE, args("symbols", "GM,F"), "GM", "F");
+        StoredHold gm = addRow("GM");
+        StoredHold f = addRow("F");
+        store.set(gm.id(), HoldStatus.APPROVED, null);
+        store.set(f.id(), HoldStatus.REJECTED, null);
+        assertThat(addStep(QUOTE, args("symbol", "GM", "n", 2), "GM").result()).as("intact: added")
+                .isEqualTo(HoldOutcome.Result.ADD_RETRY);
+        store.changedChains.add(taskId);
+        for (String value : List.of("GM", "F", "TM")) {
+            HoldOutcome o = addStep(QUOTE, args("symbol", value, "n", 3), value);
+            assertThat(o.result()).as(value).isEqualTo(HoldOutcome.Result.ADD_RECORD_CHANGED);
+            assertThat(o.waiting()).isFalse();
+            assertThat(o.holdId()).isNull();
+            assertThat(o.detail()).isEqualTo(HoldService.ADD_RECORD_CHANGED);
+            assertThat(service.project(addRequest(QUOTE, args("symbol", value, "n", 4), value)).result())
+                    .isEqualTo(HoldOutcome.Result.ADD_RECORD_CHANGED);
+        }
+        assertThat(store.created).as("no new card").hasSize(2);
+        assertThat(service.readyAddedRuns(taskId, Instant.now())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("step 70: Add on a request whose record of answers doesn't check out changes nothing: the card still "
+            + "waits, nothing counts as added, and the waiting call can't be claimed")
+    void addValueRecordChanged() {
+        addStep(QUOTE, args("symbol", "GM"), "GM");
+        StoredHold gm = addRow("GM");
+        store.changedChains.add(taskId);
+        Instant now = Instant.now();
+        assertThat(service.addValue(store.verify(gm.id()), state, now, null))
+                .isEqualTo(HoldService.Claim.RECORD_CHANGED);
+        assertThat(store.rows.get(gm.id()).status()).isEqualTo(HoldStatus.PENDING);
+        assertThat(state.addedCount()).isZero();
+        store.set(gm.id(), HoldStatus.APPROVED, null);
+        assertThat(service.claimAddedRun(store.verify(gm.id()), state, now)).isEqualTo(HoldService.Claim.LOST);
+        assertThat(store.rows.get(gm.id()).status()).isEqualTo(HoldStatus.APPROVED);
+    }
+
     @Test
     @DisplayName("step 69: with another reason to ask the step gets its exact action's own card, which lists Add last and "
             + "adds nothing; the allowance alone with it still asks to add")

@@ -231,6 +231,12 @@ public enum ReasonCode {
     ADD_LIMIT_REACHED(Group.HOLD, "this request had already asked you to add as many values as it may"),
     /** A step whose values were added while it was checked (build order step 69). */
     ADD_RETRY(Group.HOLD, "a value it uses was added to your request while it was being checked; it can be tried again"),
+    /**
+     * A step with a value the request doesn't name, when the request's record of the person's answers about values to
+     * add doesn't check out (build order step 70).
+     */
+    ADD_RECORD_CHANGED(Group.HOLD, "the record of the values you added or chose not to add for this request couldn't "
+            + "be verified, so no value your request doesn't name can be used"),
 
     /** The person was blocked (a door refused the call; build order step 48). */
     DOOR_PERSON_BLOCKED(Group.DOOR, "your account was blocked by an administrator"),

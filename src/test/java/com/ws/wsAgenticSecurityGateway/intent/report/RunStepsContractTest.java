@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.DynamicTest;
@@ -131,6 +132,10 @@ class RunStepsContractTest {
         assertThat(names)
                 .as("a call that timed out and one the gateway knows never left (build order step 69's live check)")
                 .contains("on-lookup-no-clear-answer", "on-lookup-not-sent");
+        assertThat(names)
+                .as("a step refused without a new card because the person chose not to add a value it uses (build "
+                        + "order step 70's live check)")
+                .contains("support-lookup-add-declined");
     }
 
     @Test
@@ -198,6 +203,29 @@ class RunStepsContractTest {
                 .isEqualTo(RunTexts.hold(new RunSteps.Hold(null, null, null, null, null)));
         assertThat(hold.get("new").asText() + l.get("holdReference").asText() + "243de31d)")
                 .isEqualTo(RunTexts.hold(new RunSteps.Hold("new", 1, "243de31d", "HELD", "ASK")));
+
+        // Build order step 70: a refused step is worded by why where "couldn't be held" would be wrong; a step that
+        // really couldn't be held, and an older record with no outcome, keep the general line.
+        JsonNode refused = l.get("holdRefused");
+        assertThat(refused).hasSize(RunTexts.HOLD_REFUSED.size());
+        Set<String> outcomes = new HashSet<>();
+        for (HoldOutcome.Result r : HoldOutcome.Result.values()) {
+            outcomes.add(r.name());
+        }
+        refused.fieldNames().forEachRemaining(outcome -> {
+            assertThat(outcomes).as("a hold outcome").contains(outcome);
+            assertThat(refused.get(outcome).asText()).as(outcome)
+                    .isEqualTo(RunTexts.hold(new RunSteps.Hold("refused", -33003, null, outcome, "ADD")))
+                    .isNotEqualTo(hold.get("refused").asText());
+        });
+        for (String couldntBeHeld : List.of("CAP_REACHED", "HOLD_LIMIT", "TOO_LARGE", "NO_TASK", "NOT_HOLDABLE",
+                "NOT_HELD", "ADD_LIMIT", "DENY_FACT")) {
+            assertThat(refused.has(couldntBeHeld)).as(couldntBeHeld).isFalse();
+            assertThat(RunTexts.hold(new RunSteps.Hold("refused", -33021, null, couldntBeHeld, "CALL")))
+                    .as(couldntBeHeld).isEqualTo(hold.get("refused").asText());
+        }
+        assertThat(refused.get("ADD_DECLINED").asText() + l.get("holdReference").asText() + "7d2c4e19)")
+                .isEqualTo(RunTexts.hold(new RunSteps.Hold("refused", -33003, "7d2c4e19", "ADD_DECLINED", "ADD")));
     }
 
     // ── The read-out's copy, when the demo agents are checked out beside the gateway (tag sibling-repos: left out of
