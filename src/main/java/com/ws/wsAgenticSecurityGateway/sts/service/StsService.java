@@ -48,11 +48,18 @@ public class StsService {
 
     private final StsKeyService keyService;
     private final String issuerBase;
+    /** Build order step 73: hears of each token handed to an agent for a person's request. Optional, for tests. */
+    private volatile HandOffListener handOffs;
 
     public StsService(StsKeyService keyService,
                       @Value("${ws.gateway.sts.issuer-base:https://gateway.local}") String issuerBase) {
         this.keyService = keyService;
         this.issuerBase = issuerBase;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setHandOffListener(HandOffListener handOffs) {
+        this.handOffs = handOffs;
     }
 
     /** Mint a per-hop OBO token. Fail-closed — throws {@link StsMintException} on any failure. */
@@ -143,6 +150,7 @@ public class StsService {
                             .build(),
                     claims.build());
             jwt.sign(new RSASSASigner(signingKey));
+            handedOff(req, root, jti, now);
             log.debug("Minted STS OBO token: jti={}, tenant={}, aud={}, scope={}, exp={}",
                     jti, req.tenant(), req.targetServer(), req.scope(), exp);
             return new MintedToken(jwt.serialize(), jti, signingKey.getKeyID(),
@@ -150,6 +158,26 @@ public class StsService {
                     req.scope(), now, exp, invariants.toClaim());
         } catch (JOSEException e) {
             throw new StsMintException("Failed to sign STS OBO token for tenant " + req.tenant(), e);
+        }
+    }
+
+    /**
+     * Build order step 73: a token bound to the agent that receives it (an agent-to-agent token, see {@code cnf} above)
+     * and carrying a person's request is a hand-off of that request to that agent, recorded before the token leaves.
+     * Fail-closed: a hand-off that can't be recorded isn't made.
+     */
+    private void handedOff(MintRequest req, Principal root, String jti, Instant now) {
+        HandOffListener l = handOffs;
+        if (l == null || req.taskId() == null || req.taskRefClaim() == null || root == null || root.id() == null
+                || req.scope() == null || !req.scope().startsWith("a2a:") || req.targetServer() == null
+                || req.targetServer().isBlank()) {
+            return;
+        }
+        try {
+            l.handedOff(req.tenant(), root.id(), root.idp(), req.targetServer(), req.taskId(), jti, now);
+        } catch (RuntimeException e) {
+            throw new StsMintException("The hand-off of a request to agent " + req.targetServer()
+                    + " couldn't be recorded", e);
         }
     }
 }

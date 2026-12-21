@@ -164,6 +164,9 @@ class StepWordsTest {
                 .isEqualTo(new Reason(ReasonCode.REQUEST_HAD_ENDED, StepWords.ENDED));
         assertThat(deny(IntentRules.NO_VALID_TASK, invalid("NONE")).reason())
                 .isEqualTo(new Reason(ReasonCode.NO_CURRENT_REQUEST, StepWords.NO_REQUEST));
+        // Build order step 73: the agent had been handed a newer request of the person's.
+        assertThat(deny(IntentRules.NO_VALID_TASK, invalid("AGENT_MOVED_ON")).reason()).isEqualTo(new Reason(
+                ReasonCode.ASSISTANT_MOVED_ON, "the assistant had moved on to another of your requests"));
     }
 
     @Test

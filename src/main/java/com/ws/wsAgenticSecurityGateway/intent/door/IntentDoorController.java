@@ -73,10 +73,11 @@ public class IntentDoorController {
 
     /**
      * What an admin sends: the app (when adding), the door's name, words, approvals channel, setting, time zone (build
-     * order step 61; left out keeps it, blank sets UTC), and why.
+     * order step 61; left out keeps it, blank sets UTC), what a new message does while an answer runs (build order step
+     * 73: "end-earlier" or "one-at-a-time"; left out keeps it, blank ends earlier steps), and why.
      */
     public record DoorRequest(String app, String name, Boolean takesWords, String approvalsChannel, String setting,
-                              String reason, String timeZone) {
+                              String reason, String timeZone, String newerMessage) {
     }
 
     /** Why a door is removed. */
@@ -152,7 +153,8 @@ public class IntentDoorController {
             return error(HttpStatus.BAD_REQUEST, BAD_BODY);
         }
         DoorRegistry.Result result = doors.add(admin.tenant(), new DoorRegistry.Edit(body.app(), body.name(),
-                body.takesWords(), body.approvalsChannel(), body.setting(), body.reason(), body.timeZone()), admin.sub(),
+                body.takesWords(), body.approvalsChannel(), body.setting(), body.reason(), body.timeZone(),
+                body.newerMessage()), admin.sub(),
                 admin.username(), requestId(requestId));
         return answer(admin.tenant(), result, HttpStatus.CREATED);
     }
@@ -174,7 +176,8 @@ public class IntentDoorController {
             return error(HttpStatus.BAD_REQUEST, BAD_BODY);
         }
         DoorRegistry.Result result = doors.change(admin.tenant(), id, read.get(), new DoorRegistry.Edit(null,
-                body.name(), body.takesWords(), body.approvalsChannel(), body.setting(), body.reason(), body.timeZone()),
+                body.name(), body.takesWords(), body.approvalsChannel(), body.setting(), body.reason(), body.timeZone(),
+                body.newerMessage()),
                 admin.sub(), admin.username(), requestId(requestId));
         return answer(admin.tenant(), result, HttpStatus.OK);
     }
@@ -282,6 +285,8 @@ public class IntentDoorController {
         m.put("approvalsChannelName", d.approvalsChannel() == null ? null : names.get(d.approvalsChannel()));
         m.put("setting", d.setting().wire());
         m.put("timeZone", d.timeZoneShown()); // dates and times its kinds of value read (build order step 61)
+        // What a new message does while an answer to an earlier one runs (build order step 73).
+        m.put("newerMessage", d.newerMessageShown().wire());
         if (d.active()) {
             IntentMode own = d.setting().mode();
             IntentMode inForce = own != null ? own : modes.modeFor(tenant).mode();

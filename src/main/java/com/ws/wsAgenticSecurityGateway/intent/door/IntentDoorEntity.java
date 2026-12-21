@@ -55,6 +55,13 @@ public class IntentDoorEntity {
     @Column(name = "time_zone", length = 64)
     private String timeZone;
 
+    /**
+     * What a new message does while an answer to an earlier one in the same conversation is running (build order step
+     * 73): ONE_AT_A_TIME, or null for the default, END_EARLIER.
+     */
+    @Column(name = "newer_message", length = 16)
+    private String newerMessage;
+
     /** FOLLOW, OFF, WATCH or ON. */
     @Column(name = "setting", nullable = false, length = 8)
     private String setting;

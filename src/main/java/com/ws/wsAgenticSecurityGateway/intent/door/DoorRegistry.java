@@ -88,6 +88,8 @@ public class DoorRegistry implements SmartInitializingSingleton {
     static final String BAD_REASON = "Give a reason of 10 to 500 characters.";
     static final String BAD_NAME = "Give the door a name of 1 to 60 characters.";
     static final String BAD_ZONE = "Give the time zone by its name, such as Europe/Paris or America/New_York, or UTC.";
+    static final String BAD_NEWER = "Choose End earlier steps or One request at a time.";
+    static final String NEWER_NEEDS_WORDS = "One request at a time is for a door where people type their requests.";
     static final String NAME_TAKEN = "Another door already has this name. Choose a different one.";
     static final String BAD_CLIENT = "An app id is letters, digits, dots, colons, dashes or underscores, up to 128 "
             + "characters.";
@@ -113,17 +115,37 @@ public class DoorRegistry implements SmartInitializingSingleton {
      * @param stored           false for the default door before it is stored
      * @param timeZone         the time zone its dates and times are read in (build order step 61): an IANA name, or
      *                         UTC; null means UTC
+     * @param newerMessage     what a new message does while an answer to an earlier one in the same conversation runs
+     *                         (build order step 73): ONE_AT_A_TIME, or null for the default, END_EARLIER
      */
     public record Door(UUID id, String tenant, String clientId, String name, boolean takesWords,
                        String approvalsChannel, DoorSetting setting, boolean active, long version, Instant changedAt,
-                       String changedBy, String changedByName, String reason, boolean stored, String timeZone) {
+                       String changedBy, String changedByName, String reason, boolean stored, String timeZone,
+                       NewerMessage newerMessage) {
 
-        /** A door in UTC. */
+        /** A door in UTC that ends earlier steps. */
         public Door(UUID id, String tenant, String clientId, String name, boolean takesWords, String approvalsChannel,
                     DoorSetting setting, boolean active, long version, Instant changedAt, String changedBy,
                     String changedByName, String reason, boolean stored) {
             this(id, tenant, clientId, name, takesWords, approvalsChannel, setting, active, version, changedAt,
-                    changedBy, changedByName, reason, stored, null);
+                    changedBy, changedByName, reason, stored, null, null);
+        }
+
+        /** A door that ends earlier steps. */
+        public Door(UUID id, String tenant, String clientId, String name, boolean takesWords, String approvalsChannel,
+                    DoorSetting setting, boolean active, long version, Instant changedAt, String changedBy,
+                    String changedByName, String reason, boolean stored, String timeZone) {
+            this(id, tenant, clientId, name, takesWords, approvalsChannel, setting, active, version, changedAt,
+                    changedBy, changedByName, reason, stored, timeZone, null);
+        }
+
+        public Door {
+            newerMessage = newerMessage == NewerMessage.END_EARLIER ? null : newerMessage; // the default is kept as none
+        }
+
+        /** What a new message does while an answer runs: the default when the door has none of its own. */
+        public NewerMessage newerMessageShown() {
+            return newerMessage == null ? NewerMessage.END_EARLIER : newerMessage;
         }
 
         /** Who changed it, for people: the user name if known. */
@@ -143,31 +165,54 @@ public class DoorRegistry implements SmartInitializingSingleton {
     }
 
     /**
-     * What an admin asks for: a new door, or a door's new name, words, approvals channel, setting and time zone.
+     * What an admin asks for: a new door, or a door's new name, words, approvals channel, setting, time zone and what a
+     * new message does while an answer runs.
      *
-     * @param timeZone the door's time zone (an IANA name, or UTC); null keeps it as it is, and a blank one sets UTC
+     * @param timeZone     the door's time zone (an IANA name, or UTC); null keeps it as it is, and a blank one sets UTC
+     * @param newerMessage "end-earlier" or "one-at-a-time" (build order step 73); null keeps it as it is, blank sets
+     *                     the default (end earlier steps)
      */
     public record Edit(String clientId, String name, Boolean takesWords, String approvalsChannel, String setting,
-                       String reason, String timeZone) {
+                       String reason, String timeZone, String newerMessage) {
 
-        /** An edit that keeps the time zone. */
+        /** An edit that keeps the time zone and what a new message does. */
         public Edit(String clientId, String name, Boolean takesWords, String approvalsChannel, String setting,
                     String reason) {
-            this(clientId, name, takesWords, approvalsChannel, setting, reason, null);
+            this(clientId, name, takesWords, approvalsChannel, setting, reason, null, null);
+        }
+
+        /** An edit that keeps what a new message does. */
+        public Edit(String clientId, String name, Boolean takesWords, String approvalsChannel, String setting,
+                    String reason, String timeZone) {
+            this(clientId, name, takesWords, approvalsChannel, setting, reason, timeZone, null);
         }
     }
 
-    /** One entry in a door's history, for the page. */
+    /**
+     * One entry in a door's history, for the page.
+     *
+     * @param newerMessage what a new message does while an answer runs, after the change (build order step 73):
+     *                     "end-earlier" or "one-at-a-time"
+     */
     public record HistoryEntry(UUID id, String kind, List<String> changes, String name, boolean takesWords,
                                String approvalsChannel, String setting, String from, String status, long version,
-                               Instant changedAt, String changedBy, String reason, String timeZone) {
+                               Instant changedAt, String changedBy, String reason, String timeZone,
+                               String newerMessage) {
 
-        /** An entry in UTC. */
+        /** An entry in UTC that ends earlier steps. */
         public HistoryEntry(UUID id, String kind, List<String> changes, String name, boolean takesWords,
                             String approvalsChannel, String setting, String from, String status, long version,
                             Instant changedAt, String changedBy, String reason) {
             this(id, kind, changes, name, takesWords, approvalsChannel, setting, from, status, version, changedAt,
                     changedBy, reason, UTC);
+        }
+
+        /** An entry that ends earlier steps. */
+        public HistoryEntry(UUID id, String kind, List<String> changes, String name, boolean takesWords,
+                            String approvalsChannel, String setting, String from, String status, long version,
+                            Instant changedAt, String changedBy, String reason, String timeZone) {
+            this(id, kind, changes, name, takesWords, approvalsChannel, setting, from, status, version, changedAt,
+                    changedBy, reason, timeZone, NewerMessage.END_EARLIER.wire());
         }
     }
 
@@ -401,6 +446,14 @@ public class DoorRegistry implements SmartInitializingSingleton {
         return any(tenant, clientId).map(Door::zone).orElse(ZoneOffset.UTC);
     }
 
+    /**
+     * What a new message at an app's door does while an answer to an earlier one in the same conversation runs (build
+     * order step 73): its active door's own choice; the default, End earlier steps, for an app with no active door.
+     */
+    public NewerMessage newerMessageOf(String tenant, String clientId) {
+        return door(tenant, clientId).map(Door::newerMessageShown).orElse(NewerMessage.END_EARLIER);
+    }
+
     /** A tenant's door for an app, removed or not. */
     private Optional<Door> any(String tenant, String clientId) {
         if (tenant == null || tenant.isBlank() || clientId == null || clientId.isBlank()) {
@@ -603,7 +656,8 @@ public class DoorRegistry implements SmartInitializingSingleton {
                     r.getToVersion() == null ? 0L : r.getToVersion(), instant(r.getChangedAt()),
                     r.getChangedByName() != null && !r.getChangedByName().isBlank()
                             ? r.getChangedByName() : r.getChangedBy(),
-                    r.getReason(), r.getTimeZone() == null ? UTC : r.getTimeZone()));
+                    r.getReason(), r.getTimeZone() == null ? UTC : r.getTimeZone(),
+                    NewerMessage.stored(r.getNewerMessage()).wire()));
         }
         return out;
     }
@@ -694,7 +748,7 @@ public class DoorRegistry implements SmartInitializingSingleton {
             }
             Door after = new Door(current.id(), tenant, current.clientId(), current.name(), current.takesWords(),
                     current.approvalsChannel(), current.setting(), false, 0L, null, null, null, null, true,
-                    current.timeZone());
+                    current.timeZone(), current.newerMessage());
             return state.store(current, after, "REMOVED", List.of(), at);
         });
     }
@@ -728,7 +782,20 @@ public class DoorRegistry implements SmartInitializingSingleton {
             }
             zone = z.isEmpty() || UTC.equals(z) ? null : z;
         }
+        NewerMessage newer = current.newerMessage();
+        if (edit.newerMessage() != null) {
+            String v = edit.newerMessage().strip();
+            Optional<NewerMessage> parsed = v.isEmpty() ? Optional.of(NewerMessage.END_EARLIER) : NewerMessage.parse(v);
+            if (parsed.isEmpty()) {
+                return Planned.refused(new Invalid(BAD_NEWER));
+            }
+            newer = parsed.get() == NewerMessage.END_EARLIER ? null : parsed.get();
+        }
         boolean words = edit.takesWords() != null ? edit.takesWords() : current.takesWords();
+        if (newer == NewerMessage.ONE_AT_A_TIME && !words) {
+            // Only a door where people type has messages to hold (build order step 73).
+            return Planned.refused(new Invalid(NEWER_NEEDS_WORDS));
+        }
         String channel = edit.approvalsChannel() != null ? blankToNull(edit.approvalsChannel().strip())
                 : (adding ? null : current.approvalsChannel());
         boolean isDefaultDoor = isDefault(current.clientId());
@@ -775,8 +842,11 @@ public class DoorRegistry implements SmartInitializingSingleton {
         if (adding ? zone != null : !Objects.equals(zone, current.timeZone())) {
             changes.add("time zone");
         }
+        if (adding ? newer != null : newer != current.newerMessage()) {
+            changes.add("new messages");
+        }
         Door after = new Door(current.id(), current.tenant(), current.clientId(), name, words, channel, setting, true,
-                0L, null, null, null, null, true, zone);
+                0L, null, null, null, null, true, zone, newer);
         return new Planned(after, List.copyOf(changes), null);
     }
 
@@ -928,6 +998,7 @@ public class DoorRegistry implements SmartInitializingSingleton {
             row.setApprovalsChannel(after.approvalsChannel());
             row.setSetting(after.setting().name());
             row.setTimeZone(after.timeZone());
+            row.setNewerMessage(stored(after.newerMessage()));
             row.setStatus(after.active() ? ACTIVE : REMOVED);
             row.setVersion(next);
             row.setUpdatedAt(at);
@@ -939,7 +1010,7 @@ public class DoorRegistry implements SmartInitializingSingleton {
                     .kind(kind).changes(changes.isEmpty() ? null : String.join(",", changes))
                     .displayName(after.name()).takesWords(after.takesWords())
                     .approvalsChannel(after.approvalsChannel()).toSetting(after.setting().name())
-                    .timeZone(after.timeZone())
+                    .timeZone(after.timeZone()).newerMessage(stored(after.newerMessage()))
                     .fromSetting(current.stored() && current.active() ? current.setting().name() : null)
                     .status(after.active() ? ACTIVE : REMOVED).toVersion(next).changedAt(at).changedBy(by)
                     .changedByName(byName).reason(reason).requestId(requestId).build());
@@ -1100,7 +1171,19 @@ public class DoorRegistry implements SmartInitializingSingleton {
                 && Objects.equals(row.getApprovalsChannel(), entry.approvalsChannel())
                 && DoorSetting.parse(row.getSetting()).orElse(null) == entry.setting()
                 && Objects.equals(row.getTimeZone(), entry.timeZone())
+                && newerOf(row.getNewerMessage()) == entry.newerMessage()
                 && (ACTIVE.equals(row.getStatus()) == entry.active());
+    }
+
+    /** What a new message does, as a door row or entry keeps it: null for the default (build order step 73). */
+    private static String stored(NewerMessage m) {
+        return m == null || m == NewerMessage.END_EARLIER ? null : m.name();
+    }
+
+    /** A kept value as a door holds it: null for the default, and for a value no longer known. */
+    private static NewerMessage newerOf(String kept) {
+        NewerMessage m = NewerMessage.parse(kept).orElse(null);
+        return m == NewerMessage.END_EARLIER ? null : m;
     }
 
     private static Snapshot merge(Snapshot newer, Snapshot read) {
@@ -1141,7 +1224,7 @@ public class DoorRegistry implements SmartInitializingSingleton {
                 Boolean.TRUE.equals(row.getTakesWords()), row.getApprovalsChannel(), setting,
                 ACTIVE.equals(row.getStatus()), row.getToVersion() == null ? 0L : row.getToVersion(),
                 instant(row.getChangedAt()), row.getChangedBy(), row.getChangedByName(), row.getReason(), true,
-                row.getTimeZone());
+                row.getTimeZone(), newerOf(row.getNewerMessage()));
     }
 
     /** The default door of a tenant before it is stored: from the gateway's settings, following the tenant. */

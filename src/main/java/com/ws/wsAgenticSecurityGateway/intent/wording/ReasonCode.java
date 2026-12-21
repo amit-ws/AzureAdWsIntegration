@@ -73,6 +73,12 @@ public enum ReasonCode {
      * refused, and only an action they approve on one of its exact-action cards still runs.
      */
     TASK_SUPERSEDED(Group.REQUEST, "your newer message ended this request"),
+    /**
+     * The assistant taking the step was given another of the person's requests after this one, and that request is
+     * still live (build order step 73): an assistant can't pick which of a person's live requests a step runs under.
+     * The request itself goes on.
+     */
+    TASK_AGENT_MOVED_ON(Group.REQUEST, "this assistant has since been given another of your requests"),
     /** The request was stopped when the same call was repeated too often ({because} says how often). */
     STOPPED_REPEAT_LIMIT(Group.REQUEST, "this request was stopped because {because}"),
     /** The request was stopped when too many of its steps were refused ({because} says how many). */
@@ -173,6 +179,8 @@ public enum ReasonCode {
     REQUEST_HAD_ENDED(Group.STEP, "your request had already ended"),
     /** No current request of the person covered the step. */
     NO_CURRENT_REQUEST(Group.STEP, "no current request of yours covered this step"),
+    /** The assistant had been given a newer request of the person's (build order step 73). */
+    ASSISTANT_MOVED_ON(Group.STEP, "the assistant had moved on to another of your requests"),
     /** Outside the request, with no finer reason. */
     OUTSIDE_REQUEST(Group.STEP, "it's outside what you asked for"),
     /** One of the gateway's rules asked the person, with no finer reason (build order step 53). */

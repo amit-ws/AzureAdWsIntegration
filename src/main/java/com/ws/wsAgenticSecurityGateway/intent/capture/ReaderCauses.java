@@ -17,8 +17,8 @@ import java.util.Map;
  *   <li>{@value #UNSURE}: it answered but couldn't tell what was asked. The same words read the same way again, so
  *       only rewording helps.</li>
  * </ul>
- * and three reasons a message got no request: {@value #TOO_MANY_MESSAGES}, {@value #CHECKS_OFF} and
- * {@value #NOT_SAVED}.
+ * and the reasons a message got no request: {@value #TOO_MANY_MESSAGES}, {@value #CHECKS_OFF}, {@value #NOT_SAVED},
+ * {@value #NOTHING_TO_FINISH} and {@value #EARLIER_RUNNING}.
  *
  * <p><b>For admins</b>, a finer reason per fallback, for the Request reader card.
  */
@@ -50,9 +50,16 @@ public final class ReaderCauses {
      * that request any more (its time ran out, or the answer was already finished with it).
      */
     public static final String NOTHING_TO_FINISH = "nothing-to-finish";
+    /**
+     * Build order step 73: at a door that takes one request at a time, the person sent a new message while a step of
+     * the answer to their earlier message in the same conversation was still under way. Sending it again once that
+     * answer ends works.
+     */
+    public static final String EARLIER_RUNNING = "earlier-running";
 
     /** The reasons a message can get no request, as stored with its run. */
-    public static final List<String> NO_REQUEST = List.of(TOO_MANY_MESSAGES, CHECKS_OFF, NOT_SAVED, NOTHING_TO_FINISH);
+    public static final List<String> NO_REQUEST = List.of(TOO_MANY_MESSAGES, CHECKS_OFF, NOT_SAVED, NOTHING_TO_FINISH,
+            EARLIER_RUNNING);
 
     /** An admin's reason for a fallback: a stable code and its plain label. */
     public record Reason(String code, String label) {

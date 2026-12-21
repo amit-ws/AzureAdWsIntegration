@@ -1212,6 +1212,27 @@ class ApprovalServiceTest {
     }
 
     @Test
+    @DisplayName("step 73: the list says what a new message does at the person's door, read on every list: the door's "
+            + "own choice, and the default (end earlier steps) with no door or when doors can't be read")
+    void list_newerMessage() {
+        assertThat(service.list(person, Instant.now()).body()).as("no doors known")
+                .containsEntry("newerMessage", "end-earlier");
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.newerMessageOf(TENANT, "agent-console"))
+                .thenReturn(com.ws.wsAgenticSecurityGateway.intent.door.NewerMessage.ONE_AT_A_TIME);
+        service.setDoorRegistry(doors);
+        ApprovalGuard.Person console = new ApprovalGuard.Person(SUB, IDP, TENANT, "amit",
+                Instant.now().minusSeconds(30), "agent-console");
+        assertThat(service.list(console, Instant.now()).body()).containsEntry("newerMessage", "one-at-a-time");
+        when(doors.newerMessageOf(TENANT, "agent-console"))
+                .thenReturn(com.ws.wsAgenticSecurityGateway.intent.door.NewerMessage.END_EARLIER);
+        assertThat(service.list(console, Instant.now()).body()).as("a change shows on the next list")
+                .containsEntry("newerMessage", "end-earlier");
+        when(doors.newerMessageOf(any(), any())).thenThrow(new IllegalStateException("not read yet"));
+        assertThat(service.list(console, Instant.now()).body()).containsEntry("newerMessage", "end-earlier");
+    }
+
+    @Test
     @DisplayName("doors (step 44): an app answers only the cards of the doors that send their approvals to it; the "
             + "list's state, the stop message and the approved run follow the card's door")
     void doorsAnswerTheirOwnCards() {

@@ -189,4 +189,44 @@ class StsServiceTest {
         when(keyService.activeSigningKey("acme")).thenThrow(new IllegalStateException("no key"));
         assertThatThrownBy(() -> sts.mint(req())).isInstanceOf(StsMintException.class);
     }
+
+    /** A token for an agent-to-agent hop: bound to the agent that receives it, carrying the person's request. */
+    private MintRequest handOff(UUID taskId, String scope) {
+        MintRequest r = req();
+        return new MintRequest(r.tenant(), r.actChain(), "market-data", scope, r.traceId(), r.correlationId(),
+                r.ttlSeconds(), taskId, taskId == null ? null : S256);
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("step 73: a token bound to the agent that receives it and carrying a request is "
+            + "a hand-off of that request to that agent, recorded before the token leaves; a hand-off that can't be "
+            + "recorded isn't made")
+    void handOffs() throws Exception {
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+        List<Object[]> heard = new java.util.ArrayList<>();
+        sts.setHandOffListener((tenant, sub, idp, agent, taskId, jti, at) ->
+                heard.add(new Object[]{tenant, sub, idp, agent, taskId, jti, at}));
+        UUID taskId = UUID.randomUUID();
+
+        MintedToken minted = sts.mint(handOff(taskId, "a2a:skill:market-data:quote"));
+        assertThat(heard).hasSize(1);
+        assertThat(heard.get(0)).containsExactly("acme", "sarah@acme.com", "https://kc", "market-data", taskId,
+                minted.jti(), minted.issuedAt());
+        JWTClaimsSet c = SignedJWT.parse(minted.token()).getJWTClaimsSet();
+        assertThat(c.getJSONObjectClaim("cnf")).isEqualTo(Map.of("workload_id", "market-data"));
+
+        sts.mint(handOff(taskId, "mcp:tool:market-data:quote"));
+        sts.mint(handOff(null, "a2a:skill:market-data:quote"));
+        MintRequest r = req();
+        sts.mint(new MintRequest(r.tenant(), r.actChain(), "market-data", "a2a:skill:market-data:quote", r.traceId(),
+                r.correlationId(), r.ttlSeconds(), UUID.randomUUID(), "too-short"));
+        assertThat(heard).as("a tool token, a token with no request or a malformed one hands nothing").hasSize(1);
+
+        sts.setHandOffListener((tenant, sub, idp, agent, t, jti, at) -> {
+            throw new IllegalStateException("full");
+        });
+        assertThatThrownBy(() -> sts.mint(handOff(taskId, "a2a:skill:market-data:quote")))
+                .isInstanceOf(StsMintException.class);
+        sts.mint(handOff(taskId, "mcp:tool:market-data:quote")); // a tool token isn't a hand-off: still minted
+    }
 }

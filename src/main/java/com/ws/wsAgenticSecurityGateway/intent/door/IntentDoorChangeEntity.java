@@ -67,6 +67,13 @@ public class IntentDoorChangeEntity implements Persistable<UUID> {
     @Column(name = "time_zone", length = 64)
     private String timeZone;
 
+    /**
+     * What a new message does while an answer runs, after the change (build order step 73): ONE_AT_A_TIME, or null
+     * for the default, END_EARLIER.
+     */
+    @Column(name = "newer_message", length = 16)
+    private String newerMessage;
+
     /** The setting after the change: FOLLOW, OFF, WATCH or ON. */
     @Column(name = "to_setting", nullable = false, length = 8)
     private String toSetting;

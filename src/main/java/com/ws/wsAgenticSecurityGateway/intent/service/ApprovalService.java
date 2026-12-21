@@ -18,6 +18,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.door.NewerMessage;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
@@ -376,6 +377,9 @@ public class ApprovalService {
         // Whether the person's tenant is On, read on every list, so the console follows a switch without a new
         // sign-in. Waiting cards are listed in every state: a card can outlive a switch to Off.
         body.put("intent", checksOn(p.tenant(), appOf(p)) ? "on" : "off");
+        // What a new message does while an answer to an earlier one runs at the person's door (build order step 73),
+        // read on every list too, so the app follows a change without a new sign-in.
+        body.put("newerMessage", newerMessage(p.tenant(), appOf(p)).wire());
         body.put("signIn", signIn);
         body.put("approvals", cards);
         body.put("recent", recent(p, now));
@@ -1205,6 +1209,17 @@ public class ApprovalService {
     /** The app the person answers in: the default door's when the sign-in didn't say (older callers). */
     private String appOf(ApprovalGuard.Person p) {
         return p.client() != null ? p.client() : properties.getFrontDoorAzp();
+    }
+
+    /** What a new message does at the app's door (build order step 73): the default when doors aren't known. */
+    private NewerMessage newerMessage(String tenant, String app) {
+        DoorRegistry d = doors;
+        try {
+            NewerMessage m = d != null ? d.newerMessageOf(tenant, app) : null;
+            return m != null ? m : NewerMessage.END_EARLIER;
+        } catch (RuntimeException e) {
+            return NewerMessage.END_EARLIER;
+        }
     }
 
     /**

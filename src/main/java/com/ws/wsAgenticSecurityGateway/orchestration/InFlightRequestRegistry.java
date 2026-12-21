@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 
@@ -51,6 +52,31 @@ public class InFlightRequestRegistry {
         if (entry != null) {
             entry.setRunId(runId);
         }
+    }
+
+    /**
+     * The person's request a running call is a step of (build order step 73), so a door that takes one request at a time
+     * can tell whether a step of an earlier answer is still under way.
+     */
+    public void updateTask(String correlationId, UUID taskId) {
+        InFlightEntry entry = registry.get(correlationId);
+        if (entry != null) {
+            entry.setTaskId(taskId);
+        }
+    }
+
+    /** Whether a step of any of these requests is running in this gateway now (build order step 73). */
+    public boolean underWay(Collection<UUID> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) {
+            return false;
+        }
+        for (InFlightEntry e : registry.values()) {
+            UUID task = e.getTaskId();
+            if (task != null && taskIds.contains(task)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void updateClientSession(String correlationId, String clientSessionId) {
@@ -151,6 +177,8 @@ public class InFlightRequestRegistry {
         @lombok.Setter private volatile String clientSessionId;
         /** The run of the person's request this call belongs to, when it has one (build order step 13). */
         @lombok.Setter private volatile String runId;
+        /** The person's request this call is a step of, when it has one (build order step 73). */
+        @lombok.Setter private volatile UUID taskId;
         @lombok.Setter private volatile String requestArgs;
         @lombok.Setter private volatile String responseSummary;
         @lombok.Setter private volatile int responseContentCount;

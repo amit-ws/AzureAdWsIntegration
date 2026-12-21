@@ -17,6 +17,8 @@ import reactor.core.publisher.Mono;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,6 +53,16 @@ class StdioServerTransportLogTest {
         logger.setLevel(before);
     }
 
+    /**
+     * The lines logged so far. The transport logs from its own reader thread while the test reads; the appender adds
+     * each line holding its own lock, so a copy taken under that lock is whole.
+     */
+    private List<ILoggingEvent> seen() {
+        synchronized (lines) {
+            return new ArrayList<>(lines.list);
+        }
+    }
+
     @Test
     @DisplayName("an opening with a token, a call with inputs and a broken line: no value, token part or line in the log")
     void noValues() throws Exception {
@@ -72,11 +84,11 @@ class StdioServerTransportLogTest {
                 sessions, mock(GatewayAuditService.class));
         transport.connect(m -> Mono.empty()).subscribe();
         long until = System.currentTimeMillis() + 5_000;
-        while (System.currentTimeMillis() < until && lines.list.stream()
+        while (System.currentTimeMillis() < until && seen().stream()
                 .noneMatch(e -> e.getFormattedMessage().contains("cleaned up after pipe close"))) {
             Thread.sleep(20);
         }
-        String all = lines.list.stream().map(e -> e.getFormattedMessage()
+        String all = seen().stream().map(e -> e.getFormattedMessage()
                         + (e.getThrowableProxy() == null ? "" : " " + e.getThrowableProxy().getMessage()))
                 .collect(Collectors.joining("\n"));
         assertThat(all).contains("cleaned up after pipe close").contains("Request tools/call (id 2)")

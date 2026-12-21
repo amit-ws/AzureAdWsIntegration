@@ -1537,6 +1537,42 @@ class TaskStoreTest {
         }
 
         @Test
+        @DisplayName("step 73: a person's live requests in a conversation at a door: active, within their time and "
+                + "made since the look-back, each checked against its seal; none when a part is missing")
+        void live() {
+            TaskStore.Created a = made("t73-1", CHAT, 1_000L, NOW);
+            TaskStore.Created b = made("t73-2", CHAT, 2_000L, NOW.plusSeconds(10));
+            assertThat(store.stop(b.ref().id(), TaskStore.STOP_PERSON, NOW.plusSeconds(11))).isTrue();
+            TaskStore.Created c = made("t73-3", CHAT, 3_000L, NOW.plusSeconds(20));
+            assertThat(store.supersede(c.ref().id(), NOW.plusSeconds(21))).isTrue();
+            made("t73-4", "chat-2", 4_000L, NOW.plusSeconds(30)); // another conversation
+            TaskStore.Created e = made("t73-5", CHAT, 5_000L, NOW.plusSeconds(40));
+
+            assertThat(store.liveInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, NOW.minusSeconds(60),
+                    NOW.plusSeconds(50))).extracting(t -> t.id()).containsExactly(e.ref().id(), a.ref().id());
+            assertThat(store.liveInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, NOW.plusSeconds(5),
+                    NOW.plusSeconds(50))).as("made before the look-back: left out").extracting(t -> t.id())
+                    .containsExactly(e.ref().id());
+            Instant aEnds = Instant.ofEpochSecond(a.envelope().exp());
+            assertThat(store.liveInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, NOW.minusSeconds(60),
+                    aEnds)).as("past its time").extracting(t -> t.id()).doesNotContain(a.ref().id());
+            assertThat(store.liveInConversation("tenant-a", "sub-1", "https://other.example/realms/r",
+                    "agent-console", CHAT, NOW.minusSeconds(60), NOW.plusSeconds(50)))
+                    .as("the same account at another sign-in provider is another person").isEmpty();
+            assertThat(store.liveInConversation("tenant-a", "sub-1", IDP, "support-portal", CHAT, NOW.minusSeconds(60),
+                    NOW.plusSeconds(50))).as("another door").isEmpty();
+
+            rows.get(a.ref().id()).setStatusReason("planted"); // its status changed outside the gateway
+            assertThat(store.liveInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, NOW.minusSeconds(60),
+                    NOW.plusSeconds(50))).extracting(t -> t.id()).containsExactly(e.ref().id());
+
+            assertThat(store.liveInConversation(null, "sub-1", IDP, "agent-console", CHAT, NOW, NOW)).isEmpty();
+            assertThat(store.liveInConversation("tenant-a", "sub-1", null, "agent-console", CHAT, NOW, NOW)).isEmpty();
+            assertThat(store.liveInConversation("tenant-a", "sub-1", IDP, "agent-console", null, NOW, NOW)).isEmpty();
+            assertThat(store.liveInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, null, NOW)).isEmpty();
+        }
+
+        @Test
         @DisplayName("which came first: by the message's time when both say, else by when each was made; the same "
                 + "moment is neither")
         void earlier() {

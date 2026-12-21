@@ -205,6 +205,9 @@ public final class StepWords {
             if ("EXPIRED".equals(status)) {
                 return words.reason(ReasonCode.REQUEST_HAD_ENDED);
             }
+            if ("AGENT_MOVED_ON".equals(status)) {
+                return words.reason(ReasonCode.ASSISTANT_MOVED_ON); // build order step 73
+            }
             return words.reason("STOPPED".equals(status) || "REVOKED".equals(status) ? ReasonCode.REQUEST_HAD_STOPPED
                     : ReasonCode.NO_CURRENT_REQUEST);
         }

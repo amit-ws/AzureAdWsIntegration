@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.door.NewerMessage;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
@@ -11,6 +12,7 @@ import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
@@ -20,6 +22,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.run.FrontDoorTokens;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunService;
+import com.ws.wsAgenticSecurityGateway.orchestration.InFlightRequestRegistry;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
@@ -35,6 +38,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -132,10 +136,6 @@ public class FrontDoorTaskBinder {
         this.facts = facts;
     }
 
-    /**
-     * M1: a Stop the person pressed before the turn's request existed is applied as soon as the request is made or
-     * found, so the step that follows sees a stopped request. Optional, so tests can leave it out.
-     */
     /** Build order step 72: a newer message ends the old request. Optional, for tests. */
     private volatile NewerMessageService newer;
 
@@ -144,6 +144,21 @@ public class FrontDoorTaskBinder {
         this.newer = newer;
     }
 
+    /**
+     * Build order step 73: the calls running in this gateway, so a door that takes one request at a time can tell
+     * whether a step of an earlier answer is still under way. Optional, for tests.
+     */
+    private volatile InFlightRequestRegistry inFlight;
+
+    @Autowired(required = false)
+    public void setInFlightRegistry(InFlightRequestRegistry inFlight) {
+        this.inFlight = inFlight;
+    }
+
+    /**
+     * M1: a Stop the person pressed before the turn's request existed is applied as soon as the request is made or
+     * found, so the step that follows sees a stopped request. Optional, so tests can leave it out.
+     */
     @Autowired(required = false)
     public void setRequestStopService(RequestStopService stops) {
         this.stops = stops;
@@ -276,6 +291,22 @@ public class FrontDoorTaskBinder {
                 return;
             }
 
+            // Sealed with the request since build order step 72: the conversation the console turn belongs to.
+            String conversation = str(attrs.get(RequestAttributeKeys.CONVERSATION_ID));
+            if (!TurnWords.validConversationId(conversation)) {
+                conversation = null;
+            }
+            if (conversation != null && earlierRunning(tenant, sub, idp, azp, conversation, words.turnId())) {
+                // Build order step 73: a door that takes one request at a time makes no request for a new message
+                // while a step of the answer to the person's earlier message in the same conversation is under way.
+                // Not counted as a new message: nothing was read.
+                hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.REFUSED,
+                        "the answer to an earlier message in this conversation is still running"));
+                log.info("Front door: turn {} came while a step of an earlier answer in its conversation is under way, "
+                        + "at a door that takes one request at a time; no task", words.turnId());
+                noteNoTask(hop, tenant, ReaderCauses.EARLIER_RUNNING);
+                return;
+            }
             if (!captureLimiter.tryAcquire(tenant + "\u0000" + sub,
                     properties.getCapture().getMaxNewTasksPerPersonPerMinute(), System.currentTimeMillis())) {
                 hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.REFUSED,
@@ -302,10 +333,6 @@ public class FrontDoorTaskBinder {
             String traceHint = hop.traceId() != null && hop.traceId().length() <= MAX_TRACE_HINT ? hop.traceId() : null;
             // Sealed with it (build order step 65): a person made it, through this door, read with this form. Since
             // build order step 72 also the conversation the console turn belongs to and when its message came.
-            String conversation = str(attrs.get(RequestAttributeKeys.CONVERSATION_ID));
-            if (!TurnWords.validConversationId(conversation)) {
-                conversation = null;
-            }
             Long sentAt = conversation != null && attrs.get(RequestAttributeKeys.MESSAGE_AT) instanceof Long at
                     && at > 0 ? at : null;
             TaskStore.Created made = taskStore.createTask(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
@@ -349,6 +376,30 @@ public class FrontDoorTaskBinder {
                     e.getClass().getSimpleName());
             noteNoTask(hop, tenant, ReaderCauses.NOT_SAVED);
         }
+    }
+
+    /**
+     * Build order step 73: whether the person's message in this conversation at this app's door must wait. Only at a
+     * door that takes one request at a time, and only while a step of one of the person's live requests in the same
+     * conversation there (made in the last day) is running in this gateway; then every later call of the same turn
+     * waits too, so a message is refused whole, never partly run. Between two steps of an answer the gateway can't
+     * tell it is still running: the app holds the message for that time (the console does).
+     */
+    private boolean earlierRunning(String tenant, String sub, String idp, String azp, String conversation,
+                                   String turnId) {
+        DoorRegistry d = doors;
+        InFlightRequestRegistry running = inFlight;
+        if (d == null || running == null || d.newerMessageOf(tenant, azp) != NewerMessage.ONE_AT_A_TIME) {
+            return false;
+        }
+        RunService r = runs;
+        if (r != null && r.waitedForEarlier(tenant, sub, azp, turnId)) {
+            return true;
+        }
+        Instant now = Instant.now();
+        List<UUID> live = taskStore.liveInConversation(tenant, sub, idp, azp, conversation,
+                now.minus(NewerMessageService.LOOK_BACK), now).stream().map(StoredTask::id).toList();
+        return running.underWay(live);
     }
 
     /**
@@ -544,11 +595,39 @@ public class FrontDoorTaskBinder {
             }
             hop.setTaskRef(new TaskRef(taskId, sealed.get().s256()));
             hop.setSealOutcome(new SealOutcome(SealOutcome.Outcome.CARRIED, null, taskId));
+            hop.setCarriedToken(carriedToken(raw));
             log.info("Seal: task {} carried on '{}'", taskId, hop.publicName());
         } catch (RuntimeException e) {
             hop.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.MALFORMED, e.getClass().getSimpleName()));
             log.warn("Seal: could not read the task from the caller's token ({})", e.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * Build order step 73: the agent a gateway token is bound to, its id and when it was issued, for the rule that an
+     * agent can't pick between the person's live requests. Null for a token bound to no agent.
+     */
+    static CarriedToken carriedToken(Map<?, ?> raw) {
+        if (raw == null || !(raw.get("cnf") instanceof Map<?, ?> cnf)
+                || !(cnf.get("workload_id") instanceof String agent) || agent.isBlank()) {
+            return null;
+        }
+        String jti = raw.get("jti") instanceof String j && !j.isBlank() ? j : null;
+        return new CarriedToken(agent, jti, instant(raw.get("iat")));
+    }
+
+    /** A token time as the sign-in reader left it: an instant, a date, or seconds since 1970; null otherwise. */
+    private static Instant instant(Object value) {
+        if (value instanceof Instant i) {
+            return i;
+        }
+        if (value instanceof java.util.Date d) {
+            return d.toInstant();
+        }
+        if (value instanceof Number n) {
+            return Instant.ofEpochSecond(n.longValue());
+        }
+        return null;
     }
 
     /**

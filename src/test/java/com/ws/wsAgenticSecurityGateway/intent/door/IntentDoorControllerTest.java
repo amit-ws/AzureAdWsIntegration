@@ -136,7 +136,7 @@ class IntentDoorControllerTest {
                 .thenReturn(new DoorRegistry.Saved(direct));
         ResponseEntity<?> r = controller.add(signedIn(), "req-1", new IntentDoorController.DoorRequest(
                 "mcp-client-stateful", "Direct tool calls", false, "agent-console", "follow",
-                "Direct calls from CLI", null));
+                "Direct calls from CLI", null, null));
         assertThat(r.getStatusCode().value()).isEqualTo(201);
         assertThat(r.getHeaders().getETag()).isEqualTo("\"v1\"");
         assertThat(body(r)).containsEntry("id", DIRECT_ID.toString());
@@ -144,22 +144,22 @@ class IntentDoorControllerTest {
         when(doors.add(eq(TENANT), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Invalid(DoorRegistry.BAD_NAME));
         ResponseEntity<?> bad = controller.add(signedIn(), null, new IntentDoorController.DoorRequest("x", "",
-                false, null, "on", "a good reason here", null));
+                false, null, "on", "a good reason here", null, null));
         assertThat(bad.getStatusCode().value()).isEqualTo(400);
         assertThat(body(bad)).containsEntry("error", DoorRegistry.BAD_NAME);
 
         when(doors.add(eq(TENANT), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Refused(DoorRegistry.EXISTS));
         assertThat(controller.add(signedIn(), "bad id with spaces", new IntentDoorController.DoorRequest("x", "X",
-                false, null, "on", "a good reason here", null)).getStatusCode().value()).isEqualTo(409);
+                false, null, "on", "a good reason here", null, null)).getStatusCode().value()).isEqualTo(409);
 
         when(doors.add(eq(TENANT), any(), any(), any(), any())).thenReturn(new DoorRegistry.NotLinked());
         assertThat(controller.add(signedIn(), null, new IntentDoorController.DoorRequest("x", "X", false, null,
-                "on", "a good reason here", null)).getStatusCode().value()).isEqualTo(403);
+                "on", "a good reason here", null, null)).getStatusCode().value()).isEqualTo(403);
 
         when(doors.add(eq(TENANT), any(), any(), any(), any())).thenReturn(new DoorRegistry.Unavailable());
         ResponseEntity<?> down = controller.add(signedIn(), null, new IntentDoorController.DoorRequest("x", "X",
-                false, null, "on", "a good reason here", null));
+                false, null, "on", "a good reason here", null, null));
         assertThat(down.getStatusCode().value()).isEqualTo(503);
         assertThat(down.getHeaders().getFirst("Retry-After")).isEqualTo("5");
         assertThat(controller.add(signedIn(), null, null).getStatusCode().value()).isEqualTo(400);
@@ -183,7 +183,7 @@ class IntentDoorControllerTest {
         when(doors.change(eq(TENANT), eq(DIRECT_ID), eq(2L), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Invalid(DoorRegistry.BAD_ZONE));
         ResponseEntity<?> bad = controller.change(signedIn(), DIRECT_ID, "\"v2\"", null,
-                new IntentDoorController.DoorRequest(null, null, null, null, null, "a good reason here", "IST"));
+                new IntentDoorController.DoorRequest(null, null, null, null, null, "a good reason here", "IST", null));
         assertThat(bad.getStatusCode().value()).isEqualTo(400);
         assertThat(body(bad)).containsEntry("error", DoorRegistry.BAD_ZONE);
         verify(doors).change(eq(TENANT), eq(DIRECT_ID), eq(2L), argThat(e -> "IST".equals(e.timeZone())), any(),
@@ -191,11 +191,44 @@ class IntentDoorControllerTest {
     }
 
     @Test
+    @DisplayName("step 73: what a new message does: shown on the list (end-earlier when the door has none), passed on "
+            + "as the admin wrote it, and a value the gateway doesn't know refused in plain words")
+    void newerMessage() {
+        DoorRegistry.Door holds = new DoorRegistry.Door(DIRECT_ID, TENANT, "support-portal", "Support portal", true,
+                "support-portal", DoorSetting.FOLLOW, true, 2L, Instant.parse("2026-12-21T04:20:00Z"), "sub-1",
+                "gw-admin", "One answer at a time", true, null, NewerMessage.ONE_AT_A_TIME);
+        when(doors.doors(TENANT)).thenReturn(List.of(console, holds));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) body(controller.list(signedIn())).get("doors");
+        assertThat(rows.get(0)).containsEntry("newerMessage", "end-earlier");
+        assertThat(rows.get(1)).containsEntry("newerMessage", "one-at-a-time");
+
+        when(doors.byId(TENANT, DIRECT_ID)).thenReturn(Optional.of(holds));
+        when(doors.change(eq(TENANT), eq(DIRECT_ID), eq(2L), any(), any(), any(), any()))
+                .thenReturn(new DoorRegistry.Invalid(DoorRegistry.BAD_NEWER));
+        ResponseEntity<?> bad = controller.change(signedIn(), DIRECT_ID, "\"v2\"", null,
+                new IntentDoorController.DoorRequest(null, null, null, null, null, "a good reason here", null,
+                        "queue"));
+        assertThat(bad.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(bad)).containsEntry("error", DoorRegistry.BAD_NEWER);
+        verify(doors).change(eq(TENANT), eq(DIRECT_ID), eq(2L), argThat(e -> "queue".equals(e.newerMessage())), any(),
+                any(), any());
+
+        when(doors.add(eq(TENANT), any(), any(), any(), any())).thenReturn(new DoorRegistry.Saved(holds));
+        ResponseEntity<?> added = controller.add(signedIn(), null, new IntentDoorController.DoorRequest(
+                "support-portal", "Support portal", true, null, "follow", "One answer at a time", null,
+                "one-at-a-time"));
+        assertThat(added.getStatusCode().value()).isEqualTo(201);
+        assertThat(body(added)).containsEntry("newerMessage", "one-at-a-time");
+        verify(doors).add(eq(TENANT), argThat(e -> "one-at-a-time".equals(e.newerMessage())), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("changing or removing a door needs the version it was read at: none 428, an old one 412 with the door "
             + "now")
     void versions() {
         assertThat(controller.change(signedIn(), DIRECT_ID, null, null, new IntentDoorController.DoorRequest(null,
-                null, null, null, "on", "a good reason here", null)).getStatusCode().value()).isEqualTo(428);
+                null, null, null, "on", "a good reason here", null, null)).getStatusCode().value()).isEqualTo(428);
         assertThat(controller.change(signedIn(), DIRECT_ID, "W/\"v1\"", null, null).getStatusCode().value())
                 .isEqualTo(428);
         assertThat(controller.remove(signedIn(), DIRECT_ID, "*", null, null).getStatusCode().value()).isEqualTo(428);
@@ -204,7 +237,7 @@ class IntentDoorControllerTest {
         when(doors.change(eq(TENANT), eq(DIRECT_ID), eq(0L), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Conflict(direct));
         ResponseEntity<?> stale = controller.change(signedIn(), DIRECT_ID, "\"v0\"", "req-2",
-                new IntentDoorController.DoorRequest(null, null, null, null, "on", "a good reason here", null));
+                new IntentDoorController.DoorRequest(null, null, null, null, "on", "a good reason here", null, null));
         assertThat(stale.getStatusCode().value()).isEqualTo(412);
         assertThat(stale.getHeaders().getETag()).isEqualTo("\"v1\"");
         assertThat(body(stale)).containsEntry("error", IntentDoorController.CHANGED_ELSEWHERE);
@@ -212,7 +245,8 @@ class IntentDoorControllerTest {
         when(doors.change(eq(TENANT), eq(DIRECT_ID), eq(1L), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Saved(direct));
         assertThat(controller.change(signedIn(), DIRECT_ID, "\"v1\"", null, new IntentDoorController.DoorRequest(
-                null, null, null, null, "on", "a good reason here", null)).getStatusCode().value()).isEqualTo(200);
+                        null, null, null, null, "on", "a good reason here", null, null))
+                .getStatusCode().value()).isEqualTo(200);
 
         when(doors.remove(eq(TENANT), eq(DIRECT_ID), eq(1L), anyString(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.Refused(DoorRegistry.DEFAULT_REMOVE));
@@ -224,7 +258,8 @@ class IntentDoorControllerTest {
         when(doors.change(eq(TENANT), eq(CONSOLE_ID), eq(1L), any(), any(), any(), any()))
                 .thenReturn(new DoorRegistry.NotFound());
         assertThat(controller.change(signedIn(), CONSOLE_ID, "\"v1\"", null, new IntentDoorController.DoorRequest(
-                null, null, null, null, "on", "a good reason here", null)).getStatusCode().value()).isEqualTo(404);
+                        null, null, null, null, "on", "a good reason here", null, null))
+                .getStatusCode().value()).isEqualTo(404);
     }
 
     @Test

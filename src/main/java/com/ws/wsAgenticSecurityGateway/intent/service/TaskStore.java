@@ -111,6 +111,8 @@ public class TaskStore implements TaskKeyIds {
      * Its later steps are refused; an action the person approves on one of its exact-action cards still runs once.
      */
     static final String SUPERSEDED = "SUPERSEDED";
+    /** An id no request has (build order step 73): leaves no request out of a conversation query. */
+    static final UUID NO_TASK = new UUID(0L, 0L);
     /** Why a request was ended by a newer message: kept in its status reason, sealed with its status (step 72). */
     public static final String END_NEWER_MESSAGE = "ended by a newer message";
     /** The most earlier requests one newer message ends, or looks at for cards to replace, at once (step 72). */
@@ -544,17 +546,43 @@ public class TaskStore implements TaskKeyIds {
                 || isBlank(n.tenant()) || since == null) {
             return List.of();
         }
-        String conversation = n.seal().conversation();
-        List<IntentTaskEntity> rows = repository.findInConversation(n.tenant(), n.owner().sub(), n.owner().azp(),
-                conversation, utc(since.getEpochSecond()), id, PageRequest.of(0, MOST_IN_CONVERSATION));
+        return inConversation(n.tenant(), n.owner().sub(), n.owner().idp(), n.owner().azp(), n.seal().conversation(),
+                since, id);
+    }
+
+    /**
+     * Build order step 73: a person's live requests in a conversation at a door, before a new message there makes its
+     * own: active and not past their time, each verified and checked against its seal as
+     * {@link #othersInConversation} checks them, made less long ago than {@code since}. Empty when any part is missing.
+     */
+    public List<StoredTask> liveInConversation(String tenant, String sub, String idp, String azp, String conversation,
+                                               Instant since, Instant now) {
+        if (isBlank(tenant) || sub == null || idp == null || azp == null || conversation == null || since == null
+                || now == null) {
+            return List.of();
+        }
+        List<StoredTask> out = new ArrayList<>();
+        for (StoredTask t : inConversation(tenant, sub, idp, azp, conversation, since, null)) {
+            if (ACTIVE.equals(t.status()) && now.getEpochSecond() < t.envelope().exp()) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    /** The person's requests in a conversation at a door, other than {@code except}, as their seals put them there. */
+    private List<StoredTask> inConversation(String tenant, String sub, String idp, String azp, String conversation,
+                                            Instant since, UUID except) {
+        // A request id no request has stands for "none left out" in the query.
+        UUID left = except != null ? except : NO_TASK;
+        List<IntentTaskEntity> rows = repository.findInConversation(tenant, sub, azp, conversation,
+                utc(since.getEpochSecond()), left, PageRequest.of(0, MOST_IN_CONVERSATION));
         List<StoredTask> out = new ArrayList<>();
         for (IntentTaskEntity row : rows) {
-            Optional<StoredTask> t = verifiedInTenant(row, n.tenant());
+            Optional<StoredTask> t = verifiedInTenant(row, tenant);
             TaskEnvelope e = t.map(StoredTask::envelope).orElse(null);
-            boolean same = e != null && e.owner() != null && n.owner().sub() != null
-                    && n.owner().sub().equals(e.owner().sub()) && n.owner().idp() != null
-                    && n.owner().idp().equals(e.owner().idp()) && n.owner().azp() != null
-                    && n.owner().azp().equals(e.owner().azp())
+            boolean same = e != null && e.owner() != null && sub != null && sub.equals(e.owner().sub())
+                    && idp != null && idp.equals(e.owner().idp()) && azp != null && azp.equals(e.owner().azp())
                     && e.seal() != null && conversation.equals(e.seal().conversation())
                     && TaskStatusSeal.matches(crypto, row);
             if (!same) {

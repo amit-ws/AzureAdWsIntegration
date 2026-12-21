@@ -338,6 +338,9 @@ class OffToOnFailClosedTest {
         UUID run = first.runId();
         TaskRef task = first.taskRef();
         assertThat(task).isNotNull();
+        // step 73: a running call names its request too, so a door taking one request at a time can tell it's under way
+        org.mockito.Mockito.verify(inFlight).updateTask(org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(task.id()));
 
         mode.set(IntentMode.OFF);
         quote(console("turn-1"));

@@ -773,4 +773,21 @@ class RunServiceTest {
                     NOW);
         }
     }
+
+    @Test
+    @DisplayName("step 73: a turn refused while an earlier answer ran is known as such for its later calls; any other "
+            + "reason, none, or a record that can't be read is not")
+    void waitedForEarlier() {
+        RunKey key = new RunKey("acme", "sub-1", "agent-console", "turn-9");
+        when(store.noTaskCause(key)).thenReturn(java.util.Optional.of(
+                com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses.EARLIER_RUNNING));
+        assertThat(runs.waitedForEarlier("acme", "sub-1", "agent-console", "turn-9")).isTrue();
+        when(store.noTaskCause(key)).thenReturn(java.util.Optional.of(
+                com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses.TOO_MANY_MESSAGES));
+        assertThat(runs.waitedForEarlier("acme", "sub-1", "agent-console", "turn-9")).isFalse();
+        when(store.noTaskCause(key)).thenReturn(java.util.Optional.empty());
+        assertThat(runs.waitedForEarlier("acme", "sub-1", "agent-console", "turn-9")).isFalse();
+        when(store.noTaskCause(key)).thenThrow(new IllegalStateException("db down"));
+        assertThat(runs.waitedForEarlier("acme", "sub-1", "agent-console", "turn-9")).isFalse();
+    }
 }

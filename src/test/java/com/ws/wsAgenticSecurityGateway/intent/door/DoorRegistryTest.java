@@ -655,4 +655,97 @@ class DoorRegistryTest {
         assertThat(r.zoneOf("acme", "no-such-app")).isEqualTo(ZoneOffset.UTC);
         assertThat(DoorRegistry.zoneOrUtc("Gone/Zone")).as("a stored name no longer known").isEqualTo(ZoneOffset.UTC);
     }
+
+    private static DoorRegistry.Edit newer(String newerMessage, Boolean words) {
+        return new DoorRegistry.Edit(null, null, words, null, null, REASON, null, newerMessage);
+    }
+
+    @Test
+    @DisplayName("step 73: a door ends earlier steps until it takes one request at a time; only a door that takes words "
+            + "can, anything else is refused with nothing written; it is kept in the door's history")
+    void newerMessage() {
+        DoorRegistry r = started();
+        DoorRegistry.Door console = r.door("acme", CONSOLE).orElseThrow();
+        assertThat(console.newerMessage()).isNull();
+        assertThat(console.newerMessageShown()).isEqualTo(NewerMessage.END_EARLIER);
+        assertThat(r.newerMessageOf("acme", CONSOLE)).isEqualTo(NewerMessage.END_EARLIER);
+        assertThat(r.newerMessageOf("acme", "no-such-app")).as("an app with no door").isEqualTo(NewerMessage.END_EARLIER);
+
+        DoorRegistry.Door portal = saved(r.add("acme", new DoorRegistry.Edit(PORTAL, "Support portal", true, null,
+                "on", REASON, null, "one-at-a-time"), "s", "n", null));
+        assertThat(portal.newerMessage()).isEqualTo(NewerMessage.ONE_AT_A_TIME);
+        assertThat(rows.get(portal.id()).getNewerMessage()).isEqualTo("ONE_AT_A_TIME");
+        assertThat(entries.get(entries.size() - 1).getChanges()).isEqualTo("name,words,channel,setting,new messages");
+        assertThat(entries.get(entries.size() - 1).getNewerMessage()).isEqualTo("ONE_AT_A_TIME");
+        assertThat(r.newerMessageOf("acme", PORTAL)).isEqualTo(NewerMessage.ONE_AT_A_TIME);
+
+        int before = entries.size();
+        for (String bad : List.of("queue", "one at a time", "ONE-AT-A-TIME!", "reject")) {
+            assertThat(r.change("acme", portal.id(), 1L, newer(bad, null), "s", "n", null)).as(bad)
+                    .isEqualTo(new DoorRegistry.Invalid(DoorRegistry.BAD_NEWER));
+        }
+        assertThat(r.change("acme", portal.id(), 1L, newer(null, false), "s", "n", null))
+                .as("a door that stops taking words can't keep holding messages")
+                .isEqualTo(new DoorRegistry.Invalid(DoorRegistry.NEWER_NEEDS_WORDS));
+        assertThat(entries).hasSize(before);
+        DoorRegistry.Door direct = addDirect(r, "on");
+        before = entries.size();
+        assertThat(r.change("acme", direct.id(), 1L, newer("one-at-a-time", null), "s", "n", null))
+                .as("a door with no words has no messages to hold")
+                .isEqualTo(new DoorRegistry.Invalid(DoorRegistry.NEWER_NEEDS_WORDS));
+        assertThat(entries).hasSize(before);
+
+        assertThat(r.change("acme", portal.id(), 1L, newer(" ONE_AT_A_TIME ", null), "s", "n", null))
+                .isInstanceOf(DoorRegistry.Unchanged.class);
+        DoorRegistry.Door watched = saved(r.change("acme", portal.id(), 1L, edit(null, null, null, null, "watch"), "s",
+                "n", null));
+        assertThat(watched.newerMessage()).as("an edit that doesn't name it keeps it")
+                .isEqualTo(NewerMessage.ONE_AT_A_TIME);
+        DoorRegistry.Door ends = saved(r.change("acme", portal.id(), 2L, newer("end-earlier", null), "s", "n",
+                "req-n"));
+        assertThat(ends.newerMessage()).isNull();
+        assertThat(rows.get(portal.id()).getNewerMessage()).isNull();
+        assertThat(entries.get(entries.size() - 1).getChanges()).isEqualTo("new messages");
+        assertThat(r.change("acme", portal.id(), 3L, newer(" ", null), "s", "n", null))
+                .as("blank is the default").isInstanceOf(DoorRegistry.Unchanged.class);
+        DoorRegistry.Door again = saved(r.change("acme", portal.id(), 3L, newer("one-at-a-time", null), "s", "n",
+                null));
+        assertThat(r.history("acme", portal.id(), 10, null)).extracting(DoorRegistry.HistoryEntry::newerMessage)
+                .containsExactly("one-at-a-time", "end-earlier", "one-at-a-time", "one-at-a-time");
+        assertThat(r.newerMessageOf("acme", PORTAL)).isEqualTo(NewerMessage.ONE_AT_A_TIME);
+
+        // the console may hold messages too; removing a door puts its app back to the default
+        saved(r.remove("acme", again.id(), 4L, REASON, "s", "n", null));
+        assertThat(r.newerMessageOf("acme", PORTAL)).isEqualTo(NewerMessage.END_EARLIER);
+        assertThat(saved(r.change("acme", console.id(), console.version(), newer("one-at-a-time", null), "s", "n",
+                null)).newerMessage()).isEqualTo(NewerMessage.ONE_AT_A_TIME);
+    }
+
+    @Test
+    @DisplayName("step 73: a stored row whose new-message choice disagrees with its history is flagged")
+    void newerMessageOutside() {
+        DoorRegistry r = started();
+        DoorRegistry.Door portal = saved(r.add("acme", new DoorRegistry.Edit(PORTAL, "Support portal", true, null,
+                "on", REASON), "s", "n", null));
+        rows.get(portal.id()).setNewerMessage("ONE_AT_A_TIME"); // changed in the database, not through the gateway
+        r.refresh();
+        assertThat(r.changedOutside(portal.id())).isTrue();
+        assertThat(r.newerMessageOf("acme", PORTAL)).as("the history decides").isEqualTo(NewerMessage.END_EARLIER);
+    }
+
+    @Test
+    @DisplayName("step 73: the choice reads in any case, with dashes or underscores; stored values the code doesn't "
+            + "know read as the default")
+    void newerMessageNames() {
+        assertThat(NewerMessage.END_EARLIER.wire()).isEqualTo("end-earlier");
+        assertThat(NewerMessage.ONE_AT_A_TIME.wire()).isEqualTo("one-at-a-time");
+        assertThat(NewerMessage.parse(" One_At_A_Time ")).contains(NewerMessage.ONE_AT_A_TIME);
+        assertThat(NewerMessage.parse("END-EARLIER")).contains(NewerMessage.END_EARLIER);
+        assertThat(NewerMessage.parse("")).isEmpty();
+        assertThat(NewerMessage.parse(null)).isEmpty();
+        assertThat(NewerMessage.parse("enqueue")).isEmpty();
+        assertThat(NewerMessage.stored(null)).isEqualTo(NewerMessage.END_EARLIER);
+        assertThat(NewerMessage.stored("SOMETHING_NEW")).isEqualTo(NewerMessage.END_EARLIER);
+        assertThat(NewerMessage.stored("ONE_AT_A_TIME")).isEqualTo(NewerMessage.ONE_AT_A_TIME);
+    }
 }

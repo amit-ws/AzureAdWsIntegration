@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.orchestration.model;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
@@ -43,6 +44,7 @@ public final class Hop {
                                                 // carried from a token the gateway issued (piece 6)
     private volatile WordsOutcome wordsOutcome; // intent: what the front door did with the person's words
     private volatile SealOutcome sealOutcome;   // intent: what was found sealed into the caller's token (piece 6)
+    private volatile CarriedToken carriedToken; // intent: the agent-bound token the request came on (step 73)
     private volatile IntentReservation intentReservation; // intent: counts this step reserved (piece 7)
     private volatile boolean dispatched;        // the call was handed to the downstream server or agent
     private volatile boolean resultOk;          // ...and came back without an error
@@ -135,6 +137,15 @@ public final class Hop {
 
     /** Set by the front door. */
     public void setSealOutcome(SealOutcome sealOutcome) { this.sealOutcome = sealOutcome; }
+
+    /**
+     * Intent: the token bound to an agent that this step's request came on (build order step 73), or null when the
+     * request came another way (the person's own sign-in, or a token bound to no agent).
+     */
+    public CarriedToken carriedToken() { return carriedToken; }
+
+    /** Set by the front door. */
+    public void setCarriedToken(CarriedToken carriedToken) { this.carriedToken = carriedToken; }
 
     /** Intent: what this step reserved in its task's counters (piece 7), or null. */
     public IntentReservation intentReservation() { return intentReservation; }

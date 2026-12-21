@@ -1253,4 +1253,104 @@ class FrontDoorTaskBinderTest {
         b.put(RequestAttributeKeys.CONVERSATION_ID, "chat-7");
         assertThat(bind(b).outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
     }
+
+    // ── One request at a time (build order step 73) ────────────────────────────────────────────────────────
+
+    /** The person's live request in chat-7, and a door that takes one request at a time when {@code oneAtATime}. */
+    private com.ws.wsAgenticSecurityGateway.orchestration.InFlightRequestRegistry oneAtATime(boolean oneAtATime,
+                                                                                            UUID earlier) {
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.takesWords("amitdev.local", "agent-console")).thenReturn(true);
+        when(doors.newerMessageOf("amitdev.local", "agent-console")).thenReturn(oneAtATime
+                ? com.ws.wsAgenticSecurityGateway.intent.door.NewerMessage.ONE_AT_A_TIME
+                : com.ws.wsAgenticSecurityGateway.intent.door.NewerMessage.END_EARLIER);
+        binder.setDoorRegistry(doors);
+        com.ws.wsAgenticSecurityGateway.intent.model.StoredTask live =
+                mock(com.ws.wsAgenticSecurityGateway.intent.model.StoredTask.class);
+        when(live.id()).thenReturn(earlier);
+        when(store.liveInConversation(eq("amitdev.local"), eq(SUB), eq(IDP), eq("agent-console"), eq("chat-7"),
+                any(), any())).thenReturn(List.of(live));
+        com.ws.wsAgenticSecurityGateway.orchestration.InFlightRequestRegistry inFlight =
+                new com.ws.wsAgenticSecurityGateway.orchestration.InFlightRequestRegistry();
+        binder.setInFlightRegistry(inFlight);
+        return inFlight;
+    }
+
+    private Map<String, Object> inChat7(String turn) {
+        Map<String, Object> a = consoleAttrs();
+        a.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, turn));
+        a.put(RequestAttributeKeys.CONVERSATION_ID, "chat-7");
+        return a;
+    }
+
+    @Test
+    @DisplayName("step 73: at a door that takes one request at a time, a new message gets no request while a step of "
+            + "the earlier answer in its conversation is under way; nothing is read, and the reason is noted")
+    void earlierRunning() {
+        RunService runs = mock(RunService.class);
+        binder.setRunService(runs);
+        when(runs.linkTask(any(), any(), any())).thenReturn(RunService.TaskLink.LINKED);
+        UUID earlier = UUID.randomUUID();
+        var inFlight = oneAtATime(true, earlier);
+        inFlight.register("corr-1", "alphavantage_GLOBAL_QUOTE", "av", "GLOBAL_QUOTE", "s-1", "1", "advisor", "1");
+        inFlight.updateTask("corr-1", earlier);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        Hop h = hop(inChat7("2d8f6a1e-3b4c-4d5e-8f9a-0b1c2d3e4f5a"));
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REFUSED);
+        assertThat(h.wordsOutcome().detail()).contains("still running");
+        assertThat(h.taskRef()).isNull();
+        verify(runs).noteNoTask(eq(h), eq("amitdev.local"), eq(ReaderCauses.EARLIER_RUNNING), any());
+        verify(store, never()).createTask(any(), any());
+        verifyNoInteractions(capture);
+
+        // Once the step ends, the next message gets its request (and ends the earlier one, as step 72 says).
+        inFlight.complete("corr-1");
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+        assertThat(bind(inChat7("6e5d4c3b-2a19-4f8e-9d7c-6b5a4f3e2d1c")).outcome())
+                .isEqualTo(WordsOutcome.Outcome.CREATED);
+    }
+
+    @Test
+    @DisplayName("step 73: a message refused while the earlier answer ran stays refused for all its calls, so it never "
+            + "runs in part")
+    void refusedWhole() {
+        RunService runs = mock(RunService.class);
+        binder.setRunService(runs);
+        oneAtATime(true, UUID.randomUUID()); // nothing under way now
+        when(runs.waitedForEarlier("amitdev.local", SUB, "agent-console", "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d"))
+                .thenReturn(true);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        Hop later = hop(inChat7("7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d"));
+        binder.bind(later, humanRoot(SUB, true), "amitdev.local");
+        assertThat(later.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REFUSED);
+        verify(store, never()).createTask(any(), any());
+    }
+
+    @Test
+    @DisplayName("step 73: a door that ends earlier steps, a message with no conversation, and a request with nothing "
+            + "under way all get their request as before")
+    void notHeld() {
+        UUID earlier = UUID.randomUUID();
+        var inFlight = oneAtATime(false, earlier);
+        inFlight.register("corr-1", "alphavantage_GLOBAL_QUOTE", "av", "GLOBAL_QUOTE", "s-1", "1", "advisor", "1");
+        inFlight.updateTask("corr-1", earlier);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+        assertThat(bind(inChat7("1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d")).outcome())
+                .as("ends earlier steps").isEqualTo(WordsOutcome.Outcome.CREATED);
+
+        var running = oneAtATime(true, earlier);
+        running.register("corr-2", "alphavantage_GLOBAL_QUOTE", "av", "GLOBAL_QUOTE", "s-1", "2", "advisor", "1");
+        running.updateTask("corr-2", earlier);
+        assertThat(bind(consoleAttrs()).outcome()).as("no conversation").isEqualTo(WordsOutcome.Outcome.CREATED);
+        when(store.liveInConversation(any(), any(), any(), any(), any(), any(), any())).thenReturn(List.of());
+        assertThat(bind(inChat7("2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e")).outcome())
+                .as("no live request under way").isEqualTo(WordsOutcome.Outcome.CREATED);
+    }
 }

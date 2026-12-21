@@ -21,6 +21,7 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
@@ -38,6 +39,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews;
@@ -154,6 +156,14 @@ public class IntentFactsService {
     @Autowired(required = false)
     public void setAuditService(GatewayAuditService audit) {
         this.audit = audit;
+    }
+
+    /** Build order step 73: the requests the gateway handed each agent. Optional, for tests. */
+    private volatile AgentRequests handOffs;
+
+    @Autowired(required = false)
+    public void setAgentRequests(AgentRequests handOffs) {
+        this.handOffs = handOffs;
     }
 
     @Autowired(required = false)
@@ -528,7 +538,8 @@ public class IntentFactsService {
     }
 
     /** Task-check answers whose steps the person may see: about the person's own task (owner checked first). */
-    private static final Set<String> FILED = Set.of("VALID", "STOPPED", "REVOKED", "SUPERSEDED", "EXPIRED");
+    private static final Set<String> FILED = Set.of("VALID", "STOPPED", "REVOKED", "SUPERSEDED", "EXPIRED",
+            "AGENT_MOVED_ON");
 
     /**
      * Files the step that just ended in its task's step list, for the person's own screens (piece 13). Only a step
@@ -722,6 +733,12 @@ public class IntentFactsService {
             // Build order step 72: ended in this gateway by the person's newer message while the store may not show it
             // (it couldn't be written): refused like a stored end, before anything is reserved.
             return invalid(hop, TaskCheck.Result.SUPERSEDED.name(), statusReason(TaskCheck.Result.SUPERSEDED),
+                    ref.id());
+        }
+        if (!exactApproved && movedOn(hop, root, tenant, ref.id(), checkedAt)) {
+            // Build order step 73: the agent was handed a newer live request of the same person, so it can't pick this
+            // one for its step. The request itself goes on; only this agent's older token is refused.
+            return invalid(hop, TaskCheck.Result.AGENT_MOVED_ON.name(), statusReason(TaskCheck.Result.AGENT_MOVED_ON),
                     ref.id());
         }
         boolean loopReserved = false;
@@ -1491,6 +1508,43 @@ public class IntentFactsService {
         return cause != null ? cause.reason(cause.limit(properties)) : statusReason(TaskCheck.Result.STOPPED);
     }
 
+    /**
+     * Build order step 73: whether the agent taking this step, on a token the gateway bound to it, has since been
+     * handed another of the same person's requests that is still live. Only a step whose request came on such a token
+     * is asked about: the person's own app and the run of an action they approved are never refused here. A hand-off
+     * record that can't be read refuses nothing (the request's own checks still apply).
+     */
+    private boolean movedOn(Hop hop, Principal root, String tenant, UUID taskId, Instant now) {
+        AgentRequests handed = handOffs;
+        CarriedToken token = hop.carriedToken();
+        if (handed == null || token == null || hop.sealOutcome() == null
+                || hop.sealOutcome().outcome() != SealOutcome.Outcome.CARRIED) {
+            return false;
+        }
+        try {
+            Optional<UUID> newer = handed.movedOnTo(tenant, root.id(), root.idp(), token.agent(), taskId, token.jti(),
+                    token.issuedAt(), other -> live(other, tenant, now));
+            newer.ifPresent(other -> log.info("Intent: '{}' refused under request {}: agent '{}' was handed request {} "
+                    + "of the same person since", hop.publicName(), taskId, token.agent(), other));
+            return newer.isPresent();
+        } catch (RuntimeException e) {
+            log.warn("Intent: whether agent '{}' moved on to a newer request couldn't be read ({})", token.agent(),
+                    e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /** Whether a request is still live: not stopped or ended here or in the store, and within its time. */
+    private boolean live(UUID taskId, String tenant, Instant now) {
+        Optional<TaskState> here = states.find(taskId);
+        if (here.isPresent() && (here.get().isStopped() || here.get().isSuperseded())) {
+            return false;
+        }
+        Optional<StoredTask> stored = taskStore.findInTenant(tenant, taskId);
+        return stored.isPresent() && TaskStore.ACTIVE.equals(stored.get().status())
+                && stored.get().envelope() != null && now.getEpochSecond() < stored.get().envelope().exp();
+    }
+
     private static Reason statusReason(TaskCheck.Result result) {
         return Wording.NEUTRAL.reason(switch (result) {
             case VALID -> ReasonCode.ON_TASK;
@@ -1503,6 +1557,7 @@ public class IntentFactsService {
             case WRONG_OWNER -> ReasonCode.TASK_OTHER_OWNER;
             case WRONG_TENANT -> ReasonCode.TASK_OTHER_TENANT;
             case EXPIRED -> ReasonCode.TASK_EXPIRED;
+            case AGENT_MOVED_ON -> ReasonCode.TASK_AGENT_MOVED_ON;
             case NO_PERSON -> ReasonCode.NO_PERSON;
         });
     }

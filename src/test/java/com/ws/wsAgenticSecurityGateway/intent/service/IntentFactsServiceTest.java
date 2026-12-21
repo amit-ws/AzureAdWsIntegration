@@ -3385,4 +3385,120 @@ class IntentFactsServiceTest {
         verify(store).check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(),
                 eq(TaskStore.Use.APPROVED_EXACT_ACTION), any());
     }
+
+    // ── An agent can't pick between live requests (build order step 73) ───────────────────────────────────
+
+    /** A step the advisor takes on the token the gateway handed it for this test's request. */
+    private Hop onToken(String jti) {
+        Hop h = tool(QUOTE, args("symbol", "TSLA"));
+        h.setCarriedToken(new com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken("advisor", jti,
+                Instant.now().minusSeconds(5)));
+        return h;
+    }
+
+    /** Another request of the same person, live or not. */
+    private UUID another(String status, long ends) {
+        UUID other = UUID.randomUUID();
+        TaskEnvelope env = new TaskEnvelope(1, other.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-2", "w", research("AAPL"),
+                ends - 900, ends);
+        when(store.findInTenant(TENANT, other)).thenReturn(Optional.of(new StoredTask(other, env, status, "t")));
+        return other;
+    }
+
+    @Test
+    @DisplayName("step 73: once the agent is handed another live request of the same person, a step on its token for "
+            + "the earlier one is refused with a plain reason and nothing reserved; the request itself goes on")
+    void agentMovedOn() {
+        AgentRequests handed = new AgentRequests();
+        service.setAgentRequests(handed);
+        givenTask(research("TSLA"));
+        Instant now = Instant.now();
+        handed.handedOff(TENANT, SUB, IDP, "advisor", taskId, "jti-1", now.minusSeconds(5));
+        assertThat(facts(onToken("jti-1"))).containsEntry(IntentFacts.TASK_VALID, true);
+
+        UUID newer = another("ACTIVE", exp);
+        handed.handedOff(TENANT, SUB, IDP, "advisor", newer, "jti-2", now.minusSeconds(1));
+        TaskState state = registry.find(taskId).orElseThrow();
+        int used = state.stepsUsed();
+        Hop h = onToken("jti-1");
+        assertThat(facts(h)).containsEntry(IntentFacts.TASK_VALID, false)
+                .containsEntry(IntentFacts.TASK_STATUS, "AGENT_MOVED_ON")
+                .containsEntry(IntentFacts.REASON, "this assistant has since been given another of your requests")
+                .containsEntry(IntentFacts.REASON_CODE, "TASK_AGENT_MOVED_ON")
+                .doesNotContainKeys(IntentFacts.OFF_TASK, IntentFacts.STEPS_USED);
+        assertThat(h.intentReservation()).isNull();
+        assertThat(state.stepsUsed()).as("nothing reserved").isEqualTo(used);
+        assertThat(state.isStopped()).as("the request itself goes on").isFalse();
+        // Refused as the policy's no-valid-request rule does, the step shows on the earlier request's own list.
+        h.notePolicyDecision("DENY", com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.NO_VALID_TASK);
+        service.finish(h);
+        assertThat(state.stepLog()).singleElement().satisfies(row -> {
+            assertThat(row.reasonCode()).isEqualTo("ASSISTANT_MOVED_ON");
+            assertThat(row.reason()).isEqualTo("the assistant had moved on to another of your requests");
+        });
+
+        // Another agent, or the person's own app (no token bound to an agent), isn't held back by the advisor's newer
+        // request.
+        Hop other = tool(QUOTE, args("symbol", "TSLA"));
+        other.setCarriedToken(new com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken("market-data", "jti-9",
+                now.minusSeconds(5)));
+        assertThat(facts(other)).containsEntry(IntentFacts.TASK_VALID, true);
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.TASK_VALID, true);
+        Hop own = onToken("jti-1");
+        own.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.NONE, null));
+        assertThat(facts(own)).as("bound at the front door, not carried").containsEntry(IntentFacts.TASK_VALID, true);
+    }
+
+    @Test
+    @DisplayName("step 73: a later request that has ended, stopped, been replaced or run out of time holds nothing "
+            + "back; a hand-off record that can't be read refuses nothing")
+    void onlyLiveHoldsBack() {
+        AgentRequests handed = new AgentRequests();
+        service.setAgentRequests(handed);
+        givenTask(research("TSLA"));
+        Instant now = Instant.now();
+        handed.handedOff(TENANT, SUB, IDP, "advisor", taskId, "jti-1", now.minusSeconds(9));
+        long past = now.getEpochSecond() - 1;
+        for (UUID later : List.of(another("STOPPED", exp), another("SUPERSEDED", exp), another("ACTIVE", past))) {
+            handed.handedOff(TENANT, SUB, IDP, "advisor", later, "jti-" + later, now.minusSeconds(5));
+        }
+        UUID stoppedHere = another("ACTIVE", exp);
+        registry.register(stoppedHere, Instant.ofEpochSecond(exp)).markSuperseded();
+        handed.handedOff(TENANT, SUB, IDP, "advisor", stoppedHere, "jti-s", now.minusSeconds(4));
+        UUID unknown = UUID.randomUUID(); // not in the store at all
+        handed.handedOff(TENANT, SUB, IDP, "advisor", unknown, "jti-u", now.minusSeconds(3));
+        assertThat(facts(onToken("jti-1"))).containsEntry(IntentFacts.TASK_VALID, true);
+
+        AgentRequests broken = mock(AgentRequests.class);
+        when(broken.movedOnTo(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("boom"));
+        service.setAgentRequests(broken);
+        assertThat(facts(onToken("jti-1"))).containsEntry(IntentFacts.TASK_VALID, true);
+    }
+
+    @Test
+    @DisplayName("step 73: the run of an exact action the person approved goes on, though the agent moved on since")
+    void exactActionNotHeldBack() {
+        AgentRequests handed = new AgentRequests();
+        service.setAgentRequests(handed);
+        givenTask(research("TSLA"));
+        TaskCheck valid = store.check(taskId, S256, SUB, IDP, TENANT, Instant.now(), false);
+        when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), eq(TaskStore.Use.APPROVED_EXACT_ACTION),
+                any())).thenReturn(valid);
+        Instant now = Instant.now();
+        handed.handedOff(TENANT, SUB, IDP, "advisor", taskId, "jti-1", now.minusSeconds(9));
+        handed.handedOff(TENANT, SUB, IDP, "advisor", another("ACTIVE", exp), "jti-2", now.minusSeconds(5));
+
+        Hop exact = onToken("jti-1");
+        exact.markExactApprovedAction();
+        PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().build();
+        service.applyForApprovedRun(exact, chain("advisor"), TENANT, request, QUOTE_SCHEMA);
+        assertThat(request.getCustomAttributes()).containsEntry(IntentFacts.TASK_VALID, true);
+
+        PolicyEvaluationRequest plain = PolicyEvaluationRequest.builder().build();
+        service.applyForApprovedRun(onToken("jti-1"), chain("advisor"), TENANT, plain, QUOTE_SCHEMA);
+        assertThat(plain.getCustomAttributes()).as("any other approved run is held back")
+                .containsEntry(IntentFacts.TASK_STATUS, "AGENT_MOVED_ON");
+    }
 }

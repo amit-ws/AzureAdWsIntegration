@@ -1450,6 +1450,9 @@ public class HopOrchestrator {
         if (hop.runId() != null) {
             inFlightRegistry.updateRun(correlationId, hop.runId().toString());
         }
+        if (hop.taskRef() != null) {
+            inFlightRegistry.updateTask(correlationId, hop.taskRef().id()); // build order step 73
+        }
         if (clientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, clientSessionId);
         }
@@ -1852,6 +1855,9 @@ public class HopOrchestrator {
         if (hop.runId() != null) {
             inFlightRegistry.updateRun(correlationId, hop.runId().toString());
         }
+        if (hop.taskRef() != null) {
+            inFlightRegistry.updateTask(correlationId, hop.taskRef().id()); // build order step 73
+        }
         String clientSessionId = adapter.downstreamSessionId(serverName);
         if (clientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, clientSessionId);
@@ -2192,6 +2198,9 @@ public class HopOrchestrator {
         if (hop.runId() != null) {
             inFlightRegistry.updateRun(correlationId, hop.runId().toString());
         }
+        if (hop.taskRef() != null) {
+            inFlightRegistry.updateTask(correlationId, hop.taskRef().id()); // build order step 73
+        }
         if (clientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, clientSessionId);
         }
@@ -2520,6 +2529,9 @@ public class HopOrchestrator {
         if (hop.runId() != null) {
             inFlightRegistry.updateRun(correlationId, hop.runId().toString());
         }
+        if (hop.taskRef() != null) {
+            inFlightRegistry.updateTask(correlationId, hop.taskRef().id()); // build order step 73
+        }
         if (pClientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, pClientSessionId);
         }
@@ -2825,6 +2837,9 @@ public class HopOrchestrator {
                 sessionId, requestId, rAgentName, rAgentVersion);
         if (hop.runId() != null) {
             inFlightRegistry.updateRun(correlationId, hop.runId().toString());
+        }
+        if (hop.taskRef() != null) {
+            inFlightRegistry.updateTask(correlationId, hop.taskRef().id()); // build order step 73
         }
         if (rClientSessionId != null) {
             inFlightRegistry.updateClientSession(correlationId, rClientSessionId);

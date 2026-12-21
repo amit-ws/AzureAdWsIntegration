@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
@@ -507,6 +508,20 @@ public class RunService {
                 noTaskNoted.remove(runId); // a later step of the same message may note it
             }
             log.warn("Run: couldn't note why run {} got no request ({})", runId, e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Build order step 73: whether a turn's message was already refused a request because a step of an earlier answer
+     * in its conversation was under way, so every call of that turn is refused for the same reason. False when it
+     * wasn't, or that can't be read.
+     */
+    public boolean waitedForEarlier(String tenant, String sub, String azp, String turnId) {
+        try {
+            return store.noTaskCause(new RunKey(tenant, sub, azp, turnId))
+                    .filter(ReaderCauses.EARLIER_RUNNING::equals).isPresent();
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 

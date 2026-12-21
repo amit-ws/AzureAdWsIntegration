@@ -37,6 +37,12 @@ public record TaskCheck(Result result, StoredTask task) {
         /** The task's lifetime is over. */
         EXPIRED,
         /**
+         * The agent taking the step was handed another of the same person's requests after the token it presents, and
+         * that request is still live (build order step 73): an agent can't pick which of a person's live requests a
+         * step is checked against. Set by the step's checks, never by the store; the request itself is untouched.
+         */
+        AGENT_MOVED_ON,
+        /**
          * No signed-in person is behind the step, or the request wasn't made by one (build order step 65): work with no
          * person behind it (automated jobs) is reserved and can't run yet.
          */
