@@ -1,7 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.capture;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
@@ -14,12 +13,8 @@ import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,8 +28,9 @@ import java.util.TreeSet;
  * model's checked task, or the safe fallback.
  *
  * <p><b>Fallback</b> (model down, too slow, an error, another model than the approved one, an answer that doesn't fit,
- * or the model can't tell): no parts at all, open because it wasn't read (reads of a limited number of companies,
- * within the open-request limit), no send, no side or quantity, marked with the cause. Every change and every send is then refused, never widened and
+ * or the model can't tell): no parts at all, open because it wasn't read (reads of a limited number of values, within
+ * the open-request limit), no send, no direction or quantity, marked with the cause. Every change and every send is
+ * then refused, never widened and
  * never offered to the person as a card (IntentFactsService). Screens show the cause only by its plain name
  * ({@link ReaderCauses}).
  *
@@ -46,10 +42,12 @@ import java.util.TreeSet;
  * file, or one that couldn't be checked, is a reading failure: the model isn't asked and the read falls back, so what
  * is recorded with a request as the model file is the file that was checked.
  *
- * <p><b>Loading.</b> The instructions and the output form are loaded at startup in every intent state, since a step
- * may run in On whatever state the gateway started in; if either is broken the gateway refuses to start. Capture is
- * only called for steps in a state that reads the request. An unreachable model never stops startup: captures then
- * fall back.
+ * <p><b>Loading.</b> Each door's form is generated from its config pack (build order step 77), the only kind of form
+ * since build order step 79: a door with no form in force reads nothing, and one whose form can't be used falls back.
+ * The form of every config pack shipped with the gateway is checked at startup in every intent state, since a step may
+ * run in On whatever state the gateway started in; one that can't be used stops the gateway starting. Capture is only
+ * called for steps in a state that reads the request. An unreachable model never stops startup: captures then fall
+ * back.
  *
  * <p><b>Privacy.</b> Nothing here logs the person's words, the quotes, or the model's answer: only the outcome, time,
  * the server's timing figures and drop reasons.
@@ -58,18 +56,14 @@ import java.util.TreeSet;
 @Service
 public class IntentCaptureService {
 
-    static final String PROMPT_PATH = "intent/capture-prompt-v1.txt";
-    static final String SCHEMA_PATH = "intent/capture-schema-v1.json";
-    static final String PROMPT_LABEL = "capture-v1/";
-    /** Build order step 77: the setting's value that reads each door with the form generated from its pack. */
-    static final String FORM_GENERATED = "generated";
-    /** Build order step 77: the setting's value that reads every door with the legacy form, until its gate passes. */
-    static final String FORM_LEGACY = "legacy";
-    /** The name the legacy form's output form is sent to the reader's server under. */
-    static final String LEGACY_SCHEMA_NAME = "capture_v1";
-    /** The name a generated form's output form is sent under. */
-    static final String GENERATED_SCHEMA_NAME = "capture_form";
-    private static final String WARM_UP_WORDS = "warm up: what is the latest price of one share?";
+    /** The name a form's output form is sent to the reader's server under. */
+    static final String SCHEMA_NAME = "capture_form";
+    /**
+     * The version a request records when no form was chosen to read it with (no words, or no form in force at its
+     * door): since build order step 79 there is no hand-written form to fall back to.
+     */
+    static final String NO_FORM_VERSION = "no-form";
+    private static final String WARM_UP_WORDS = "warm up: what is on today?";
 
     /**
      * What capture produced.
@@ -93,15 +87,16 @@ public class IntentCaptureService {
     }
 
     private final IntentProperties properties;
-    private final String systemPrompt;
-    private final String schemaJson;
-    private final String promptVersion;
     private final CaptureModelClient client;
     private final CaptureValidator validator;
     private final CaptureFormGenerator generator;
-    private final CaptureForm legacyForm;
-    private final boolean generatedForms;
     private volatile ReaderHealth health;
+    /**
+     * What the warm-up reads with (build order step 79): the form of the first config pack shipped with the gateway
+     * whose form can be used, or none, and then the model is loaded by the first person's message instead.
+     */
+    private volatile CaptureForm warmUpForm;
+    private volatile PackStore.DoorForms warmUpForms;
 
     /** Step 19: every read tells the reader's health how it went. Optional, so tests can leave it out. */
     @Autowired(required = false)
@@ -116,45 +111,14 @@ public class IntentCaptureService {
             throw new IllegalStateException("ws.gateway.intent.capture.model-id is empty: every task the model writes "
                     + "must say which model wrote it");
         }
-        this.systemPrompt = load(PROMPT_PATH);
-        if (systemPrompt.isBlank()) {
-            throw new IllegalStateException("The capture instructions " + PROMPT_PATH + " are empty");
-        }
-        String schema = load(SCHEMA_PATH);
-        JsonNode schemaNode;
-        try {
-            schemaNode = new ObjectMapper().readTree(schema);
-        } catch (IOException e) {
-            throw new IllegalStateException("The capture output form " + SCHEMA_PATH + " isn't valid JSON: "
-                    + e.getMessage(), e);
-        }
-        if (schemaNode == null || !schemaNode.isObject()) {
-            throw new IllegalStateException("The capture output form " + SCHEMA_PATH + " isn't a JSON object");
-        }
-        this.schemaJson = schema;
-        this.promptVersion = PROMPT_LABEL + CanonicalJson.s256(systemPrompt + "\n"
-                + new String(CanonicalJson.bytes(schemaNode), StandardCharsets.UTF_8));
-
         this.client = new CaptureModelClient(c.getUrl(), c.getTimeout(), c.getConnectTimeout(), c.getModelId(),
                 c.getMaxOutputTokens());
         this.validator = new CaptureValidator(c.getMaxTargets(), c.baseCurrencyOrNull());
-        // Build order step 77: each door is read with the form generated from its config pack; the legacy form stays
-        // for the reader's own checks and as the setting's fallback until the generated forms have passed their gate.
+        // Build order step 77: each door is read with the form generated from its config pack; since build order step
+        // 79 that is the only form.
         this.generator = new CaptureFormGenerator(c.getTimeout(), c.getMaxOutputTokens(), c.getMaxTargets());
-        this.legacyForm = generator.legacy(systemPrompt, schema, promptVersion);
-        if (!legacyForm.usable()) {
-            throw new IllegalStateException("The capture output form " + SCHEMA_PATH + " uses what the reader's server "
-                    + "wouldn't enforce: " + legacyForm.problems());
-        }
-        String which = c.getForm() == null ? "" : c.getForm().strip().toLowerCase(java.util.Locale.ROOT);
-        if (!which.equals(FORM_GENERATED) && !which.equals(FORM_LEGACY)) {
-            throw new IllegalStateException("ws.gateway.intent.capture.form must be " + FORM_GENERATED + " or "
-                    + FORM_LEGACY);
-        }
-        this.generatedForms = which.equals(FORM_GENERATED);
-        log.info("Intent capture is ready (model {} at {}, timeout {} ms, {}, each door read with {} form)",
-                c.getModelId(), c.getUrl(), c.getTimeout().toMillis(), promptVersion,
-                generatedForms ? "the generated" : "the legacy");
+        log.info("Intent capture is ready (model {} at {}, timeout {} ms, each door read with the form generated "
+                + "from its config pack)", c.getModelId(), c.getUrl(), c.getTimeout().toMillis());
     }
 
     /**
@@ -165,34 +129,26 @@ public class IntentCaptureService {
     @Autowired(required = false)
     public void setPackFiles(com.ws.wsAgenticSecurityGateway.intent.pack.PackFiles files) {
         for (PackFile p : files.all()) {
-            CaptureForm f = generator.form(PackStore.formItemsOf(p));
+            List<PackStore.FormItem> items = PackStore.formItemsOf(p);
+            CaptureForm f = generator.form(items);
             if (!f.usable()) {
                 throw new IllegalStateException("The request form generated from the shipped config pack \""
                         + p.name() + "\" can't be used: " + f.problems());
+            }
+            if (warmUpForm == null) {
+                warmUpForm = f;
+                warmUpForms = new PackStore.DoorForms(PackFile.PARTS, p.name(), Map.of(), null, List.of(), items);
             }
         }
     }
 
     /**
      * The form a request at a door is read with (build order step 77): the one generated from the items its config pack
-     * has in force; the legacy form for the reader's own checks, for forms with no pack items, and while the gateway's
-     * setting says to read every door with it.
+     * has in force. Forms with no pack items give a form that can't be used, so the model isn't asked (build order step
+     * 79: there is no hand-written form to read them with).
      */
     public CaptureForm formFor(PackStore.DoorForms forms) {
-        if (!generatedForms || forms == null || forms.items().isEmpty()) {
-            return legacyForm;
-        }
-        return generator.form(forms.items());
-    }
-
-    /** Whether each door is read with the form generated from its config pack (build order step 77). */
-    public boolean generatedForms() {
-        return generatedForms;
-    }
-
-    /** The legacy form (build order step 77). */
-    public CaptureForm legacyForm() {
-        return legacyForm;
+        return generator.form(forms == null ? List.of() : forms.items());
     }
 
     /**
@@ -280,17 +236,6 @@ public class IntentCaptureService {
         return read(words, forms == null ? PackStore.DoorForms.NONE : forms, kinds, namedMost, false);
     }
 
-    /**
-     * The reader on its own, every part allowed, with the kinds given: for the reader's own checks only, never for a
-     * person's request.
-     */
-    CaptureResult capture(String words, DoorKinds kinds) {
-        return capture(words, EVERY_PART, kinds);
-    }
-
-    /** Every part a request can have: what the reader's own checks read with. */
-    static final PackStore.DoorForms EVERY_PART = new PackStore.DoorForms(PackFile.PARTS, null);
-
     private CaptureResult read(String words, PackStore.DoorForms forms, DoorKinds kinds, int namedMost,
                                boolean counts) {
         long t0 = System.nanoTime();
@@ -301,7 +246,7 @@ public class IntentCaptureService {
             return fallback(ReaderCauses.NO_FORM_CAUSE, t0, List.of("form: this door has no request form in force"),
                     Map.of());
         }
-        CaptureForm form = legacyForm;
+        CaptureForm form = null;
         try {
             // Build order step 77: the door's own form, generated from its config pack. One the reader's server
             // wouldn't enforce in full isn't used: the model isn't asked, and the request falls back.
@@ -345,7 +290,7 @@ public class IntentCaptureService {
             }
             CaptureValidator.Validated v = validator.validate(words, form.read(answer.content()),
                     modelInfo(form.version()), kinds == null ? DoorKinds.NONE : kinds, namedMost, forms.actions(),
-                    actionWords(forms));
+                    doorWords(forms));
             if (v.spec() == null) {
                 return fallback(v.fallbackCause(), t0, v.drops(), answer.timings(), form.version());
             }
@@ -366,12 +311,12 @@ public class IntentCaptureService {
             return r;
         } catch (RuntimeException e) {
             log.warn("Capture failed unexpectedly: {}", e.getClass().getSimpleName());
-            return fallback("model-error", t0, List.of(), Map.of(), form.version());
+            return fallback("model-error", t0, List.of(), Map.of(), form == null ? NO_FORM_VERSION : form.version());
         }
     }
 
     private static String schemaName(CaptureForm form) {
-        return form.source() == CaptureForm.Source.LEGACY ? LEGACY_SCHEMA_NAME : GENERATED_SCHEMA_NAME;
+        return SCHEMA_NAME;
     }
 
     /**
@@ -445,7 +390,7 @@ public class IntentCaptureService {
             return new Sample("model-mismatch", null, took, tokens);
         }
         CaptureValidator.Validated v = validator.validate(words, form.read(a.content()), modelInfo(form.version()),
-                kinds == null ? DoorKinds.NONE : kinds, namedMost, forms.actions(), actionWords(forms));
+                kinds == null ? DoorKinds.NONE : kinds, namedMost, forms.actions(), doorWords(forms));
         if (v.spec() == null) {
             return new Sample(v.fallbackCause(), null, took, tokens);
         }
@@ -463,7 +408,7 @@ public class IntentCaptureService {
     CaptureValidator.Validated check(String words, CaptureOutput reading, CaptureForm form,
                                      PackStore.DoorForms forms, DoorKinds kinds, int namedMost) {
         return validator.validate(words, reading, modelInfo(form.version()), kinds == null ? DoorKinds.NONE : kinds,
-                namedMost, forms.actions(), actionWords(forms));
+                namedMost, forms.actions(), doorWords(forms));
     }
 
     /** The model id the gateway approves, for an admin. */
@@ -481,6 +426,20 @@ public class IntentCaptureService {
     }
 
     /**
+     * The words the door's config pack gives the reader (build order step 79): its actions' words, and the words its
+     * request forms in force list for a request open to values it doesn't name.
+     */
+    static DoorWords doorWords(PackStore.DoorForms forms) {
+        if (forms == null) {
+            return DoorWords.NONE;
+        }
+        List<JsonNode> bodies = forms.items().stream()
+                .filter(i -> i.section() == com.ws.wsAgenticSecurityGateway.intent.pack.PackSection.FORM)
+                .map(PackStore.FormItem::body).toList();
+        return new DoorWords(actionWords(forms), bodies);
+    }
+
+    /**
      * The parts of a request this task needs that the door has no form in force for: a change for a task that makes
      * one, a send for one that asks for a send, a read for everything else.
      */
@@ -491,16 +450,6 @@ public class IntentCaptureService {
             needed.add("send");
         }
         return needed.stream().filter(p -> !forms.has(p)).toList();
-    }
-
-    /** The fixed instructions given to the model. */
-    public String systemPrompt() {
-        return systemPrompt;
-    }
-
-    /** Version of the instructions and output form, recorded with every task. */
-    public String promptVersion() {
-        return promptVersion;
     }
 
     /**
@@ -545,7 +494,7 @@ public class IntentCaptureService {
     }
 
     private CaptureResult fallback(String cause, long t0, List<String> drops, Map<String, Double> timings) {
-        return fallback(cause, t0, drops, timings, promptVersion);
+        return fallback(cause, t0, drops, timings, NO_FORM_VERSION);
     }
 
     /** A fallback recording the version of the form the request was to be read with (build order step 77). */
@@ -554,7 +503,7 @@ public class IntentCaptureService {
         IntentProperties.Capture c = properties.getCapture();
         CaptureInfo info = new CaptureInfo(CaptureMethod.FALLBACK, cause, c.getModelId(), c.getModelFileS256(),
                 formVersion, CaptureValidator.VERSION);
-        TaskSpec spec = LegacyFormMapper.notRead(info);
+        TaskSpec spec = ReadingMapper.notRead(info);
         CaptureResult r = new CaptureResult(spec, cause, ms(t0), drops, timings == null ? Map.of() : timings);
         log.info("Capture: fallback ({}) after {} ms {}", cause, r.latencyMs(), drops.isEmpty() ? "" : drops);
         return r;
@@ -571,8 +520,14 @@ public class IntentCaptureService {
         if (h != null) {
             h.awaitFile(ReaderHealth.WARM_UP_WAIT);
         }
-        // The reader's own check, not a person's request: no door, so no kinds.
-        CaptureResult r = read(WARM_UP_WORDS, EVERY_PART, DoorKinds.NONE, 0, true);
+        // The reader's own check, not a person's request: read with a shipped pack's form, so no door and no kinds.
+        CaptureForm f = warmUpForm;
+        if (f == null) {
+            log.info("Capture warm-up skipped: no config pack ships with the gateway, so the first request loads the "
+                    + "model");
+            return;
+        }
+        CaptureResult r = read(WARM_UP_WORDS, warmUpForms, DoorKinds.NONE, 0, true);
         if ("MODEL".equals(r.outcome())) {
             log.info("Capture warm-up done in {} ms {}", r.latencyMs(), timingSummary(r.timings()));
         } else {
@@ -592,17 +547,5 @@ public class IntentCaptureService {
 
     private static long ms(long t0) {
         return (System.nanoTime() - t0) / 1_000_000;
-    }
-
-    private static String load(String path) {
-        ClassPathResource resource = new ClassPathResource(path);
-        if (!resource.exists()) {
-            throw new IllegalStateException("The capture file " + path + " is missing");
-        }
-        try (InputStream in = resource.getInputStream()) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new IllegalStateException("The capture file " + path + " can't be read: " + e.getMessage(), e);
-        }
     }
 }

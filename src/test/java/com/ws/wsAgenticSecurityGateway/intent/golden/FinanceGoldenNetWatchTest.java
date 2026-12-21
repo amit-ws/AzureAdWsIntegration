@@ -180,7 +180,7 @@ class FinanceGoldenNetWatchTest {
 
         WouldHave order = would(run("3-order-after-news", IntentMode.WATCH), firstOrder("3-order-after-news"));
         assertThat(order.decision()).isEqualTo("REQUIRE_APPROVAL");
-        assertThat(order.decidedBy()).contains(IntentRules.CHANGE_IN_RESEARCH);
+        assertThat(order.decidedBy()).contains(IntentRules.CHANGE_IN_READ_ONLY);
         assertThat(order.hold()).isEqualTo("HELD");
         assertThat(order.card()).isEqualTo(HoldCard.CHANGE_IN_RESEARCH.name());
 

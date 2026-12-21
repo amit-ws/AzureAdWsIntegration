@@ -9,7 +9,8 @@ import java.util.List;
  * arguments and its evaluated policy request are stored encrypted beside it, bound here by keyed fingerprints.
  *
  * <p>It deliberately holds no counts. When piece 9 runs an approved call it re-checks the call from scratch (fresh
- * task check, fresh facts), and that re-check reserves the step, the repeat count and any company room again.
+ * task check, fresh facts), and that re-check reserves the step, the repeat count and any room for unnamed values
+ * again.
  *
  * @param v          format version: 4 since build order step 74 (its flags say whether the value to type on the card
  *                   wasn't one the person typed); 3 since build order step 69 (a hold may be a value to add); 2 since

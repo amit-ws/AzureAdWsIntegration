@@ -14,11 +14,11 @@ class WouldHaveTest {
     @Test
     @DisplayName("an answer from the second check: decision, rules, reason, time in microseconds, and the projected card")
     void fromTheSecondCheck() {
-        WouldHave w = WouldHave.of(PolicyEvaluationResult.requireApproval(Set.of(IntentRules.CHANGE_IN_RESEARCH), 1L),
+        WouldHave w = WouldHave.of(PolicyEvaluationResult.requireApproval(Set.of(IntentRules.CHANGE_IN_READ_ONLY), 1L),
                 2_500_000L, new WouldHave.Projection(HoldOutcome.Result.HELD, HoldCard.CHANGE_IN_RESEARCH));
 
         assertThat(w.decision()).isEqualTo("REQUIRE_APPROVAL");
-        assertThat(w.decidedBy()).isEqualTo(IntentRules.CHANGE_IN_RESEARCH);
+        assertThat(w.decidedBy()).isEqualTo(IntentRules.CHANGE_IN_READ_ONLY);
         assertThat(w.durationMicros()).isEqualTo(2_500);
         assertThat(w.hold()).isEqualTo("HELD");
         assertThat(w.card()).isEqualTo("CHANGE_IN_RESEARCH");

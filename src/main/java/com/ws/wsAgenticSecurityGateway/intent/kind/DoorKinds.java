@@ -4,8 +4,10 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The kinds of value a door's config pack has in force (build order step 61): the kind each part of a request is read
@@ -16,13 +18,16 @@ import java.util.Optional;
  * written exactly the same, reads nothing as a value of a kind and has no words for the person themself: the engine
  * never falls back to a built-in shape.
  *
- * @param byRole the kind each part of a request is read as
- * @param byKey  every kind in force, by its key in the pack
- * @param zone   the door's time zone (UTC when it has none)
- * @param pack   the pack's name, or null
+ * @param byRole     the kind each part of a request is read as
+ * @param byKey      every kind in force, by its key in the pack
+ * @param zone       the door's time zone (UTC when it has none)
+ * @param pack       the pack's name, or null
+ * @param aliases    the names the door's approved aliases read as values (build order step 78)
+ * @param directions the ways a change may go at the door, as its config pack's actions in force name them, in the
+ *                   pack's order (build order step 79)
  */
 public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> byKey, ZoneId zone, String pack,
-                        ValueAliases aliases) {
+                        ValueAliases aliases, Set<String> directions) {
 
     /** What a request names: the values a step must be about. */
     public static final String TARGET = "target";
@@ -41,16 +46,49 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
         this(byRole, byKey, zone, pack, ValueAliases.NONE);
     }
 
+    /** A door's kinds with no directions named (every door before build order step 79). */
+    public DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> byKey, ZoneId zone, String pack,
+                     ValueAliases aliases) {
+        this(byRole, byKey, zone, pack, aliases, Set.of());
+    }
+
     public DoorKinds {
         byRole = byRole == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(byRole));
         byKey = byKey == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(byKey));
         zone = zone == null ? ZoneOffset.UTC : zone;
         aliases = aliases == null ? ValueAliases.NONE : aliases;
+        LinkedHashSet<String> ways = new LinkedHashSet<>();
+        if (directions != null) {
+            for (String d : directions) {
+                if (d != null && !d.isBlank()) {
+                    ways.add(d.strip());
+                }
+            }
+        }
+        directions = Collections.unmodifiableSet(ways);
     }
 
     /** The same kinds with these approved aliases (build order step 78). */
     public DoorKinds withAliases(ValueAliases other) {
-        return new DoorKinds(byRole, byKey, zone, pack, other);
+        return new DoorKinds(byRole, byKey, zone, pack, other, directions);
+    }
+
+    /** The same kinds with these ways a change may go (build order step 79). */
+    public DoorKinds withDirections(Set<String> ways) {
+        return new DoorKinds(byRole, byKey, zone, pack, aliases, ways);
+    }
+
+    /**
+     * The door's own name for the way a change goes, written in any case and with spaces around it (build order step
+     * 79): one of the directions the door's config pack names, as the pack writes it. Empty for any other text, so
+     * what an agent's call carries is never shown as it wrote it.
+     */
+    public Optional<String> direction(String written) {
+        if (written == null) {
+            return Optional.empty();
+        }
+        String w = written.strip();
+        return directions.stream().filter(d -> d.equalsIgnoreCase(w)).findFirst();
     }
 
     /**
@@ -64,7 +102,7 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
     /** The same kinds read in another time zone. */
     public DoorKinds inZone(ZoneId other) {
         ZoneId z = other == null ? ZoneOffset.UTC : other;
-        return z.equals(zone) ? this : new DoorKinds(byRole, byKey, z, pack, aliases);
+        return z.equals(zone) ? this : new DoorKinds(byRole, byKey, z, pack, aliases, directions);
     }
 
     /** The kind a part of a request is read as. */

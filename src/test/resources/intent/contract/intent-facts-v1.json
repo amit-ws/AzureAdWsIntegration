@@ -45,7 +45,7 @@
      "readers": ["holds", "demo scenarios"]},
     {"name": "intentSendNotAsked", "constant": "SEND_NOT_ASKED", "type": "BOOLEAN", "presence": "VALID_TASK", "rule": "intent-send-not-asked", "since": 1,
      "readers": ["holds", "demo scenarios"]},
-    {"name": "intentChangeInResearch", "constant": "CHANGE_IN_RESEARCH", "type": "BOOLEAN", "presence": "VALID_TASK", "rule": "intent-change-in-research", "since": 1,
+    {"name": "intentChangeInResearch", "constant": "CHANGE_IN_READ_ONLY", "type": "BOOLEAN", "presence": "VALID_TASK", "rule": "intent-change-in-research", "since": 1,
      "readers": ["holds", "demo scenarios"]},
     {"name": "intentChangeNotConfirmed", "constant": "CHANGE_NOT_CONFIRMED", "type": "BOOLEAN", "presence": "VALID_TASK", "rule": "intent-change-not-confirmed", "since": 1,
      "readers": ["holds", "demo scenarios"]},

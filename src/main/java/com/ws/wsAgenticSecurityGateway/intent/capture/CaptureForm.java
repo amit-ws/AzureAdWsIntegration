@@ -17,8 +17,7 @@ import java.util.Set;
 /**
  * One request form (build order step 77): what the request reader is told and the output form its answer must fit,
  * with the time and the words it may take, and how its answer is read. A door's form is generated from its config
- * pack ({@link CaptureFormGenerator}); the hand-written form the gateway read every door with before (the legacy form)
- * is one too, kept until the generated forms have passed their gate.
+ * pack ({@link CaptureFormGenerator}), the only kind of form since build order step 79.
  *
  * <p>Its version is its fingerprint: the same instructions, output form and budget always give the same version, and
  * any change gives another. Every request read with it records the version, and the fingerprint of the form a request
@@ -30,12 +29,13 @@ import java.util.Set;
  */
 public final class CaptureForm {
 
-    /** Where a form came from. */
+    /**
+     * Where a form came from: a door's config pack. Since build order step 79 every form does; the hand-written form
+     * every door was read with before build order step 77 went once the generated forms passed their gate.
+     */
     public enum Source {
         /** Generated from a door's config pack. */
-        GENERATED,
-        /** The hand-written form every door was read with before build order step 77. */
-        LEGACY
+        GENERATED
     }
 
     /** The parts of a reading a form's fields fill (the keys of {@link #fieldOf}). */

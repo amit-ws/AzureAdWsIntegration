@@ -340,7 +340,7 @@ public class HopOrchestrator {
      * it counts as unknown, a change and a send. A step blocked or asked by these alone was stopped by the change.
      */
     static final Set<String> CHANGED_TOOL_RULES = Set.of(IntentRules.SEND_NOT_ASKED, IntentRules.HANDOVER,
-            IntentRules.UNLABELLED_VALUE, IntentRules.UNLABELLED, IntentRules.CHANGE_IN_RESEARCH,
+            IntentRules.UNLABELLED_VALUE, IntentRules.UNLABELLED, IntentRules.CHANGE_IN_READ_ONLY,
             IntentRules.CHANGE_NOT_CONFIRMED, IntentRules.ANY_SEND);
 
     /**

@@ -11,10 +11,10 @@ import java.util.Optional;
 /**
  * The label of one tool or skill: what it does, and which of its inputs say what it acts on.
  *
- * <p>A label never holds a value (no company, no recipient). It names the <em>argument</em> that carries each role,
+ * <p>A label never holds a value (no target, no recipient). It names the <em>argument</em> that carries each role,
  * so the same label works for every request: at run time the value is read from the live call and compared with the
  * person's task. Roles are generic on purpose ({@code target}, {@code quantity}, {@code recipient}); {@code side} is
- * the buy/sell direction of a trade.
+ * the direction of a change (one of the directions the door's config pack names).
  *
  * <p>Labels are loaded and checked by {@code ToolLabelCatalog}; this record itself does no checking, so it can also
  * be built directly in tests.
@@ -24,7 +24,7 @@ import java.util.Optional;
  * @param effect        read, write or send, or for a skill, hand work to another agent (handover)
  * @param targetArg     the argument naming what the call acts on, or null if it acts on no one thing
  * @param targetIsList  true when {@link #targetArg} holds a comma-separated list (every item is a target)
- * @param sideArg       the argument holding the buy/sell direction (writes only), or null
+ * @param sideArg       the argument holding the direction of a change (writes only), or null
  * @param quantityArg   the argument holding the amount (writes only), or null
  * @param recipientArg  the argument holding who receives a send (sends only), or null
  * @param outsideContent true when the result carries content from outside (for example internet news), which may

@@ -20,11 +20,13 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Writes today's reading of a request as the request record's parts (build order step 64), until the engine plan's M12
- * reads each part itself. Today's reader gives one list of named values for the whole request, so every part it writes
- * carries all of them: a read or a change (with which way it goes and how many), and a send (with who it goes to) when
- * one was asked. Nothing it can't tell is guessed: a part is asked outright. Why the request may reach values it
- * doesn't name is kept as a signal ({@link OfferCause}), never as a permission to change or send.
+ * Writes the reader's checked reading of a request as the request record's parts (build order step 64), until the
+ * engine plan's M12 reads each part itself. Every door's form is read into the same reading, so one mapper serves every
+ * door (named for the hand-written form it first served until build order step 79 removed that form). Today's reader
+ * gives one list of named values for the whole request, so every part it writes carries all of them: a read or a
+ * change (with which way it goes and how many), and a send (with who it goes to) when one was asked. Nothing it can't
+ * tell is guessed: a part is asked outright. Why the request may reach values it doesn't name is kept as a signal
+ * ({@link OfferCause}), never as a permission to change or send.
  *
  * <p>Since build order step 67 it also writes what the negation part of the clause scanner found ({@link
  * ClauseScanner}), and only ever narrows the request with it: a value left out leaves every part and is kept as
@@ -40,7 +42,7 @@ import java.util.Set;
  * so a step doing it asks the person first. A condition never adds a part the reader didn't ask: a change the reader
  * read as a read stays one.
  */
-public final class LegacyFormMapper {
+public final class ReadingMapper {
 
     /** The part of a request a door's form reads for a read, a change and a send (a config pack's form "part"). */
     public static final String READ = "read";
@@ -69,7 +71,7 @@ public final class LegacyFormMapper {
                           boolean sendAsked, TaskSlot recipient, Set<OfferCause> offer, List<Money> ceilings) {
     }
 
-    private LegacyFormMapper() {
+    private ReadingMapper() {
     }
 
     /**

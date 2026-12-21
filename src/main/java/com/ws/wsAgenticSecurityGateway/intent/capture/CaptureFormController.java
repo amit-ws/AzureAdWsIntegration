@@ -46,8 +46,6 @@ public class CaptureFormController {
     static final String NO_DOOR = "There's no such door in this tenant.";
     static final String UNAVAILABLE = "The request form can't be read right now. Try again shortly.";
     static final String NO_FORM = "This door has no request form in force, so there's nothing to measure.";
-    static final String LEGACY = "The gateway reads every door with its legacy form for now, so this door's generated "
-            + "form isn't used yet.";
     static final String NO_EXAMPLES = "This door's request form shows no example requests to measure it with.";
     static final String UNUSABLE = "This door's request form can't be used, so it can't be measured.";
     static final String BUSY = "A request form is being measured. Try again when it finishes.";
@@ -111,9 +109,6 @@ public class CaptureFormController {
         if (!forms.any()) {
             return error(HttpStatus.CONFLICT, NO_FORM);
         }
-        if (!capture.generatedForms()) {
-            return error(HttpStatus.CONFLICT, LEGACY);
-        }
         CaptureForm form = capture.formFor(forms);
         if (!form.usable()) {
             return error(HttpStatus.CONFLICT, UNUSABLE);
@@ -134,14 +129,15 @@ public class CaptureFormController {
     /** The page's view of a door's request form. */
     Map<String, Object> body(PackStore.DoorForms forms) {
         Map<String, Object> out = new LinkedHashMap<>();
-        boolean generated = capture.generatedForms();
-        out.put("readsWith", generated ? "generated" : "legacy");
+        // Build order step 79: every door is read with the form generated from its config pack; the page still reads
+        // these two names.
+        out.put("readsWith", "generated");
         if (!forms.any()) {
             out.put("source", "none");
             return out;
         }
         CaptureForm form = capture.formFor(forms);
-        out.put("source", form.source() == CaptureForm.Source.GENERATED ? "generated" : "legacy");
+        out.put("source", "generated");
         out.put("fingerprint", fingerprint(form.version()));
         out.put("usable", form.usable());
         out.put("problems", form.problems());
@@ -190,8 +186,7 @@ public class CaptureFormController {
         out.put("examplesLeftOut", leftOut);
         out.put("instructions", form.prompt());
         out.put("outputForm", form.schemaJson());
-        out.put("quality", form.source() == CaptureForm.Source.GENERATED ? quality(quality.result(form.version()))
-                : null);
+        out.put("quality", quality(quality.result(form.version())));
         return out;
     }
 

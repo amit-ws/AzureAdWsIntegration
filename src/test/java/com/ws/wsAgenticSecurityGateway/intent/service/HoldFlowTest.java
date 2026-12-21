@@ -165,7 +165,7 @@ class HoldFlowTest {
         Hop h = hop(CapabilityType.TOOL, ORDER, args);
         PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
                 .resourceType("Tool").resourceName(ORDER).serverName("broker").arguments(args)
-                .customAttributes(facts(taskId, IntentFacts.CHANGE_IN_RESEARCH)).build();
+                .customAttributes(facts(taskId, IntentFacts.CHANGE_IN_READ_ONLY)).build();
 
         HoldOutcome o = service.hold(request(h, pdp, "intent-order-in-research", "admin-orders"));
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
@@ -228,7 +228,7 @@ class HoldFlowTest {
     void priorHoldWithRealStore() {
         Map<String, Object> args = Map.of("symbol", "TSLA", "side", "BUY", "quantity", 7);
         PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder()
-                .customAttributes(facts(taskId, IntentFacts.CHANGE_IN_RESEARCH)).build();
+                .customAttributes(facts(taskId, IntentFacts.CHANGE_IN_READ_ONLY)).build();
         UUID id = service.hold(request(hop(CapabilityType.TOOL, ORDER, args), pdp, "admin-orders")).holdId();
         HoldRequest allowed = new HoldRequest(hop(CapabilityType.TOOL, ORDER, args), null, TENANT, "MCP", null,
                 "session-1", "corr-2", "advisor", PolicyEvaluationRequest.builder().customAttributes(facts(taskId))

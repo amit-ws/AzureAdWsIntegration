@@ -154,4 +154,5 @@ still uses its own identical built-ins for them, and tests keep the finance pack
 - Admins see each door's form on its Config pack card ("Request form"): the parts it reads and those it doesn't, the
   examples it shows and leaves out, its instructions, its budget and its quality: how many of its examples it reads
   right when each is left out of the form, measured on the reader on request, behind people's requests.
-- `ws.gateway.intent.capture.form: legacy` reads every door with the gateway's own built-in form instead.
+- Every door is read this way: the gateway has no built-in form of its own to fall back to, so a door with no request
+  form in force reads nothing.

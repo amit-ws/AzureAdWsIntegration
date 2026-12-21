@@ -388,7 +388,7 @@
     },
     {
       "name": "intentChangeInResearch",
-      "constant": "CHANGE_IN_RESEARCH",
+      "constant": "CHANGE_IN_READ_ONLY",
       "type": "BOOLEAN",
       "presence": "VALID_TASK",
       "rule": "intent-change-in-research",

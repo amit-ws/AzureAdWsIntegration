@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
@@ -187,6 +188,43 @@ public class IntentRuleSet implements SystemRules {
     }
 
     /**
+     * What is wrong with what the rules say beyond their decisions (build order step 79), which the holds read from
+     * them: only an ask rule has a card, and every ask rule but the call budget (which asks on its own "continue?"
+     * card) has one; each card has its own place, never the policy card's; and another card comes with the fact that
+     * picks it, a fact the intent facts set.
+     */
+    static List<String> cardProblems(List<IntentRules.Rule> rules) {
+        List<String> problems = new ArrayList<>();
+        Set<Integer> places = new HashSet<>();
+        Set<HoldCard> cards = new HashSet<>();
+        for (IntentRules.Rule r : rules) {
+            IntentRules.Card c = r.card();
+            if (c == null) {
+                if (r.kind() == IntentRules.Kind.ASK && !IntentRules.CALL_BUDGET.equals(r.id())) {
+                    problems.add(r.id() + ": an ask rule needs the card it asks with");
+                }
+                continue;
+            }
+            if (r.kind() != IntentRules.Kind.ASK || IntentRules.CALL_BUDGET.equals(r.id())) {
+                problems.add(r.id() + ": only an ask rule asks with a card, and the call budget asks on its own");
+            }
+            if (c.card() == null || r.cardRank() <= 0 || r.cardRank() == IntentRules.POLICY_CARD_RANK
+                    || !places.add(r.cardRank())) {
+                problems.add(r.id() + ": a card needs a place of its own among the cards");
+            }
+            if (c.card() != null && !cards.add(c.card())) {
+                problems.add(r.id() + ": another rule asks with the same card");
+            }
+            if ((c.whenFact() == null) != (c.instead() == null) || (c.whenFact() != null && c.whenValue() == null)) {
+                problems.add(r.id() + ": another card needs the fact and value that pick it");
+            } else if (c.whenFact() != null && !FACT_NAMES.contains(c.whenFact())) {
+                problems.add(r.id() + ": its card reads a value the intent facts never set");
+            }
+        }
+        return problems;
+    }
+
+    /**
      * What is wrong with the rules, or nothing. First the texts (ids, effect words, syntax), then the decisions,
      * on the real engine with every rule and one permit loaded together: every check passing must allow; each rule's
      * own fact alone must block or ask by exactly that rule; and a step with no facts at all must be refused because
@@ -240,6 +278,7 @@ public class IntentRuleSet implements SystemRules {
         if (rules.stream().filter(r -> r.kind() == IntentRules.Kind.GATE).count() != 1) {
             problems.add("there must be exactly one gate");
         }
+        problems.addAll(cardProblems(rules));
         if (!problems.isEmpty()) {
             return problems;
         }

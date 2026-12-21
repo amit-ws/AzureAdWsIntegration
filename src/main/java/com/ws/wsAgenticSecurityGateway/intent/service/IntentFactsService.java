@@ -82,8 +82,8 @@ import java.util.regex.Pattern;
 
 /**
  * Checks every step against the person's task (intent-authZ MVP, piece 7). At each of the four decision points, just
- * before the policy check, it works out plain facts about the step: is there a valid task, is this company in the
- * request, is it a read, an order or a send, is it repeating, how much of the allowance is used. The facts reach the
+ * before the policy check, it works out plain facts about the step: is there a valid task, is this value in the
+ * request, is it a read, a change or a send, is it repeating, how much of the allowance is used. The facts reach the
  * policy engine as {@code context.intent*} (see {@link IntentFacts}) and are stored with the decision.
  *
  * <p>It decides nothing itself: the rules written on these facts (piece 12) do. It is built so a missing or failed fact
@@ -96,7 +96,7 @@ import java.util.regex.Pattern;
  *       fact.</li>
  * </ul>
  *
- * <p>Repeat counts, steps of the allowance and room for unnamed companies are reserved when a step is decided and
+ * <p>Repeat counts, steps of the allowance and room for unnamed values are reserved when a step is decided and
  * belong only to steps that are really sent: {@link #finish(Hop)} keeps them for a sent step and gives them back for one
  * that was held, denied or failed before sending.
  *
@@ -335,9 +335,9 @@ public class IntentFactsService {
 
     /**
      * The same facts for a call the person approved (piece 9), worked out fresh on the exact arguments just before it
-     * runs, and reserving its step, repeat count and company room like any step. The only difference: the task's own
-     * lifetime isn't checked, because the approval's sealed expiry bounds the run (a five-minute order task would
-     * otherwise end inside its ten-minute approval). Every other task check still applies.
+     * runs, and reserving its step, repeat count and room for unnamed values like any step. The only difference: the
+     * task's own lifetime isn't checked, because the approval's sealed expiry bounds the run (a five-minute change task
+     * would otherwise end inside its ten-minute approval). Every other task check still applies.
      */
     public void applyForApprovedRun(Hop hop, ActChain chain, String tenant, PolicyEvaluationRequest request,
                                     String inputSchema) {
@@ -789,7 +789,7 @@ public class IntentFactsService {
      */
     private record Reading(boolean broken, boolean unlabelled, boolean toolChanged, ToolEffect effect,
                         boolean unknownTool, boolean unmarked, boolean handover, OffTask off, boolean sendNotAsked,
-                        boolean changeInResearch, boolean changeNotConfirmed, boolean anySend,
+                        boolean changeInReadOnly, boolean changeNotConfirmed, boolean anySend,
                         ValueScan.Result scan, boolean unlabelledValue, String loopKey, boolean marksOutsideContent,
                         MessageScanner.Result carried, Clause.Mood mood, boolean pastedValue) {
     }
@@ -992,7 +992,7 @@ public class IntentFactsService {
         facts.put(IntentFacts.TOOL_CHANGED, s.toolChanged());
         facts.put(IntentFacts.OFF_TASK, offTask);
         facts.put(IntentFacts.SEND_NOT_ASKED, s.sendNotAsked());
-        facts.put(IntentFacts.CHANGE_IN_RESEARCH, s.changeInResearch());
+        facts.put(IntentFacts.CHANGE_IN_READ_ONLY, s.changeInReadOnly());
         facts.put(IntentFacts.CHANGE_NOT_CONFIRMED, s.changeNotConfirmed());
         facts.put(IntentFacts.ANY_SEND, s.anySend());
         facts.put(IntentFacts.QUESTION_OR_CONDITION, s.mood() != Clause.Mood.PLAIN);
@@ -1013,7 +1013,7 @@ public class IntentFactsService {
         facts.put(IntentFacts.UNLABELLED_VALUE, s.unlabelledValue());
         Reason reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
-                s.carried(), s.unlabelledValue(), s.scan(), s.changeInResearch(), s.changeNotConfirmed(),
+                s.carried(), s.unlabelledValue(), s.scan(), s.changeInReadOnly(), s.changeNotConfirmed(),
                 s.anySend(), addWhy, budgetReached, s.mood()), words);
         putReason(facts, notReadWhy(spec, reason, words));
         // Last: only now has every fact been worked out.
@@ -1200,7 +1200,7 @@ public class IntentFactsService {
                     Optional<String> way = label.action(args);
                     if (way.isEmpty() || !way.get().equalsIgnoreCase(want)) {
                         return OffTask.off(words.reason(ReasonCode.DIRECTION_DIFFERS,
-                                fills("found", sideText(way, words), "asked", want)));
+                                fills("found", directionText(way, kinds, words), "asked", want)));
                     }
                 }
                 if (spec.quantity() != null && label.quantityArg() != null) {
@@ -1416,7 +1416,7 @@ public class IntentFactsService {
         return words != null && words.outcome() == WordsOutcome.Outcome.WRONG_PLACE;
     }
 
-    // ── Reasons, in rule order; tickers, sides and numbers only, never the person's words ───────────────────
+    // ── Reasons, in rule order; values, directions and numbers only, never the person's words ──────────────
 
     /**
      * The reason as the person reads it, for a request that wasn't read: the read-again advice of {@link
@@ -1446,7 +1446,7 @@ public class IntentFactsService {
     private record Why(boolean fallback, boolean sendNotAsked, boolean offTask, Reason offWhy, boolean loop,
                        boolean unlabelled, boolean broken, boolean toolChanged, boolean unknownTool,
                        boolean handover, boolean unmarked, MessageScanner.Result carried,
-                       boolean unlabelledValue, ValueScan.Result scan, boolean changeInResearch,
+                       boolean unlabelledValue, ValueScan.Result scan, boolean changeInReadOnly,
                        boolean changeNotConfirmed, boolean anySend, Reason addWhy, boolean budgetReached,
                        Clause.Mood mood) {
     }
@@ -1534,7 +1534,7 @@ public class IntentFactsService {
         if (w.mood() == Clause.Mood.QUESTION) {
             return words.reason(ReasonCode.ONLY_ASKED_ABOUT);
         }
-        if (w.changeInResearch()) {
+        if (w.changeInReadOnly()) {
             return words.reason(ReasonCode.READ_ONLY_REQUEST);
         }
         if (w.changeNotConfirmed()) {
@@ -1694,10 +1694,12 @@ public class IntentFactsService {
         return String.join(", ", shown) + (more ? " and others" : "");
     }
 
-    private static String sideText(Optional<String> side, Wording words) {
-        return side.map(s -> s.toUpperCase(Locale.ROOT))
-                .filter(s -> s.equals("BUY") || s.equals("SELL"))
-                .orElse(words.text(WordingKey.DIRECTION_OTHER));
+    /**
+     * The way a step goes, as the door's config pack names it (build order step 79); described when it isn't one of
+     * the door's directions, so what the call carries is never shown as it wrote it.
+     */
+    private static String directionText(Optional<String> way, DoorKinds kinds, Wording words) {
+        return way.flatMap(kinds::direction).orElse(words.text(WordingKey.DIRECTION_OTHER));
     }
 
     /** A quantity a step carries, as the door's quantity kind shows it; described when it isn't one. */
@@ -1855,11 +1857,11 @@ public class IntentFactsService {
 
     /**
      * Same agent, same capability, same call. A tool call is compared the way a hold compares it (piece 12): only the
-     * inputs its schema declares, with companies, the buy/sell side, an amount and a recipient compared the way the
-     * facts compare them, so "MSFT" and " msft ", 10 and 10.0, or a call padded with an input the tool doesn't have,
-     * all count as one call toward the repeat limit. A tool whose schema declares no inputs keeps all its arguments
-     * (dropping them all would make every call to it the same one). A resource is its address; a skill or prompt
-     * call its arguments, numbers compared by value.
+     * inputs its schema declares, with the values it is about, its direction, an amount and a recipient compared the
+     * way the facts compare them, so "AB12" and " ab12 ", 10 and 10.0, or a call padded with an input the tool doesn't
+     * have, all count as one call toward the repeat limit. A tool whose schema declares no inputs keeps all its
+     * arguments (dropping them all would make every call to it the same one). A resource is its address; a skill or
+     * prompt call its arguments, numbers compared by value.
      */
     private static String loopKey(Hop hop, ActChain chain, ToolLabel label, String inputSchema, TaskEnvelope task,
                                   DoorKinds kinds) {
@@ -1883,9 +1885,10 @@ public class IntentFactsService {
 
     /**
      * A tool call's arguments as a hold's identity sees them (piece 8): numbers by value and keys sorted, as for the
-     * repeat count, and the values the label gives a role compared the way the facts compare them: companies and the
-     * buy/sell side ignoring case and spaces (a list of companies as a sorted set), an amount as a number, a plain-ASCII
-     * recipient ignoring case. So "tsla"/10.0 and "TSLA"/10 are the same order, and a decline covers every such form.
+     * repeat count, and the values the label gives a role compared the way the facts compare them: the values it is
+     * about and its direction ignoring case and spaces (a list of values as a sorted set), an amount as a number, a
+     * plain-ASCII recipient ignoring case. So "ab12"/10.0 and "AB12"/10 are the same change, and a decline covers every
+     * such form.
      * Every other value is exact. The exact arguments, not these, are what would run.
      */
     @SuppressWarnings("unchecked")
@@ -1906,7 +1909,7 @@ public class IntentFactsService {
             out.put(label.targetArg(), targets);
         }
         if (label.sideArg() != null && out.containsKey(label.sideArg())) {
-            label.action(source).ifPresent(side -> out.put(label.sideArg(), side.toUpperCase(Locale.ROOT)));
+            label.action(source).ifPresent(way -> out.put(label.sideArg(), way.toUpperCase(Locale.ROOT)));
         }
         if (label.quantityArg() != null && out.containsKey(label.quantityArg())) {
             label.quantity(source).ifPresent(q -> out.put(label.quantityArg(), identity(k, DoorKinds.QUANTITY, q)));

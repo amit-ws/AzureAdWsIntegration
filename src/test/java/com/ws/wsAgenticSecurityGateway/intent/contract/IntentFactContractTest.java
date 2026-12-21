@@ -463,12 +463,12 @@ class IntentFactContractTest {
         @DisplayName("a constant renamed in code under the same fact name: fixed in place, no new version")
         void constantRenamed() {
             Map<String, String> code = new LinkedHashMap<>(v1Code());
-            code.remove("CHANGE_IN_RESEARCH");
+            code.remove("CHANGE_IN_READ_ONLY");
             code.put("CHANGE_WHILE_READ_ONLY", "intentChangeInResearch");
             assertThat(IntentFactContract.problems(code, List.of(v1), pins)).singleElement().asString()
                     .contains("IntentFacts.CHANGE_WHILE_READ_ONLY holds 'intentChangeInResearch'")
                     .contains("update that fact's \"constant\" to CHANGE_WHILE_READ_ONLY in intent-facts-v1.json, "
-                            + "provided CHANGE_WHILE_READ_ONLY writes what CHANGE_IN_RESEARCH wrote; the golden net "
+                            + "provided CHANGE_WHILE_READ_ONLY writes what CHANGE_IN_READ_ONLY wrote; the golden net "
                             + "checks the values")
                     .contains("no new version is needed");
             // Following the advice: the released file, with only that constant changed, keeps its pin.
@@ -512,13 +512,13 @@ class IntentFactContractTest {
                     + "constant: keep one, and take each other one out or give what it writes a name that is new, "
                     + "declared ADDED in intent-facts-v2.json");
             Map<String, String> bothRenamed = new LinkedHashMap<>(v1Code());
-            bothRenamed.remove("CHANGE_IN_RESEARCH");
+            bothRenamed.remove("CHANGE_IN_READ_ONLY");
             bothRenamed.put("CHANGE_WHILE_READ_ONLY", "intentChangeInResearch");
             bothRenamed.put("CHANGE_IN_A_READ_ONLY_TASK", "intentChangeInResearch");
             assertThat(IntentFactContract.problems(bothRenamed, List.of(v1), pins)).singleElement().asString()
                     .startsWith("IntentFacts.CHANGE_WHILE_READ_ONLY and IntentFacts.CHANGE_IN_A_READ_ONLY_TASK hold "
                             + "'intentChangeInResearch', which intent-facts-v1.json lists under "
-                            + "IntentFacts.CHANGE_IN_RESEARCH (gone from the code): two constants hold this name.")
+                            + "IntentFacts.CHANGE_IN_READ_ONLY (gone from the code): two constants hold this name.")
                     .doesNotContain("update that fact's");
         }
 
@@ -526,13 +526,14 @@ class IntentFactContractTest {
         @DisplayName("a constant that held another fact taking over a name whose constant is gone: not a relabel")
         void constantReused() {
             Map<String, String> code = new LinkedHashMap<>(v1Code());
-            code.remove("CHANGE_IN_RESEARCH");
+            code.remove("CHANGE_IN_READ_ONLY");
             code.put("OFF_TASK", "intentChangeInResearch");
             List<String> problems = IntentFactContract.problems(code, List.of(v1), pins);
             assertThat(problems).hasSize(2).noneSatisfy(p -> assertThat(p).contains("no new version is needed"));
             assertThat(problems).anySatisfy(p -> assertThat(p).startsWith("IntentFacts.OFF_TASK now holds "
-                    + "'intentChangeInResearch', which intent-facts-v1.json lists under IntentFacts.CHANGE_IN_RESEARCH "
-                    + "(gone from the code), and intent-facts-v1.json lists IntentFacts.OFF_TASK for 'intentOffTask'. "
+                    + "'intentChangeInResearch', which intent-facts-v1.json lists under "
+                    + "IntentFacts.CHANGE_IN_READ_ONLY (gone from the code), and intent-facts-v1.json lists "
+                    + "IntentFacts.OFF_TASK for 'intentOffTask'. "
                     + "That isn't a relabel but a change of meaning"));
             assertThat(problems).anySatisfy(p -> assertThat(p).contains("'intentOffTask') is gone from the code")
                     .contains("REMOVED"));

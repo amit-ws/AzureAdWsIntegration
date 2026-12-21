@@ -4,12 +4,15 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A config pack's kinds as the gateway reads values with them (build order step 61): each KIND item as a
@@ -31,6 +34,38 @@ public final class PackKinds {
         Strong s = strength(body);
         return ValueKind.of(key, title, body, s.strong() ? ValueKind.Strength.STRONG : ValueKind.Strength.WEAK,
                 s.why());
+    }
+
+    /**
+     * The ways a change may go at a door (build order step 79): each direction these action bodies give at least one
+     * word for, on an action that changes something, in their order. A direction with no words can't be read, so it
+     * isn't one.
+     *
+     * @param actions the bodies of the actions in force
+     */
+    public static Set<String> directions(List<JsonNode> actions) {
+        Set<String> out = new LinkedHashSet<>();
+        for (JsonNode a : actions) {
+            if (a == null || !Clause.Effect.CHANGE.name().equals(a.path(PackCatalog.EFFECT).asText(""))) {
+                continue;
+            }
+            JsonNode ways = a.path("directions");
+            if (!ways.isObject()) {
+                continue;
+            }
+            ways.fields().forEachRemaining(way -> {
+                if (!way.getValue().isArray()) {
+                    return;
+                }
+                for (JsonNode word : way.getValue()) {
+                    if (word.isTextual() && !word.asText().isBlank()) {
+                        out.add(way.getKey());
+                        break;
+                    }
+                }
+            });
+        }
+        return out;
     }
 
     /** A kind item as the gateway reads values with it. */

@@ -387,7 +387,7 @@ class ApprovalServiceTest {
         f.put(IntentFacts.EFFECT, effect);
         f.put(IntentFacts.REASON, "on task");
         for (String name : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.SEND_NOT_ASKED, IntentFacts.OFF_TASK,
-                IntentFacts.LOOP, IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_RESEARCH,
+                IntentFacts.LOOP, IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_READ_ONLY,
                 IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.ANY_SEND, IntentFacts.BUDGET_REACHED,
                 IntentFacts.OUTSIDE_CONTENT_READ, IntentFacts.FALLBACK)) {
             f.put(name, false);
@@ -1697,6 +1697,120 @@ class ApprovalServiceTest {
                 .doesNotContain(taskId.toString());
     }
 
+    @Test
+    @DisplayName("build order step 79: the request's first card for a change or a send says what the gateway "
+            + "understood the request to be, once; a look-up's card, a later change or send, and a card with no "
+            + "request don't")
+    void understoodOnTheFirstConsequentialCard() {
+        cardWords("advisor", TENANT);
+        orderRequest();
+        UUID read = hold(QUOTE, new HashMap<>(Map.of("symbol", "MSFT")), QUOTE_SCHEMA, facts("READ"),
+                chain("advisor", true), false, AGENT_ID, "admin-quotes");
+        UUID order = hold(ORDER, new HashMap<>(Map.of("symbol", "MSFT", "side", "BUY", "quantity", 10)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+        UUID send = hold(SEND_TOOL, new HashMap<>(Map.of("to", "me", "body", "x")), SEND_SCHEMA,
+                facts("SEND", IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID, "intent-confirm-send");
+        long t = Instant.now().getEpochSecond();
+        madeAt(read, t - 30);
+        madeAt(order, t - 20);
+        madeAt(send, t - 10);
+        Map<String, Object> understood = understoodById();
+        assertThat(understood).containsEntry(read.toString(), false).containsEntry(order.toString(), true)
+                .containsEntry(send.toString(), false);
+        Map<String, Object> first = listed().stream().filter(c -> order.toString().equals(c.get("id"))).findFirst()
+                .orElseThrow();
+        assertThat(first.get("understood")).as("the heading and the check, in the door's words")
+                .isEqualTo(Map.of("title", "What I understood", "check", "Approve only if this is what you meant. "
+                        + "If it isn't, decline and ask the advisor again in other words."));
+        assertThat(first.get("request")).as("what it understood: the request, as every screen shows it").isNotNull();
+        assertThat(ApprovalService.understood(com.ws.wsAgenticSecurityGateway.intent.wording.Wording.NEUTRAL))
+                .as("no pack: the neutral words").isEqualTo(Map.of("title", "What I understood", "check",
+                        "Approve only if this is what you meant. If it isn't, decline and send your request again in "
+                                + "other words."));
+
+        // Once: when the first is answered, the next change or send still doesn't say it again.
+        assertThat(service.decline(person, order.toString(), Instant.now()).status()).isEqualTo(200);
+        assertThat(understoodById()).containsEntry(send.toString(), false);
+
+        // A card whose first change can't be checked any more doesn't count it: the send is the first that verifies.
+        rows.get(order).setHoldJson(rows.get(order).getHoldJson() + " ");
+        assertThat(understoodById()).containsEntry(send.toString(), true);
+
+        // No request to show: nothing to say it understood.
+        taskIs(TaskCheck.Result.NONE);
+        assertThat(understoodById()).containsEntry(send.toString(), false);
+    }
+
+    @Test
+    @DisplayName("build order step 79: of a change and a send made in the same second, exactly one says what the "
+            + "gateway understood, the same one on every read")
+    void understoodOnceInTheSameSecond() {
+        cardWords("advisor", TENANT);
+        orderRequest();
+        UUID order = hold(ORDER, new HashMap<>(Map.of("symbol", "MSFT", "side", "BUY", "quantity", 10)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+        UUID send = hold(SEND_TOOL, new HashMap<>(Map.of("to", "me", "body", "x")), SEND_SCHEMA,
+                facts("SEND", IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID, "intent-confirm-send");
+        long t = Instant.now().getEpochSecond() - 5;
+        madeAt(order, t);
+        madeAt(send, t);
+        UUID first = order.toString().compareTo(send.toString()) < 0 ? order : send;
+        UUID second = first.equals(order) ? send : order;
+        for (int i = 0; i < 3; i++) {
+            assertThat(understoodById()).containsEntry(first.toString(), true).containsEntry(second.toString(), false);
+        }
+    }
+
+    /** Reseals a hold as made at this second (and expiring as long after it as before), as the gateway seals it. */
+    private void madeAt(UUID id, long iat) {
+        try {
+            ObjectNode tree = (ObjectNode) new ObjectMapper().readTree(rows.get(id).getHoldJson());
+            long ttl = tree.get("exp").asLong() - tree.get("iat").asLong();
+            tree.put("iat", iat);
+            tree.put("exp", iat + ttl);
+            String json = new String(CanonicalJson.bytes(tree), StandardCharsets.UTF_8);
+            rows.get(id).setHoldJson(json);
+            rows.get(id).setHoldMac(keys.seal(rows.get(id).getKeyId(), json));
+            rows.get(id).setCreatedAt(LocalDateTime.ofEpochSecond(iat, 0, java.time.ZoneOffset.UTC));
+            rows.get(id).setExpiresAt(LocalDateTime.ofEpochSecond(iat + ttl, 0, java.time.ZoneOffset.UTC));
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+        assertThat(store.verify(id).result()).isEqualTo(HoldCheck.Result.VALID);
+    }
+
+    /** Whether each waiting card says what the gateway understood, by its id. */
+    private Map<String, Object> understoodById() {
+        Map<String, Object> out = new HashMap<>();
+        for (Map<String, Object> c : listed()) {
+            assertThat(c).containsKey("understood");
+            out.put((String) c.get("id"), c.get("understood") != null);
+        }
+        return out;
+    }
+
+    @Test
+    @DisplayName("build order step 79: a request whose earlier cards can't be read shows no card as its first; the "
+            + "cards still show")
+    void understoodNeverFails() {
+        cardWords("advisor", TENANT);
+        orderRequest();
+        UUID order = hold(ORDER, new HashMap<>(Map.of("symbol", "MSFT", "side", "BUY", "quantity", 10)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+        HoldStore broken = org.mockito.Mockito.spy(store);
+        org.mockito.Mockito.doThrow(new IllegalStateException("down")).when(broken).forTask(taskId);
+        ApprovalService other = new ApprovalService(broken, holds, tasks, registry, orchestrator, audit, props,
+                labels);
+        ApprovalService.Owned o = ApprovalService.owned(person, store.verify(order));
+        assertThat(o).isNotNull();
+        assertThat(other.firstConsequential(o)).isFalse();
+        assertThat(service.firstConsequential(o)).isTrue();
+        assertThat(ApprovalService.consequential(null)).isFalse();
+    }
+
     // ── Questions and conditions (build order step 68) ───────────────────────────────────────────────
 
     private static com.ws.wsAgenticSecurityGateway.intent.model.Clause onCondition(
@@ -1747,7 +1861,7 @@ class ApprovalServiceTest {
         assertThat(onlyCard()).containsEntry("conditions", List.of("once it rises"));
         rows.get(sell).setStatus("REJECTED");
 
-        Map<String, Object> asked = facts("WRITE", IntentFacts.CHANGE_IN_RESEARCH, IntentFacts.QUESTION_OR_CONDITION);
+        Map<String, Object> asked = facts("WRITE", IntentFacts.CHANGE_IN_READ_ONLY, IntentFacts.QUESTION_OR_CONDITION);
         asked.put(IntentFacts.STEP_MOOD, "QUESTION");
         UUID q = hold(ORDER, new HashMap<>(Map.of("symbol", "AAPL", "side", "BUY", "quantity", 3)), ORDER_SCHEMA,
                 asked, chain("advisor", true), false, AGENT_ID, IntentRules.QUESTION_OR_CONDITION);

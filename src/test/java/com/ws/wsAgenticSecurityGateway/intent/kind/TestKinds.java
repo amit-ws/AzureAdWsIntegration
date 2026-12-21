@@ -81,6 +81,7 @@ public final class TestKinds {
         Map<String, ValueKind> byKey = new LinkedHashMap<>();
         List<JsonNode> forms = new ArrayList<>();
         List<JsonNode> aliases = new ArrayList<>();
+        List<JsonNode> actions = new ArrayList<>();
         for (JsonNode item : root.path("items")) {
             String section = item.path("section").asText();
             if ("KIND".equals(section)) {
@@ -90,10 +91,12 @@ public final class TestKinds {
                 forms.add(item.path("body"));
             } else if ("ALIAS".equals(section)) {
                 aliases.add(item.path("body"));
+            } else if ("ACTION".equals(section)) {
+                actions.add(item.path("body"));
             }
         }
-        // Build order step 78: the pack's aliases, as the gateway reads those in force.
+        // Build order step 78: the pack's aliases, as the gateway reads those in force; step 79: its directions.
         return PackKinds.doorKinds(byKey, forms, root.path("pack").asText())
-                .withAliases(PackKinds.aliases(byKey, aliases));
+                .withAliases(PackKinds.aliases(byKey, aliases)).withDirections(PackKinds.directions(actions));
     }
 }

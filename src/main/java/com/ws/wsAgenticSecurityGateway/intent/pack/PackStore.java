@@ -745,7 +745,24 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                 // Left out: it gives nothing.
             }
         }
-        return PackKinds.doorKinds(byKey, forms, p.pack()).withAliases(PackKinds.aliases(byKey, aliases));
+        return PackKinds.doorKinds(byKey, forms, p.pack()).withAliases(PackKinds.aliases(byKey, aliases))
+                .withDirections(directionsInForce(p));
+    }
+
+    /** The ways a change may go at a door (build order step 79), from its pack's actions in force. */
+    static Set<String> directionsInForce(DoorPack p) {
+        List<JsonNode> actions = new ArrayList<>();
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.ACTION || i.state() != State.IN_FORCE) {
+                continue;
+            }
+            try {
+                actions.add(MAPPER.readTree(i.row().getBody()));
+            } catch (Exception e) {
+                // Left out: an action that can't be read names no direction.
+            }
+        }
+        return PackKinds.directions(actions);
     }
 
     /**

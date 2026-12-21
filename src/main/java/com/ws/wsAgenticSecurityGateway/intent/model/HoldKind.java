@@ -4,7 +4,7 @@ package com.ws.wsAgenticSecurityGateway.intent.model;
 public enum HoldKind {
     /** One exact tool call, held for the person's approval; it runs once if they approve. */
     CALL,
-    /** The task's one "needs more lookups, continue?" question; it may carry the tool call that went over. */
+    /** The task's one "needs more steps, continue?" question; it may carry the tool call that went over. */
     BUDGET,
     /**
      * One value a step reads that the request doesn't name, waiting for the person to add it to the request (build

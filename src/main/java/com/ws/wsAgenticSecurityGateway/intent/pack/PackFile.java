@@ -67,6 +67,8 @@ public final class PackFile {
 
     /** The parts of a request today's reader writes: what it reads, a change it makes, a send. */
     public static final Set<String> PARTS = Set.of("read", "change", "send");
+    /** The most words a request form's open phrase may have between its first word and its last. */
+    public static final int OPEN_PHRASE_BETWEEN_MOST = 3;
     /** What an action does. */
     public static final Set<String> EFFECTS = Set.of("READ", "CHANGE", "SEND");
     /** How a request form holds a value to what the person typed. */
@@ -420,7 +422,7 @@ public final class PackFile {
                         }
                         onlyFields(p, at + "'s open phrase", Set.of("first", "wordsBetweenMost", "last"));
                         line((ObjectNode) p, "first", at, 40, true);
-                        whole((ObjectNode) p, "wordsBetweenMost", at, 0, 3, true);
+                        whole((ObjectNode) p, "wordsBetweenMost", at, 0, OPEN_PHRASE_BETWEEN_MOST, true);
                         words((ObjectNode) p, "last", at, true);
                     }
                 }

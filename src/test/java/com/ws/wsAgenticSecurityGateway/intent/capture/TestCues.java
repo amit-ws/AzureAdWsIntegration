@@ -13,8 +13,9 @@ import java.util.List;
 
 /**
  * The action words of a config pack on the class path, for tests (build order step 67): each direction's words with its
- * direction and each action's own words, as a door reads them once its actions are in force. The pack store's own
- * reading of a door is tested beside it (PackStoreTest).
+ * direction and each action's own words, as a door reads them once its actions are in force; and, since build order
+ * step 79, every word the pack gives the request reader ({@link DoorWords}). The pack store's own reading of a door is
+ * tested beside it (PackStoreTest).
  */
 public final class TestCues {
 
@@ -32,17 +33,8 @@ public final class TestCues {
     }
 
     public static List<ClauseScanner.ActionWord> of(String resource) {
-        JsonNode root;
-        try (InputStream in = TestCues.class.getClassLoader().getResourceAsStream(resource)) {
-            if (in == null) {
-                throw new IllegalArgumentException("No pack at " + resource);
-            }
-            root = new ObjectMapper().readTree(in);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
         List<ClauseScanner.ActionWord> out = new ArrayList<>();
-        for (JsonNode item : root.path("items")) {
+        for (JsonNode item : pack(resource).path("items")) {
             if (!"ACTION".equals(item.path("section").asText())) {
                 continue;
             }
@@ -54,5 +46,40 @@ public final class TestCues {
             body.path("words").forEach(w -> out.add(new ClauseScanner.ActionWord(w.asText(), effect, null, action)));
         }
         return List.copyOf(out);
+    }
+
+    /**
+     * The words a config pack on the class path gives the request reader (build order step 79): its action words, and
+     * the words its request forms list for a request open to values it doesn't name.
+     */
+    public static DoorWords words(String resource) {
+        List<JsonNode> forms = new ArrayList<>();
+        for (JsonNode item : pack(resource).path("items")) {
+            if ("FORM".equals(item.path("section").asText())) {
+                forms.add(item.path("body"));
+            }
+        }
+        return new DoorWords(of(resource), forms);
+    }
+
+    /** The finance demo's words for the request reader, from the config pack the gateway ships. */
+    public static DoorWords financeWords() {
+        return words(TestKinds.FINANCE);
+    }
+
+    /** The travel desk test pack's words for the request reader. */
+    public static DoorWords travelDeskWords() {
+        return words(TestKinds.TRAVEL_DESK);
+    }
+
+    static JsonNode pack(String resource) {
+        try (InputStream in = TestCues.class.getClassLoader().getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new IllegalArgumentException("No pack at " + resource);
+            }
+            return new ObjectMapper().readTree(in);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 }

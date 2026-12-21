@@ -79,9 +79,9 @@ import java.util.function.BooleanSupplier;
  * it runs ({@link HopOrchestrator#runApproved}), claimed by one answer only, and finished whatever happens, so it runs at
  * most once. Its result goes back to the person only (never stored, never sent to an agent).
  *
- * <p>Continue answers the "need more lookups?" question: it grants another allowance, and runs the call that went over
- * when one is waiting with it (if that call can no longer run, the question is still answered). Stop ends the request:
- * nothing more runs for it, and its waiting actions are withdrawn.
+ * <p>Continue answers the "over its allowance, continue?" question: it grants another allowance, and runs the call that
+ * went over when one is waiting with it (if that call can no longer run, the question is still answered). Stop ends the
+ * request: nothing more runs for it, and its waiting actions are withdrawn.
  *
  * <p>It never logs or records argument values, what the person typed, results, rule ids or the person's words.
  */
@@ -542,8 +542,8 @@ public class ApprovalService {
     }
 
     /**
-     * Continue a request that needs more lookups: grants another allowance, and runs the call that went over when one
-     * is waiting with the question. If that call can no longer run, the question is still answered.
+     * Continue a request that went over its allowance: grants another allowance, and runs the call that went over when
+     * one is waiting with the question. If that call can no longer run, the question is still answered.
      */
     public Reply continueRequest(ApprovalGuard.Person p, String id, String retyped, Instant now) {
         String answer = "CONTINUE";
@@ -1539,6 +1539,9 @@ public class ApprovalService {
         card.put("roles", w != null ? roles(held, env, values, task, cardKinds) : null);
         card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
         card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
+        // Build order step 79: the request's first card for a change or a send says what the gateway understood the
+        // request to be, once, so a misread request is caught before anything that matters runs.
+        card.put("understood", card.get("request") != null && firstConsequential(o) ? understood(said) : null);
         // A step asked for only on a condition (build order step 68): the condition, in the person's own words, so they
         // can tell whether it holds. Only on their own card, never in a record or a reason.
         card.put("conditions", h.card() == HoldCard.CONDITION && task != null ? conditions(task.task(), effect(env),
@@ -1640,6 +1643,58 @@ public class ApprovalService {
         if (!list.contains(text)) {
             list.add(text);
         }
+    }
+
+    /**
+     * Build order step 79: whether this card is its request's first card for a change or a send, the one card that
+     * says what the gateway understood the request to be before anything that matters runs (AP2: the understood intent
+     * is confirmed before acting). An earlier card counts only when it verifies; cards made in the same second are
+     * taken in the order of their ids, so every read picks the same one. False when this card isn't one, or its
+     * request's cards can't be read.
+     */
+    boolean firstConsequential(Owned o) {
+        StoredHold h = o.hold();
+        if (h.kind() != HoldKind.CALL || h.taskId() == null || !consequential(o.env())) {
+            return false;
+        }
+        try {
+            for (StoredHold row : store.forTask(h.taskId())) {
+                if (h.id().equals(row.id()) || row.kind() != HoldKind.CALL) {
+                    continue;
+                }
+                HoldCheck c = store.verify(row.id());
+                StoredHold other = c.isValid() ? c.hold() : null;
+                if (other != null && other.envelope() != null && h.taskId().equals(other.taskId())
+                        && consequential(other.envelope()) && before(other, h)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: a request's cards couldn't be read ({})", e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /** Whether one verified card was made before another: by the second it was made in, then by its id. */
+    static boolean before(StoredHold a, StoredHold b) {
+        long at = a.envelope().iat();
+        long bt = b.envelope().iat();
+        return at != bt ? at < bt : a.id().toString().compareTo(b.id().toString()) < 0;
+    }
+
+    /** The heading and the check over what the gateway understood a request to be, in the door's words. */
+    static Map<String, Object> understood(Wording said) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("title", said.text(WordingKey.CARD_UNDERSTOOD));
+        m.put("check", said.text(WordingKey.CARD_UNDERSTOOD_CHECK));
+        return m;
+    }
+
+    /** Whether a held step changes or sends something, as its hold recorded it. */
+    static boolean consequential(HoldEnvelope env) {
+        String e = env != null ? effect(env) : null;
+        return ToolEffect.WRITE.name().equals(e) || ToolEffect.SEND.name().equals(e);
     }
 
     /** The held step's effect as its hold recorded it (READ, WRITE or SEND); null when it wasn't known. */

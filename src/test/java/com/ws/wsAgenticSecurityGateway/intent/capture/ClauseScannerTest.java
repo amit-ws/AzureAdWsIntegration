@@ -887,11 +887,11 @@ class ClauseScannerTest {
                 boolean send = random.nextBoolean();
                 Set<OfferCause> offer = random.nextBoolean() ? EnumSet.of(OfferCause.UNNAMED)
                         : EnumSet.noneOf(OfferCause.class);
-                LegacyFormMapper.Reading reading = new LegacyFormMapper.Reading(mode, targets, way, null, send, null,
+                ReadingMapper.Reading reading = new ReadingMapper.Reading(mode, targets, way, null, send, null,
                         offer, List.of());
-                TaskSpec before = LegacyFormMapper.map(reading, ACTIONS, INFO);
+                TaskSpec before = ReadingMapper.map(reading, ACTIONS, INFO);
                 ClauseScanner.Result negation = SCANNER.scan(words, values, CUES, COMPANY, ZoneOffset.UTC);
-                TaskSpec after = LegacyFormMapper.map(reading, ACTIONS, INFO, negation, keys);
+                TaskSpec after = ReadingMapper.map(reading, ACTIONS, INFO, negation, keys);
 
                 assertThat(new HashSet<>(before.targets())).as(words).containsAll(after.targets());
                 if (after.mode() == TaskMode.WRITE) {
@@ -914,7 +914,7 @@ class ClauseScannerTest {
                         assertThat(c.targets()).as(words).allSatisfy(t -> assertThat(left).doesNotContain(keys.get(t)));
                     }
                 }
-                assertThat(after.clauses().size()).as(words).isLessThanOrEqualTo(LegacyFormMapper.MOST_PARTS);
+                assertThat(after.clauses().size()).as(words).isLessThanOrEqualTo(ReadingMapper.MOST_PARTS);
                 // Build order step 68: a part only asked about is never asked; one asked on a condition only where
                 // the reading asked that effect, and only it carries conditions.
                 for (Clause c : after.clauses()) {

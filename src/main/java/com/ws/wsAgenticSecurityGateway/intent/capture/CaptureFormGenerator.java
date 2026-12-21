@@ -47,15 +47,13 @@ import java.util.Set;
  * budget: the same pack items always give the same form and version, and a change to anything the reader is given
  * gives another. Forms are cached by the fingerprint of the items and settings they are built from.
  *
- * <p>The legacy form, the hand-written one every door was read with before, is built here too
- * ({@link #legacy}), from its files and the names it gives the parts of a reading.
+ * <p>Since build order step 79 it is the only form: the hand-written one every door was read with before went once the
+ * generated forms passed their gate (build order step 77).
  */
 public final class CaptureFormGenerator {
 
     /** The generator's version, part of every generated form's version. */
     public static final String VERSION = "form-v1";
-    /** The legacy form's names for the parts of a reading. */
-    static final String LEGACY_NAMES_PATH = "intent/capture-names-v1.json";
     /** The most forms kept: one per door setup in use. */
     static final int CACHE_MOST = 64;
     /** The most words listed for an action in the instructions. */
@@ -63,7 +61,6 @@ public final class CaptureFormGenerator {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
-    private static final CaptureForm LEGACY_READER = legacyReader();
 
     private final Duration timeout;
     private final int tokens;
@@ -734,71 +731,5 @@ public final class CaptureFormGenerator {
         any.addObject().put("type", "null");
         any.add(object);
         return o;
-    }
-
-    // ── The legacy form ──────────────────────────────────────────────────────────────────────────────────
-
-    /** The names the legacy form gives the parts of a reading, and its words for the modes. */
-    record Names(Map<String, String> fields, Map<String, String> modes) {
-    }
-
-    /** Reads the legacy form's names; a missing or broken file stops the gateway starting. */
-    static Names legacyNames() {
-        ClassPathResource resource = new ClassPathResource(LEGACY_NAMES_PATH);
-        JsonNode n;
-        try (InputStream in = resource.getInputStream()) {
-            n = MAPPER.readTree(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-        } catch (IOException e) {
-            throw new IllegalStateException("The legacy form's names " + LEGACY_NAMES_PATH + " can't be read: "
-                    + e.getMessage(), e);
-        }
-        Map<String, String> fields = new LinkedHashMap<>();
-        Map<String, String> modes = new LinkedHashMap<>();
-        for (Iterator<Map.Entry<String, JsonNode>> it = n.path("fields").fields(); it.hasNext(); ) {
-            Map.Entry<String, JsonNode> f = it.next();
-            fields.put(f.getKey(), f.getValue().asText());
-        }
-        for (Iterator<Map.Entry<String, JsonNode>> it = n.path("modes").fields(); it.hasNext(); ) {
-            Map.Entry<String, JsonNode> m = it.next();
-            modes.put(m.getValue().asText(), m.getKey()); // the form's word, read as the mode
-        }
-        if (!fields.keySet().equals(new LinkedHashSet<>(CaptureForm.PARTS))
-                || !new LinkedHashSet<>(modes.values()).equals(Set.of(CaptureOutput.READ, CaptureOutput.CHANGE,
-                CaptureOutput.UNCLEAR))) {
-            throw new IllegalStateException("The legacy form's names " + LEGACY_NAMES_PATH + " must name every part "
-                    + "of a reading and every mode");
-        }
-        return new Names(fields, modes);
-    }
-
-    private static CaptureForm legacyReader() {
-        Names n = legacyNames();
-        return new CaptureForm(CaptureForm.Source.LEGACY, "", "", "{}", null, n.fields(), n.modes(), List.of(),
-                List.of(), List.of(), List.of());
-    }
-
-    /** Reads an answer written in the legacy form's names (answers recorded, or written by hand in tests). */
-    static CaptureOutput readLegacy(String content) {
-        return LEGACY_READER.read(content);
-    }
-
-    /**
-     * The legacy form: its instructions and output form as loaded, the version every request read with it records,
-     * the gateway's own budget, and the problems the grammar check finds.
-     */
-    public CaptureForm legacy(String prompt, String schemaJson, String version) {
-        Names n = legacyNames();
-        List<String> problems = new ArrayList<>();
-        try {
-            problems.addAll(GrammarSubset.problems(MAPPER.readTree(schemaJson)));
-        } catch (IOException e) {
-            problems.add("The legacy output form isn't JSON.");
-        }
-        CaptureForm.Budget budget = new CaptureForm.Budget(timeout, tokens, false, false, timeout, tokens);
-        List<CaptureForm.Field> fields = new ArrayList<>();
-        n.fields().forEach((part, name) -> fields.add(new CaptureForm.Field(name, "The legacy form's " + part,
-                List.of())));
-        return new CaptureForm(CaptureForm.Source.LEGACY, version, prompt, schemaJson, budget, n.fields(), n.modes(),
-                problems, fields, List.of(), List.of());
     }
 }

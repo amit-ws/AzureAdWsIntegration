@@ -316,7 +316,7 @@ class IntentRulesOrchestrationTest {
         assertThat(store.created).hasSize(1);
         assertThat(store.created.get(0).kind()).isEqualTo(HoldKind.CALL);
         assertThat(store.created.get(0).card()).isEqualTo(HoldCard.CHANGE_IN_RESEARCH);
-        assertThat(store.created.get(0).askedBy()).containsExactly(IntentRules.CHANGE_IN_RESEARCH);
+        assertThat(store.created.get(0).askedBy()).containsExactly(IntentRules.CHANGE_IN_READ_ONLY);
         verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 

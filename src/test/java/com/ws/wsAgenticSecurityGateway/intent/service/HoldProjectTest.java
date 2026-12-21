@@ -165,7 +165,7 @@ class HoldProjectTest {
     /** On holds this order (a change in a research request) and returns its card's id. */
     private UUID onCard(int quantity) {
         HoldOutcome o = service.hold(asked(hop(IntentMode.ON, CapabilityType.TOOL, ORDER, order(quantity)),
-                facts(IntentFacts.CHANGE_IN_RESEARCH)));
+                facts(IntentFacts.CHANGE_IN_READ_ONLY)));
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
         return o.holdId();
     }
@@ -215,48 +215,48 @@ class HoldProjectTest {
     @Test
     @DisplayName("for every outcome On's hold reaches, the read-only projection gives On's result and card")
     void projectionMatchesOn() {
-        agrees("a new held order", t -> { }, orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH),
+        agrees("a new held order", t -> { }, orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY),
                 HoldOutcome.Result.HELD, HoldCard.CHANGE_IN_RESEARCH);
         agrees("an approval rule alone", t -> { }, orderAsked(1), HoldOutcome.Result.HELD, HoldCard.POLICY);
-        agrees("the same order while its card waits", t -> t.onCard(1), orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH),
+        agrees("the same order while its card waits", t -> t.onCard(1), orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY),
                 HoldOutcome.Result.SAME, HoldCard.CHANGE_IN_RESEARCH);
         agrees("the same order after its card ran", t -> t.store.set(t.onCard(1), HoldStatus.DONE, null),
-                orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH), HoldOutcome.Result.ALREADY_HANDLED,
+                orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY), HoldOutcome.Result.ALREADY_HANDLED,
                 HoldCard.CHANGE_IN_RESEARCH);
         agrees("the same order after it was declined", t -> t.store.set(t.onCard(1), HoldStatus.REJECTED, null),
-                orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH), HoldOutcome.Result.DECLINED,
+                orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY), HoldOutcome.Result.DECLINED,
                 HoldCard.CHANGE_IN_RESEARCH);
         agrees("the same order after its card was withdrawn",
                 t -> t.store.withdraw(t.onCard(1), StoredHold.WITHDRAWN_INTENT_OFF, Instant.now()),
-                orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH), HoldOutcome.Result.CANCELLED,
+                orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY), HoldOutcome.Result.CANCELLED,
                 HoldCard.CHANGE_IN_RESEARCH);
         agrees("a stopped request", t -> t.state.markStopped(TaskStore.STOP_PERSON),
-                orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH), HoldOutcome.Result.CANCELLED, null);
+                orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY), HoldOutcome.Result.CANCELLED, null);
         agrees("a call a Watch only step already sent",
                 t -> t.service.noteWatchSent(t.hop(IntentMode.WATCH, CapabilityType.TOOL, ORDER, order(1)), null),
-                orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH), HoldOutcome.Result.ALREADY_HANDLED, null);
-        agrees("a blocking fact", t -> { }, orderAsked(1, IntentFacts.OFF_TASK, IntentFacts.CHANGE_IN_RESEARCH),
+                orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY), HoldOutcome.Result.ALREADY_HANDLED, null);
+        agrees("a blocking fact", t -> { }, orderAsked(1, IntentFacts.OFF_TASK, IntentFacts.CHANGE_IN_READ_ONLY),
                 HoldOutcome.Result.DENY_FACT, null);
         agrees("no valid task", t -> { }, (t, mode) -> {
             Hop h = t.hop(mode, CapabilityType.TOOL, ORDER, order(1));
             h.setIntentReservation(null);
-            return t.asked(h, t.facts(IntentFacts.CHANGE_IN_RESEARCH));
+            return t.asked(h, t.facts(IntentFacts.CHANGE_IN_READ_ONLY));
         }, HoldOutcome.Result.NO_TASK, null);
         agrees("an agent skill", t -> { }, (t, mode) -> t.asked(t.hop(mode, CapabilityType.SKILL, "news.sentiment",
                 args("input", "x")), t.facts()), HoldOutcome.Result.NOT_HOLDABLE, null);
         agrees("too large to hold", t -> { }, (t, mode) -> t.asked(t.hop(mode, CapabilityType.TOOL, ORDER,
-                args("symbol", "x".repeat(70_000))), t.facts(IntentFacts.CHANGE_IN_RESEARCH)),
+                args("symbol", "x".repeat(70_000))), t.facts(IntentFacts.CHANGE_IN_READ_ONLY)),
                 HoldOutcome.Result.TOO_LARGE, null);
         agrees("the waiting-card cap", t -> {
             t.onCard(1);
             t.onCard(2);
             t.onCard(3);
-        }, orderAsked(4, IntentFacts.CHANGE_IN_RESEARCH), HoldOutcome.Result.CAP_REACHED, null);
+        }, orderAsked(4, IntentFacts.CHANGE_IN_READ_ONLY), HoldOutcome.Result.CAP_REACHED, null);
         agrees("the request's card limit", t -> {
             for (int q = 1; q <= 5; q++) {
                 t.store.set(t.onCard(q), HoldStatus.DONE, null);
             }
-        }, orderAsked(6, IntentFacts.CHANGE_IN_RESEARCH), HoldOutcome.Result.HOLD_LIMIT, null);
+        }, orderAsked(6, IntentFacts.CHANGE_IN_READ_ONLY), HoldOutcome.Result.HOLD_LIMIT, null);
     }
 
     @Test
@@ -279,12 +279,12 @@ class HoldProjectTest {
         UUID card = onCard(1);
         store.set(card, HoldStatus.PENDING, Instant.now().minusSeconds(1));
 
-        WouldHave.Projection p = service.project(orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH).make(this,
+        WouldHave.Projection p = service.project(orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY).make(this,
                 IntentMode.WATCH));
 
         assertThat(p.result()).isEqualTo(HoldOutcome.Result.EXPIRED);
         assertThat(store.rows.get(card).status()).isEqualTo(HoldStatus.PENDING);
-        assertThat(service.hold(orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH).make(this, IntentMode.ON)).result())
+        assertThat(service.hold(orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY).make(this, IntentMode.ON)).result())
                 .isEqualTo(HoldOutcome.Result.EXPIRED);
         assertThat(store.rows.get(card).status()).isEqualTo(HoldStatus.EXPIRED);
     }
@@ -323,7 +323,7 @@ class HoldProjectTest {
         HoldService s = new HoldService(props, store, TestHoldKeys.of(TestCrypto.crypto(), TENANT),
                 registry, mock(ToolLabelCatalog.class), quiet);
         s.setKinds(TestKinds.financeEverywhere());
-        s.project(orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH).make(this, IntentMode.WATCH));
+        s.project(orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY).make(this, IntentMode.WATCH));
         s.projectPrior(allowed(hop(IntentMode.WATCH, CapabilityType.TOOL, ORDER, order(1))));
         verifyNoInteractions(quiet);
         assertThat(state.isStopped()).isFalse();
@@ -335,7 +335,7 @@ class HoldProjectTest {
     void storeDown() {
         onCard(1);
         store.failFind = new IllegalStateException("db down");
-        assertThatThrownBy(() -> service.project(orderAsked(1, IntentFacts.CHANGE_IN_RESEARCH).make(this,
+        assertThatThrownBy(() -> service.project(orderAsked(1, IntentFacts.CHANGE_IN_READ_ONLY).make(this,
                 IntentMode.WATCH))).isInstanceOf(IllegalStateException.class);
     }
 }

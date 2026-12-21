@@ -502,7 +502,7 @@ class RunReportServiceTest {
     @DisplayName("each step's reason shows its code beside it (build order step 52): the code decides whether the reason "
             + "is the step's own; anything but a code, and records from before codes, go by the words and show none")
     void reasonCodes() throws IOException {
-        String rule = RunTexts.ruleText(IntentRules.find(IntentRules.CHANGE_IN_RESEARCH).orElseThrow());
+        String rule = RunTexts.ruleText(IntentRules.find(IntentRules.CHANGE_IN_READ_ONLY).orElseThrow());
         Object[][] cases = {
                 {"READ_ONLY_REQUEST", "Your request was research-only", "READ_ONLY_REQUEST"},
                 {"ON_TASK", rule, null},

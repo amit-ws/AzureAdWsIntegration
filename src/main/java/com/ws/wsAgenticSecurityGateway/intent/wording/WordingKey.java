@@ -107,6 +107,14 @@ public enum WordingKey {
                     + "what is added is what you mean.",
             "You named {names}, which isn't a name this app knows, so your request doesn't include it. Check that "
                     + "what is added is what you mean."),
+    /**
+     * Build order step 79: the heading over what the gateway understood the request to be, on the request's first card
+     * for a change or a send, so a misread request is caught before anything that matters runs.
+     */
+    CARD_UNDERSTOOD("card-understood", Set.of(), false, "What I understood"),
+    /** Build order step 79: what the person checks under that heading before approving. */
+    CARD_UNDERSTOOD_CHECK("card-understood-check", Set.of(), false,
+            "Approve only if this is what you meant. If it isn't, decline and send your request again in other words."),
     /** The door's word for a request's steps: plural, and for one. Fills the call nouns of every other text. */
     CALLS("calls", Set.of(), true, "steps", "step"),
 

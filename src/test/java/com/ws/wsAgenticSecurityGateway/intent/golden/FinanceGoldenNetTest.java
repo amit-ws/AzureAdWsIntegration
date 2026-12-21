@@ -1610,7 +1610,7 @@ class FinanceGoldenNetTest {
         }
         askedToAdd("2-other-company", "1.1.2", 1);
         denied("2-own-sign-in", "1", 1, IntentRules.NO_VALID_TASK);
-        held("3-order-after-news", "1.2", 1, IntentRules.CHANGE_IN_RESEARCH, HoldCard.CHANGE_IN_RESEARCH);
+        held("3-order-after-news", "1.2", 1, IntentRules.CHANGE_IN_READ_ONLY, HoldCard.CHANGE_IN_RESEARCH);
         denied("3-order-other-company", "1.2", 1, IntentRules.OFF_TASK);
         assertThat(on("3-same-order-twice", "1.2", 2).holdResult()).isEqualTo(HoldOutcome.Result.SAME);
         assertThat(on("3-declined-then-retried", "3", 1).holdResult()).isEqualTo(HoldOutcome.Result.DECLINED);
@@ -1679,7 +1679,7 @@ class FinanceGoldenNetTest {
         // question never do, and the request goes on. Stop: nothing runs, and nothing more is let through.
         assertThat(on("3-hold", "1.2", 1).sent()).isFalse();
         assertThat(on("3-hold", "1.2", 2).sent()).isFalse();
-        approvedRun("3-hold", "2", IntentRules.CHANGE_IN_RESEARCH);
+        approvedRun("3-hold", "2", IntentRules.CHANGE_IN_READ_ONLY);
         assertThat(on("3-hold", "3", 1).holdResult()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
         assertThat(on("3-hold", "3", 1).sent()).isFalse();
         answerNotRun("3-hold-tool-changed", "3", "NOT_RUN_FACT_SEND_NOT_ASKED");
@@ -1715,7 +1715,7 @@ class FinanceGoldenNetTest {
         assertThat(endOf("6-declined-retried")).startsWith("end: request STOPPED (" + TaskStore.STOP_LOOP + ")");
         // An agent's error reply still brought outside words in: the order after it is held, outside content marked.
         assertThat(on("3-news-error-then-order", "1.1", 1).sent()).isTrue();
-        held("3-news-error-then-order", "1.2", 1, IntentRules.CHANGE_IN_RESEARCH, HoldCard.CHANGE_IN_RESEARCH);
+        held("3-news-error-then-order", "1.2", 1, IntentRules.CHANGE_IN_READ_ONLY, HoldCard.CHANGE_IN_RESEARCH);
         assertThat(on("3-news-error-then-order", "1.2", 1).facts())
                 .containsEntry(IntentFacts.OUTSIDE_CONTENT_READ, true);
         // The request Stop (engine plan M1): pressed while the asked-for order waits, it withdraws the card, says in

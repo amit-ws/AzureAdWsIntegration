@@ -14,8 +14,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CaptureFormTest {
 
     private static final CaptureForm FINANCE = CaptureFormGeneratorTest.gen().form(CaptureFormGeneratorTest.finance());
-    private static final CaptureForm LEGACY = CaptureFormGeneratorTest.gen().legacy("instructions",
-            CaptureFormGeneratorTest.resource("intent/capture-schema-v1.json"), "capture-v1");
 
     static final String SELL = "{\"mode\":\"CHANGE\",\"targets\":[{\"quote\":\"Intel\",\"value\":\"INTC\"}],"
             + "\"unnamedTargets\":false,\"direction\":{\"value\":\"SELL\",\"quote\":\"sell\"},\"quantity\":{\"quote\":"
@@ -82,15 +80,14 @@ class CaptureFormTest {
     }
 
     @Test
-    @DisplayName("The legacy form reads answers in its own names: \"WRITE\" is a change and \"side\" its direction")
-    void legacyNames() {
-        String legacy = SELL.replace("\"CHANGE\"", "\"WRITE\"").replace("\"direction\"", "\"side\"");
-        CaptureOutput read = LEGACY.read(legacy);
-        assertThat(read).isEqualTo(FINANCE.read(SELL));
-        assertThat(CaptureFormGenerator.readLegacy(legacy)).isEqualTo(read);
-        assertThat(LEGACY.read(SELL)).as("the generated form's names don't fit the legacy form").isNull();
-        assertThat(LEGACY.read(legacy.replace("\"WRITE\"", "\"CHANGE\"")).mode()).isNull();
-        assertThat(LEGACY.modeWord(CaptureOutput.CHANGE)).isEqualTo("WRITE");
+    @DisplayName("Build order step 79: an answer in the removed hand-written form's names (\"WRITE\", \"side\") "
+            + "fits no form; only the form's own names and words read")
+    void oldNamesDontFit() {
+        String old = SELL.replace("\"CHANGE\"", "\"WRITE\"").replace("\"direction\"", "\"side\"");
+        assertThat(FINANCE.read(old)).isNull();
+        assertThat(FINANCE.read(SELL.replace("\"direction\"", "\"side\""))).isNull();
+        assertThat(FINANCE.read(SELL.replace("\"CHANGE\"", "\"WRITE\"")).mode()).as("a mode it doesn't name")
+                .isNull();
         assertThat(FINANCE.modeWord(CaptureOutput.CHANGE)).isEqualTo("CHANGE");
         assertThat(FINANCE.modeWord("other")).isNull();
         assertThat(FINANCE.fieldOf("other")).isNull();

@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
  * The one place the person's step words live (intent-authZ MVP, piece 13): what happened to a step, and why, in plain
  * lower-case words. Built only from what the gateway itself decided and saw; never from an agent's text. Never a rule
  * id, a policy reason, a fact name or the person's words: the only request details are the ones the step's facts
- * already carry for the person (tickers, sides and numbers).
+ * already carry for the person (values, directions and numbers).
  */
 public final class StepWords {
 

@@ -27,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * nothing guessed and every decision the same as before; narrowed by what the person ruled out (step 67) and by what
  * they only asked about or asked for only on a condition (step 68).
  */
-class LegacyFormMapperTest {
+class ReadingMapperTest {
 
     private static final CaptureInfo MODEL = new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v");
     private static final TaskTarget AI202 = new TaskTarget("AI 202", 7, 13, TaskTarget.Provenance.LITERAL);
@@ -37,7 +37,7 @@ class LegacyFormMapperTest {
 
     private static TaskSpec map(TaskMode mode, List<TaskTarget> targets, TaskSlot direction, TaskSlot quantity,
                                 boolean send, TaskSlot to, Set<OfferCause> offer, List<Money> amounts) {
-        return LegacyFormMapper.map(new LegacyFormMapper.Reading(mode, targets, direction, quantity, send, to, offer,
+        return ReadingMapper.map(new ReadingMapper.Reading(mode, targets, direction, quantity, send, to, offer,
                 amounts), ACTIONS, MODEL);
     }
 
@@ -93,13 +93,13 @@ class LegacyFormMapperTest {
     @Test
     @DisplayName("a send with no one named has no recipient; a part with no form in force at the door has no action")
     void sendToNoOne() {
-        TaskSpec s = LegacyFormMapper.map(new LegacyFormMapper.Reading(TaskMode.READ, List.of(), null, null, true, null,
+        TaskSpec s = ReadingMapper.map(new ReadingMapper.Reading(TaskMode.READ, List.of(), null, null, true, null,
                 Set.of(OfferCause.NOTHING_NAMED), List.of()), Map.of("read", "look-up"), MODEL);
         assertThat(s.clauses()).extracting(Clause::action).containsExactly("look-up", null);
         assertThat(s.clauses().get(1).recipients()).isEmpty();
         assertThat(s.recipient()).isNull();
         assertThat(s.sendAsked()).isTrue();
-        assertThat(LegacyFormMapper.map(new LegacyFormMapper.Reading(TaskMode.READ, List.of(), null, null, false,
+        assertThat(ReadingMapper.map(new ReadingMapper.Reading(TaskMode.READ, List.of(), null, null, false,
                 null, Set.of(), List.of()), null, MODEL).clauses().get(0).action()).isNull();
     }
 
@@ -111,8 +111,8 @@ class LegacyFormMapperTest {
         TaskSpec s = map(TaskMode.READ, List.of(AI202), null, null, false, null, inOrder, List.of());
         assertThat(s.offer()).containsExactly(OfferCause.UNNAMED, OfferCause.DROPPED, OfferCause.COMPARISON);
         assertThat(s.mayOffer()).isTrue();
-        assertThat(LegacyFormMapper.causes(EnumSet.allOf(OfferCause.class))).containsExactly(OfferCause.values());
-        assertThat(LegacyFormMapper.causes(null)).isEmpty();
+        assertThat(ReadingMapper.causes(EnumSet.allOf(OfferCause.class))).containsExactly(OfferCause.values());
+        assertThat(ReadingMapper.causes(null)).isEmpty();
     }
 
     // ── What the person ruled out (build order step 67) ──────────────────────────────────────────────
@@ -128,7 +128,7 @@ class LegacyFormMapperTest {
 
     private static TaskSpec narrowed(TaskMode mode, List<TaskTarget> targets, boolean send, Set<OfferCause> offer,
                                      ClauseScanner.Result negation) {
-        return LegacyFormMapper.map(new LegacyFormMapper.Reading(mode, targets, mode == TaskMode.WRITE
+        return ReadingMapper.map(new ReadingMapper.Reading(mode, targets, mode == TaskMode.WRITE
                 ? new TaskSlot("UP", 0, 2) : null, null, send, null, offer, List.of()), ACTIONS, MODEL, negation, KEYS);
     }
 
@@ -202,14 +202,14 @@ class LegacyFormMapperTest {
     void notToDoRoom() {
         ClauseScanner.NegatedAction a = new ClauseScanner.NegatedAction("change-seats", Clause.Effect.CHANGE, null,
                 List.of(AI202));
-        assertThat(LegacyFormMapper.notToDo(List.of(a, a), 5)).hasSize(1);
+        assertThat(ReadingMapper.notToDo(List.of(a, a), 5)).hasSize(1);
         List<ClauseScanner.NegatedAction> many = new java.util.ArrayList<>();
         for (int i = 0; i < 25; i++) {
             many.add(new ClauseScanner.NegatedAction("change-seats", Clause.Effect.CHANGE, null,
                     List.of(new TaskTarget("AI " + (100 + i), 0, 1, TaskTarget.Provenance.LITERAL))));
         }
         many.add(new ClauseScanner.NegatedAction("send-itinerary", Clause.Effect.SEND, null, List.of(AI202)));
-        List<Clause> folded = LegacyFormMapper.notToDo(many, 19);
+        List<Clause> folded = ReadingMapper.notToDo(many, 19);
         assertThat(folded).extracting(Clause::effect).containsExactly(Clause.Effect.CHANGE, Clause.Effect.SEND);
         assertThat(folded).allSatisfy(c -> {
             assertThat(c.targets()).isEmpty();
@@ -218,17 +218,17 @@ class LegacyFormMapperTest {
         });
         TaskSpec s = narrowed(TaskMode.READ, List.of(AI202), false, Set.of(), negation(many, List.of(), Set.of(),
                 Set.of(), Set.of()));
-        assertThat(s.clauses().size()).isLessThanOrEqualTo(LegacyFormMapper.MOST_PARTS);
+        assertThat(s.clauses().size()).isLessThanOrEqualTo(ReadingMapper.MOST_PARTS);
     }
 
     @Test
     @DisplayName("Step 67: with nothing ruled out the record is exactly today's")
     void nothingRuledOut() {
-        LegacyFormMapper.Reading r = new LegacyFormMapper.Reading(TaskMode.WRITE, List.of(AI202), null, null, true,
+        ReadingMapper.Reading r = new ReadingMapper.Reading(TaskMode.WRITE, List.of(AI202), null, null, true,
                 null, Set.of(), List.of());
-        assertThat(LegacyFormMapper.map(r, ACTIONS, MODEL, ClauseScanner.Result.NONE, KEYS))
-                .isEqualTo(LegacyFormMapper.map(r, ACTIONS, MODEL));
-        assertThat(LegacyFormMapper.map(r, ACTIONS, MODEL, null, null)).isEqualTo(LegacyFormMapper.map(r, ACTIONS,
+        assertThat(ReadingMapper.map(r, ACTIONS, MODEL, ClauseScanner.Result.NONE, KEYS))
+                .isEqualTo(ReadingMapper.map(r, ACTIONS, MODEL));
+        assertThat(ReadingMapper.map(r, ACTIONS, MODEL, null, null)).isEqualTo(ReadingMapper.map(r, ACTIONS,
                 MODEL));
     }
 
@@ -327,7 +327,7 @@ class LegacyFormMapperTest {
             + "about, with every value, its way and how many")
     void questionWithNoActionWord() {
         TaskSlot two = new TaskSlot("2", 30, 31);
-        TaskSpec s = LegacyFormMapper.map(new LegacyFormMapper.Reading(TaskMode.WRITE, List.of(AI202, BA117), UP, two,
+        TaskSpec s = ReadingMapper.map(new ReadingMapper.Reading(TaskMode.WRITE, List.of(AI202, BA117), UP, two,
                 false, null, Set.of(), List.of()), ACTIONS, MODEL, moods(Map.of(), Clause.Mood.QUESTION, Set.of()),
                 KEYS);
         assertThat(s.clauses()).containsExactly(
@@ -345,7 +345,7 @@ class LegacyFormMapperTest {
         TaskSlot me = new TaskSlot("me", 50, 52);
         ClauseScanner.MoodAction asked = new ClauseScanner.MoodAction("send-itinerary", Clause.Effect.SEND,
                 Clause.Mood.QUESTION, null, List.of(AI202), List.of());
-        TaskSpec q = LegacyFormMapper.map(new LegacyFormMapper.Reading(TaskMode.READ, List.of(AI202), null, null,
+        TaskSpec q = ReadingMapper.map(new ReadingMapper.Reading(TaskMode.READ, List.of(AI202), null, null,
                 true, me, Set.of(), List.of()), ACTIONS, MODEL, moods(Map.of(Clause.Effect.SEND, Clause.Mood.QUESTION),
                 Clause.Mood.QUESTION, Set.of(), asked), KEYS);
         assertThat(q.clauses()).containsExactly(
@@ -354,7 +354,7 @@ class LegacyFormMapperTest {
         assertThat(q.sendAsked()).isFalse();
         assertThat(q.recipient()).isNull();
 
-        TaskSpec none = LegacyFormMapper.map(new LegacyFormMapper.Reading(TaskMode.READ, List.of(AI202), null, null,
+        TaskSpec none = ReadingMapper.map(new ReadingMapper.Reading(TaskMode.READ, List.of(AI202), null, null,
                 true, me, Set.of(), List.of()), ACTIONS, MODEL, moods(Map.of(), Clause.Mood.QUESTION, Set.of()), KEYS);
         assertThat(none.clauses().get(1)).as("no action word read: the reader's send, asked about, to whom it named")
                 .isEqualTo(new Clause("send-itinerary", Clause.Effect.SEND, Clause.Polarity.DO, Clause.Mood.QUESTION,
@@ -362,7 +362,7 @@ class LegacyFormMapperTest {
 
         ClauseScanner.MoodAction onIt = new ClauseScanner.MoodAction("send-itinerary", Clause.Effect.SEND,
                 Clause.Mood.CONDITION, null, List.of(AI202), List.of(LANDS));
-        TaskSpec c = LegacyFormMapper.map(new LegacyFormMapper.Reading(TaskMode.READ, List.of(AI202), null, null,
+        TaskSpec c = ReadingMapper.map(new ReadingMapper.Reading(TaskMode.READ, List.of(AI202), null, null,
                 true, me, Set.of(), List.of()), ACTIONS, MODEL, moods(Map.of(Clause.Effect.SEND, Clause.Mood.CONDITION),
                 Clause.Mood.CONDITION, Set.of(), onIt), KEYS);
         assertThat(c.clauses().get(1)).isEqualTo(new Clause("send-itinerary", Clause.Effect.SEND, Clause.Polarity.DO,
@@ -411,8 +411,8 @@ class LegacyFormMapperTest {
         }
         many.add(part("change-seats", Clause.Effect.CHANGE, Clause.Mood.QUESTION, List.of(BA117), null, List.of()));
         many.add(part("send-itinerary", Clause.Effect.SEND, Clause.Mood.QUESTION, List.of(BA117), null, List.of()));
-        assertThat(LegacyFormMapper.fit(many, many.size())).isEqualTo(many);
-        List<Clause> fitted = LegacyFormMapper.fit(many, 4);
+        assertThat(ReadingMapper.fit(many, many.size())).isEqualTo(many);
+        List<Clause> fitted = ReadingMapper.fit(many, 4);
         assertThat(fitted).extracting(c -> c.effect() + ":" + c.mood()).containsExactly("CHANGE:CONDITION",
                 "CHANGE:QUESTION", "SEND:QUESTION");
         assertThat(fitted).allSatisfy(c -> {
@@ -421,8 +421,8 @@ class LegacyFormMapperTest {
         });
         assertThat(fitted.get(0).conditions()).hasSize(Clause.MOST_CONDITIONS).extracting(TaskSlot::value)
                 .containsExactly("if 0", "if 1", "if 2", "if 3", "if 4");
-        assertThat(LegacyFormMapper.kept(null)).isEmpty();
-        assertThat(LegacyFormMapper.kept(List.of(DROPS, LANDS))).containsExactly(DROPS, LANDS);
+        assertThat(ReadingMapper.kept(null)).isEmpty();
+        assertThat(ReadingMapper.kept(List.of(DROPS, LANDS))).containsExactly(DROPS, LANDS);
 
         ClauseScanner.MoodAction[] actions = new ClauseScanner.MoodAction[30];
         for (int i = 0; i < actions.length; i++) {
@@ -431,7 +431,7 @@ class LegacyFormMapperTest {
         }
         TaskSpec s = narrowed(TaskMode.WRITE, List.of(AI202, BA117), false, Set.of(), moods(Map.of(
                 Clause.Effect.CHANGE, Clause.Mood.PLAIN), Clause.Mood.PLAIN, Set.of(), actions));
-        assertThat(s.clauses().size()).isLessThanOrEqualTo(LegacyFormMapper.MOST_PARTS);
+        assertThat(s.clauses().size()).isLessThanOrEqualTo(ReadingMapper.MOST_PARTS);
         assertThat(s.clauses()).extracting(c -> c.effect() + ":" + c.mood()).containsExactly("CHANGE:PLAIN",
                 "CHANGE:QUESTION");
     }
@@ -453,7 +453,7 @@ class LegacyFormMapperTest {
     @DisplayName("a request that couldn't be read has no parts at all and says it wasn't read")
     void notRead() {
         CaptureInfo fallback = new CaptureInfo(CaptureMethod.FALLBACK, "unsure", "m", "h", "p", "v");
-        TaskSpec s = LegacyFormMapper.notRead(fallback);
+        TaskSpec s = ReadingMapper.notRead(fallback);
         assertThat(s.clauses()).isEmpty();
         assertThat(s.offer()).containsExactly(OfferCause.NOT_READ);
         assertThat(s.mode()).isEqualTo(TaskMode.READ);

@@ -139,7 +139,7 @@ public class FrontDoorTaskBinder {
         this.audit = audit;
     }
 
-    /** Piece 13: the company-code shape and the allowance, for the captured-task record. Optional, like the above. */
+    /** Piece 13: the shape of a value's code and the allowance, for the captured-task record. Optional, as above. */
     @Autowired(required = false)
     public void setIntentFactsService(IntentFactsService facts) {
         this.facts = facts;

@@ -86,7 +86,8 @@ public final class IntentValueCatalog {
                 "A value on this step, such as a target, a quantity or a recipient, isn't what the person asked for."));
         e.add(yesNo(IntentFacts.ADD_OFFERED, "The step reads values the request doesn't name, of a kind the person can "
                 + "add, so the person is asked whether to add them to the request before it runs."));
-        e.add(yesNo(IntentFacts.CHANGE_IN_RESEARCH, "A change in a request that only asked to read and look things up."));
+        e.add(yesNo(IntentFacts.CHANGE_IN_READ_ONLY,
+                "A change in a request that only asked to read and look things up."));
         e.add(yesNo(IntentFacts.CHANGE_NOT_CONFIRMED, "A change in a request that asked for one."));
         e.add(yesNo(IntentFacts.ANY_SEND, "The step sends something, such as an email."));
         e.add(yesNo(IntentFacts.SEND_NOT_ASKED, "A send in a request that didn't ask for one."));

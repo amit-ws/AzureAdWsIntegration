@@ -16,9 +16,12 @@ public enum HoldCard {
     CONDITION("Asked for only on a condition"),
     /** A change or a send the request only asked about ("did we rebook?"; build order step 68). */
     QUESTION("Only asked about"),
-    /** An order while the request was research-only. */
+    /**
+     * A change while the request only asked for information. A card's name is stored with every hold and sealed in it,
+     * so it never changes (build order step 79), and this one keeps its first wording.
+     */
     CHANGE_IN_RESEARCH("Change in a read-only request"),
-    /** An order in a trade request (there is no confirm card in the MVP). */
+    /** A change the request asked for, which the person confirms. */
     CHANGE_NOT_CONFIRMED("Change to confirm"),
     /** A send. */
     SEND("Send to confirm"),

@@ -19,6 +19,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -28,7 +29,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Build order step 45: the finance config pack carries exactly what the gateway reads requests with today. Until the
  * engine plan moves each part onto the pack (kinds and limits in M8, the request form in M12), the gateway keeps using
- * its built-in values, so the two must never drift apart: a change to either fails here.
+ * its built-in values, so the two must never drift apart: a change to either fails here. Since build order step 79 the
+ * reader's words come from the pack, and the reader's own words from before are kept here, so a request is read the
+ * same way it always was.
  */
 class FinancePackMatchesReaderTest {
 
@@ -86,21 +89,86 @@ class FinancePackMatchesReaderTest {
         assertThat(company.same("7203.t", "7203.T", ZoneOffset.UTC)).isTrue();
     }
 
-    @Test
-    @DisplayName("Its buy and sell words are the reader's")
-    void directions() throws IOException {
-        JsonNode d = item("ACTION", "order").path("directions");
-        assertThat(words(d.path("BUY"))).isEqualTo(CaptureValidator.BUY_CUES);
-        assertThat(words(d.path("SELL"))).isEqualTo(CaptureValidator.SELL_CUES);
+    // ── The reader's own words before build order step 79, kept here exactly as they were ─────────────────
+
+    /** The send words the reader had built in. */
+    private static final Pattern SEND_BEFORE = Pattern.compile(
+            "(?iu)(?<![\\p{L}\\p{N}])(e-?mail(?:s|ed|ing)?|mail(?:s|ed|ing)?|send(?:s|ing)?|sent|forward(?:s|ed|ing)?)"
+                    + "(?![\\p{L}\\p{N}])");
+    /** The comparison words it had built in. */
+    private static final Pattern COMPARISON_BEFORE = Pattern.compile(
+            "(?iu)(?<![\\p{L}\\p{N}-])(?:versus|vs|compare[sd]?|comparing|comparisons?|rivals?|competitors?"
+                    + "|competition|peers?|stack(?:s|ed|ing)?\\s+up"
+                    + "|other\\s+(?:[\\p{L}-]+\\s+){0,2}(?:makers|manufacturers|companies|firms|stocks|players"
+                    + "|brands|names))(?![\\p{L}\\p{N}-])");
+    /** Its buy and sell words, read as whole words in any case. */
+    private static final Set<String> BUY_BEFORE = Set.of("buy", "buying", "purchase", "purchasing");
+    private static final Set<String> SELL_BEFORE = Set.of("sell", "selling");
+    private static final Pattern LETTERS = Pattern.compile("[\\p{L}]+");
+
+    /** The directions the reader found in words before build order step 79. */
+    private static Set<String> directionsBefore(String words) {
+        Set<String> out = new HashSet<>();
+        Matcher m = LETTERS.matcher(words.toLowerCase(Locale.ROOT));
+        while (m.find()) {
+            if (BUY_BEFORE.contains(m.group())) {
+                out.add("BUY");
+            }
+            if (SELL_BEFORE.contains(m.group())) {
+                out.add("SELL");
+            }
+        }
+        return out;
+    }
+
+    /** Words and near misses from every list, read alone and run together in many ways. */
+    private static final List<String> PIECES = List.of("email", "Emails", "E-MAILED", "e-mailing", "e mail", "mail",
+            "mailed", "mailbox", "send", "Sends", "SENDING", "sent", "sender", "sendings", "resend", "re-send",
+            "sentence", "consent", "forward", "forwarded", "forwarder", "emailer", "versus", "vs", "vs.", "compare",
+            "compared", "comparable", "comparison", "rival", "rivalry", "competitor", "competitive", "competition",
+            "peer", "Peers", "peerless", "peer-reviewed", "stack", "up", "stacks", "stacked", "stacking", "other",
+            "drink", "big", "red", "old", "makers", "companies", "firms", "stocks", "players", "brands", "names",
+            "manufacturers", "buy", "Buy", "BUYING", "buyer", "buy-back", "buyback", "purchase", "purchased",
+            "repurchase", "purchasing", "sell", "Selling", "sold", "sell-off", "seller", "oversell", "MSFT", "tesla",
+            "10", "$500", "news", "me", "to", "and", "the", "share me", "give me", "show me", "café", "über");
+    private static final List<String> BETWEEN = List.of(" ", "  ", "-", ", ", ". ", "/", "\n", "", "2", "_", "'");
+
+    /** The same requests every time: each piece alone, then seeded runs of pieces. */
+    private static List<String> corpus() {
+        List<String> out = new ArrayList<>(PIECES);
+        java.util.Random random = new java.util.Random(79L);
+        for (int i = 0; i < 6000; i++) {
+            StringBuilder b = new StringBuilder();
+            for (int n = 1 + random.nextInt(6); n > 0; n--) {
+                if (b.length() > 0) {
+                    b.append(BETWEEN.get(random.nextInt(BETWEEN.size())));
+                }
+                b.append(PIECES.get(random.nextInt(PIECES.size())));
+            }
+            out.add(b.toString());
+        }
+        return out;
     }
 
     @Test
-    @DisplayName("Its send words are exactly the ones the reader counts as asking for a send")
+    @DisplayName("Build order step 79: its buy and sell words are the ones the reader had built in, and read the "
+            + "same directions in every request")
+    void directions() throws IOException {
+        JsonNode d = item("ACTION", "order").path("directions");
+        assertThat(words(d.path("BUY"))).isEqualTo(BUY_BEFORE);
+        assertThat(words(d.path("SELL"))).isEqualTo(SELL_BEFORE);
+        DoorWords door = TestCues.financeWords();
+        assertThat(door.directions()).containsExactly("BUY", "SELL");
+        for (String words : corpus()) {
+            assertThat(door.directionsIn(words)).as(words).isEqualTo(directionsBefore(words));
+        }
+    }
+
+    @Test
+    @DisplayName("Build order step 79: its send words are the ones the reader had built in, and ask for a send in "
+            + "exactly the same requests")
     void sendWords() throws IOException {
         Set<String> pack = words(item("ACTION", "send").path("words"));
-        assertThat(pack).hasSize(20).allSatisfy(w -> assertThat(CaptureValidator.SEND_WORD.matcher(w).matches())
-                .as(w).isTrue());
-        // Every word the reader's pattern takes: each alternative with each of its endings.
         Set<String> reader = new HashSet<>();
         for (String stem : List.of("email", "e-mail", "mail")) {
             for (String end : List.of("", "s", "ed", "ing")) {
@@ -108,41 +176,40 @@ class FinancePackMatchesReaderTest {
             }
         }
         reader.addAll(List.of("send", "sends", "sending", "sent", "forward", "forwards", "forwarded", "forwarding"));
-        reader.forEach(w -> assertThat(CaptureValidator.SEND_WORD.matcher(w).matches()).as(w).isTrue());
-        assertThat(pack).isEqualTo(reader);
-        for (String not : List.of("sender", "mailbox", "forwarder", "sendings", "emailer")) {
-            assertThat(CaptureValidator.SEND_WORD.matcher(not).matches()).as(not).isFalse();
+        assertThat(pack).hasSize(20).isEqualTo(reader);
+        DoorWords door = TestCues.financeWords();
+        for (String words : corpus()) {
+            assertThat(door.asksSend(words)).as(words).isEqualTo(SEND_BEFORE.matcher(words).find());
         }
         for (String phrase : words(item("ACTION", "send").path("notWords"))) {
-            assertThat(CaptureValidator.SEND_WORD.matcher(phrase).find()).as(phrase).isFalse();
+            assertThat(door.asksSend(phrase)).as(phrase).isFalse();
         }
     }
 
     @Test
-    @DisplayName("Its words that open a request are exactly the reader's comparison words")
+    @DisplayName("Build order step 79: its words that open a request are the reader's comparison words, and open "
+            + "exactly the same requests")
     void openWords() throws IOException {
         JsonNode form = item("FORM", "research");
-        Set<String> open = words(form.path("openWords"));
-        open.forEach(w -> assertThat(CaptureValidator.COMPARISON_WORD.matcher(w).matches()).as(w).isTrue());
-        Set<String> reader = new HashSet<>(List.of("versus", "vs", "compare", "compares", "compared", "comparing",
-                "comparison", "comparisons", "rival", "rivals", "competitor", "competitors", "competition", "peer",
-                "peers", "stack up", "stacks up", "stacked up", "stacking up"));
-        assertThat(open).isEqualTo(reader);
+        assertThat(words(form.path("openWords"))).isEqualTo(new HashSet<>(List.of("versus", "vs", "compare",
+                "compares", "compared", "comparing", "comparison", "comparisons", "rival", "rivals", "competitor",
+                "competitors", "competition", "peer", "peers", "stack up", "stacks up", "stacked up",
+                "stacking up")));
         assertThat(form.path("openPhrases")).hasSize(1);
         JsonNode phrase = form.path("openPhrases").get(0);
         assertThat(phrase.path("first").asText()).isEqualTo("other");
         assertThat(phrase.path("wordsBetweenMost").asInt()).isEqualTo(2);
-        for (String last : words(phrase.path("last"))) {
-            assertThat(CaptureValidator.COMPARISON_WORD.matcher("other " + last).matches()).as(last).isTrue();
-            assertThat(CaptureValidator.COMPARISON_WORD.matcher("other big red " + last).matches()).as(last).isTrue();
-            assertThat(CaptureValidator.COMPARISON_WORD.matcher("other big red old " + last).matches()).as(last)
-                    .isFalse();
-        }
         assertThat(words(phrase.path("last"))).containsExactlyInAnyOrder("makers", "manufacturers", "companies",
                 "firms", "stocks", "players", "brands", "names");
-        // And nothing else opens a request: the pattern's own alternatives, counted.
-        Matcher m = Pattern.compile("\\(\\?:(.*)\\)\\(\\?!").matcher(CaptureValidator.COMPARISON_WORD.pattern());
-        assertThat(m.find()).isTrue();
+        DoorWords door = TestCues.financeWords();
+        for (String words : corpus()) {
+            assertThat(door.opens(words)).as(words).isEqualTo(COMPARISON_BEFORE.matcher(words).find());
+        }
+        for (String last : words(phrase.path("last"))) {
+            assertThat(door.opens("other " + last)).as(last).isTrue();
+            assertThat(door.opens("other big red " + last)).as(last).isTrue();
+            assertThat(door.opens("other big red old " + last)).as(last).isFalse();
+        }
     }
 
     @Test

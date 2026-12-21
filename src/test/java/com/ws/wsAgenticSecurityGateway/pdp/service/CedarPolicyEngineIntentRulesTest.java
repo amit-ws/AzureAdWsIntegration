@@ -105,7 +105,7 @@ class CedarPolicyEngineIntentRulesTest {
         assertThat(IntentRules.ALL).extracting(IntentRules.Rule::id).containsExactly(
                 IntentRules.WORDS_WRONG_PLACE, IntentRules.NO_VALID_TASK, IntentRules.SEND_NOT_ASKED,
                 IntentRules.OFF_TASK, IntentRules.LOOP, IntentRules.HANDOVER, IntentRules.UNLABELLED_VALUE,
-                IntentRules.UNLABELLED, IntentRules.CHANGE_IN_RESEARCH, IntentRules.CHANGE_NOT_CONFIRMED,
+                IntentRules.UNLABELLED, IntentRules.CHANGE_IN_READ_ONLY, IntentRules.CHANGE_NOT_CONFIRMED,
                 IntentRules.ANY_SEND, IntentRules.CALL_BUDGET, IntentRules.ADD_OFFERED,
                 IntentRules.QUESTION_OR_CONDITION);
     }
@@ -208,7 +208,7 @@ class CedarPolicyEngineIntentRulesTest {
                 .as("send not asked + off task").containsExactly(IntentRules.SEND_NOT_ASKED);
         assertThat(decide(with(IntentFacts.OFF_TASK, IntentFacts.LOOP)))
                 .as("off task + loop").containsExactly(IntentRules.OFF_TASK);
-        assertThat(decide(with(IntentFacts.OFF_TASK, IntentFacts.CHANGE_IN_RESEARCH)))
+        assertThat(decide(with(IntentFacts.OFF_TASK, IntentFacts.CHANGE_IN_READ_ONLY)))
                 .as("off task + change in research").containsExactly(IntentRules.OFF_TASK);
         assertThat(decide(with(IntentFacts.LOOP, IntentFacts.BUDGET_REACHED)))
                 .as("loop + budget").containsExactly(IntentRules.LOOP);
@@ -226,9 +226,9 @@ class CedarPolicyEngineIntentRulesTest {
         assertThat(budget.getMatchedPolicies()).containsExactly(IntentRules.CALL_BUDGET);
 
         PolicyEvaluationResult both = engine.evaluate(request("advisor", "toolCall", "x", "TOOL",
-                with(IntentFacts.CHANGE_IN_RESEARCH, IntentFacts.BUDGET_REACHED)));
+                with(IntentFacts.CHANGE_IN_READ_ONLY, IntentFacts.BUDGET_REACHED)));
         assertThat(both.getDecision()).isEqualTo("REQUIRE_APPROVAL");
-        assertThat(both.getMatchedPolicies()).containsExactly(IntentRules.CHANGE_IN_RESEARCH, IntentRules.CALL_BUDGET);
+        assertThat(both.getMatchedPolicies()).containsExactly(IntentRules.CHANGE_IN_READ_ONLY, IntentRules.CALL_BUDGET);
     }
 
     @Test
@@ -236,7 +236,7 @@ class CedarPolicyEngineIntentRulesTest {
     void askWithoutPermit() {
         load(); // only the intent rules
         PolicyEvaluationResult r = engine.evaluate(request("advisor", "toolCall", "x", "TOOL",
-                with(IntentFacts.CHANGE_IN_RESEARCH)));
+                with(IntentFacts.CHANGE_IN_READ_ONLY)));
         assertThat(r.getDecision()).isEqualTo("DENY");
         assertThat(r.getMatchedPolicies()).isEmpty();
         assertThat(r.getDiagnostics()).isNull();
@@ -258,9 +258,9 @@ class CedarPolicyEngineIntentRulesTest {
                 .getMatchedPolicies()).containsExactly("demo-news-to-broker");
 
         PolicyEvaluationResult order = engine.evaluate(request("advisor", "toolCall", "broker_place_order", "TOOL",
-                with(IntentFacts.CHANGE_IN_RESEARCH)));
+                with(IntentFacts.CHANGE_IN_READ_ONLY)));
         assertThat(order.getDecision()).isEqualTo("REQUIRE_APPROVAL");
-        assertThat(order.getMatchedPolicies()).containsExactly(IntentRules.CHANGE_IN_RESEARCH);
+        assertThat(order.getMatchedPolicies()).containsExactly(IntentRules.CHANGE_IN_READ_ONLY);
 
         PolicyEvaluationResult peer = engine.evaluate(request("advisor", "toolCall", "alphavantage_GLOBAL_QUOTE",
                 "TOOL", with(IntentFacts.OFF_TASK)));

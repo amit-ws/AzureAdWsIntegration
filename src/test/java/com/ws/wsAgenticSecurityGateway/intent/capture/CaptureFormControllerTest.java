@@ -145,22 +145,16 @@ class CaptureFormControllerTest {
     }
 
     @Test
-    @DisplayName("A door with no pack shows no form; a gateway set to the legacy form shows that, unmeasured")
-    @SuppressWarnings("unchecked")
-    void noneAndLegacy() {
+    @DisplayName("A door with no pack shows no form; every door with one is read with its generated form (build "
+            + "order step 79: the gateway has no other)")
+    void noneAndGenerated() {
         when(packs.forms(TENANT, "agent-console")).thenReturn(PackStore.DoorForms.NONE);
         assertThat(body(controller.view(signedIn(), DOOR_ID))).containsExactly(Map.entry("readsWith", "generated"),
                 Map.entry("source", "none"));
         when(packs.forms(TENANT, "agent-console")).thenReturn(FORMS);
-        props.getCapture().setForm("legacy");
-        build();
-        Map<String, Object> b = body(controller.view(signedIn(), DOOR_ID));
-        assertThat(b).containsEntry("readsWith", "legacy").containsEntry("source", "legacy")
-                .containsEntry("fingerprint", CaptureFormController.fingerprint(capture.legacyForm().version()))
-                .containsEntry("quality", null);
-        assertThat((Map<String, Object>) b.get("budget")).containsEntry("secondsFrom", "gateway")
-                .containsEntry("tokensFrom", "gateway");
-        assertThat((List<?>) b.get("examples")).isEmpty();
+        assertThat(body(controller.view(signedIn(), DOOR_ID))).containsEntry("readsWith", "generated")
+                .containsEntry("source", "generated")
+                .containsEntry("fingerprint", CaptureFormController.fingerprint(capture.formFor(FORMS).version()));
     }
 
     @Test
@@ -202,11 +196,6 @@ class CaptureFormControllerTest {
                 FORMS.actions(), null, List.of(), FORMS.items().stream()
                 .filter(i -> i.section() != PackSection.FORM).toList()));
         refused(CaptureFormController.UNUSABLE);
-
-        when(packs.forms(TENANT, "agent-console")).thenReturn(FORMS);
-        props.getCapture().setForm("legacy");
-        build();
-        refused(CaptureFormController.LEGACY);
     }
 
     private void refused(String why) {

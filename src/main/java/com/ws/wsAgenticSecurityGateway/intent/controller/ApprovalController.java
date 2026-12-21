@@ -35,7 +35,7 @@ import java.util.Map;
  *   <li>{@code GET /api/approvals/{id}}: where one action is now;</li>
  *   <li>{@code POST /api/approvals/{id}/approve} ({@code {"retyped": "..."}} when the card asks): run it once;</li>
  *   <li>{@code POST /api/approvals/{id}/reject}: decline it;</li>
- *   <li>{@code POST /api/approvals/{id}/continue}: allow more lookups (and run the waiting one);</li>
+ *   <li>{@code POST /api/approvals/{id}/continue}: allow more steps (and run the waiting one);</li>
  *   <li>{@code POST /api/approvals/{id}/stop}: stop the request.</li>
  * </ul>
  * Errors are {@code {"error": "plain words"}}, with {@code signInAgain}, {@code stillWaiting} or {@code tryAgain} when

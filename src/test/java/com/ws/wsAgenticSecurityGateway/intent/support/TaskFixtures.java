@@ -1,6 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.support;
 
-import com.ws.wsAgenticSecurityGateway.intent.capture.LegacyFormMapper;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReadingMapper;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
@@ -100,7 +100,7 @@ public final class TaskFixtures {
      * capture service builds it.
      */
     public static TaskSpec fallback(String cause) {
-        return LegacyFormMapper.notRead(fallbackCapture(cause));
+        return ReadingMapper.notRead(fallbackCapture(cause));
     }
 
     /**
@@ -118,13 +118,13 @@ public final class TaskFixtures {
                                 TaskSlot quantity, boolean sendAsked, TaskSlot recipient, CaptureInfo capture,
                                 List<com.ws.wsAgenticSecurityGateway.intent.model.Money> ceilings) {
         if (capture != null && capture.method() == CaptureMethod.FALLBACK) {
-            return LegacyFormMapper.notRead(capture);
+            return ReadingMapper.notRead(capture);
         }
         Set<OfferCause> offer = EnumSet.noneOf(OfferCause.class);
         if (open) {
             offer.add(targets == null || targets.isEmpty() ? OfferCause.NOTHING_NAMED : OfferCause.UNNAMED);
         }
-        return LegacyFormMapper.map(new LegacyFormMapper.Reading(mode, targets == null ? List.of() : targets,
+        return ReadingMapper.map(new ReadingMapper.Reading(mode, targets == null ? List.of() : targets,
                 direction, quantity, sendAsked, recipient, offer, ceilings == null ? List.of() : ceilings), Map.of(),
                 capture);
     }

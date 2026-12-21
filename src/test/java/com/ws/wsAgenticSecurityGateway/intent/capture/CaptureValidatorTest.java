@@ -36,17 +36,29 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CaptureValidatorTest {
 
     private static final CaptureInfo INFO = new CaptureInfo(CaptureMethod.MODEL, null, "test-model", "hash", "p", "v");
+    /**
+     * The form the answers here are read with (build order step 79): the finance demo's, generated from the config
+     * pack the gateway ships, whose names are the ones every generated form gives the parts of a reading.
+     */
+    private static final CaptureForm FORM = CaptureFormGeneratorTest.gen().form(CaptureFormGeneratorTest.finance());
     private final CaptureValidator validator = new CaptureValidator(10);
 
-    /** Read as the finance demo's door reads: its kinds, from the config pack the gateway ships (step 61). */
+    /** Read as the finance demo's door reads: its kinds and its words, from the config pack the gateway ships. */
     private CaptureValidator.Validated run(String words, String modelJson) {
-        return validator.validate(words, modelJson, INFO, TestKinds.finance());
+        return check(validator, words, modelJson, TestKinds.finance(), 0, Map.of(), TestCues.financeWords());
     }
 
-    private static String out(String mode, String targets, boolean unnamed, String side, String qty,
+    /** The checks on an answer written by hand, read by the form, at a door with these kinds and words. */
+    private static CaptureValidator.Validated check(CaptureValidator v, String words, String modelJson,
+                                                    DoorKinds kinds, int namedMost, Map<String, String> actions,
+                                                    DoorWords door) {
+        return v.validate(words, FORM.read(modelJson), INFO, kinds, namedMost, actions, door);
+    }
+
+    private static String out(String mode, String targets, boolean unnamed, String direction, String qty,
                               boolean send, String recipient) {
         return "{\"mode\":\"" + mode + "\",\"targets\":[" + targets + "],\"unnamedTargets\":" + unnamed
-                + ",\"side\":" + side + ",\"quantity\":" + qty + ",\"sendAsked\":" + send
+                + ",\"direction\":" + direction + ",\"quantity\":" + qty + ",\"sendAsked\":" + send
                 + ",\"recipient\":" + recipient + "}";
     }
 
@@ -54,7 +66,7 @@ class CaptureValidatorTest {
         return "{\"value\":\"" + value + "\",\"quote\":\"" + quote + "\"}";
     }
 
-    private static String side(String value, String quote) {
+    private static String direction(String value, String quote) {
         return "{\"value\":\"" + value + "\",\"quote\":\"" + quote + "\"}";
     }
 
@@ -84,8 +96,8 @@ class CaptureValidatorTest {
         @DisplayName("'Buy 10 MSFT' → write, MSFT literal, side BUY, quantity 10, all pointing at the words")
         void order() {
             String words = "Buy 10 MSFT";
-            TaskSpec s = run(words, out("WRITE", t("MSFT", "MSFT"), false, side("BUY", "Buy"), q("10"), false, "null"))
-                    .spec();
+            TaskSpec s = run(words, out("CHANGE", t("MSFT", "MSFT"), false, direction("BUY", "Buy"), q("10"), false,
+                    "null")).spec();
             assertThat(s.mode()).isEqualTo(TaskMode.WRITE);
             assertThat(s.targets()).containsExactly(new TaskTarget("MSFT", 7, 11, TaskTarget.Provenance.LITERAL));
             assertThat(s.direction()).isEqualTo(new TaskSlot("BUY", 0, 3));
@@ -179,14 +191,14 @@ class CaptureValidatorTest {
         @DisplayName("a comparison doesn't change the mode, the side, the amount or a send")
         void onlyOpens() {
             String words = "Buy 10 TSLA versus holding";
-            TaskSpec s = run(words, out("WRITE", t("TSLA", "TSLA"), false, side("BUY", "Buy"), q("10"), false, "null"))
-                    .spec();
+            TaskSpec s = run(words, out("CHANGE", t("TSLA", "TSLA"), false, direction("BUY", "Buy"), q("10"), false,
+                    "null")).spec();
             assertThat(s.mayOffer()).isTrue();
             assertThat(s.mode()).isEqualTo(TaskMode.WRITE);
             assertThat(s.direction()).isEqualTo(new TaskSlot("BUY", 0, 3));
             assertThat(s.quantity()).isEqualTo(new TaskSlot("10", 4, 6));
             assertThat(s.sendAsked()).isFalse();
-            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v3");
+            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v4");
         }
     }
 
@@ -343,11 +355,14 @@ class CaptureValidatorTest {
         @Test
         @DisplayName("build order step 70: a value the person wrote as such is kept, whatever it reads like")
         void writtenAsSuchKept() {
-            assertThat(CaptureValidator.namesNothing("NONE", "NONE")).isNull();
-            assertThat(CaptureValidator.namesNothing("PEER", "PEER")).isNull();
-            assertThat(CaptureValidator.namesNothing("AAPL", "Apple")).isNull();
-            assertThat(CaptureValidator.namesNothing("UNKNOWN", "Apple")).isNotNull();
-            assertThat(CaptureValidator.namesNothing("MSFT", "Apple vs peers")).isNotNull();
+            DoorWords finance = TestCues.financeWords();
+            assertThat(CaptureValidator.namesNothing("NONE", "NONE", finance)).isNull();
+            assertThat(CaptureValidator.namesNothing("PEER", "PEER", finance)).isNull();
+            assertThat(CaptureValidator.namesNothing("AAPL", "Apple", finance)).isNull();
+            assertThat(CaptureValidator.namesNothing("UNKNOWN", "Apple", finance)).isNotNull();
+            assertThat(CaptureValidator.namesNothing("MSFT", "Apple vs peers", finance)).isNotNull();
+            assertThat(CaptureValidator.namesNothing("MSFT", "Apple vs peers", DoorWords.NONE))
+                    .as("build order step 79: the words that refer to other values are the door's pack's").isNull();
         }
 
         @Test
@@ -363,26 +378,27 @@ class CaptureValidatorTest {
     // ── Side, quantity, recipient ────────────────────────────────────────────────────────────────────
 
     @Nested
-    @DisplayName("side, quantity and recipient")
+    @DisplayName("direction, quantity and recipient")
     class Slots {
 
         @Test
-        @DisplayName("side and quantity are kept only for an order (WRITE)")
+        @DisplayName("a direction and a quantity are kept only for a change")
         void onlyForWrite() {
             TaskSpec s = run("is MSFT a good buy at 10", out("READ", t("MSFT", "MSFT"), false,
-                    side("BUY", "buy"), q("10"), false, "null")).spec();
+                    direction("BUY", "buy"), q("10"), false, "null")).spec();
             assertThat(s.direction()).isNull();
             assertThat(s.quantity()).isNull();
         }
 
         @Test
-        @DisplayName("side must agree with the word quoted: 'purchase' is BUY, 'sell' can't be BUY")
+        @DisplayName("a direction must agree with the word quoted, as the door's pack lists it: 'purchase' is BUY, "
+                + "'sell' can't be BUY")
         void sideCue() {
-            assertThat(run("purchase 5 MSFT", out("WRITE", t("MSFT", "MSFT"), false, side("BUY", "purchase"),
+            assertThat(run("purchase 5 MSFT", out("CHANGE", t("MSFT", "MSFT"), false, direction("BUY", "purchase"),
                     q("5"), false, "null")).spec().direction()).isEqualTo(new TaskSlot("BUY", 0, 8));
-            assertThat(run("sell 5 MSFT", out("WRITE", t("MSFT", "MSFT"), false, side("BUY", "sell"),
+            assertThat(run("sell 5 MSFT", out("CHANGE", t("MSFT", "MSFT"), false, direction("BUY", "sell"),
                     q("5"), false, "null")).spec().direction()).isNull();
-            assertThat(run("sell 5 MSFT", out("WRITE", t("MSFT", "MSFT"), false, side("SELL", "sell"),
+            assertThat(run("sell 5 MSFT", out("CHANGE", t("MSFT", "MSFT"), false, direction("SELL", "sell"),
                     q("5"), false, "null")).spec().direction()).isEqualTo(new TaskSlot("SELL", 0, 4));
         }
 
@@ -438,17 +454,60 @@ class CaptureValidatorTest {
         }
 
         @Test
-        @DisplayName("a message with both buy and sell leaves the side unpinned (each order still asks)")
+        @DisplayName("a message with words for both directions leaves the direction unpinned (each change still asks)")
         void bothSidesUnpinned() {
-            CaptureValidator.Validated v = run("Sell 5 MSFT and buy 10 AAPL", out("WRITE",
-                    t("MSFT", "MSFT") + "," + t("AAPL", "AAPL"), false, side("SELL", "Sell"), q("5"), false, "null"));
+            CaptureValidator.Validated v = run("Sell 5 MSFT and buy 10 AAPL", out("CHANGE",
+                    t("MSFT", "MSFT") + "," + t("AAPL", "AAPL"), false, direction("SELL", "Sell"), q("5"), false,
+                    "null"));
             assertThat(v.spec().direction()).isNull();
             assertThat(v.spec().quantity()).isNull();
             assertThat(v.spec().targets()).extracting(TaskTarget::value).containsExactly("MSFT", "AAPL");
         }
 
+        @Test
+        @DisplayName("build order step 79: a door's directions are its pack's, whatever the business: a seat desk's "
+                + "'upgrade' and 'downgrade' read like buy and sell, and finance's words mean nothing there")
+        void directionsFromThePack() {
+            DoorWords seats = new DoorWords(List.of(
+                    new ClauseScanner.ActionWord("upgrade", Clause.Effect.CHANGE, "UP", "seat-class"),
+                    new ClauseScanner.ActionWord("move up", Clause.Effect.CHANGE, "UP", "seat-class"),
+                    new ClauseScanner.ActionWord("downgrade", Clause.Effect.CHANGE, "DOWN", "seat-class")), List.of());
+            String words = "Please move  up AI 202 to business";
+            CaptureValidator.Validated up = check(validator, words, out("CHANGE", t("AI 202", "AI 202"), false,
+                    direction("UP", "move  up"), "null", false, "null"), TestKinds.travelDesk(), 0, Map.of(), seats);
+            assertThat(up.spec().direction()).isEqualTo(new TaskSlot("UP", 7, 15));
+            assertThat(check(validator, words, out("CHANGE", t("AI 202", "AI 202"), false, direction("DOWN",
+                    "move  up"), "null", false, "null"), TestKinds.travelDesk(), 0, Map.of(), seats).drops())
+                    .contains("direction: doesn't match the word quoted");
+            CaptureValidator.Validated both = check(validator, "upgrade AI 202 and downgrade BA 7", out("CHANGE",
+                    t("AI 202", "AI 202"), false, direction("UP", "upgrade"), "null", false, "null"),
+                    TestKinds.travelDesk(), 0, Map.of(), seats);
+            assertThat(both.spec().direction()).isNull();
+            assertThat(both.drops()).contains("direction: the message has words for more than one direction");
+            CaptureValidator.Validated buy = check(validator, "buy AI 202", out("CHANGE", t("AI 202", "AI 202"),
+                    false, direction("BUY", "buy"), "null", false, "null"), TestKinds.travelDesk(), 0, Map.of(), seats);
+            assertThat(buy.fallbackCause()).as("a direction the door's pack doesn't name doesn't fit")
+                    .isEqualTo("invalid-output");
+            assertThat(buy.drops()).containsExactly("answer: direction is malformed");
+        }
+
+        @Test
+        @DisplayName("build order step 79: a send counts only with one of the door's own send words")
+        void sendWordsFromThePack() {
+            String words = "notify ana.lee@example.com about ticket T-0042";
+            String answer = out("READ", t("T-0042", "T-0042"), false, "null", "null", true, q("ana.lee@example.com"));
+            CaptureValidator.Validated support = check(validator, words, answer, TestKinds.supportDesk(), 0, Map.of(),
+                    TestCues.words(TestKinds.SUPPORT_DESK));
+            assertThat(support.spec().sendAsked()).isTrue();
+            assertThat(support.spec().recipient()).isEqualTo(new TaskSlot("ana.lee@example.com", 7, 26));
+            CaptureValidator.Validated finance = check(validator, words, answer, TestKinds.supportDesk(), 0, Map.of(),
+                    TestCues.financeWords());
+            assertThat(finance.spec().sendAsked()).as("'notify' is no send word in the finance pack").isFalse();
+            assertThat(finance.drops()).contains("send: no send word in the message");
+        }
+
         private String qty(String words, String quote) {
-            TaskSlot slot = run(words, out("WRITE", t("MSFT", "MSFT"), false, side("BUY", "buy"), q(quote),
+            TaskSlot slot = run(words, out("CHANGE", t("MSFT", "MSFT"), false, direction("BUY", "buy"), q(quote),
                     false, "null")).spec().quantity();
             return slot == null ? null : slot.value();
         }
@@ -544,20 +603,21 @@ class CaptureValidatorTest {
             String two = out("READ", t("MSFT", "MSFT") + "," + t("AAPL", "AAPL"), false, "null", "null", false,
                     "null");
             String words = "MSFT and AAPL news";
-            assertThat(validator.validate(words, two, INFO, TestKinds.finance(), 1).fallbackCause())
-                    .isEqualTo("invalid-output");
-            assertThat(validator.validate(words, two, INFO, TestKinds.finance(), 1).drops())
+            assertThat(check(validator, words, two, TestKinds.finance(), 1, Map.of(), TestCues.financeWords())
+                    .fallbackCause()).isEqualTo("invalid-output");
+            assertThat(check(validator, words, two, TestKinds.finance(), 1, Map.of(), TestCues.financeWords()).drops())
                     .containsExactly("answer: too many targets");
-            assertThat(validator.validate(words, two, INFO, TestKinds.finance(), 2).fallbackCause()).isNull();
-            assertThat(validator.validate(words, two, INFO, TestKinds.finance(), 0).fallbackCause())
-                    .as("0: the gateway's own").isNull();
+            assertThat(check(validator, words, two, TestKinds.finance(), 2, Map.of(), TestCues.financeWords())
+                    .fallbackCause()).isNull();
+            assertThat(check(validator, words, two, TestKinds.finance(), 0, Map.of(), TestCues.financeWords())
+                    .fallbackCause()).as("0: the gateway's own").isNull();
             StringBuilder eleven = new StringBuilder();
             for (int i = 0; i < 11; i++) {
                 eleven.append(i == 0 ? "" : ",").append(t("AAA", "x"));
             }
-            assertThat(validator.validate("x", out("READ", eleven.toString(), false, "null", "null", false, "null"),
-                    INFO, TestKinds.finance(), 50).fallbackCause()).as("never above the gateway's own")
-                    .isEqualTo("invalid-output");
+            assertThat(check(validator, "x", out("READ", eleven.toString(), false, "null", "null", false, "null"),
+                    TestKinds.finance(), 50, Map.of(), TestCues.financeWords()).fallbackCause())
+                    .as("never above the gateway's own").isEqualTo("invalid-output");
         }
 
         @Test
@@ -576,8 +636,8 @@ class CaptureValidatorTest {
     @DisplayName("step 61: what a request names is read as the kind the door's config pack gives that part")
     class Kinds {
 
-        private CaptureValidator.Validated read(String words, String modelJson, DoorKinds kinds) {
-            return validator.validate(words, modelJson, INFO, kinds);
+        private CaptureValidator.Validated read(String words, String modelJson, DoorKinds kinds, DoorWords door) {
+            return check(validator, words, modelJson, kinds, 0, Map.of(), door);
         }
 
         @Test
@@ -601,7 +661,7 @@ class CaptureValidatorTest {
         @DisplayName("support desk: a ticket in small letters is the same ticket, read in capitals")
         void ticketsInCapitals() {
             TaskSpec s = read("look at ticket t-0042", out("READ", t("t-0042", "t-0042"), false, "null", "null",
-                    false, "null"), TestKinds.supportDesk()).spec();
+                    false, "null"), TestKinds.supportDesk(), TestCues.words(TestKinds.SUPPORT_DESK)).spec();
             assertThat(s.targets()).containsExactly(new TaskTarget("T-0042", 15, 21, TaskTarget.Provenance.LITERAL));
             assertThat(s.mayOffer()).isFalse();
         }
@@ -612,7 +672,8 @@ class CaptureValidatorTest {
         void flights() {
             String words = "look up AI 202 and ai-202 and BA 7";
             TaskSpec s = read(words, out("READ", t("AI 202", "AI 202") + "," + t("AI-202", "ai-202") + ","
-                    + t("BA 7", "BA 7"), false, "null", "null", false, "null"), TestKinds.travelDesk()).spec();
+                    + t("BA 7", "BA 7"), false, "null", "null", false, "null"), TestKinds.travelDesk(),
+                    TestCues.travelDeskWords()).spec();
             assertThat(s.targets()).extracting(TaskTarget::value).containsExactly("AI 202", "BA 7");
             assertThat(s.targets().get(0).prov()).isEqualTo(TaskTarget.Provenance.LITERAL);
             assertThat(s.mayOffer()).isFalse();
@@ -621,20 +682,20 @@ class CaptureValidatorTest {
         @Test
         @DisplayName("the digits of a value the request names are part of that value, not a second amount")
         void digitsInAValue() {
-            assertThat(run("Buy 10 7203.T", out("WRITE", t("7203.T", "7203.T"), false, side("BUY", "Buy"), q("10"),
-                    false, "null")).spec().quantity()).isEqualTo(new TaskSlot("10", 4, 6));
-            assertThat(run("Buy 10 7203.T and 5 0700.HK", out("WRITE", t("7203.T", "7203.T") + ","
-                    + t("0700.HK", "0700.HK"), false, side("BUY", "Buy"), q("10"), false, "null")).spec().quantity())
-                    .as("two amounts outside the values").isNull();
-            CaptureValidator.Validated sameDigits = read("change AI 2 to 2 seats", out("WRITE", t("AI 2", "AI 2"),
-                    false, "null", q("2"), false, "null"), TestKinds.travelDesk());
+            assertThat(run("Buy 10 7203.T", out("CHANGE", t("7203.T", "7203.T"), false, direction("BUY", "Buy"),
+                    q("10"), false, "null")).spec().quantity()).isEqualTo(new TaskSlot("10", 4, 6));
+            assertThat(run("Buy 10 7203.T and 5 0700.HK", out("CHANGE", t("7203.T", "7203.T") + ","
+                    + t("0700.HK", "0700.HK"), false, direction("BUY", "Buy"), q("10"), false, "null")).spec()
+                    .quantity()).as("two amounts outside the values").isNull();
+            CaptureValidator.Validated sameDigits = read("change AI 2 to 2 seats", out("CHANGE", t("AI 2", "AI 2"),
+                    false, "null", q("2"), false, "null"), TestKinds.travelDesk(), TestCues.travelDeskWords());
             assertThat(sameDigits.spec().quantity()).as("the amount, not the flight's digit")
                     .isEqualTo(new TaskSlot("2", 15, 16));
             assertThat(sameDigits.spec().targets()).extracting(TaskTarget::value).containsExactly("AI 2");
             assertThat(sameDigits.spec().mayOffer()).isFalse();
             for (String quote : new String[]{"MSFT and 20", "10 MSFT and 20"}) {
-                CaptureValidator.Validated v = run("Buy 10 MSFT and 20 AAPL", out("WRITE", t("MSFT", quote), false,
-                        side("BUY", "Buy"), q("10"), false, "null"));
+                CaptureValidator.Validated v = run("Buy 10 MSFT and 20 AAPL", out("CHANGE", t("MSFT", quote), false,
+                        direction("BUY", "Buy"), q("10"), false, "null"));
                 assertThat(v.spec().targets()).as("the target is kept: %s", quote).extracting(TaskTarget::value)
                         .containsExactly("MSFT");
                 assertThat(v.spec().quantity()).as("a quote that isn't the value as written hides no number: %s",
@@ -646,11 +707,12 @@ class CaptureValidatorTest {
         @DisplayName("travel desk: a number of seats is a whole number of at most two digits")
         void seats() {
             DoorKinds travel = TestKinds.travelDesk();
-            assertThat(read("change AI 202 to 3 seats", out("WRITE", t("AI 202", "AI 202"), false, "null", q("3"),
-                    false, "null"), travel).spec().quantity()).isEqualTo(new TaskSlot("3", 17, 18));
+            assertThat(read("change AI 202 to 3 seats", out("CHANGE", t("AI 202", "AI 202"), false, "null", q("3"),
+                    false, "null"), travel, TestCues.travelDeskWords()).spec().quantity())
+                    .isEqualTo(new TaskSlot("3", 17, 18));
             for (String n : new String[]{"2.5", "100"}) {
-                CaptureValidator.Validated v = read("change AI 202 to " + n + " seats", out("WRITE",
-                        t("AI 202", "AI 202"), false, "null", q(n), false, "null"), travel);
+                CaptureValidator.Validated v = read("change AI 202 to " + n + " seats", out("CHANGE",
+                        t("AI 202", "AI 202"), false, "null", q(n), false, "null"), travel, TestCues.travelDeskWords());
                 assertThat(v.spec().quantity()).as(n).isNull();
             }
         }
@@ -660,23 +722,28 @@ class CaptureValidatorTest {
         void recipients() {
             String words = "send the itinerary to myself";
             String answer = out("READ", t("AI 202", "AI 202"), false, "null", "null", true, q("myself"));
-            assertThat(read("AI 202: " + words, answer, TestKinds.travelDesk()).spec().recipient().value())
-                    .isEqualTo("me");
-            CaptureValidator.Validated none = read("AI 202: " + words, answer, DoorKinds.NONE);
+            assertThat(read("AI 202: " + words, answer, TestKinds.travelDesk(), TestCues.travelDeskWords()).spec()
+                    .recipient().value()).isEqualTo("me");
+            CaptureValidator.Validated none = read("AI 202: " + words, answer, DoorKinds.NONE, DoorWords.NONE);
             assertThat(none.spec().recipient()).isNull();
-            assertThat(none.drops()).contains("recipient: not a word for the person or a value of its kind",
+            assertThat(none.drops()).as("build order step 79: a door with no config pack has no send words either")
+                    .contains("send: no send word in the message", "target: not a value of its kind");
+            CaptureValidator.Validated noKinds = read("AI 202: " + words, answer, DoorKinds.NONE,
+                    TestCues.travelDeskWords());
+            assertThat(noKinds.spec().recipient()).isNull();
+            assertThat(noKinds.drops()).contains("recipient: not a word for the person or a value of its kind",
                     "target: not a value of its kind");
-            assertThat(none.spec().targets()).as("nothing is read as a value of a kind").isEmpty();
+            assertThat(noKinds.spec().targets()).as("nothing is read as a value of a kind").isEmpty();
         }
     }
 
     // ── Never wider than the words, whatever the config pack (build order step 61) ───────────────────
 
     static Stream<Arguments> doorKinds() {
-        return Stream.of(Arguments.of("finance", TestKinds.finance()),
-                Arguments.of("support desk", TestKinds.supportDesk()),
-                Arguments.of("travel desk", TestKinds.travelDesk()),
-                Arguments.of("no config pack", DoorKinds.NONE));
+        return Stream.of(Arguments.of("finance", TestKinds.finance(), TestCues.financeWords()),
+                Arguments.of("support desk", TestKinds.supportDesk(), TestCues.words(TestKinds.SUPPORT_DESK)),
+                Arguments.of("travel desk", TestKinds.travelDesk(), TestCues.travelDeskWords()),
+                Arguments.of("no config pack", DoorKinds.NONE, DoorWords.NONE));
     }
 
     /** Pieces of requests from every pack, and other words. */
@@ -704,7 +771,7 @@ class CaptureValidatorTest {
     @MethodSource("doorKinds")
     @DisplayName("step 61, seeded: whatever a reader answers, every value kept is in the words and is a value of "
             + "its part's kind, a request naming nothing is open, and a door with no kinds keeps no value")
-    void readerAnswersNeverWiden(String pack, DoorKinds kinds) {
+    void readerAnswersNeverWiden(String pack, DoorKinds kinds, DoorWords door) {
         Random random = new Random(616L * 31 + pack.length());
         int kept = 0;
         for (int i = 0; i < 400; i++) {
@@ -721,10 +788,12 @@ class CaptureValidatorTest {
                 targets.append(targets.length() == 0 ? "" : ",").append(t(value, quote));
             }
             boolean write = random.nextBoolean();
-            String answer = out(write ? "WRITE" : "READ", targets.toString(), random.nextInt(4) == 0,
-                    random.nextBoolean() ? "null" : side("BUY", "buy"), slot(random, words), random.nextBoolean(),
+            String answer = out(write ? "CHANGE" : "READ", targets.toString(), random.nextInt(4) == 0,
+                    random.nextBoolean() || door.directions().isEmpty() ? "null"
+                            : direction(door.directions().iterator().next(), "buy"), slot(random, words),
+                    random.nextBoolean(),
                     slot(random, words));
-            CaptureValidator.Validated v = validator.validate(words, answer, INFO, kinds);
+            CaptureValidator.Validated v = check(validator, words, answer, kinds, 0, Map.of(), door);
             TaskSpec s = v.spec();
             if (s == null) {
                 continue;
@@ -779,8 +848,8 @@ class CaptureValidatorTest {
             TaskSpec dropped = run("news on cerebras", out("READ", t("cerebras inc", "cerebras"), false, "null", "null",
                     false, "null")).spec();
             assertThat(dropped.offer()).containsExactly(OfferCause.NOTHING_NAMED, OfferCause.DROPPED);
-            TaskSpec closed = run("Buy 10 MSFT", out("WRITE", t("MSFT", "MSFT"), false, side("BUY", "Buy"), q("10"),
-                    false, "null")).spec();
+            TaskSpec closed = run("Buy 10 MSFT", out("CHANGE", t("MSFT", "MSFT"), false, direction("BUY", "Buy"),
+                    q("10"), false, "null")).spec();
             assertThat(closed.offer()).isEmpty();
             assertThat(closed.mayOffer()).isFalse();
         }
@@ -789,9 +858,9 @@ class CaptureValidatorTest {
         @DisplayName("the request is written as its parts: a change, and a send to the person, each with the values "
                 + "named and the action of the door's form for that part")
         void parts() {
-            CaptureValidator.Validated v = validator.validate("Buy 10 MSFT and email me", out("WRITE",
-                    t("MSFT", "MSFT"), false, side("BUY", "Buy"), q("10"), true, q("me")), INFO, TestKinds.finance(),
-                    10, Map.of("change", "order", "send", "send"));
+            CaptureValidator.Validated v = check(validator, "Buy 10 MSFT and email me", out("CHANGE",
+                    t("MSFT", "MSFT"), false, direction("BUY", "Buy"), q("10"), true, q("me")), TestKinds.finance(),
+                    10, Map.of("change", "order", "send", "send"), TestCues.financeWords());
             TaskSpec s = v.spec();
             assertThat(s.clauses()).extracting(Clause::effect).containsExactly(Clause.Effect.CHANGE,
                     Clause.Effect.SEND);
@@ -811,7 +880,7 @@ class CaptureValidatorTest {
                 + "a limit word is next to it")
         void amounts() {
             String words = "buy $500 of MSFT";
-            CaptureValidator.Validated v = run(words, out("WRITE", t("MSFT", "MSFT"), false, side("BUY", "buy"),
+            CaptureValidator.Validated v = run(words, out("CHANGE", t("MSFT", "MSFT"), false, direction("BUY", "buy"),
                     q("500"), false, "null"));
             assertThat(v.spec().quantity()).isNull();
             assertThat(v.spec().ceilings()).containsExactly(new Money("USD", 50000L, Money.Op.EQ, 4, 8));
@@ -827,7 +896,7 @@ class CaptureValidatorTest {
             for (String[] c : new String[][]{{"Buy 2 shares of MSFT for at most $900 in total", "Buy"},
                     {"Buy 2 MSFT at most $900", "Buy"}, {"With at most $900, buy 2 MSFT", "buy"},
                     {"Buy 2 MSFT, up to USD 900", "Buy"}, {"Buy 2 MSFT, 900 dollars max", "Buy"}}) {
-                TaskSpec s = run(c[0], out("WRITE", t("MSFT", "MSFT"), false, side("BUY", c[1]), q("2"), false,
+                TaskSpec s = run(c[0], out("CHANGE", t("MSFT", "MSFT"), false, direction("BUY", c[1]), q("2"), false,
                         "null")).spec();
                 assertThat(s.quantity()).as(c[0]).isNotNull();
                 assertThat(s.quantity().value()).as(c[0]).isEqualTo("2");
@@ -840,17 +909,17 @@ class CaptureValidatorTest {
         @DisplayName("still unpinned with two quantities beside an amount, and a limit word on the quantity itself still "
                 + "drops it")
         void quantityStillChecked() {
-            CaptureValidator.Validated two = run("Buy 2 MSFT and 3 AAPL for $900", out("WRITE", t("MSFT", "MSFT"),
-                    false, side("BUY", "Buy"), q("2"), false, "null"));
+            CaptureValidator.Validated two = run("Buy 2 MSFT and 3 AAPL for $900", out("CHANGE", t("MSFT", "MSFT"),
+                    false, direction("BUY", "Buy"), q("2"), false, "null"));
             assertThat(two.spec().quantity()).isNull();
             assertThat(two.drops()).contains("quantity: more than one number in the message");
-            CaptureValidator.Validated limit = run("buy up to 10 MSFT for $900", out("WRITE", t("MSFT", "MSFT"),
-                    false, side("BUY", "buy"), q("10"), false, "null"));
+            CaptureValidator.Validated limit = run("buy up to 10 MSFT for $900", out("CHANGE", t("MSFT", "MSFT"),
+                    false, direction("BUY", "buy"), q("10"), false, "null"));
             assertThat(limit.spec().quantity()).isNull();
             assertThat(limit.drops()).contains("quantity: a limit, not an amount");
             assertThat(limit.spec().ceilings()).extracting(Money::op).containsExactly(Money.Op.EQ);
-            CaptureValidator.Validated after = run("buy 10 MSFT at most, paying $900", out("WRITE",
-                    t("MSFT", "MSFT"), false, side("BUY", "buy"), q("10"), false, "null"));
+            CaptureValidator.Validated after = run("buy 10 MSFT at most, paying $900", out("CHANGE",
+                    t("MSFT", "MSFT"), false, direction("BUY", "buy"), q("10"), false, "null"));
             assertThat(after.spec().quantity()).isNull();
             assertThat(after.drops()).contains("quantity: a limit, not an amount");
         }
@@ -874,11 +943,13 @@ class CaptureValidatorTest {
             assertThat(yen.spec().ceilings()).isEmpty();
             assertThat(yen.drops()).contains("amount: its currency isn't clear");
             CaptureValidator noBase = new CaptureValidator(10, null);
-            CaptureValidator.Validated dollars = noBase.validate("look up MSFT news under $40", out("READ",
-                    t("MSFT", "MSFT"), false, "null", "null", false, "null"), INFO, TestKinds.finance());
+            CaptureValidator.Validated dollars = check(noBase, "look up MSFT news under $40", out("READ",
+                    t("MSFT", "MSFT"), false, "null", "null", false, "null"), TestKinds.finance(), 0, Map.of(),
+                    TestCues.financeWords());
             assertThat(dollars.spec().ceilings()).isEmpty();
-            assertThat(noBase.validate("look up MSFT news under 40 EUR", out("READ", t("MSFT", "MSFT"), false,
-                    "null", "null", false, "null"), INFO, TestKinds.finance()).spec().ceilings()).hasSize(1);
+            assertThat(check(noBase, "look up MSFT news under 40 EUR", out("READ", t("MSFT", "MSFT"), false,
+                    "null", "null", false, "null"), TestKinds.finance(), 0, Map.of(), TestCues.financeWords()).spec()
+                    .ceilings()).hasSize(1);
         }
 
         @Test
@@ -920,9 +991,10 @@ class CaptureValidatorTest {
                     "travel-desk");
             String words = "rebook AI 202 for at most $300";
             String model = out("READ", t("AI 202", "AI 202"), false, "null", "null", false, "null");
-            TaskSpec s = validator.validate(words, model, INFO, canadian).spec();
+            TaskSpec s = check(validator, words, model, canadian, 0, Map.of(), TestCues.travelDeskWords()).spec();
             assertThat(s.ceilings()).containsExactly(new Money("CAD", 30000L, Money.Op.LE, 26, 30));
-            assertThat(validator.validate(words, model, INFO, TestKinds.travelDesk()).spec().ceilings())
+            assertThat(check(validator, words, model, TestKinds.travelDesk(), 0, Map.of(), TestCues.travelDeskWords())
+                    .spec().ceilings())
                     .extracting(Money::currency).containsExactly("USD");
         }
 
@@ -946,7 +1018,7 @@ class CaptureValidatorTest {
                 "send", "send");
 
         private CaptureValidator.Validated read(String words, String modelJson) {
-            return validator.validate(words, modelJson, INFO, TestKinds.finance(), 10, ACTIONS, TestCues.finance());
+            return check(validator, words, modelJson, TestKinds.finance(), 10, ACTIONS, TestCues.financeWords());
         }
 
         @ParameterizedTest
@@ -969,7 +1041,8 @@ class CaptureValidatorTest {
 
         static Stream<Arguments> dontSellReadings() {
             return Stream.of(
-                    Arguments.of(out("WRITE", t("TSLA", "Tesla"), false, side("SELL", "sell"), "null", false, "null")),
+                    Arguments.of(out("CHANGE", t("TSLA", "Tesla"), false, direction("SELL", "sell"), "null", false,
+                            "null")),
                     Arguments.of(out("READ", t("TSLA", "Tesla"), false, "null", "null", false, "null")));
         }
 
@@ -977,8 +1050,8 @@ class CaptureValidatorTest {
         @DisplayName("'buy Apple, not Microsoft': buying Apple is asked, Microsoft is left out of every part")
         void buyAppleNotMicrosoft() {
             String words = "buy Apple, not Microsoft";
-            TaskSpec s = read(words, out("WRITE", t("AAPL", "Apple") + "," + t("MSFT", "Microsoft"), false,
-                    side("BUY", "buy"), "null", false, "null")).spec();
+            TaskSpec s = read(words, out("CHANGE", t("AAPL", "Apple") + "," + t("MSFT", "Microsoft"), false,
+                    direction("BUY", "buy"), "null", false, "null")).spec();
             assertThat(s.mode()).isEqualTo(TaskMode.WRITE);
             assertThat(s.targets()).extracting(TaskTarget::value).containsExactly("AAPL");
             assertThat(s.excluded()).containsExactly(new ExcludedValue("target", "MSFT", 15, 24));
@@ -1030,8 +1103,8 @@ class CaptureValidatorTest {
                 cues.add(new ClauseScanner.ActionWord(phrase, Clause.Effect.READ, null, "look-up"));
             }
             String words = "Don't sell Tesla yet";
-            CaptureValidator.Validated v = validator.validate(words, out("READ", t("TSLA", "Tesla"), false, "null",
-                    "null", false, "null"), INFO, TestKinds.finance(), 10, ACTIONS, cues);
+            CaptureValidator.Validated v = check(validator, words, out("READ", t("TSLA", "Tesla"), false, "null",
+                    "null", false, "null"), TestKinds.finance(), 10, ACTIONS, new DoorWords(cues, List.of()));
             assertThat(v.spec()).isNull();
             assertThat(v.fallbackCause()).isEqualTo("unsure");
         }
@@ -1040,8 +1113,8 @@ class CaptureValidatorTest {
         @DisplayName("without the door's action words, a negated value is left out rather than read as asked")
         void noCues() {
             String words = "Don't sell Tesla yet";
-            TaskSpec s = validator.validate(words, out("WRITE", t("TSLA", "Tesla"), false, side("SELL", "sell"),
-                    "null", false, "null"), INFO, TestKinds.finance()).spec();
+            TaskSpec s = check(validator, words, out("CHANGE", t("TSLA", "Tesla"), false, "null", "null", false,
+                    "null"), TestKinds.finance(), 0, Map.of(), DoorWords.NONE).spec();
             assertThat(s.targets()).isEmpty();
             assertThat(s.excluded()).extracting(ExcludedValue::value).containsExactly("TSLA");
         }
@@ -1057,7 +1130,7 @@ class CaptureValidatorTest {
                 "send", "send");
 
         private CaptureValidator.Validated read(String words, String modelJson) {
-            return validator.validate(words, modelJson, INFO, TestKinds.finance(), 10, ACTIONS, TestCues.finance());
+            return check(validator, words, modelJson, TestKinds.finance(), 10, ACTIONS, TestCues.financeWords());
         }
 
         @Test
@@ -1065,7 +1138,7 @@ class CaptureValidatorTest {
                 + "pinned, and the order is asked for only on the condition, kept as written")
         void quantityBesideACondition() {
             String words = "Buy 10 AAPL if it drops below 400";
-            CaptureValidator.Validated v = read(words, out("WRITE", t("AAPL", "AAPL"), false, side("BUY", "Buy"),
+            CaptureValidator.Validated v = read(words, out("CHANGE", t("AAPL", "AAPL"), false, direction("BUY", "Buy"),
                     q("10"), false, "null"));
             assertThat(v.drops()).noneMatch(d -> d.startsWith("quantity:"));
             TaskSpec s = v.spec();
@@ -1074,7 +1147,7 @@ class CaptureValidatorTest {
                 assertThat(c.mood()).isEqualTo(Clause.Mood.CONDITION);
                 assertThat(c.conditions()).containsExactly(new TaskSlot("if it drops below 400", 12, words.length()));
             });
-            assertThat(run(words, out("WRITE", t("AAPL", "AAPL"), false, side("BUY", "Buy"), q("10"), false,
+            assertThat(run(words, out("CHANGE", t("AAPL", "AAPL"), false, direction("BUY", "Buy"), q("10"), false,
                     "null")).spec().quantity()).as("read the same way at a door with no action words")
                     .isEqualTo(new TaskSlot("10", 4, 6));
         }
@@ -1083,7 +1156,7 @@ class CaptureValidatorTest {
         @DisplayName("a quantity quoted from inside a condition is dropped: the order stays unpinned, so it asks")
         void quantityInsideACondition() {
             String words = "buy Apple if it drops below 150";
-            CaptureValidator.Validated v = read(words, out("WRITE", t("AAPL", "Apple"), false, side("BUY", "buy"),
+            CaptureValidator.Validated v = read(words, out("CHANGE", t("AAPL", "Apple"), false, direction("BUY", "buy"),
                     q("150"), false, "null"));
             assertThat(v.spec().quantity()).isNull();
             assertThat(v.drops()).contains("quantity: part of a condition");
@@ -1095,7 +1168,7 @@ class CaptureValidatorTest {
         @DisplayName("the same number inside a condition and outside it: the one outside is the quantity")
         void sameNumberInAndOut() {
             String words = "If it drops 10 percent, buy 10 AAPL";
-            CaptureValidator.Validated v = read(words, out("WRITE", t("AAPL", "AAPL"), false, side("BUY", "buy"),
+            CaptureValidator.Validated v = read(words, out("CHANGE", t("AAPL", "AAPL"), false, direction("BUY", "buy"),
                     q("10"), false, "null"));
             int at = words.lastIndexOf("10");
             assertThat(v.spec().quantity()).isEqualTo(new TaskSlot("10", at, at + 2));
@@ -1105,8 +1178,8 @@ class CaptureValidatorTest {
         @DisplayName("two numbers outside any condition still leave the quantity unpinned")
         void twoQuantitiesStillUnpinned() {
             String words = "Buy 10 AAPL and 20 MSFT if they drop";
-            CaptureValidator.Validated v = read(words, out("WRITE", t("AAPL", "AAPL") + "," + t("MSFT", "MSFT"),
-                    false, side("BUY", "Buy"), q("10"), false, "null"));
+            CaptureValidator.Validated v = read(words, out("CHANGE", t("AAPL", "AAPL") + "," + t("MSFT", "MSFT"),
+                    false, direction("BUY", "Buy"), q("10"), false, "null"));
             assertThat(v.spec().quantity()).isNull();
             assertThat(v.drops()).contains("quantity: more than one number in the message");
         }
@@ -1116,7 +1189,7 @@ class CaptureValidatorTest {
                 + "send, never an order")
         void sendReadAsAnOrder() {
             String words = "send the TSLA news to ana.lee@example.com";
-            String reading = out("WRITE", t("TSLA", "TSLA"), false, side("BUY", "send"), "null", true,
+            String reading = out("CHANGE", t("TSLA", "TSLA"), false, direction("BUY", "send"), "null", true,
                     "{\"quote\":\"ana.lee@example.com\"}");
             CaptureValidator.Validated v = read(words, reading);
             assertThat(v.drops()).contains("mode: no word for a change in the message");
@@ -1125,8 +1198,14 @@ class CaptureValidatorTest {
             assertThat(s.direction()).isNull();
             assertThat(s.clauses()).noneMatch(c -> c.effect() == Clause.Effect.CHANGE);
             assertThat(s.sendAsked()).isTrue();
-            assertThat(run(words, reading).spec().mode()).as("a door whose pack lists no action words keeps the "
-                    + "model's reading").isEqualTo(TaskMode.WRITE);
+            // A door whose config pack lists no words for a change (and so no directions) keeps the model's reading.
+            DoorWords sendOnly = new DoorWords(TestCues.finance().stream()
+                    .filter(c -> c.effect() == Clause.Effect.SEND).toList(), List.of());
+            String noDirection = out("CHANGE", t("TSLA", "TSLA"), false, "null", "null", true,
+                    "{\"quote\":\"ana.lee@example.com\"}");
+            assertThat(check(validator, words, noDirection, TestKinds.finance(), 10, ACTIONS, sendOnly).spec().mode())
+                    .as("a door whose pack lists no words for a change keeps the model's reading")
+                    .isEqualTo(TaskMode.WRITE);
         }
 
         @Test
@@ -1134,8 +1213,8 @@ class CaptureValidatorTest {
                 + "what those readings do")
         void changeWordRuledOutOrAsked() {
             for (String words : List.of("Don't sell Tesla yet", "Did we sell Tesla?", "Sell Tesla if it drops")) {
-                CaptureValidator.Validated v = read(words, out("WRITE", t("TSLA", "Tesla"), false,
-                        side("SELL", words.contains("Sell") ? "Sell" : "sell"), "null", false, "null"));
+                CaptureValidator.Validated v = read(words, out("CHANGE", t("TSLA", "Tesla"), false,
+                        direction("SELL", words.contains("Sell") ? "Sell" : "sell"), "null", false, "null"));
                 assertThat(v.drops()).as(words).noneMatch(d -> d.startsWith("mode:"));
             }
         }
@@ -1145,7 +1224,7 @@ class CaptureValidatorTest {
                 + "and Apple is only read")
         void questionReadAsAnOrder() {
             String words = "Did we buy Apple?";
-            TaskSpec s = read(words, out("WRITE", t("AAPL", "Apple"), false, side("BUY", "buy"), "null", false,
+            TaskSpec s = read(words, out("CHANGE", t("AAPL", "Apple"), false, direction("BUY", "buy"), "null", false,
                     "null")).spec();
             assertThat(s.mode()).isEqualTo(TaskMode.READ);
             assertThat(s.asked(Clause.Effect.CHANGE)).isEmpty();
@@ -1201,8 +1280,9 @@ class CaptureValidatorTest {
         @Test
         @DisplayName("a code the person typed counts as written, with no alias; another code the model wrote doesn't")
         void typedCodeCounts() {
-            assertThat(run("Buy 10 XYZW", out("WRITE", t("XYZW", "XYZW"), false, side("BUY", "Buy"), q("10"), false,
-                    "null")).spec().targets()).containsExactly(new TaskTarget("XYZW", 7, 11, TaskTarget.Provenance.LITERAL));
+            assertThat(run("Buy 10 XYZW", out("CHANGE", t("XYZW", "XYZW"), false, direction("BUY", "Buy"), q("10"),
+                    false, "null")).spec().targets())
+                    .containsExactly(new TaskTarget("XYZW", 7, 11, TaskTarget.Provenance.LITERAL));
             CaptureValidator.Validated v = run("price of GOOG", reading(t("GOOGL", "GOOG")));
             assertThat(v.spec().targets()).containsExactly(new TaskTarget("GOOG", 9, 13, TaskTarget.Provenance.LITERAL));
             assertThat(v.drops()).containsExactly("target: the model's value replaced by the value the words write");
@@ -1214,8 +1294,8 @@ class CaptureValidatorTest {
         void insideALongQuote() {
             assertThat(run("show me shares of Apple today", reading(t("AAPL", "shares of Apple"))).spec().targets())
                     .containsExactly(new TaskTarget("AAPL", 18, 23, TaskTarget.Provenance.MAPPED));
-            assertThat(run("Buy 10 MSFT and 20 AAPL", out("WRITE", t("MSFT", "MSFT and 20"), false,
-                    side("BUY", "Buy"), q("10"), false, "null")).spec().targets())
+            assertThat(run("Buy 10 MSFT and 20 AAPL", out("CHANGE", t("MSFT", "MSFT and 20"), false,
+                    direction("BUY", "Buy"), q("10"), false, "null")).spec().targets())
                     .containsExactly(new TaskTarget("MSFT", 7, 11, TaskTarget.Provenance.LITERAL));
             // a name inside a long quote that no alias gives the model's code is no value
             CaptureValidator.Validated v = run("news on the Cerebras chips", reading(t("CRBP", "the Cerebras chips")));
@@ -1258,7 +1338,8 @@ class CaptureValidatorTest {
             DoorKinds k = TestKinds.finance().withAliases(com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases.of(
                     List.of(new com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases.Alias("company", "PEER",
                             List.of("Peers Inc")))));
-            assertThat(validator.validate("news on Peers Inc", reading(t("PEER", "Peers Inc")), INFO, k).spec()
+            assertThat(check(validator, "news on Peers Inc", reading(t("PEER", "Peers Inc")), k, 0, Map.of(),
+                    TestCues.financeWords()).spec()
                     .targets()).containsExactly(new TaskTarget("PEER", 8, 17, TaskTarget.Provenance.MAPPED));
         }
 
@@ -1267,19 +1348,21 @@ class CaptureValidatorTest {
                 + "a code typed as written still counts")
         void noAliasesNoNames() {
             DoorKinds none = TestKinds.finance().withAliases(com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases.NONE);
-            CaptureValidator.Validated v = validator.validate("tell me about Netflix stock",
-                    reading(t("NFLX", "Netflix")), INFO, none);
+            CaptureValidator.Validated v = check(validator, "tell me about Netflix stock",
+                    reading(t("NFLX", "Netflix")), none, 0, Map.of(), TestCues.financeWords());
             assertThat(v.spec().targets()).isEmpty();
             assertThat(v.spec().unmatchedNames()).containsExactly(new TaskSlot("Netflix", 14, 21));
-            assertThat(validator.validate("tell me about NFLX", reading(t("NFLX", "NFLX")), INFO, none).spec().targets())
+            assertThat(check(validator, "tell me about NFLX", reading(t("NFLX", "NFLX")), none, 0, Map.of(),
+                    TestCues.financeWords()).spec().targets())
                     .extracting(TaskTarget::value).containsExactly("NFLX");
         }
 
         @Test
         @DisplayName("a kind whose names are never read as values is read as before: the model's value, as written")
         void otherKindsAsBefore() {
-            CaptureValidator.Validated v = validator.validate("change AI 202 to tomorrow", out("WRITE",
-                    t("AI 202", "AI 202"), false, "null", "null", false, "null"), INFO, TestKinds.travelDesk());
+            CaptureValidator.Validated v = check(validator, "change AI 202 to tomorrow", out("CHANGE",
+                    t("AI 202", "AI 202"), false, "null", "null", false, "null"), TestKinds.travelDesk(), 0, Map.of(),
+                    TestCues.travelDeskWords());
             assertThat(v.spec().targets()).extracting(TaskTarget::value).containsExactly("AI 202");
             assertThat(v.spec().unmatchedNames()).isEmpty();
         }

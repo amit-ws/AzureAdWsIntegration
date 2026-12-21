@@ -105,6 +105,40 @@ class DoorKindsTest {
         assertThat(india.same(DoorKinds.TARGET, "2026-12-24 18:30", "2026-12-24T13:00Z")).isTrue();
         assertThat(utc.same(DoorKinds.TARGET, "2026-12-24 18:30", "2026-12-24T13:00Z")).isFalse();
         assertThat(new DoorKinds(null, null, null, null)).isEqualTo(DoorKinds.NONE);
+        assertThat(india.withDirections(java.util.Set.of("UP")).inZone(ZoneOffset.UTC).directions())
+                .as("another zone keeps the directions").containsExactly("UP");
+    }
+
+    @Test
+    @DisplayName("Build order step 79: the ways a change goes come from the pack's change actions that give them "
+            + "words, in the pack's order; a way written in any case reads as the pack writes it, any other text as "
+            + "none")
+    void directions() {
+        assertThat(TestKinds.finance().directions()).containsExactly("BUY", "SELL");
+        assertThat(TestKinds.finance().direction("  sell ")).contains("SELL");
+        assertThat(TestKinds.finance().direction("Buy")).contains("BUY");
+        assertThat(TestKinds.finance().direction("short")).isEmpty();
+        assertThat(TestKinds.finance().direction("BUY SELL")).isEmpty();
+        assertThat(TestKinds.finance().direction(null)).isEmpty();
+        assertThat(TestKinds.supportDesk().directions()).as("a pack with no change directions").isEmpty();
+        assertThat(DoorKinds.NONE.directions()).isEmpty();
+        assertThat(DoorKinds.NONE.direction("BUY")).as("no door, no directions").isEmpty();
+
+        List<JsonNode> actions = List.of(
+                json("{\"effect\": \"CHANGE\", \"directions\": {\"UP\": [\"raise\"], \"DOWN\": [], "
+                        + "\"FLAT\": [\"  \"], \"ODD\": \"lower\", \"SIDE\": [7, \"move\"]}}"),
+                json("{\"effect\": \"SEND\", \"directions\": {\"OUT\": [\"mail\"]}}"),
+                json("{\"directions\": {\"NONE\": [\"x\"]}}"),
+                json("{\"effect\": \"CHANGE\", \"directions\": {\"UP\": [\"lift\"], \"BACK\": [\"undo\"]}}"));
+        assertThat(PackKinds.directions(actions)).containsExactly("UP", "SIDE", "BACK");
+        assertThat(PackKinds.directions(java.util.Arrays.asList(null, json("{}")))).isEmpty();
+
+        DoorKinds d = DoorKinds.NONE.withDirections(new java.util.LinkedHashSet<>(java.util.Arrays.asList(" UP ",
+                null, "", "DOWN")));
+        assertThat(d.directions()).containsExactly("UP", "DOWN");
+        assertThat(d.withAliases(ValueAliases.NONE).directions()).as("aliases keep the directions")
+                .containsExactly("UP", "DOWN");
+        assertThat(DoorKinds.NONE.withDirections(null).directions()).isEmpty();
     }
 
     @Test

@@ -49,9 +49,9 @@ public final class IntentFacts {
     public static final String REASON_CODE = "intentReasonCode";
 
     // Written only for a valid task
-    /** READ (research) or WRITE (trade). */
+    /** READ (a request for information) or WRITE (a request for a change). */
     public static final String TASK_MODE = "intentTaskMode";
-    /** The person named no company, or one was dropped. */
+    /** The person named no value for what the request is about, or one was dropped. */
     public static final String OPEN_TASK = "intentOpenTask";
     /** The task came from the safe fallback, not the model. */
     public static final String FALLBACK = "intentFallback";
@@ -61,13 +61,16 @@ public final class IntentFacts {
     public static final String UNLABELLED = "intentUnlabelled";
     /** The label names an input the tool doesn't have. */
     public static final String LABEL_BROKEN = "intentLabelBroken";
-    /** A company, side, quantity or recipient on this step isn't what the task allows. */
+    /** A value, direction, quantity or recipient on this step isn't what the task allows. */
     public static final String OFF_TASK = "intentOffTask";
     /** A send in a task that didn't ask for one. */
     public static final String SEND_NOT_ASKED = "intentSendNotAsked";
-    /** An order while the task is research-only. */
-    public static final String CHANGE_IN_RESEARCH = "intentChangeInResearch";
-    /** An order in a trade task (there is no confirm card in the MVP). */
+    /**
+     * A change while the task only asked for information. The name was released before the engine was made neutral
+     * (build order step 79) and a released fact name never changes, so it keeps its first wording.
+     */
+    public static final String CHANGE_IN_READ_ONLY = "intentChangeInResearch";
+    /** A change the task asked for: the person confirms every change. */
     public static final String CHANGE_NOT_CONFIRMED = "intentChangeNotConfirmed";
     /** Any send. */
     public static final String ANY_SEND = "intentAnySend";
@@ -81,7 +84,7 @@ public final class IntentFacts {
     public static final String STEP_ALLOWANCE = "intentStepAllowance";
     /** This step is over the allowance. */
     public static final String BUDGET_REACHED = "intentBudgetReached";
-    /** A "needs more lookups, continue?" question is already waiting for this task. */
+    /** A "needs more steps, continue?" question is already waiting for this task. */
     public static final String BUDGET_QUESTION_PENDING = "intentBudgetQuestionPending";
     /** Some step of this task has already read content from outside (for example news). */
     public static final String OUTSIDE_CONTENT_READ = "intentOutsideContentRead";

@@ -177,7 +177,8 @@ class WatchGuardTest {
 
     /** The order On holds: a change in a research request. */
     private HoldOutcome holdOrder(IntentMode mode, Map<String, Object> args) {
-        return service.hold(request(hop(mode, CapabilityType.TOOL, ORDER, args), facts(IntentFacts.CHANGE_IN_RESEARCH)));
+        return service.hold(request(hop(mode, CapabilityType.TOOL, ORDER, args),
+                facts(IntentFacts.CHANGE_IN_READ_ONLY)));
     }
 
     /** A step over the allowance, asked for by the call-budget rule alone: the "continue?" question. */
@@ -205,7 +206,7 @@ class WatchGuardTest {
         clearInvocations(audit);
         Hop watch = hop(IntentMode.WATCH, CapabilityType.TOOL, ORDER, order());
 
-        HoldOutcome o = service.hold(request(watch, facts(IntentFacts.CHANGE_IN_RESEARCH)));
+        HoldOutcome o = service.hold(request(watch, facts(IntentFacts.CHANGE_IN_READ_ONLY)));
         Optional<HoldOutcome> prior = service.priorHold(request(watch, facts()));
 
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.OFF);
@@ -346,7 +347,7 @@ class WatchGuardTest {
         service.noteWatchSent(hop(IntentMode.WATCH, CapabilityType.TOOL, ORDER, order()), schema);
 
         HoldOutcome same = service.hold(withSchema(hop(IntentMode.ON, CapabilityType.TOOL, ORDER, order()),
-                facts(IntentFacts.CHANGE_IN_RESEARCH), schema));
+                facts(IntentFacts.CHANGE_IN_READ_ONLY), schema));
         assertThat(same.result()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
 
         newTask();

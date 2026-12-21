@@ -122,8 +122,8 @@ class PackStoreDbTest {
     @DisplayName("Install, approve, remove and install again: each written with its history, newest first")
     void lifecycle() {
         PackStore.Result installed = store.install(tenant, DOOR, "finance", WHY, "sub-1", "gw-admin", "req-1");
-        assertThat(((PackStore.Done) installed).changed()).hasSize(115);
-        assertThat(items.findByDoor(tenant, DOOR)).hasSize(115).allSatisfy(r -> {
+        assertThat(((PackStore.Done) installed).changed()).hasSize(117);
+        assertThat(items.findByDoor(tenant, DOOR)).hasSize(117).allSatisfy(r -> {
             assertThat(r.getStatus()).isEqualTo(IntentPackItemEntity.DRAFT);
             assertThat(r.getVersion()).isEqualTo(1L);
             assertThat(r.getChangedBy()).isEqualTo("sub-1");
@@ -171,7 +171,7 @@ class PackStoreDbTest {
         assertThat(again.getStatus()).isEqualTo(IntentPackItemEntity.DRAFT);
         assertThat(again.getVersion()).isEqualTo(4L);
         assertThat(kinds(order)).containsExactly("INSTALLED", "REMOVED", "APPROVED", "INSTALLED");
-        assertThat(items.findByDoor(tenant, DOOR)).hasSize(115);
+        assertThat(items.findByDoor(tenant, DOOR)).hasSize(117);
     }
 
     @Test
@@ -199,21 +199,21 @@ class PackStoreDbTest {
                 () -> store.install(tenant, DOOR, "finance", WHY, "sub-2", "Admin B", null));
         assertThat(results).filteredOn(r -> r instanceof PackStore.Done).hasSize(1);
         assertThat(results).filteredOn(r -> r instanceof PackStore.Unchanged).hasSize(1);
-        assertThat(items.findByDoor(tenant, DOOR)).hasSize(115);
+        assertThat(items.findByDoor(tenant, DOOR)).hasSize(117);
         assertThat(jdbc.queryForObject("select count(*) from ws_agentic_security.intent_pack_event "
-                + "where ws_tenant_name = ? and kind = 'INSTALLED'", Long.class, tenant)).isEqualTo(115L);
+                + "where ws_tenant_name = ? and kind = 'INSTALLED'", Long.class, tenant)).isEqualTo(117L);
 
         Map<UUID, Long> seen = seen();
         List<PackStore.Result> approvals = atOnce(
                 () -> store.approveAll(tenant, DOOR, seen, WHY, "sub-1", "Admin A", null),
                 () -> store.approveAll(tenant, DOOR, seen, WHY, "sub-2", "Admin B", null));
-        assertThat(approvals).filteredOn(r -> r instanceof PackStore.Done d && d.changed().size() == 115).hasSize(1);
+        assertThat(approvals).filteredOn(r -> r instanceof PackStore.Done d && d.changed().size() == 117).hasSize(1);
         assertThat(items.findByDoor(tenant, DOOR)).allSatisfy(r -> {
             assertThat(r.getStatus()).isEqualTo(IntentPackItemEntity.APPROVED);
             assertThat(r.getVersion()).isEqualTo(2L);
         });
         assertThat(jdbc.queryForObject("select count(*) from ws_agentic_security.intent_pack_event "
-                + "where ws_tenant_name = ? and kind = 'APPROVED'", Long.class, tenant)).isEqualTo(115L);
+                + "where ws_tenant_name = ? and kind = 'APPROVED'", Long.class, tenant)).isEqualTo(117L);
     }
 
     @Test
@@ -300,7 +300,7 @@ class PackStoreDbTest {
         assertThat(store.approve(other, DOOR, row(tenant, "FORM", "order").getId(), 2L, WHY, "sub-1", "gw-admin",
                 null)).isInstanceOf(PackStore.NotFound.class);
         store.install(other, DOOR, "finance", WHY, "sub-1", "gw-admin", null);
-        assertThat(items.findByTenant(other)).hasSize(115).allSatisfy(r ->
+        assertThat(items.findByTenant(other)).hasSize(117).allSatisfy(r ->
                 assertThat(r.getStatus()).isEqualTo(IntentPackItemEntity.DRAFT));
         assertThat(items.findByTenant(tenant)).allSatisfy(r ->
                 assertThat(r.getStatus()).isEqualTo(IntentPackItemEntity.APPROVED));

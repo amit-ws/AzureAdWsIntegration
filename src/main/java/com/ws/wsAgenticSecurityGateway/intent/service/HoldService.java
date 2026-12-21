@@ -12,7 +12,6 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
-import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
@@ -91,8 +90,9 @@ import java.util.function.BooleanSupplier;
  *   <li>not a tool call (agent-to-agent, prompt, resource): refused, since only tool calls can be held in the MVP;</li>
  *   <li>too many calls already waiting in this task, or too many calls held in it in all (the "continue?" question
  *       doesn't count, so the budget never ends a request on its own): refused;</li>
- *   <li>otherwise the call is held, with the first matching card: unreviewed tool, order in a research request,
- *       order to confirm, send, or an approval rule.</li>
+ *   <li>otherwise the call is held, with the first card the rules name (build order step 79): an unreviewed tool, a
+ *       question or a condition, a change in a read-only request, a change to confirm, a send, or an approval
+ *       rule.</li>
  * </ol>
  * The agent gets -33020 only when a card is really waiting; any other refusal is -33003. Separately, an allowed tool
  * call is checked against the person's earlier answers ({@link #priorHold}): once a call is held in a task it only
@@ -741,39 +741,13 @@ public class HoldService {
     }
 
     /**
-     * Every reason to ask, in card order: the task facts, then POLICY when an administrator's own rule asked (or the
-     * engine didn't say which rule asked).
+     * Every reason to ask, in card order: the cards of the gateway's own ask rules whose facts hold, as each rule names
+     * its card and its place (build order step 79), and POLICY when an administrator's own rule asked (or the engine
+     * didn't say which rule asked).
      */
     private static List<HoldCard> asks(Map<String, Object> f, List<String> askedBy) {
-        List<HoldCard> asks = new ArrayList<>(6);
-        if (isTrue(f, IntentFacts.UNLABELLED)) {
-            // A tool reviewed once that changed since (build order step 41) says so; any other unreviewed tool asks
-            // as one nobody reviewed.
-            asks.add(isTrue(f, IntentFacts.TOOL_CHANGED) ? HoldCard.CHANGED_TOOL : HoldCard.UNLABELLED);
-        }
-        if (isTrue(f, IntentFacts.QUESTION_OR_CONDITION)) {
-            // What the request only asked about, or asked for only on a condition (build order step 68), says so first:
-            // the person's card names the condition, which the other cards don't.
-            asks.add(Clause.Mood.CONDITION.name().equals(f.get(IntentFacts.STEP_MOOD)) ? HoldCard.CONDITION
-                    : HoldCard.QUESTION);
-        }
-        if (isTrue(f, IntentFacts.CHANGE_IN_RESEARCH)) {
-            asks.add(HoldCard.CHANGE_IN_RESEARCH);
-        }
-        if (isTrue(f, IntentFacts.CHANGE_NOT_CONFIRMED)) {
-            asks.add(HoldCard.CHANGE_NOT_CONFIRMED);
-        }
-        if (isTrue(f, IntentFacts.ANY_SEND)) {
-            asks.add(HoldCard.SEND);
-        }
-        if (askedBy.isEmpty() || askedBy.stream().anyMatch(id -> !IntentRules.isIntentRule(id))) {
-            asks.add(HoldCard.POLICY);
-        }
-        if (isTrue(f, IntentFacts.ADD_OFFERED)) {
-            // Last (build order step 69): with any other reason the card is that exact action's, and adds nothing.
-            asks.add(HoldCard.ADD);
-        }
-        return asks;
+        return IntentRules.cards(f, askedBy.isEmpty()
+                || askedBy.stream().anyMatch(id -> !IntentRules.isIntentRule(id)));
     }
 
     /**
@@ -787,7 +761,7 @@ public class HoldService {
 
     /**
      * The call's keyed identity in its task: the task, the capability and the arguments its schema declares, with the
-     * labelled values (company, side, amount, recipient, where "me" is the task's owner) compared the way the facts
+     * labelled values (target, direction, amount, recipient, where "me" is the task's owner) compared the way the facts
      * compare them. Undeclared inputs are left out, so padding a call can't make it a different one.
      */
     /** The kinds of value of the door each request came through (build order step 61): none until it is set. */
@@ -1142,46 +1116,25 @@ public class HoldService {
     }
 
     /**
-     * Whether a fact that no approval can lift is true: words from the wrong place, a send nobody asked for, off task,
-     * a loop, a handover (M1) or an unreviewed tool passing on an address or an amount (M1). Shared by the hold and its
-     * Watch only projection, so a would-have card is never shown for a step On would refuse.
+     * Whether a fact that no approval can lift is true: the fact of any of the gateway's own blocking rules (build
+     * order step 79), whatever the rule. Shared by the hold and its Watch only projection, so a would-have card is
+     * never shown for a step On would refuse.
      */
     static boolean refusingFact(Map<String, Object> f) {
-        return isTrue(f, IntentFacts.WORDS_WRONG_PLACE) || isTrue(f, IntentFacts.SEND_NOT_ASKED)
-                || isTrue(f, IntentFacts.OFF_TASK) || isTrue(f, IntentFacts.LOOP)
-                || isTrue(f, IntentFacts.HANDOVER) || isTrue(f, IntentFacts.UNLABELLED_VALUE);
+        return IntentRules.refusing(f).isPresent();
     }
 
     /**
-     * Why an approved call may not run on its fresh facts, or null when it may: the task must be valid and be the one
-     * these facts were worked out for, and no fact an approval can't lift may be true (words from the wrong place, a
-     * send nobody asked for, off task, a loop, a handover, an unreviewed tool passing on an address or an amount).
-     * These gates stay in code until piece 12 writes them as rules.
+     * Why an approved call may not run on its fresh facts, or null when it may: the task must be valid (the gate's
+     * fact) and be the one these facts were worked out for, and no blocking rule's fact may be true (build order step
+     * 79: the rules say which facts block, in their order). The code is TASK, or the first blocking rule's code.
      */
     public static String approvedRunBlock(Map<String, Object> facts, UUID taskId, IntentReservation r) {
-        if (facts == null || taskId == null || r == null || !Boolean.TRUE.equals(facts.get(IntentFacts.TASK_VALID))
+        if (facts == null || taskId == null || r == null || IntentRules.gateShut(facts)
                 || !taskId.equals(r.taskId()) || !taskId.toString().equals(facts.get(IntentFacts.TASK_ID))) {
             return "TASK";
         }
-        if (isTrue(facts, IntentFacts.WORDS_WRONG_PLACE)) {
-            return "WORDS_WRONG_PLACE";
-        }
-        if (isTrue(facts, IntentFacts.SEND_NOT_ASKED)) {
-            return "SEND_NOT_ASKED";
-        }
-        if (isTrue(facts, IntentFacts.OFF_TASK)) {
-            return "OFF_TASK";
-        }
-        if (isTrue(facts, IntentFacts.LOOP)) {
-            return "LOOP";
-        }
-        if (isTrue(facts, IntentFacts.HANDOVER)) {
-            return "HANDOVER";
-        }
-        if (isTrue(facts, IntentFacts.UNLABELLED_VALUE)) {
-            return "UNLABELLED_VALUE";
-        }
-        return null;
+        return IntentRules.refusing(facts).map(IntentRules.Rule::blockCode).orElse(null);
     }
 
     /**

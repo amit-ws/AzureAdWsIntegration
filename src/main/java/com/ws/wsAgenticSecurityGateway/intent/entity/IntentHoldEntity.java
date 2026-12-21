@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /**
  * One hold: a step waiting for the person's approval (intent-authZ MVP, piece 8). Either one exact tool call
- * ({@code kind} CALL), the task's one "needs more lookups, continue?" question ({@code kind} BUDGET), or one value a
+ * ({@code kind} CALL), the task's one "over its allowance, continue?" question ({@code kind} BUDGET), or one value a
  * step reads that the request doesn't name, waiting for the person to add it ({@code kind} ADD, build order step 69).
  *
  * <p>The hold itself is the exact canonical bytes in {@link #holdJson} (text, never jsonb) sealed with a keyed MAC

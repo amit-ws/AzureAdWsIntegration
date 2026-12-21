@@ -6,10 +6,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.core.io.ClassPathResource;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,19 +20,19 @@ class GrammarSubsetTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    static JsonNode legacy() {
+    /** The finance door's output form, as generated from the config pack the gateway ships. */
+    static JsonNode finance() {
         try {
-            return JSON.readTree(new String(new ClassPathResource("intent/capture-schema-v1.json").getInputStream()
-                    .readAllBytes(), StandardCharsets.UTF_8));
+            return JSON.readTree(CaptureFormGeneratorTest.gen().form(CaptureFormGeneratorTest.finance()).schemaJson());
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
     }
 
     @Test
-    @DisplayName("Today's hand-written form uses only what the reader's server enforces")
-    void legacyFits() {
-        assertThat(GrammarSubset.problems(legacy())).isEmpty();
+    @DisplayName("The finance door's form uses only what the reader's server enforces")
+    void financeFits() {
+        assertThat(GrammarSubset.problems(finance())).isEmpty();
     }
 
     @Test
@@ -149,7 +147,7 @@ class GrammarSubsetTest {
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────
 
     private static java.util.List<String> problems(Consumer<ObjectNode> change) {
-        ObjectNode s = legacy().deepCopy();
+        ObjectNode s = finance().deepCopy();
         change.accept(s);
         return GrammarSubset.problems(s);
     }

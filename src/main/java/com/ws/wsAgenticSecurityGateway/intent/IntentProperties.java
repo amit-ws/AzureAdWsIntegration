@@ -296,13 +296,6 @@ public class IntentProperties {
         /** Cap on the model's answer length. */
         private int maxOutputTokens = 256;
 
-        /**
-         * Build order step 77: which request form each door's requests are read with: {@code generated} (the form built
-         * from the door's config pack) or {@code legacy} (the hand-written form every door was read with before, kept
-         * until the generated forms have passed their gate). Any other value stops the gateway from starting.
-         */
-        private String form = "generated";
-
         /** Send one capture in the background at startup, so the first real one isn't slowed by warm-up. */
         private boolean warmUp = true;
 

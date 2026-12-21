@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
@@ -177,6 +178,43 @@ class IntentRuleSetTest {
         assertThatThrownBy(set::check).isInstanceOf(IllegalStateException.class).hasMessageContaining("call-budget");
     }
 
+    @Test
+    @DisplayName("build order step 79: the cards the holds read are complete, or the gateway doesn't start")
+    void cardSettings() {
+        assertThat(IntentRuleSet.cardProblems(IntentRules.ALL)).isEmpty();
+        IntentRules.Card send = IntentRules.Card.of(HoldCard.SEND);
+        assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r, null, 0))))
+                .containsExactly(IntentRules.ANY_SEND + ": an ask rule needs the card it asks with");
+        assertThat(IntentRuleSet.cardProblems(change(IntentRules.OFF_TASK, r -> carded(r,
+                IntentRules.Card.of(HoldCard.POLICY), 65)))).containsExactly(IntentRules.OFF_TASK
+                + ": only an ask rule asks with a card, and the call budget asks on its own");
+        assertThat(IntentRuleSet.cardProblems(change(IntentRules.CALL_BUDGET, r -> carded(r,
+                IntentRules.Card.of(HoldCard.BUDGET), 65)))).containsExactly(IntentRules.CALL_BUDGET
+                + ": only an ask rule asks with a card, and the call budget asks on its own");
+        assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r, send, 40))))
+                .containsExactly(IntentRules.ANY_SEND + ": a card needs a place of its own among the cards");
+        assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r, send,
+                IntentRules.POLICY_CARD_RANK)))).containsExactly(IntentRules.ANY_SEND
+                + ": a card needs a place of its own among the cards");
+        assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r, send, 0))))
+                .containsExactly(IntentRules.ANY_SEND + ": a card needs a place of its own among the cards");
+        assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r,
+                IntentRules.Card.of(HoldCard.ADD), 55)))).containsExactly(IntentRules.ADD_OFFERED
+                + ": another rule asks with the same card");
+        assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r,
+                new IntentRules.Card(HoldCard.SEND, IntentFacts.TOOL_CHANGED, true, null), 50))))
+                .containsExactly(IntentRules.ANY_SEND + ": another card needs the fact and value that pick it");
+        assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r,
+                new IntentRules.Card(HoldCard.SEND, IntentFacts.TOOL_CHANGED, null, HoldCard.POLICY), 50))))
+                .containsExactly(IntentRules.ANY_SEND + ": another card needs the fact and value that pick it");
+        assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r,
+                new IntentRules.Card(HoldCard.SEND, "intentToolChange", true, HoldCard.POLICY), 50))))
+                .containsExactly(IntentRules.ANY_SEND + ": its card reads a value the intent facts never set");
+        // The start-up check refuses them too.
+        assertThat(problems(change(IntentRules.ANY_SEND, r -> carded(r, null, 0))))
+                .anyMatch(p -> p.contains("needs the card it asks with"));
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
 
     private static List<String> problems(List<IntentRules.Rule> rules) {
@@ -185,6 +223,11 @@ class IntentRuleSetTest {
 
     private static List<IntentRules.Rule> change(String id, UnaryOperator<IntentRules.Rule> how) {
         return IntentRules.ALL.stream().map(r -> r.id().equals(id) ? how.apply(r) : r).toList();
+    }
+
+    private static IntentRules.Rule carded(IntentRules.Rule r, IntentRules.Card card, int rank) {
+        return new IntentRules.Rule(r.id(), r.priority(), r.kind(), r.fact(), r.description(), r.agentReason(),
+                r.title(), card, rank);
     }
 
     private static IntentRules.Rule rule(IntentRules.Rule r, String newId) {

@@ -189,7 +189,7 @@ class HoldServiceTest {
         f.put(IntentFacts.EFFECT, "READ");
         f.put(IntentFacts.REASON, "on task");
         for (String name : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.SEND_NOT_ASKED, IntentFacts.OFF_TASK,
-                IntentFacts.LOOP, IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_RESEARCH,
+                IntentFacts.LOOP, IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_READ_ONLY,
                 IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.ANY_SEND, IntentFacts.BUDGET_REACHED,
                 IntentFacts.OUTSIDE_CONTENT_READ, IntentFacts.FALLBACK, IntentFacts.LABEL_BROKEN,
                 IntentFacts.HANDOVER, IntentFacts.UNLABELLED_VALUE)) {
@@ -290,7 +290,7 @@ class HoldServiceTest {
     void denyFacts() {
         for (String f : List.of(IntentFacts.WORDS_WRONG_PLACE, IntentFacts.SEND_NOT_ASKED, IntentFacts.OFF_TASK,
                 IntentFacts.LOOP, IntentFacts.HANDOVER, IntentFacts.UNLABELLED_VALUE)) {
-            HoldOutcome o = holdTool(ORDER, args("symbol", "F"), f, IntentFacts.CHANGE_IN_RESEARCH);
+            HoldOutcome o = holdTool(ORDER, args("symbol", "F"), f, IntentFacts.CHANGE_IN_READ_ONLY);
             assertThat(o.result()).as(f).isEqualTo(HoldOutcome.Result.DENY_FACT);
             assertThat(o.waiting()).isFalse();
         }
@@ -305,12 +305,12 @@ class HoldServiceTest {
     void cardPrecedence() {
         Map<String[], HoldCard> cases = new LinkedHashMap<>();
         // Build order step 41: an unreviewed tool that was reviewed once and changed since says so.
-        cases.put(new String[]{IntentFacts.UNLABELLED, IntentFacts.TOOL_CHANGED, IntentFacts.CHANGE_IN_RESEARCH},
+        cases.put(new String[]{IntentFacts.UNLABELLED, IntentFacts.TOOL_CHANGED, IntentFacts.CHANGE_IN_READ_ONLY},
                 HoldCard.CHANGED_TOOL);
-        cases.put(new String[]{IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_RESEARCH}, HoldCard.UNLABELLED);
-        cases.put(new String[]{IntentFacts.TOOL_CHANGED, IntentFacts.CHANGE_IN_RESEARCH},
+        cases.put(new String[]{IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_READ_ONLY}, HoldCard.UNLABELLED);
+        cases.put(new String[]{IntentFacts.TOOL_CHANGED, IntentFacts.CHANGE_IN_READ_ONLY},
                 HoldCard.CHANGE_IN_RESEARCH); // the fact alone is never a reason to ask
-        cases.put(new String[]{IntentFacts.CHANGE_IN_RESEARCH}, HoldCard.CHANGE_IN_RESEARCH);
+        cases.put(new String[]{IntentFacts.CHANGE_IN_READ_ONLY}, HoldCard.CHANGE_IN_RESEARCH);
         cases.put(new String[]{IntentFacts.CHANGE_NOT_CONFIRMED}, HoldCard.CHANGE_NOT_CONFIRMED);
         cases.put(new String[]{IntentFacts.ANY_SEND}, HoldCard.SEND);
         cases.put(new String[]{}, HoldCard.POLICY);
@@ -336,7 +336,7 @@ class HoldServiceTest {
                 new Case("CONDITION", List.of("CONDITION", "CHANGE_NOT_CONFIRMED", "POLICY"),
                         IntentFacts.QUESTION_OR_CONDITION, IntentFacts.CHANGE_NOT_CONFIRMED),
                 new Case("QUESTION", List.of("QUESTION", "CHANGE_IN_RESEARCH", "POLICY"),
-                        IntentFacts.QUESTION_OR_CONDITION, IntentFacts.CHANGE_IN_RESEARCH),
+                        IntentFacts.QUESTION_OR_CONDITION, IntentFacts.CHANGE_IN_READ_ONLY),
                 new Case("CONDITION", List.of("UNLABELLED", "CONDITION", "POLICY"), IntentFacts.UNLABELLED,
                         IntentFacts.QUESTION_OR_CONDITION),
                 new Case(null, List.of("QUESTION", "SEND", "POLICY"), IntentFacts.QUESTION_OR_CONDITION,
@@ -361,7 +361,7 @@ class HoldServiceTest {
     @DisplayName("a held call: waiting (-33020), its reference in the reply; no rule id, reason or argument value")
     void heldReply() {
         HoldOutcome o = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 7777),
-                IntentFacts.CHANGE_IN_RESEARCH);
+                IntentFacts.CHANGE_IN_READ_ONLY);
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
         assertThat(o.waiting()).isTrue();
         assertThat(o.holdId()).isNotNull();
@@ -410,15 +410,15 @@ class HoldServiceTest {
     @DisplayName("look-alike forms of one call are one call: labelled values as the facts compare them, numbers by value")
     void lookAlikesAreOneCall() {
         UUID order = holdTool(ORDER, args("symbol", "tsla", "side", "buy", "quantity", 10.0),
-                IntentFacts.CHANGE_IN_RESEARCH).holdId();
+                IntentFacts.CHANGE_IN_READ_ONLY).holdId();
         for (Map<String, Object> form : List.of(args("symbol", " TSLA ", "side", "BUY", "quantity", 10),
                 args("symbol", "TSLA", "side", "Buy", "quantity", "10"))) {
-            HoldOutcome o = holdTool(ORDER, form, IntentFacts.CHANGE_IN_RESEARCH);
+            HoldOutcome o = holdTool(ORDER, form, IntentFacts.CHANGE_IN_READ_ONLY);
             assertThat(o.result()).as(form.toString()).isEqualTo(HoldOutcome.Result.SAME);
             assertThat(o.holdId()).isEqualTo(order);
         }
         assertThat(holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 11),
-                IntentFacts.CHANGE_IN_RESEARCH).holdId()).isNotEqualTo(order);
+                IntentFacts.CHANGE_IN_READ_ONLY).holdId()).isNotEqualTo(order);
         assertThat(store.created.get(0).argsJson()).contains("\"tsla\"").contains("10.0"); // what runs: the exact form
 
         UUID search = holdTool(SEARCH, args("q", "Apple", "n", 10)).holdId();
@@ -476,7 +476,7 @@ class HoldServiceTest {
             + "result, once; nothing is held or sent, and the step is recorded as served")
     void finishingGetsKeptResultOnce() {
         HoldOutcome first = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
-                IntentFacts.CHANGE_IN_RESEARCH);
+                IntentFacts.CHANGE_IN_READ_ONLY);
         store.set(first.holdId(), HoldStatus.DONE, null);
         com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer kept =
                 new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(
@@ -485,7 +485,7 @@ class HoldServiceTest {
         int created = store.created.size();
 
         Hop again = finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10));
-        HoldOutcome o = service.hold(request(again, facts(IntentFacts.CHANGE_IN_RESEARCH)));
+        HoldOutcome o = service.hold(request(again, facts(IntentFacts.CHANGE_IN_READ_ONLY)));
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.SERVED);
         assertThat(o.served()).isTrue();
         assertThat(o.waiting()).isFalse();
@@ -496,7 +496,7 @@ class HoldServiceTest {
                 eq(ORDER), any(), any(), any(), eq(null), any(), any(), any(), any(), any());
 
         Hop third = finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10));
-        HoldOutcome o3 = service.hold(request(third, facts(IntentFacts.CHANGE_IN_RESEARCH)));
+        HoldOutcome o3 = service.hold(request(third, facts(IntentFacts.CHANGE_IN_READ_ONLY)));
         assertThat(o3.result()).as("only once").isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
         assertThat(third.keptAnswer()).isNull();
     }
@@ -522,13 +522,13 @@ class HoldServiceTest {
             + "is refused as already handled")
     void keptResultOnlyForSameAgent() {
         HoldOutcome first = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
-                IntentFacts.CHANGE_IN_RESEARCH);
+                IntentFacts.CHANGE_IN_READ_ONLY);
         store.set(first.holdId(), HoldStatus.DONE, null);
         com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r = keptOnce(first.holdId(),
                 new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(List.of(), false, null));
         service.setResultStore(r);
         Hop other = finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10));
-        HoldOutcome o = service.hold(request(other, facts(IntentFacts.CHANGE_IN_RESEARCH), chain("fundamentals"),
+        HoldOutcome o = service.hold(request(other, facts(IntentFacts.CHANGE_IN_READ_ONLY), chain("fundamentals"),
                 false));
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
         assertThat(other.keptAnswer()).isNull();
@@ -539,18 +539,18 @@ class HoldServiceTest {
     @DisplayName("outside a turn that finishes the request, a handled call stays handled: no result is handed over")
     void notFinishingStaysHandled() {
         HoldOutcome first = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
-                IntentFacts.CHANGE_IN_RESEARCH);
+                IntentFacts.CHANGE_IN_READ_ONLY);
         store.set(first.holdId(), HoldStatus.DONE, null);
         com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r = keptOnce(first.holdId(),
                 new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(List.of(), false, null));
         service.setResultStore(r);
         HoldOutcome o = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
-                IntentFacts.CHANGE_IN_RESEARCH);
+                IntentFacts.CHANGE_IN_READ_ONLY);
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
 
         Hop otherRequest = finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10));
         otherRequest.markFinishes(UUID.randomUUID()); // finishing another request
-        assertThat(service.hold(request(otherRequest, facts(IntentFacts.CHANGE_IN_RESEARCH))).result())
+        assertThat(service.hold(request(otherRequest, facts(IntentFacts.CHANGE_IN_READ_ONLY))).result())
                 .isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
         verify(r, never()).serveOnce(any(), any(), any(), any(), any());
     }
@@ -561,13 +561,13 @@ class HoldServiceTest {
         for (HoldStatus status : List.of(HoldStatus.EXECUTING, HoldStatus.OUTCOME_UNKNOWN)) {
             newTask();
             HoldOutcome first = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
-                    IntentFacts.CHANGE_IN_RESEARCH);
+                    IntentFacts.CHANGE_IN_READ_ONLY);
             store.set(first.holdId(), status, null);
             com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r = keptOnce(first.holdId(),
                     new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(List.of(), false, null));
             service.setResultStore(r);
             HoldOutcome o = service.hold(request(finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity",
-                    10)), facts(IntentFacts.CHANGE_IN_RESEARCH)));
+                    10)), facts(IntentFacts.CHANGE_IN_READ_ONLY)));
             assertThat(o.result()).as(status.name()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
             verify(r, never()).serveOnce(any(), any(), any(), any(), any());
         }
@@ -577,14 +577,14 @@ class HoldServiceTest {
     @DisplayName("finishing the answer: a hold whose sealed record doesn't verify is never served")
     void unverifiedHoldNotServed() {
         HoldOutcome first = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
-                IntentFacts.CHANGE_IN_RESEARCH);
+                IntentFacts.CHANGE_IN_READ_ONLY);
         store.set(first.holdId(), HoldStatus.DONE, null);
         store.edited.add(first.holdId());
         com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r = keptOnce(first.holdId(),
                 new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(List.of(), false, null));
         service.setResultStore(r);
         HoldOutcome o = service.hold(request(finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10)),
-                facts(IntentFacts.CHANGE_IN_RESEARCH)));
+                facts(IntentFacts.CHANGE_IN_READ_ONLY)));
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
         verify(r, never()).serveOnce(any(), any(), any(), any(), any());
     }
@@ -607,7 +607,7 @@ class HoldServiceTest {
         UUID run = UUID.randomUUID();
         Hop h = hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 5));
         h.setRun(run, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
-        HoldOutcome o = service.hold(request(h, facts(IntentFacts.CHANGE_IN_RESEARCH)));
+        HoldOutcome o = service.hold(request(h, facts(IntentFacts.CHANGE_IN_READ_ONLY)));
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
         verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_CREATED), eq(TENANT), any(), any(), any(), any(),
                 eq(ORDER), any(), any(), any(), eq(-33020), any(), any(), any(), any(), eq(new RunStamp(run, "ON")));
@@ -733,7 +733,7 @@ class HoldServiceTest {
     @DisplayName("over the allowance with an order: the order's own card, so Continue can never run an order")
     void budgetWithOrder() {
         HoldOutcome o = service.hold(request(hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY",
-                "quantity", 1)), facts(IntentFacts.BUDGET_REACHED, IntentFacts.CHANGE_IN_RESEARCH),
+                "quantity", 1)), facts(IntentFacts.BUDGET_REACHED, IntentFacts.CHANGE_IN_READ_ONLY),
                 IntentRules.CALL_BUDGET, "intent-order-in-research"));
         assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
         assertThat(store.created.get(0).card()).isEqualTo(HoldCard.CHANGE_IN_RESEARCH);
@@ -855,7 +855,7 @@ class HoldServiceTest {
 
         state.clearQuestion();
         HoldOutcome order = service.hold(request(hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY",
-                "quantity", 1)), facts(IntentFacts.BUDGET_REACHED, IntentFacts.CHANGE_IN_RESEARCH),
+                "quantity", 1)), facts(IntentFacts.BUDGET_REACHED, IntentFacts.CHANGE_IN_READ_ONLY),
                 IntentRules.CALL_BUDGET, "intent-order-in-research"));
         assertThat(order.result()).as("no extra card while the question waits")
                 .isEqualTo(HoldOutcome.Result.BUDGET_WAITING);
@@ -1030,7 +1030,7 @@ class HoldServiceTest {
     @Test
     @DisplayName("over the allowance, asked by the budget rule alone, but with a task-fact reason: that action's card")
     void budgetRuleAloneWithAFactCard() {
-        for (String fact : List.of(IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_RESEARCH,
+        for (String fact : List.of(IntentFacts.UNLABELLED, IntentFacts.CHANGE_IN_READ_ONLY,
                 IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.ANY_SEND)) {
             newTask();
             HoldOutcome o = service.hold(request(hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY",
@@ -1083,9 +1083,9 @@ class HoldServiceTest {
     @DisplayName("numbers Java writes with an exponent (0.0005, 1e7) are the same call as their plain forms")
     void exponentNumbersAreTheSameCall() {
         UUID small = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 0.0005),
-                IntentFacts.CHANGE_IN_RESEARCH).holdId();
+                IntentFacts.CHANGE_IN_READ_ONLY).holdId();
         assertThat(holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", "0.0005"),
-                IntentFacts.CHANGE_IN_RESEARCH).holdId()).isEqualTo(small);
+                IntentFacts.CHANGE_IN_READ_ONLY).holdId()).isEqualTo(small);
         UUID big = holdTool(SEARCH, args("n", 1e7)).holdId();
         assertThat(holdTool(SEARCH, args("n", 10_000_000)).holdId()).isEqualTo(big);
     }
@@ -1213,7 +1213,7 @@ class HoldServiceTest {
     void privacy() {
         service.hold(request(hop(CapabilityType.SKILL, "news.sentiment", args("input", "share me zz-sentinel-words")),
                 facts(IntentFacts.BUDGET_REACHED), IntentRules.CALL_BUDGET));
-        holdTool(ORDER, args("symbol", "ZZTICK", "quantity", "zz-secret-amount"), IntentFacts.CHANGE_IN_RESEARCH);
+        holdTool(ORDER, args("symbol", "ZZTICK", "quantity", "zz-secret-amount"), IntentFacts.CHANGE_IN_READ_ONLY);
         service.priorHold(allowed(hop(CapabilityType.TOOL, ORDER, args("symbol", "ZZTICK", "quantity",
                 "zz-secret-amount"))));
         assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("zz-")

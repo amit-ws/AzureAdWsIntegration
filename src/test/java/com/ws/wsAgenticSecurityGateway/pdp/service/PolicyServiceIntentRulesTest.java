@@ -82,8 +82,8 @@ class PolicyServiceIntentRulesTest {
 
         assertDecision(engine.evaluate(TENANT, quote(passing()), FULL, Instant.now()), "ALLOW", "fin-advisor-to-av");
         assertDecision(engine.evaluate(TENANT, quote(with(IntentFacts.OFF_TASK)), FULL, Instant.now()), "DENY", IntentRules.OFF_TASK);
-        assertDecision(engine.evaluate(TENANT, order(with(IntentFacts.CHANGE_IN_RESEARCH)), FULL, Instant.now()), "REQUIRE_APPROVAL",
-                IntentRules.CHANGE_IN_RESEARCH);
+        assertDecision(engine.evaluate(TENANT, order(with(IntentFacts.CHANGE_IN_READ_ONLY)), FULL, Instant.now()),
+                "REQUIRE_APPROVAL", IntentRules.CHANGE_IN_READ_ONLY);
         assertDecision(engine.evaluate(TENANT, quote(NO_TASK), FULL, Instant.now()), "DENY", IntentRules.NO_VALID_TASK);
         // The view without intent, compiled from the same read: the stored rows alone, as before the feature.
         assertDecision(engine.evaluate(TENANT, quote(null), WITHOUT_INTENT, Instant.now()), "ALLOW", "fin-advisor-to-av");

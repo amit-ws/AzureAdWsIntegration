@@ -1,9 +1,13 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -22,6 +26,11 @@ import java.util.Set;
  *
  * <p>Holds key on these ids: an intent rule's "ask" is told apart from an administrator's own approval rule by the
  * {@link #PREFIX}, which administrators' rules may not use.
+ *
+ * <p>Since build order step 79 each rule also says what it does beyond its decision, and the holds read it here: a
+ * blocking rule's fact refuses a step for good (no approval lifts it, so the step is never held and an approved step
+ * it blocks on its fresh facts doesn't run); an ask rule names the card it asks with and that card's place among the
+ * cards. Nothing else lists the rules, so a rule added here is enforced the same way everywhere at once.
  */
 public final class IntentRules {
 
@@ -38,10 +47,14 @@ public final class IntentRules {
     /** An unreviewed tool that would pass on an address, a destination, an account number or an amount (M1). */
     public static final String UNLABELLED_VALUE = "intent-unlabelled-value";
     public static final String UNLABELLED = "intent-unlabelled";
-    public static final String CHANGE_IN_RESEARCH = "intent-change-in-research";
+    /**
+     * A change in a request that only asked for information. The id was released before the engine was made neutral
+     * (build order step 79) and a released id never changes, so it keeps its first wording.
+     */
+    public static final String CHANGE_IN_READ_ONLY = "intent-change-in-research";
     public static final String CHANGE_NOT_CONFIRMED = "intent-change-not-confirmed";
     public static final String ANY_SEND = "intent-any-send";
-    /** The call-budget rule: asks "this request needs more lookups, continue?" when the allowance is used up. */
+    /** The call-budget rule: asks "this request needs more steps, continue?" when the allowance is used up. */
     public static final String CALL_BUDGET = "intent-call-budget";
     /**
      * Questions and conditions never act alone (build order step 68): asks before anything the request only asked
@@ -58,6 +71,35 @@ public final class IntentRules {
     public enum Kind { GATE, DENY, ASK }
 
     /**
+     * Where the card an administrator's own approval rule asks with goes among the rules' cards (build order step 79):
+     * after every exact reason a rule names, before values to add.
+     */
+    public static final int POLICY_CARD_RANK = 60;
+
+    /**
+     * The card an ask rule asks the person with when its fact holds (build order step 79): its own card, or another
+     * one when a second fact has a given value (a tool that changed since it was reviewed; a step asked for only on a
+     * condition, whose card names the condition).
+     *
+     * @param card      the card shown
+     * @param whenFact  the fact that picks the other card, or null when there is none
+     * @param whenValue the value of that fact that picks it
+     * @param instead   the other card
+     */
+    public record Card(HoldCard card, String whenFact, Object whenValue, HoldCard instead) {
+
+        /** A card with no other. */
+        public static Card of(HoldCard card) {
+            return new Card(card, null, null, null);
+        }
+
+        /** The card these facts pick. */
+        public HoldCard pick(Map<String, Object> facts) {
+            return whenFact != null && facts != null && Objects.equals(whenValue, facts.get(whenFact)) ? instead : card;
+        }
+    }
+
+    /**
      * One rule.
      *
      * @param id          the rule's id, reported when it decides
@@ -68,13 +110,38 @@ public final class IntentRules {
      * @param agentReason what an agent is told when this rule blocks its step (DENY and GATE only): generic, so no
      *                    rule id, value or detail of the person's request reaches the agent
      * @param title       a short plain title, for the admin page's rule list
+     * @param card        the card an ask rule asks with (build order step 79), or null: a blocking rule and the gate
+     *                    have none, and so does the call-budget rule, which asks on its own "continue?" card and adds
+     *                    nothing to another card
+     * @param cardRank    the card's place among the cards (lower first; the policy card is at
+     *                    {@link #POLICY_CARD_RANK}); 0 for a rule with no card
      */
     public record Rule(String id, int priority, Kind kind, String fact, String description, String agentReason,
-                       String title) {
+                       String title, Card card, int cardRank) {
+
+        /** A rule with a title and no card. */
+        public Rule(String id, int priority, Kind kind, String fact, String description, String agentReason,
+                    String title) {
+            this(id, priority, kind, fact, description, agentReason, title, null, 0);
+        }
 
         /** A rule without a title of its own: the admin page shows its id. */
         public Rule(String id, int priority, Kind kind, String fact, String description, String agentReason) {
             this(id, priority, kind, fact, description, agentReason, null);
+        }
+
+        /** Whether the rule's fact holds in these facts: true, not just present. */
+        public boolean holds(Map<String, Object> facts) {
+            return facts != null && Boolean.TRUE.equals(facts.get(fact));
+        }
+
+        /**
+         * The code an approved step this blocking rule refuses is reported with (build order step 79): the id
+         * without the prefix, in capitals ("intent-off-task" is OFF_TASK).
+         */
+        public String blockCode() {
+            String rest = id.startsWith(PREFIX) ? id.substring(PREFIX.length()) : id;
+            return rest.replace('-', '_').toUpperCase(Locale.ROOT);
         }
 
         /** The policy text, in the engine's syntax. */
@@ -149,17 +216,18 @@ public final class IntentRules {
                     "An unreviewed tool passing on an address or an amount"),
             new Rule(UNLABELLED, 40, Kind.ASK, IntentFacts.UNLABELLED,
                     "Asks the person before a tool the gateway has no label for is used." + APPLIES, null,
-                    "A tool with no label"),
-            new Rule(CHANGE_IN_RESEARCH, 41, Kind.ASK, IntentFacts.CHANGE_IN_RESEARCH,
+                    "A tool with no label",
+                    new Card(HoldCard.UNLABELLED, IntentFacts.TOOL_CHANGED, Boolean.TRUE, HoldCard.CHANGED_TOOL), 10),
+            new Rule(CHANGE_IN_READ_ONLY, 41, Kind.ASK, IntentFacts.CHANGE_IN_READ_ONLY,
                     "Asks the person before any change in a request that only asked for information." + APPLIES,
                     null,
-                    "A change in a request for information"),
+                    "A change in a request for information", Card.of(HoldCard.CHANGE_IN_RESEARCH), 30),
             new Rule(CHANGE_NOT_CONFIRMED, 42, Kind.ASK, IntentFacts.CHANGE_NOT_CONFIRMED,
                     "Asks the person to confirm every change they asked for." + APPLIES, null,
-                    "A change to confirm"),
+                    "A change to confirm", Card.of(HoldCard.CHANGE_NOT_CONFIRMED), 40),
             new Rule(ANY_SEND, 43, Kind.ASK, IntentFacts.ANY_SEND,
                     "Asks the person before anything is sent." + APPLIES, null,
-                    "Anything sent"),
+                    "Anything sent", Card.of(HoldCard.SEND), 50),
             new Rule(CALL_BUDGET, 44, Kind.ASK, IntentFacts.BUDGET_REACHED,
                     "Asks the person whether to go on when a request has used up its allowance of steps." + APPLIES,
                     null, "The request's step allowance"),
@@ -167,11 +235,14 @@ public final class IntentRules {
                     "Asks the person whether to add values a step reads that their request doesn't name, on one card "
                             + "for the request, before the step runs; it never adds a value to a change or a send."
                             + APPLIES, null,
-                    "A value to add to the request"),
+                    "A value to add to the request", Card.of(HoldCard.ADD), 70),
             new Rule(QUESTION_OR_CONDITION, 47, Kind.ASK, IntentFacts.QUESTION_OR_CONDITION,
                     "Asks the person before anything their request only asked about, or asked for only on a "
                             + "condition, is changed or sent." + APPLIES, null,
-                    "A question or a condition"));
+                    "A question or a condition",
+                    new Card(HoldCard.QUESTION, IntentFacts.STEP_MOOD, Clause.Mood.CONDITION.name(),
+                            HoldCard.CONDITION),
+                    20));
 
     private static final Map<String, Rule> BY_ID;
 
@@ -193,6 +264,49 @@ public final class IntentRules {
     }
 
     private IntentRules() {
+    }
+
+    /**
+     * The first blocking rule whose fact holds, in the rules' order, or none (build order step 79). No approval lifts
+     * it: a step it blocks is never held, and an approved step it blocks on its fresh facts doesn't run.
+     */
+    public static Optional<Rule> refusing(Map<String, Object> facts) {
+        return ALL.stream().filter(r -> r.kind() == Kind.DENY && r.holds(facts)).findFirst();
+    }
+
+    /** Whether the gate is shut: its fact doesn't hold, so no step may run (build order step 79). */
+    public static boolean gateShut(Map<String, Object> facts) {
+        return ALL.stream().anyMatch(r -> r.kind() == Kind.GATE && !r.holds(facts));
+    }
+
+    /**
+     * Every card the person is asked with, in card order (build order step 79): the card of each ask rule whose fact
+     * holds, and the policy card when an administrator's own rule asked. The first is the card shown; the rest are its
+     * other reasons.
+     *
+     * @param policyAsked whether an administrator's own approval rule asked (or the engine didn't say which rule did)
+     */
+    public static List<HoldCard> cards(Map<String, Object> facts, boolean policyAsked) {
+        List<Rule> asking = new ArrayList<>();
+        for (Rule r : ALL) {
+            if (r.kind() == Kind.ASK && r.card() != null && r.holds(facts)) {
+                asking.add(r);
+            }
+        }
+        asking.sort(Comparator.comparingInt(Rule::cardRank));
+        List<HoldCard> out = new ArrayList<>(asking.size() + 1);
+        boolean policyPlaced = !policyAsked;
+        for (Rule r : asking) {
+            if (!policyPlaced && r.cardRank() > POLICY_CARD_RANK) {
+                out.add(HoldCard.POLICY);
+                policyPlaced = true;
+            }
+            out.add(r.card().pick(facts));
+        }
+        if (!policyPlaced) {
+            out.add(HoldCard.POLICY);
+        }
+        return out;
     }
 
     /** Whether a policy id belongs to one of the gateway's own intent rules (by the reserved prefix). */

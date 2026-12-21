@@ -62,7 +62,7 @@ class StepWordsTest {
     }
 
     private static StepWords.Outcome held(HoldOutcome.Result result, CapabilityType type) {
-        return StepWords.of(false, false, false, "REQUIRE_APPROVAL", IntentRules.CHANGE_IN_RESEARCH,
+        return StepWords.of(false, false, false, "REQUIRE_APPROVAL", IntentRules.CHANGE_IN_READ_ONLY,
                 new HoldOutcome(result, HOLD, result == HoldOutcome.Result.HELD, "detail"), type,
                 valid("your request was research-only", ReasonCode.READ_ONLY_REQUEST));
     }

@@ -79,7 +79,7 @@ public final class CaptureModelClient {
      * @param schemaJson   the fixed output form (JSON schema)
      */
     public Answer ask(String systemPrompt, String words, String schemaJson) {
-        return ask(systemPrompt, words, schemaJson, "capture_v1", timeout, maxTokens);
+        return ask(systemPrompt, words, schemaJson, IntentCaptureService.SCHEMA_NAME, timeout, maxTokens);
     }
 
     /**
