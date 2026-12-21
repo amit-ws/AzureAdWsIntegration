@@ -26,6 +26,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
@@ -276,10 +277,20 @@ class FinanceGoldenNetTest {
 
     /**
      * A finance scenario. {@code spec} is the request as the capture model types it (null: no request was made);
-     * {@code email} is the person's email on file; {@code schemas} replaces a tool's registered inputs (drift).
+     * {@code email} is the person's email on file; {@code schemas} replaces a tool's registered inputs (drift);
+     * {@code reviews} gives a tool's inputs roles of the scenario's own, on top of the pack's (build order step 83).
      */
     record Scenario(String id, String about, String words, TaskSpec spec, String email, Map<String, String> schemas,
-                    List<Step> steps) {
+                    List<Step> steps, List<Review> reviews) {
+
+        Scenario(String id, String about, String words, TaskSpec spec, String email, Map<String, String> schemas,
+                 List<Step> steps) {
+            this(id, about, words, spec, email, schemas, steps, List.of());
+        }
+    }
+
+    /** What a tool's review says some of its inputs are for, and the one value a fixed input may have. */
+    record Review(String tool, Map<String, LabelRole> inputs, Map<String, String> pinned) {
     }
 
     private static Answer decline() {
@@ -580,8 +591,29 @@ class FinanceGoldenNetTest {
                 console(TESLA_WORDS, skill("advisor", "market-data.quote", "Latest price for F", quote("F"))),
                 decline(),
                 skill("advisor", "market-data.quote", "Latest price for F", quote("F"))));
+        // Build order step 83: every input of a reviewed tool has a role. An input the tool gained after its review
+        // (here one a call may leave out) asks only when a call uses it; a value the review doesn't allow is refused.
+        s.add(new Scenario("rule-uncovered-input", "a reviewed tool that gained an input a call may leave out: a call "
+                + "that leaves it out runs, a call that uses it asks, and the person approves it", TESLA_WORDS,
+                tesla(), EMAIL, Map.of(NEWS, NEWS_WITH_REGION),
+                List.of(console(TESLA_WORDS, skill("advisor", "news.sentiment", "News for TSLA", news(),
+                                call("news", NEWS, args("tickers", "TSLA", "region", "US")))),
+                        approve(null))));
+        s.add(new Scenario("rule-input-not-allowed", "a reviewed tool whose review fixes one input and rules another "
+                + "out: the fixed value runs, another value or the ruled-out input is refused", TESLA_WORDS, tesla(),
+                EMAIL, Map.of(),
+                List.of(console(TESLA_WORDS, skill("advisor", "news.sentiment", "News for TSLA",
+                        call("news", NEWS, args("tickers", "TSLA", "sort", "LATEST")),
+                        call("news", NEWS, args("tickers", "TSLA", "sort", "RELEVANCE")),
+                        call("news", NEWS, args("tickers", "TSLA", "limit", 50))))),
+                List.of(new Review(NEWS, Map.of("sort", LabelRole.PINNED, "limit", LabelRole.FORBIDDEN),
+                        Map.of("sort", "LATEST")))));
         return s;
     }
+
+    /** The news stand-in after it gained an input a call may leave out (build order step 83). */
+    private static final String NEWS_WITH_REGION = "{\"type\":\"object\",\"properties\":{\"tickers\":{},\"limit\":{},"
+            + "\"sort\":{},\"region\":{}},\"required\":[]}";
 
     // ── What is registered ───────────────────────────────────────────────────────────────────────────────
 
@@ -877,6 +909,9 @@ class FinanceGoldenNetTest {
             // The tenant's labels: the finance reference pack's, as the development setup approves them (step 34), and
             // its handover agents marked as acting only through the gateway, as the development setup marks them (step 39).
             TestLabels.Fake pack = TestLabels.financePackFor(TENANT);
+            for (Review r : scenario.reviews()) {
+                pack.reviewed(BROKER, r.tool().substring(BROKER.length() + 1), r.inputs(), r.pinned());
+            }
             ToolLabelCatalog labels = pack.catalog(capabilities);
             HoldKeys keys = new HoldKeys(crypto, taskStore); // each call keyed with its stored task's key
             RecordingHoldStore store = new RecordingHoldStore(holdRows, crypto, keys, props);
@@ -1221,6 +1256,9 @@ class FinanceGoldenNetTest {
             }
             s.schemas().forEach((tool, schema) -> out.append("registered now: ").append(tool).append(' ')
                     .append(schema).append('\n'));
+            s.reviews().forEach(r -> out.append("reviewed as: ").append(r.tool()).append(" inputs ")
+                    .append(new TreeMap<>(r.inputs())).append(r.pinned().isEmpty() ? "" : " fixed "
+                            + new TreeMap<>(r.pinned())).append('\n'));
             for (boolean on : List.of(true, false)) {
                 World w = new World(s, on);
                 w.run();
@@ -1672,6 +1710,15 @@ class FinanceGoldenNetTest {
         denied("rule-unreviewed-tool-address", "1.1", 1, IntentRules.UNLABELLED_VALUE);
         assertThat(report.dispatches()).as("nothing reaches the unreviewed forward")
                 .doesNotContainKey("rule-unreviewed-tool-address on 1.1#1");
+        // Every input of a reviewed tool has a role (build order step 83): a call that leaves out an input the tool
+        // gained after its review runs; one that uses it asks, and runs once the person approves; a fixed input with
+        // another value, or an input the review rules out, is refused.
+        assertThat(on("rule-uncovered-input", "1.1.1", 1).sent()).as("the new input left out").isTrue();
+        held("rule-uncovered-input", "1.1.2", 1, IntentRules.UNCOVERED_INPUT, HoldCard.UNCOVERED_INPUT);
+        approvedRun("rule-uncovered-input", "2", IntentRules.UNCOVERED_INPUT);
+        assertThat(on("rule-input-not-allowed", "1.1.1", 1).sent()).as("the fixed value").isTrue();
+        denied("rule-input-not-allowed", "1.1.2", 1, IntentRules.INPUT_NOT_ALLOWED);
+        denied("rule-input-not-allowed", "1.1.3", 1, IntentRules.INPUT_NOT_ALLOWED);
 
         // The person's answers. Approve: the held order runs once, re-checked by the rule that held it, and the same
         // order afterwards is refused; approved after its tool's inputs changed, a rule the card didn't ask asks too,

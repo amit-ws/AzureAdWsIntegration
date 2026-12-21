@@ -100,6 +100,10 @@ public class IntentLabelPreviewEntity {
     @Column(name = "recipient_arg")
     private String recipientArg;
 
+    /** Build order step 83: what the tool's other inputs are for in the previewed label (see the label's own). */
+    @Column(name = "input_roles", columnDefinition = "text")
+    private String inputRoles;
+
     @Column(name = "outside_content", nullable = false)
     private boolean outsideContent;
 

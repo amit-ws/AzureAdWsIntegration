@@ -113,6 +113,9 @@ public class SetupDraftView {
             + "about, and people are told it changed.";
     static final String NOW_WORDING = "Only its wording changed since its label was approved. Its label still decides, "
             + "and agents get the approved wording.";
+    /** Build order step 83: a tool that only gained inputs a call may leave out. */
+    static final String NOW_INPUT_ADDED = "It only gained inputs a call may leave out since its label was approved. Its "
+            + "label still decides; a step that uses a new input is asked about until an admin approves it again.";
     static final String NOW_REVIEWED = "Its approved label decides every step through it.";
 
     private ReviewTargets targets;
@@ -184,6 +187,9 @@ public class SetupDraftView {
                     s.getEndpointS256()));
             if (l != null && l.changedSinceApproval()) {
                 bump(q, "changedBlocked"); // changed beyond wording: blocked or asks until approved again
+            } else if (l != null && l.status() == LabelStatus.STALE
+                    && StoredLabel.INPUT_ADDED.equals(l.changeKind())) {
+                bump(q, "changedInputs"); // only optional inputs added: still works, a call using one asks
             } else if (l != null && l.status() == LabelStatus.STALE) {
                 bump(q, "changedWording"); // only its wording changed: still works, agents get the approved wording
             }
@@ -317,7 +323,7 @@ public class SetupDraftView {
             putChange(m, inForce);
             // As far as the page can tell: the approval checks again, against the label in force then.
             m.put("bulkReady", SetupReviewService.bulkCandidate(d) && (inForce == null || inForce.label() == null
-                    || LabelStrictness.looser(inForce.label(), inForce.riskTier(), asDraft(d)).isEmpty()));
+                    || looser(inForce, d).isEmpty()));
             // Build order step 42: when it is due, and the group it can be approved with, if any.
             LocalDateTime due = ReviewTargets.due(d.getCreatedAt(), days);
             m.put("dueAt", instant(due));
@@ -424,7 +430,7 @@ public class SetupDraftView {
         // Where approving the draft as it stands would loosen the checks the label in force makes: a call it stops or
         // asks about could pass. Empty when nothing would loosen, with no label in force, or for a closed draft.
         m.put("looser", !open || !deciding ? List.of()
-                : LabelStrictness.looser(inForce.label(), inForce.riskTier(), asDraft(d)));
+                : looser(inForce, d));
         // For a changed tool, the side-by-side of what it declared when its label was approved and what it declares.
         m.put("compareLabel", "CHANGED".equals(d.getWhy()) && current != null ? inForce.id().toString() : null);
         // What an admin needs to approve it (build order step 37): the tool's inputs for the role picker, what keeps it
@@ -480,6 +486,9 @@ public class SetupDraftView {
         } else if (inForce.status() == LabelStatus.STALE && inForce.changedSinceApproval()) {
             state = "changed";
             text = NOW_CHANGED;
+        } else if (inForce.status() == LabelStatus.STALE && StoredLabel.INPUT_ADDED.equals(inForce.changeKind())) {
+            state = "inputAdded";
+            text = NOW_INPUT_ADDED;
         } else if (inForce.status() == LabelStatus.STALE) {
             state = "wording";
             text = NOW_WORDING;
@@ -680,6 +689,7 @@ public class SetupDraftView {
             q.put("withQuestions", 0);
             q.put("changedBlocked", 0);
             q.put("changedWording", 0);
+            q.put("changedInputs", 0);
             q.put("overdue", 0);
             Map<String, Object> conf = new LinkedHashMap<>();
             conf.put("high", 0);
@@ -691,6 +701,7 @@ public class SetupDraftView {
             why.put("changed", 0);
             why.put("notReviewed", 0);
             why.put("again", 0);
+            why.put("inputs", 0);
             q.put("byWhy", why);
             return q;
         });
@@ -715,6 +726,7 @@ public class SetupDraftView {
             case "NEW" -> "new";
             case "CHANGED" -> "changed";
             case "AGAIN" -> "again";
+            case "INPUTS" -> "inputs";
             default -> "notReviewed";
         };
     }
@@ -763,6 +775,16 @@ public class SetupDraftView {
     }
 
     /** A kept draft's label fields, as the strictness check reads them. */
+    /**
+     * Where approving the draft as it stands would loosen the label in force, its proposed input roles included (build
+     * order step 83).
+     */
+    private static List<String> looser(StoredLabel inForce, IntentLabelDraftEntity d) {
+        ReviewRules.Proposed drafted = ReviewRules.asDrafted(d);
+        return LabelStrictness.looser(inForce.label(), inForce.riskTier(), asDraft(d), drafted.inputs(),
+                drafted.pinned());
+    }
+
     static LabelDraft asDraft(IntentLabelDraftEntity d) {
         return new LabelDraft(d.getEffect() == null ? null : ToolEffect.valueOf(d.getEffect()), d.getTargetArg(),
                 d.isTargetIsList(), d.getActionArg(), d.getQuantityArg(), d.getRecipientArg(), d.isOutsideContent(),

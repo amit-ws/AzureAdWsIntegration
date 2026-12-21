@@ -76,6 +76,9 @@ public final class ReviewGroups {
         if (d.getQuestionCount() > 0) {
             return "It has questions to answer. Review it on its own.";
         }
+        if (SetupService.INPUTS.equals(d.getWhy())) {
+            return SetupReviewService.INPUTS_ON_ITS_OWN;
+        }
         if (!SetupService.NEW.equals(d.getWhy()) && !SetupService.CHANGED.equals(d.getWhy())) {
             return "Its label was retired or never approved. Review it on its own.";
         }

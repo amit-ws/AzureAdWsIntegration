@@ -1,10 +1,13 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilitySnapshotChangedEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
@@ -28,6 +31,8 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -278,9 +283,9 @@ public class LabelStore {
             if (type != CapabilityType.TOOL && type != CapabilityType.SKILL) {
                 throw new IllegalArgumentException("kind");
             }
-            ToolLabel label = new ToolLabel(type, e.getPublishedName(), ToolEffect.valueOf(e.getEffect()),
-                    e.getTargetArg(), e.isTargetIsList(), e.getSideArg(), e.getQuantityArg(), e.getRecipientArg(),
-                    e.isOutsideContent(), e.getNote());
+            ToolLabel label = withStoredInputs(new ToolLabel(type, e.getPublishedName(),
+                    ToolEffect.valueOf(e.getEffect()), e.getTargetArg(), e.isTargetIsList(), e.getSideArg(),
+                    e.getQuantityArg(), e.getRecipientArg(), e.isOutsideContent(), e.getNote()), e.getInputRoles());
             LabelStatus status = LabelStatus.of(e.getStatus());
             if (status == null) {
                 throw new IllegalArgumentException("status");
@@ -793,6 +798,72 @@ public class LabelStore {
         return false;
     }
 
+    private static final ObjectMapper ROLES = new ObjectMapper();
+
+    /**
+     * Build order step 83: what a label's other inputs are for, as stored beside it (canonical JSON), with no roles
+     * written as none: a label stored without this was written before inputs had roles, and its tool is drafted for
+     * them (SetupService.INPUTS).
+     */
+    static String inputRolesJson(ToolLabel l) {
+        // Written even with no roles (build order step 83): a label without them was written before inputs had roles.
+        Map<String, Object> m = new LinkedHashMap<>();
+        Map<String, Object> roles = new LinkedHashMap<>();
+        l.inputs().forEach((input, role) -> roles.put(input, role.name()));
+        m.put("inputs", roles);
+        if (!l.pinned().isEmpty()) {
+            m.put("pinned", new LinkedHashMap<>(l.pinned()));
+        }
+        return new String(CanonicalJson.bytes(m), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /**
+     * The label with the roles stored beside it. Roles that can't be read make the whole row unreadable (it then
+     * decides nothing, the stricter answer), never a label that understands less or more than was approved.
+     */
+    static ToolLabel withStoredInputs(ToolLabel label, String json) {
+        if (json == null || json.isBlank()) {
+            return label;
+        }
+        JsonNode n;
+        try {
+            n = ROLES.readTree(json);
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("input roles");
+        }
+        if (n == null || !n.isObject() || !n.path("inputs").isObject()) {
+            throw new IllegalArgumentException("input roles");
+        }
+        Map<String, LabelRole> roles = new LinkedHashMap<>();
+        for (Iterator<Map.Entry<String, JsonNode>> it = n.path("inputs").fields(); it.hasNext(); ) {
+            Map.Entry<String, JsonNode> f = it.next();
+            if (!f.getValue().isTextual()) {
+                throw new IllegalArgumentException("input roles");
+            }
+            roles.put(f.getKey(), LabelRole.valueOf(f.getValue().asText()));
+        }
+        Map<String, String> pinned = new LinkedHashMap<>();
+        JsonNode p = n.path("pinned");
+        if (!p.isMissingNode()) {
+            if (!p.isObject()) {
+                throw new IllegalArgumentException("input roles");
+            }
+            for (Iterator<Map.Entry<String, JsonNode>> it = p.fields(); it.hasNext(); ) {
+                Map.Entry<String, JsonNode> f = it.next();
+                if (!f.getValue().isTextual()) {
+                    throw new IllegalArgumentException("input roles");
+                }
+                pinned.put(f.getKey(), f.getValue().asText());
+            }
+        }
+        for (Map.Entry<String, LabelRole> r : roles.entrySet()) {
+            if (r.getValue() == LabelRole.PINNED && !pinned.containsKey(r.getKey())) {
+                throw new IllegalArgumentException("input roles"); // a pinned input with no value would allow none
+            }
+        }
+        return label.withInputs(roles, pinned);
+    }
+
     /** Sets the label's content from a pack label: what the checks read, its risk tier, note and version written for. */
     private static void content(IntentLabelEntity e, LabelPack.PackLabel p) {
         ToolLabel l = p.label();
@@ -802,6 +873,7 @@ public class LabelStore {
         e.setSideArg(l.sideArg());
         e.setQuantityArg(l.quantityArg());
         e.setRecipientArg(l.recipientArg());
+        e.setInputRoles(inputRolesJson(l));
         e.setOutsideContent(l.outsideContent());
         e.setRiskTier(p.riskTier().name());
         e.setNote(l.note());

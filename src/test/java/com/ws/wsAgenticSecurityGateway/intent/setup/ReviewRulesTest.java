@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import org.junit.jupiter.api.DisplayName;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,6 +26,23 @@ class ReviewRulesTest {
     private static ReviewRules.Proposed label(ToolEffect effect, LabelRiskTier tier, String target, String action,
                                               String amount, String recipient) {
         return new ReviewRules.Proposed(effect, target, false, action, amount, recipient, false, tier, null);
+    }
+
+    @Test
+    @DisplayName("Build order step 83: a draft's roles as a label keeps them: a format input counts as one that doesn't "
+            + "change what a call does, an input with no role gets none, and only the drafter's own roles are taken")
+    void draftedRoles() {
+        assertThat(ReviewRules.draftedRoles("[{\"input\":\"datatype\",\"role\":\"FORMAT\",\"required\":false},"
+                + "{\"input\":\"limit\",\"role\":\"PAGE_SIZE\"},{\"input\":\"symbol\",\"role\":\"TARGET\"},"
+                + "{\"input\":\"tickers\",\"role\":null},{\"input\":\"sort\",\"role\":\"PINNED\"},"
+                + "{\"input\":\"x\",\"role\":\"FORBIDDEN\"},{\"input\":\"y\",\"role\":\"IGNORABLE\"},"
+                + "{\"input\":\"z\",\"role\":\"scope\"},{\"input\":\"n\",\"role\":7},{\"role\":\"QUERY\"}]"))
+                .containsExactlyInAnyOrderEntriesOf(Map.of("datatype", LabelRole.IGNORABLE, "limit",
+                        LabelRole.PAGE_SIZE, "symbol", LabelRole.TARGET));
+        for (String unreadable : new String[]{null, "", " ", "not json", "{}", "{\"input\":\"a\",\"role\":\"SCOPE\"}",
+                "[{\"input\":\"a\",\"role\":\"SCOPE\"}"}) {
+            assertThat(ReviewRules.draftedRoles(unreadable)).as("%s", unreadable).isEmpty();
+        }
     }
 
     @Test
@@ -143,7 +162,8 @@ class ReviewRulesTest {
         return new LabelPack.RawLabel(type, tool ? "MCP" : "A2A", tool ? "broker" : "advisor",
                 tool ? "place_order" : "analyze", tool ? "broker_place_order" : publicSkill(),
                 tool ? "mcp.tool/1" : "a2a.skill/1", PIN, p.effect(), p.targetArg(), p.targetIsList(), p.actionArg(),
-                p.quantityArg(), p.recipientArg(), p.outsideContent(), p.riskTier(), p.note());
+                p.quantityArg(), p.recipientArg(), p.outsideContent(), p.riskTier(), p.note(),
+                p.inputs().isEmpty() ? null : p.inputs(), p.pinned().isEmpty() ? null : p.pinned());
     }
 
     private static String publicSkill() {

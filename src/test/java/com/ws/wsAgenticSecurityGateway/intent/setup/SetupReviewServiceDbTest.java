@@ -7,6 +7,7 @@ import com.ws.ThrowawayDatabaseTest;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilitySyncEvent;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.ListingOutcome;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.DeclaredCapability;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.service.SetupDraftView;
@@ -76,6 +77,8 @@ class SetupReviewServiceDbTest {
     @Autowired
     private IntentLabelDraftRepository drafts;
     @Autowired
+    private IntentLabelRepository labelRows;
+    @Autowired
     private LabelStore store;
     @Autowired
     private DevSeed devSeed;
@@ -87,6 +90,84 @@ class SetupReviewServiceDbTest {
     private PlatformTransactionManager transactions;
 
     private long sequence;
+
+    @Test
+    void aLabelApprovedBeforeInputsHadRolesIsDraftedForThemAndApprovingThemTakesAReasonOnItsOwn() {
+        String tenant = tenant();
+        keepFinance(tenant);
+        setup.reconcile(tenant, null, null, Instant.now());
+        devSeed.seed(tenant);
+        setup.reconcile(tenant, null, null, Instant.now());
+        StoredLabel before = label(tenant, "alphavantage", "GLOBAL_QUOTE");
+        assertThat(before.label().inputs()).as("the config pack gives its inputs roles").isNotEmpty();
+        assertThat(open(tenant)).noneMatch(x -> "GLOBAL_QUOTE".equals(x.getUpstreamKey()));
+
+        // Build order step 83: as a label approved before inputs had roles is stored, with none at all.
+        IntentLabelEntity row = labelRows.findById(before.id()).orElseThrow();
+        row.setInputRoles(null);
+        labelRows.save(row);
+        store.forget(tenant);
+        assertThat(label(tenant, "alphavantage", "GLOBAL_QUOTE").label().uncovered(Map.of("symbol", "MSFT",
+                "datatype", "csv"))).as("its other inputs ask").containsExactly("datatype");
+
+        SetupService.Result r = setup.reconcile(tenant, "MCP", "alphavantage", Instant.now());
+        assertThat(r.drafted()).isEqualTo(1);
+        IntentLabelDraftEntity d = draft(tenant, "alphavantage", "GLOBAL_QUOTE");
+        assertThat(d.getWhy()).isEqualTo(SetupService.INPUTS);
+        assertThat(d.getLabelId()).isEqualTo(before.id());
+        assertThat(d.getReferenceSource()).as("read like a label drafted again: nothing else loosens")
+                .isEqualTo(SetupService.IN_FORCE_SOURCE + before.id() + "/" + before.version());
+        assertThat(store.deciding(tenant).size()).as("the label in force keeps deciding").isEqualTo(16);
+        SetupService.Result again = setup.reconcile(tenant, "MCP", "alphavantage", Instant.now());
+        assertThat(again.drafted()).isZero();
+        assertThat(again.kept()).isEqualTo(1);
+        assertThat(draft(tenant, "alphavantage", "GLOBAL_QUOTE").getId()).isEqualTo(d.getId());
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> owners = (List<Map<String, Object>>) view.queues(tenant).get("owners");
+        assertThat(owners).filteredOn(q -> "alphavantage".equals(q.get("server"))).singleElement()
+                .satisfies(q -> assertThat(((Map<?, ?>) q.get("byWhy")).get("inputs")).isEqualTo(1));
+        Map<String, Object> card = view.draft(tenant, d.getId()).orElseThrow();
+        assertThat(card).containsEntry("why", "inputs").containsEntry("looser", List.of("inputs"));
+        assertThat(view.drafts(tenant, "MCP", "alphavantage")).filteredOn(m -> d.getId().toString().equals(m.get("id")))
+                .singleElement().satisfies(m -> assertThat(m).containsEntry("why", "inputs")
+                        .containsEntry("bulkReady", false));
+
+        SetupReviewService.Review many = reviews.approveMany(tenant, List.of(d.getId()),
+                "Format and range inputs only shape the answer.", "gw-admin", "sub-1", Instant.now());
+        assertThat(many.body()).containsEntry("approved", 0);
+        assertThat(many.body().get("results").toString()).contains(SetupReviewService.INPUTS_ON_ITS_OWN);
+
+        // Rejected, the version is held back; put back for review, it is drafted for its inputs again.
+        assertThat(reviews.reject(tenant, d.getId(), "Not these roles yet, ask the data team.", "gw-admin", "sub-1",
+                Instant.now()).status()).isEqualTo(SetupReviewService.Status.DONE);
+        SetupService.Result held = setup.reconcile(tenant, "MCP", "alphavantage", Instant.now());
+        assertThat(held.rejected()).isEqualTo(1);
+        assertThat(held.drafted()).isZero();
+        assertThat(reviews.reopen(tenant, d.getId(), "gw-admin", Instant.now()).status())
+                .isEqualTo(SetupReviewService.Status.DONE);
+        IntentLabelDraftEntity back = draft(tenant, "alphavantage", "GLOBAL_QUOTE");
+        assertThat(back.getWhy()).isEqualTo(SetupService.INPUTS);
+
+        SetupReviewService.Review asked = reviews.approve(tenant, back.getId(),
+                new SetupReviewService.ApproveRequest(null, before.version(), null), "gw-admin", "sub-1", Instant.now());
+        assertThat(asked.status()).isEqualTo(SetupReviewService.Status.NEEDS_INPUT);
+        assertThat(asked.message()).isEqualTo("Approving this is looser than the label in force on what its other "
+                + "inputs are for. Say why in 10 to 500 characters.");
+        SetupReviewService.Review ok = reviews.approve(tenant, back.getId(),
+                new SetupReviewService.ApproveRequest(null, before.version(),
+                        "Format and range inputs only shape the answer."), "gw-admin", "sub-1", Instant.now());
+        assertThat(ok.status()).isEqualTo(SetupReviewService.Status.DONE);
+        StoredLabel after = label(tenant, "alphavantage", "GLOBAL_QUOTE");
+        assertThat(after.label().inputs()).containsEntry("datatype", LabelRole.IGNORABLE)
+                .containsEntry("entitlement", LabelRole.SCOPE).containsEntry("return_full_data", LabelRole.IGNORABLE);
+        assertThat(after.label().uncovered(Map.of("symbol", "MSFT", "datatype", "csv", "entitlement", "delayed",
+                "return_full_data", true))).isEmpty();
+        assertThat(labelRows.findById(before.id()).orElseThrow().getInputRoles()).isNotNull();
+        SetupService.Result done = setup.reconcile(tenant, "MCP", "alphavantage", Instant.now());
+        assertThat(done.drafted()).isZero();
+        assertThat(open(tenant)).noneMatch(x -> "GLOBAL_QUOTE".equals(x.getUpstreamKey()));
+    }
 
     @Test
     void approvingADraftAsDraftedWritesALabelTheChecksUseWithWhoWroteAndWhoApprovedIt() {

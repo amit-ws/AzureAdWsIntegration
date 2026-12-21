@@ -269,8 +269,9 @@ public class SetupReviewService {
         CapabilityType type = CapabilityType.valueOf(d.getKind());
         ReviewRules.Proposed drafted = ReviewRules.asDrafted(d);
         List<String> problems = new ArrayList<>();
+        // Build order step 83: the page edits what the checks read; the inputs' roles stay as the draft proposed them.
         ReviewRules.Proposed proposed = request == null || request.label() == null ? drafted
-                : parse(request.label(), problems);
+                : withRoles(parse(request.label(), problems), drafted);
         if (proposed != null) {
             problems.addAll(ReviewRules.problems(type, proposed, ReviewRules.inputNames(declared(d))));
         }
@@ -314,6 +315,8 @@ public class SetupReviewService {
                 .actionArg(proposed.actionArg())
                 .quantityArg(proposed.quantityArg())
                 .recipientArg(proposed.recipientArg())
+                .inputRoles(LabelStore.inputRolesJson(proposed.asLabel(CapabilityType.valueOf(d.getKind()),
+                        seen.getPublishedName())))
                 .outsideContent(proposed.outsideContent())
                 .riskTier(proposed.riskTier().name())
                 .edited(edited)
@@ -509,8 +512,9 @@ public class SetupReviewService {
         CapabilityType type = CapabilityType.valueOf(d.getKind());
         ReviewRules.Proposed drafted = ReviewRules.asDrafted(d);
         List<String> problems = new ArrayList<>();
+        // Build order step 83: the page edits what the checks read; the inputs' roles stay as the draft proposed them.
         ReviewRules.Proposed proposed = request == null || request.label() == null ? drafted
-                : parse(request.label(), problems);
+                : withRoles(parse(request.label(), problems), drafted);
         // A changed note is the admin's own writing too (build order step 43): the label records them as its writer.
         boolean edited = proposed != null && (!sameChecks(proposed, drafted) || !sameNote(proposed, drafted));
         Set<String> inputs = ReviewRules.inputNames(declared(d));
@@ -535,7 +539,8 @@ public class SetupReviewService {
         if (proposed != null && deciding) {
             StoredLabel now = LabelStore.stored(inForce);
             looserThanInForce = now == null || now.label() == null ? List.of()
-                    : LabelStrictness.looser(now.label(), now.riskTier(), proposed.asDraft());
+                    : LabelStrictness.looser(now.label(), now.riskTier(), proposed.asDraft(), proposed.inputs(),
+                    proposed.pinned());
         }
 
         Map<String, Object> summary = new LinkedHashMap<>();
@@ -643,6 +648,11 @@ public class SetupReviewService {
 
     private static String noteOf(ReviewRules.Proposed p) {
         return p.note() == null || p.note().isBlank() ? null : p.note().strip();
+    }
+
+    /** A proposal from the page with the roles the draft proposed for the tool's other inputs; null stays null. */
+    static ReviewRules.Proposed withRoles(ReviewRules.Proposed proposed, ReviewRules.Proposed drafted) {
+        return proposed == null ? null : proposed.withInputs(drafted.inputs(), drafted.pinned());
     }
 
     /** The page's words as a label; null, with the problem added, when what it does or its risk isn't one we know. */
@@ -1462,11 +1472,17 @@ public class SetupReviewService {
         if (d.getQuestionCount() > 0) {
             return "It has questions to answer. Review it on its own.";
         }
+        if (SetupService.INPUTS.equals(d.getWhy())) {
+            return INPUTS_ON_ITS_OWN;
+        }
         if (!SetupService.NEW.equals(d.getWhy()) && !SetupService.CHANGED.equals(d.getWhy())) {
             return "Its label was retired or never approved. Review it on its own.";
         }
         return null;
     }
+
+    /** Why a draft for the inputs of a label approved earlier is approved on its own (build order step 83). */
+    static final String INPUTS_ON_ITS_OWN = "Its approved label never said what its inputs are for. Review it on its own.";
 
     /** Whether a draft can be approved with others, as far as the draft alone says. */
     public static boolean bulkCandidate(IntentLabelDraftEntity d) {

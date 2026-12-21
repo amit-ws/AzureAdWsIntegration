@@ -10,6 +10,11 @@ public enum HoldCard {
     /** A tool nobody has reviewed (no label, or a label that doesn't match the tool). */
     UNLABELLED("Uses a tool nobody has reviewed"),
     /**
+     * A reviewed tool used with an input its label gives no role (build order step 83): the card names the input. Leads
+     * after an unreviewed tool, before what the request only asked about.
+     */
+    UNCOVERED_INPUT("Uses an input nobody has reviewed"),
+    /**
      * A change or a send the request asked for only on a condition the gateway can't check (build order step 68): the
      * person's card names the condition as they wrote it. Leads instead of {@link #QUESTION}.
      */

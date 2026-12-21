@@ -12,11 +12,11 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The gateway's own intent rules (intent-authZ MVP, piece 12; two more in M1, one each in build order steps 68 and 69):
- * fourteen fixed rules that turn the intent checks into decisions. Seven block (DENY) and seven ask the person
- * (REQUIRE_APPROVAL). They live here, in code, and
- * are compiled into every policy set's view with intent, which decides the steps in On; steps in Off are decided by
- * the view without them. No copy is stored, so nothing in the database can switch one off or change it.
+ * The gateway's own intent rules (intent-authZ MVP, piece 12; two more in M1, one each in build order steps 68 and 69,
+ * two in step 83): sixteen fixed rules that turn the intent checks into decisions. Eight block (DENY) and eight ask the
+ * person (REQUIRE_APPROVAL). They live here, in code, and are compiled into every policy set's view with intent, which
+ * decides the steps in On; steps in Off are decided by the view without them. No copy is stored, so nothing in the
+ * database can switch one off or change it.
  *
  * <p>Each text uses the only syntax this policy engine really reads (see intent-authz-mvp-poc.md "Engine quirks"):
  * a bare head, so every decision point is covered, and one {@code context.<fact> == true}. The gate is the only
@@ -46,6 +46,10 @@ public final class IntentRules {
     public static final String HANDOVER = "intent-handover";
     /** An unreviewed tool that would pass on an address, a destination, an account number or an amount (M1). */
     public static final String UNLABELLED_VALUE = "intent-unlabelled-value";
+    /** A value a reviewed tool's label doesn't allow for one of its inputs (build order step 83). */
+    public static final String INPUT_NOT_ALLOWED = "intent-input-not-allowed";
+    /** An input of a reviewed tool its label gives no role (build order step 83, rule 45): asks the person. */
+    public static final String UNCOVERED_INPUT = "intent-uncovered-input";
     public static final String UNLABELLED = "intent-unlabelled";
     /**
      * A change in a request that only asked for information. The id was released before the engine was made neutral
@@ -162,12 +166,12 @@ public final class IntentRules {
     private static final String APPLIES = " " + APPLIES_NOTE;
 
     /**
-     * The fourteen rules, in their order. The blocking rules come first, in the same order the facts name a reason
-     * (words from the wrong place, no valid task, send not asked, off task, loop, handover, unreviewed value), so the
-     * rule reported is the one the reason names. Any blocking rule beats any ask, whatever the order. The ask rules
-     * are numbered in the order they were added; every ask rule that holds is reported, and the hold shows the person
-     * one card, chosen in its own order (a question or a condition leads after an unreviewed tool, as its card names
-     * the condition).
+     * The sixteen rules, in their order. The blocking rules come first, in the same order the facts name a reason
+     * (words from the wrong place, no valid task, send not asked, off task, loop, handover, unreviewed value, a value
+     * the tool's review doesn't allow), so the rule reported is the one the reason names. Any blocking rule beats any
+     * ask, whatever the order. The ask rules are numbered in the order they were added; every ask rule that holds is
+     * reported, and the hold shows the person one card, chosen in its own order (a question or a condition leads after
+     * an unreviewed tool, as its card names the condition).
      */
     public static final List<Rule> ALL = List.of(
             new Rule(WORDS_WRONG_PLACE, 20, Kind.DENY, IntentFacts.WORDS_WRONG_PLACE,
@@ -214,6 +218,11 @@ public final class IntentRules {
                     "This tool hasn't been reviewed, and this step would pass on an address, a destination, an "
                             + "account number or an amount of money, so it was not run.",
                     "An unreviewed tool passing on an address or an amount"),
+            new Rule(INPUT_NOT_ALLOWED, 27, Kind.DENY, IntentFacts.INPUT_NOT_ALLOWED,
+                    "Blocks a step that gives one of a reviewed tool's inputs a value its review doesn't allow: an "
+                            + "input the review says is never used, or a fixed input with any other value." + APPLIES,
+                    "This tool's review doesn't allow a value this step gives one of its inputs, so it was not run.",
+                    "A value the tool's review doesn't allow"),
             new Rule(UNLABELLED, 40, Kind.ASK, IntentFacts.UNLABELLED,
                     "Asks the person before a tool the gateway has no label for is used." + APPLIES, null,
                     "A tool with no label",
@@ -231,6 +240,11 @@ public final class IntentRules {
             new Rule(CALL_BUDGET, 44, Kind.ASK, IntentFacts.BUDGET_REACHED,
                     "Asks the person whether to go on when a request has used up its allowance of steps." + APPLIES,
                     null, "The request's step allowance"),
+            new Rule(UNCOVERED_INPUT, 45, Kind.ASK, IntentFacts.UNCOVERED_INPUT,
+                    "Asks the person before a reviewed tool is used with an input its review doesn't say what it's "
+                            + "for, such as one the tool gained after its review; a call that leaves such an input "
+                            + "out isn't asked about." + APPLIES, null,
+                    "An input nobody has reviewed", Card.of(HoldCard.UNCOVERED_INPUT), 15),
             new Rule(ADD_OFFERED, 46, Kind.ASK, IntentFacts.ADD_OFFERED,
                     "Asks the person whether to add values a step reads that their request doesn't name, on one card "
                             + "for the request, before the step runs; it never adds a value to a change or a send."
@@ -314,13 +328,13 @@ public final class IntentRules {
         return policyId != null && policyId.startsWith(PREFIX);
     }
 
-    /** The ids of the fourteen rules. */
+    /** The ids of the sixteen rules. */
     public static Set<String> ids() {
         return BY_ID.keySet();
     }
 
     /**
-     * The rule with this id, if it is one of the fourteen: by its id now, or by an id it had before it was renamed
+     * The rule with this id, if it is one of the sixteen: by its id now, or by an id it had before it was renamed
      * ({@link #ALIASES}).
      */
     public static Optional<Rule> find(String id) {

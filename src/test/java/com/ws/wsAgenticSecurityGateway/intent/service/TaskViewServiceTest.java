@@ -598,6 +598,7 @@ class TaskViewServiceTest {
             assertThat(title).isEqualTo(switch (card) {
                 case CHANGED_TOOL -> "This uses a tool that changed since it was reviewed";
                 case UNLABELLED -> "This uses a tool nobody has reviewed yet";
+                case UNCOVERED_INPUT -> "This uses an input of the tool nobody has reviewed";
                 case CONDITION -> "Your request asked for this only on a condition";
                 case QUESTION -> "Your request only asked about this";
                 case CHANGE_IN_RESEARCH -> "This places an order, but your request was research-only";

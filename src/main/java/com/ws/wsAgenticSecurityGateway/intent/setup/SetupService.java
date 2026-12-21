@@ -60,6 +60,12 @@ public class SetupService {
     static final String NOT_REVIEWED = "NOT_REVIEWED";
     /** Drafted again on an admin's request while a label approved for this version decides (build order step 43). */
     public static final String AGAIN = "AGAIN";
+    /**
+     * Drafted for its inputs (build order step 83): the label approved for this version was written before the gateway
+     * asked what each input is for, and the tool declares an input none of its checks reads. That label keeps deciding,
+     * and a step that gives such an input a value asks the person, until an admin approves the roles.
+     */
+    public static final String INPUTS = "INPUTS";
 
     static final String REVIEWED = "REVIEWED";
     static final String REDRAFTED = "REDRAFTED";
@@ -268,11 +274,19 @@ public class SetupService {
             listed.add(k);
             IntentLabelEntity label = labelAt.get(k);
             IntentLabelDraftEntity current = openAt.get(k);
+            boolean inputs = false;
             if (reviewedFor(label, s.getPin())) {
-                if (current != null && !keptForReview(current) && close(tenant, current, REVIEWED, now)) {
-                    closed++; // an imported label, or one drafted again, stays for review: it may say otherwise
+                if (!inputsToReview(label, defs.get(s.getId()), s.getPin())) {
+                    if (current != null && !keptForReview(current) && close(tenant, current, REVIEWED, now)) {
+                        closed++; // an imported label, or one drafted again, stays for review: it may say otherwise
+                    }
+                    continue;
                 }
-                continue;
+                if (current != null && keptForReview(current)) {
+                    kept++; // an imported or drafted-again draft asks about the inputs too
+                    continue;
+                }
+                inputs = true;
             }
             if (current == null && heldBack.getOrDefault(k, Set.of()).contains(s.getPin())) {
                 rejected++; // an admin rejected the draft for this version: no new one until they put it back
@@ -285,19 +299,32 @@ public class SetupService {
             }
             LabelDraft draft;
             try {
-                draft = drafter.draft(declared(tenant, s, def.getDefinitionText(), facts));
+                LabelDrafter.Declared declared = declared(tenant, s, def.getDefinitionText(), facts);
+                if (inputs) {
+                    // Read like a label drafted again: the label in force is the reference, so only the roles are new.
+                    StoredLabel inForce = LabelStore.stored(label);
+                    draft = drafter.draftAgain(declared, new LabelPack.PackLabel(inForce.protocol(), inForce.owner(),
+                                    inForce.key(), inForce.pinFormat(), inForce.pin(), inForce.riskTier(),
+                                    inForce.label()),
+                            IN_FORCE_SOURCE + inForce.id() + "/" + inForce.version());
+                } else {
+                    draft = drafter.draft(declared);
+                }
             } catch (RuntimeException e) {
                 unreadable++;
                 log.warn("The label drafter couldn't draft a {} of '{}' ({}); it tries again on the next change",
                         s.getKind().toLowerCase(), s.getOwnerName(), e.getClass().getSimpleName());
                 continue;
             }
-            if (current != null && same(current, s, draft, noteFor(draft, label))) {
+            String why = inputs ? INPUTS : why(label);
+            boolean sameWhy = current != null && (why.equals(current.getWhy())
+                    || (!inputs && !INPUTS.equals(current.getWhy())));
+            if (sameWhy && same(current, s, draft, noteFor(draft, label))) {
                 kept++;
                 continue;
             }
             try {
-                if (write(tenant, current, s, label, draft, why(label), null, null, now)) {
+                if (write(tenant, current, s, label, draft, why, null, null, now)) {
                     drafted++;
                     if (current != null) {
                         closed++;
@@ -514,6 +541,26 @@ public class SetupService {
         return label != null && pin != null && pin.equals(label.getPin())
                 && (LabelStatus.APPROVED.name().equals(label.getStatus())
                 || LabelStatus.STALE.name().equals(label.getStatus()));
+    }
+
+    /**
+     * Whether a label approved for this version was written before the gateway asked what each input is for (build
+     * order step 83: its roles are missing, where a label written since always has them, if only as none) while the
+     * tool declares an input none of its checks reads: such an input asks on every call until an admin reviews it.
+     */
+    static boolean inputsToReview(IntentLabelEntity label, IntentCapabilityDefinitionEntity def, String pin) {
+        if (label.getInputRoles() != null || def == null || pin == null || !pin.equals(def.getPin())) {
+            return false;
+        }
+        StoredLabel inForce = LabelStore.stored(label);
+        if (inForce == null || inForce.label() == null) {
+            return false; // a label that can't be read decides nothing: it isn't kept for review
+        }
+        Map<String, Object> every = new HashMap<>();
+        for (ReviewRules.Input in : ReviewRules.inputs(def.getDefinitionText())) {
+            every.put(in.name(), "");
+        }
+        return !inForce.label().uncovered(every).isEmpty();
     }
 
     static String why(IntentLabelEntity label) {

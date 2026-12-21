@@ -130,6 +130,15 @@ class LabelReviewViewTest {
                 .containsEntry("approvedAt", "2026-12-14T00:00:00Z")
                 .containsEntry("registered", true).containsEntry("fits", true);
         assertThat((String) quote.get("reason")).contains("Finance reference pack");
+        // Build order step 83: what the tool's other inputs are for, in name order; the input its check reads isn't
+        // listed again, and nothing is fixed.
+        assertThat(quote.get("inputs")).isEqualTo(Map.of("datatype", "IGNORABLE", "entitlement", "SCOPE",
+                "return_full_data", "IGNORABLE"));
+        assertThat(List.copyOf(((Map<?, ?>) quote.get("inputs")).keySet())).isEqualTo(List.of("datatype",
+                "entitlement", "return_full_data"));
+        assertThat(quote.get("pinned")).isEqualTo(Map.of());
+        assertThat(byPublicName(labels, "news.sentiment")).containsEntry("inputs", Map.of())
+                .containsEntry("pinned", Map.of());
         assertThat((String) quote.get("id")).isNotBlank();
         assertThat(byPublicName(labels, "broker_place_order")).containsEntry("effect", "write")
                 .containsEntry("riskTier", "high").containsEntry("registered", false).containsEntry("fits", null);
@@ -272,6 +281,7 @@ class LabelReviewViewTest {
             + "kind, an unclear one or none yet reads CHANGED")
     void changeWords() {
         assertThat(LabelReviewView.changeWord("WORDING")).isEqualTo("WORDING");
+        assertThat(LabelReviewView.changeWord("INPUT_ADDED")).as("build order step 83").isEqualTo("INPUT_ADDED");
         assertThat(LabelReviewView.changeWord("CHANGED")).isEqualTo("CHANGED");
         assertThat(LabelReviewView.changeWord("UNCLEAR")).isEqualTo("CHANGED");
         assertThat(LabelReviewView.changeWord(null)).isEqualTo("CHANGED");

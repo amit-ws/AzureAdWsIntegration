@@ -56,6 +56,10 @@ public class LabelUpkeep {
 
     static final String WORDING_REASON = "Only the wording of this %s changed after its label was approved (%s). "
             + "The label still applies, and agents get the approved wording until someone approves the new text.";
+    /** Build order step 83: a tool that only gained optional inputs. */
+    static final String INPUT_ADDED_REASON = "This %s gained inputs after its label was approved (%s), which a call "
+            + "may leave out. The label still applies to calls that leave them out; a call that uses one asks the "
+            + "person until someone approves the %s again.";
     static final String CHANGED_REASON = "This %s changed after its label was approved (%s): the label no longer "
             + "applies, so the %s counts as unknown, a change and a send, and is blocked or asks until someone "
             + "approves it again.";
@@ -299,10 +303,11 @@ public class LabelUpkeep {
         }
     }
 
-    /** The kind stored beside a Stale label: WORDING, CHANGED or UNCLEAR. */
+    /** The kind stored beside a Stale label: WORDING, INPUT_ADDED, CHANGED or UNCLEAR. */
     private static String stored(DefinitionChange.Result c) {
         return switch (c.kind()) {
             case WORDING -> StoredLabel.WORDING;
+            case INPUT_ADDED -> StoredLabel.INPUT_ADDED;
             case CHANGED -> StoredLabel.CHANGED;
             default -> StoredLabel.UNCLEAR;
         };
@@ -311,6 +316,7 @@ public class LabelUpkeep {
     static String staleReason(DefinitionChange.Result c, String what) {
         return switch (c.kind()) {
             case WORDING -> String.format(WORDING_REASON, what, words(c.parts()));
+            case INPUT_ADDED -> String.format(INPUT_ADDED_REASON, what, String.join(", ", c.addedInputs()), what);
             case CHANGED -> String.format(CHANGED_REASON, what, words(c.parts()), what);
             default -> String.format(UNCLEAR_REASON, what, what);
         };

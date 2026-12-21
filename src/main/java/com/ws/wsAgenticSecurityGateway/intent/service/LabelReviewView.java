@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.repository.GatewayAgentRepo
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
@@ -305,9 +306,14 @@ public class LabelReviewView {
         m.put("outsideContent", l.outsideContent());
         m.put("riskTier", s.riskTier() == null ? null : s.riskTier().name().toLowerCase(Locale.ROOT));
         m.put("note", l.note());
+        // Build order step 83: what each of the tool's other inputs is for, by input name, and the one value a fixed
+        // input may take; a call that gives a value to an input not listed here asks the person first.
+        m.put("inputs", roleNames(l.inputs()));
+        m.put("pinned", l.pinned());
         m.put("status", s.status().name());
         // While Stale, how the tool differs from the version the label was approved for (build order step 41): WORDING
-        // keeps the label deciding (agents get the approved wording), CHANGED or UNCLEAR stops it until approved again.
+        // keeps the label deciding (agents get the approved wording), and so does INPUT_ADDED (build order step 83: it
+        // only gained inputs a call may leave out); CHANGED or UNCLEAR stops it until approved again.
         m.put("change", s.status() == LabelStatus.STALE ? changeWord(s.changeKind()) : null);
         m.put("changedParts", s.status() == LabelStatus.STALE ? DefinitionChange.wordsOf(s.changedParts()) : List.of());
         m.put("version", s.version());
@@ -385,11 +391,20 @@ public class LabelReviewView {
     }
 
     /**
-     * How a Stale label's tool changed, as the screens show it: WORDING (only its wording), CHANGED (beyond wording,
-     * or it can't be told, or not compared yet: all three decide nothing until approved again).
+     * How a Stale label's tool changed, as the screens show it: WORDING (only its wording), INPUT_ADDED (only optional
+     * inputs added, build order step 83; it still decides, and a call that uses a new input asks), CHANGED (beyond
+     * that, or it can't be told, or not compared yet: all three decide nothing until approved again).
      */
+    /** A label's other inputs with their roles as words, in input-name order (build order step 83). */
+    static Map<String, String> roleNames(Map<String, LabelRole> inputs) {
+        Map<String, String> out = new LinkedHashMap<>();
+        inputs.forEach((input, role) -> out.put(input, role.name()));
+        return out;
+    }
+
     static String changeWord(String changeKind) {
-        return StoredLabel.WORDING.equals(changeKind) ? "WORDING" : "CHANGED";
+        return StoredLabel.WORDING.equals(changeKind) ? "WORDING"
+                : StoredLabel.INPUT_ADDED.equals(changeKind) ? "INPUT_ADDED" : "CHANGED";
     }
 
     /** One agent's or profile's granted tools and skills nobody reviewed, or null when there are none. */

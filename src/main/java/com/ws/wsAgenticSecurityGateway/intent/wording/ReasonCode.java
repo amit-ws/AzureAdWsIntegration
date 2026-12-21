@@ -134,6 +134,13 @@ public enum ReasonCode {
             "{tool}, and its inputs are too large or too deeply encoded to check, which can't be approved yet"),
     /** A tool nobody can rely on ({tool}) that would pass on values such as an address ({kinds}). */
     UNREVIEWED_PASSES_VALUES(Group.TOOL, "{tool}, and it would pass on {kinds}, which can't be approved yet"),
+    /**
+     * A reviewed tool's step that gives a value to an input nobody has said what it's for ({inputs}, by name; build
+     * order step 83).
+     */
+    INPUT_NOT_REVIEWED(Group.TOOL, "this step uses {inputs} of the tool, which nobody has said what it's for"),
+    /** A reviewed tool's step giving an input a value its review doesn't allow ({inputs}, by name; build order 83). */
+    INPUT_NOT_ALLOWED(Group.TOOL, "this step gives {inputs} of the tool a value its review doesn't allow"),
     /** The same call was already tried the most times allowed ({count}). */
     SAME_CALL_REPEATED(Group.TOOL, "the same call was already tried {count} times"),
 

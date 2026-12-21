@@ -1591,6 +1591,27 @@ class ApprovalServiceTest {
     }
 
     @Test
+    @DisplayName("Build order step 83: a card asking about inputs nobody has reviewed shows each with the exact value "
+            + "this step gives it, in name order, a long one shortened; the label's own checks aren't listed")
+    void cardUncoveredInput() {
+        hold(QUOTE, new HashMap<>(Map.of("symbol", "TSLA", "region", "US", "filters", Map.of("a", 1), "note",
+                        "\uD83D\uDE00".repeat(250))), QUOTE_SCHEMA, facts("READ", IntentFacts.UNCOVERED_INPUT),
+                chain("advisor", true), false, AGENT_ID, IntentRules.UNCOVERED_INPUT);
+        Map<String, Object> card = onlyCard();
+        assertThat(card).containsEntry("title", "This uses an input of the tool nobody has reviewed");
+        @SuppressWarnings("unchecked")
+        List<String> warned = (List<String>) card.get("warnings");
+        assertThat(warned).containsSubsequence(
+                "Nobody has said what the input 'filters' is for. This step gives it: {\"a\":1}",
+                "Nobody has said what the input 'note' is for. This step gives it: " + "\uD83D\uDE00".repeat(200)
+                        + "\u2026",
+                "Nobody has said what the input 'region' is for. This step gives it: US");
+        assertThat(String.valueOf(card.get("warnings"))).doesNotContain("'symbol'");
+        assertThat(ApprovalService.uncoveredWarning("n", 5)).endsWith("This step gives it: 5");
+        assertThat(ApprovalService.uncoveredWarning("n", "x".repeat(200))).endsWith(": " + "x".repeat(200));
+    }
+
+    @Test
     @DisplayName("a card reads the words of the door its request came through (build order step 52), in every app "
             + "that answers it; a request from a door without wording of its own reads the neutral words")
     @SuppressWarnings("unchecked")

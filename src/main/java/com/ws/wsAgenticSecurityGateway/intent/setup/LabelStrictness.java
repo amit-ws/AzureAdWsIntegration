@@ -1,12 +1,16 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeSet;
 
 /**
  * Where a draft is looser than a reviewed label for the same version of the same tool: an under-label (engine plan M4
@@ -26,11 +30,64 @@ import java.util.Objects;
  *   <li><b>list:</b> a list where the label holds one value (one value with commas never matches a request).</li>
  *   <li><b>action and amount</b> (a change): none or another input where the label names one.</li>
  *   <li><b>recipient</b> (a send): another input where the label names one (none refuses every send: stricter).</li>
+ *   <li><b>inputs</b> (build order step 83): a role that lets a value through an input the label's checks don't read
+ *       where the label asks about it (no role, or one no check reads) or refuses it: a role understood alone, or a
+ *       fixed value, where the label gives none of those; anything but ruled out where the label rules it out; and
+ *       anything but the same fixed value, or ruled out, where the label fixes one.</li>
  * </ul>
  */
 public final class LabelStrictness {
 
     private LabelStrictness() {
+    }
+
+    /**
+     * The fields where the draft, with these roles for the tool's other inputs and these fixed values, is looser than
+     * the reviewed label (build order step 83 adds "inputs"); empty when it is not.
+     */
+    public static List<String> looser(ToolLabel reviewed, LabelRiskTier reviewedTier, LabelDraft draft,
+                                      Map<String, LabelRole> roles, Map<String, String> fixed) {
+        List<String> out = new ArrayList<>(looser(reviewed, reviewedTier, draft));
+        if (draft.effect() != null && looserInputs(reviewed, draft, roles == null ? Map.of() : roles,
+                fixed == null ? Map.of() : fixed)) {
+            out.add("inputs");
+        }
+        return out;
+    }
+
+    /**
+     * Whether the draft's roles let a value through an input the reviewed label's checks don't read, where the label
+     * asks about it or refuses it. An input either check reads is judged by the fields above.
+     */
+    static boolean looserInputs(ToolLabel reviewed, LabelDraft draft, Map<String, LabelRole> roles,
+                                Map<String, String> fixed) {
+        List<String> reviewedChecks = reviewed.labelledArguments();
+        List<String> draftChecks = Arrays.asList(draft.targetArg(), draft.actionArg(), draft.quantityArg(),
+                draft.recipientArg());
+        TreeSet<String> names = new TreeSet<>(reviewed.inputs().keySet());
+        roles.keySet().stream().filter(Objects::nonNull).forEach(names::add);
+        for (String input : names) {
+            if (reviewedChecks.contains(input)) {
+                continue;
+            }
+            LabelRole was = reviewed.inputs().get(input);
+            boolean checked = draftChecks.contains(input);
+            LabelRole now = checked ? null : roles.get(input);
+            if (was == LabelRole.FORBIDDEN) {
+                if (now != LabelRole.FORBIDDEN) {
+                    return true;
+                }
+            } else if (was == LabelRole.PINNED) {
+                boolean same = now == LabelRole.PINNED && Objects.equals(fixed.get(input), reviewed.pinned().get(input));
+                if (!same && now != LabelRole.FORBIDDEN) {
+                    return true;
+                }
+            } else if (!checked && now != null && (now.understoodAlone() || now == LabelRole.PINNED)
+                    && (was == null || !was.understoodAlone())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The fields where the draft is looser than the reviewed label, in plain words; empty when it is not. */

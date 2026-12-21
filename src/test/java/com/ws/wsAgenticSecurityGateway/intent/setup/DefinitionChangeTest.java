@@ -92,10 +92,8 @@ class DefinitionChangeTest {
         }
 
         @Test
-        @DisplayName("a new input, a newly required one, another type or a new allowed value is a change")
+        @DisplayName("a newly required input, another type, a new allowed value or a default is a change")
         void inputs() {
-            assertThat(toolChange(t -> at(t, "inputSchema", "properties").putObject("note").put("type", "string")))
-                    .isEqualTo(new Result(Kind.CHANGED, List.of("inputSchema"), List.of()));
             assertThat(toolChange(t -> ((com.fasterxml.jackson.databind.node.ArrayNode) at(t, "inputSchema")
                     .get("required")).add("lines")).kind()).isEqualTo(Kind.CHANGED);
             assertThat(toolChange(t -> at(t, "inputSchema", "properties", "symbol").put("type", "number")).kind())
@@ -110,9 +108,69 @@ class DefinitionChangeTest {
         @DisplayName("an input named like a wording keyword is an input, never wording")
         void inputsNamedLikeWording() {
             for (String name : List.of("description", "title", "examples", "$comment")) {
-                assertThat(toolChange(t -> at(t, "inputSchema", "properties").putObject(name).put("type", "string"))
-                        .kind()).as(name).isEqualTo(Kind.CHANGED);
+                assertThat(toolChange(t -> at(t, "inputSchema", "properties").putObject(name).put("type", "string")))
+                        .as(name).isEqualTo(new Result(Kind.INPUT_ADDED, List.of("inputSchema"), List.of(),
+                                List.of(name)));
             }
+        }
+
+        @Test
+        @DisplayName("build order step 83: only new inputs a call may leave out keep the label; it still decides")
+        void optionalInputAdded() {
+            assertThat(toolChange(t -> at(t, "inputSchema", "properties").putObject("note").put("type", "string")))
+                    .isEqualTo(new Result(Kind.INPUT_ADDED, List.of("inputSchema"), List.of(), List.of("note")));
+            Result two = toolChange(t -> {
+                at(t, "inputSchema", "properties").putObject("zeta").put("type", "string");
+                at(t, "inputSchema", "properties").putObject("alpha").put("type", "integer");
+            });
+            assertThat(two.kind()).isEqualTo(Kind.INPUT_ADDED);
+            assertThat(two.addedInputs()).containsExactly("alpha", "zeta");
+            assertThat(Kind.INPUT_ADDED.labelDecides()).isTrue();
+            assertThat(Kind.CHANGED.labelDecides()).isFalse();
+        }
+
+        @Test
+        @DisplayName("build order step 83: a new input that is required, has a default, or comes with any other "
+                + "change to the inputs is a change")
+        void inputAddedWithMore() {
+            assertThat(toolChange(t -> {
+                at(t, "inputSchema", "properties").putObject("note").put("type", "string");
+                ((com.fasterxml.jackson.databind.node.ArrayNode) at(t, "inputSchema").get("required")).add("note");
+            }).kind()).isEqualTo(Kind.CHANGED);
+            assertThat(toolChange(t -> at(t, "inputSchema", "properties").putObject("note").put("type", "string")
+                    .put("default", "x")).kind()).as("a default changes what is sent").isEqualTo(Kind.CHANGED);
+            assertThat(toolChange(t -> at(t, "inputSchema", "properties").putObject("note").putArray("anyOf")
+                    .addObject().put("type", "string").put("default", "x")).kind()).as("a default inside")
+                    .isEqualTo(Kind.CHANGED);
+            assertThat(toolChange(t -> {
+                at(t, "inputSchema", "properties").putObject("note").put("type", "string");
+                at(t, "inputSchema", "properties", "symbol").put("type", "number");
+            }).kind()).isEqualTo(Kind.CHANGED);
+            assertThat(toolChange(t -> {
+                at(t, "inputSchema", "properties").putObject("note").put("type", "string");
+                at(t, "inputSchema").put("additionalProperties", false);
+            }).kind()).isEqualTo(Kind.CHANGED);
+            assertThat(toolChange(t -> {
+                at(t, "inputSchema", "properties").putObject("note").put("type", "string");
+                at(t, "inputSchema", "properties").remove("lines");
+            }).kind()).as("an input taken away").isEqualTo(Kind.CHANGED);
+            assertThat(toolChange(t -> {
+                at(t, "inputSchema", "properties").putObject("note").put("type", "string");
+                t.putObject("outputSchema").put("type", "string");
+            })).isEqualTo(new Result(Kind.CHANGED, List.of("outputSchema", "inputSchema"), List.of()));
+            assertThat(toolChange(t -> at(t, "inputSchema").remove("properties")).kind()).isEqualTo(Kind.CHANGED);
+        }
+
+        @Test
+        @DisplayName("build order step 83: an input added to a tool that had none keeps its label")
+        void firstInput() {
+            ObjectNode none = tool();
+            at(none, "inputSchema").remove("properties");
+            at(none, "inputSchema").remove("required");
+            ObjectNode one = none.deepCopy();
+            at(one, "inputSchema").putObject("properties").putObject("limit").put("type", "integer");
+            assertThat(DefinitionChange.classify("TOOL", TOOL_V1, none.toString(), TOOL_V1, one.toString()))
+                    .isEqualTo(new Result(Kind.INPUT_ADDED, List.of("inputSchema"), List.of(), List.of("limit")));
         }
 
         @Test
@@ -186,12 +244,14 @@ class DefinitionChangeTest {
         }
 
         @Test
-        @DisplayName("wording and a change together are a change, naming what isn't wording first, then the wording")
+        @DisplayName("wording and a change together are a change, naming what isn't wording first, then the wording; "
+                + "wording and an added input are an added input")
         void both() {
             assertThat(toolChange(t -> {
                 t.put("description", "New.");
                 at(t, "inputSchema", "properties").putObject("note").put("type", "string");
-            })).isEqualTo(new Result(Kind.CHANGED, List.of("inputSchema", "description"), List.of()));
+            })).isEqualTo(new Result(Kind.INPUT_ADDED, List.of("inputSchema", "description"), List.of(),
+                    List.of("note")));
             assertThat(toolChange(t -> {
                 t.put("title", "Orders");
                 t.put("description", "New.");
@@ -274,6 +334,9 @@ class DefinitionChangeTest {
             ObjectNode now = tool();
             now.putArray("icons").addObject().put("src", "https://x.example/i.png");
             at(now, "inputSchema", "properties").putObject("note").put("type", "string");
+            assertThat(DefinitionChange.classify("TOOL", TOOL_V1, tool().toString(), "mcp.tool/2", now.toString()))
+                    .isEqualTo(new Result(Kind.INPUT_ADDED, List.of("inputSchema"), List.of(), List.of("note")));
+            at(now, "inputSchema", "properties", "symbol").put("type", "number");
             assertThat(DefinitionChange.classify("TOOL", TOOL_V1, tool().toString(), "mcp.tool/2", now.toString()))
                     .isEqualTo(new Result(Kind.CHANGED, List.of("inputSchema"), List.of()));
             ObjectNode worded = tool();

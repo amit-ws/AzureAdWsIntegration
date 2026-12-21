@@ -4,9 +4,12 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeMap;
 
 /**
  * The label of one tool or skill: what it does, and which of its inputs say what it acts on.
@@ -15,6 +18,10 @@ import java.util.Optional;
  * so the same label works for every request: at run time the value is read from the live call and compared with the
  * person's task. Roles are generic on purpose ({@code target}, {@code quantity}, {@code recipient}); {@code side} is
  * the direction of a change (one of the directions the door's config pack names).
+ *
+ * <p>Since build order step 83 a label also says what each of the tool's other inputs is for ({@link #inputs}): a
+ * call that gives a value to an input the label doesn't understand waits for the person, and a value its label doesn't
+ * allow is refused ({@link #uncovered}, {@link #notAllowed}).
  *
  * <p>Labels are loaded and checked by {@code ToolLabelCatalog}; this record itself does no checking, so it can also
  * be built directly in tests.
@@ -30,6 +37,9 @@ import java.util.Optional;
  * @param outsideContent true when the result carries content from outside (for example internet news), which may
  *                       contain instructions planted by someone else
  * @param note          for people: what the tool is and where the label's evidence came from
+ * @param inputs        what each other input is for, by input name (build order step 83); the inputs above are left
+ *                      out, since their checks say what they are for
+ * @param pinned        for each {@link LabelRole#PINNED} input, the one value a call may give it
  */
 public record ToolLabel(
         CapabilityType type,
@@ -41,7 +51,140 @@ public record ToolLabel(
         String quantityArg,
         String recipientArg,
         boolean outsideContent,
-        String note) {
+        String note,
+        Map<String, LabelRole> inputs,
+        Map<String, String> pinned) {
+
+    /**
+     * Keeps the roles in input-name order, without the inputs the label's own checks read (their checks say what they
+     * are for), blank names or missing roles; a fixed value only for an input whose role is {@link LabelRole#PINNED}.
+     */
+    public ToolLabel {
+        List<String> checks = checkedOf(targetArg, sideArg, quantityArg, recipientArg);
+        TreeMap<String, LabelRole> roles = new TreeMap<>();
+        if (inputs != null) {
+            inputs.forEach((input, role) -> {
+                if (input != null && !input.isBlank() && role != null && !checks.contains(input)) {
+                    roles.put(input, role);
+                }
+            });
+        }
+        TreeMap<String, String> fixed = new TreeMap<>();
+        if (pinned != null) {
+            pinned.forEach((input, value) -> {
+                if (value != null && roles.get(input) == LabelRole.PINNED) {
+                    fixed.put(input, value);
+                }
+            });
+        }
+        inputs = Collections.unmodifiableMap(roles);
+        pinned = Collections.unmodifiableMap(fixed);
+    }
+
+    /** A label that says nothing about the tool's other inputs. */
+    public ToolLabel(CapabilityType type, String name, ToolEffect effect, String targetArg, boolean targetIsList,
+                     String actionArg, String quantityArg, String recipientArg, boolean outsideContent, String note) {
+        this(type, name, effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg, outsideContent, note,
+                Map.of(), Map.of());
+    }
+
+    /** This label with these roles for its other inputs. */
+    public ToolLabel withInputs(Map<String, LabelRole> roles, Map<String, String> fixed) {
+        return new ToolLabel(type, name, effect, targetArg, targetIsList, sideArg, quantityArg, recipientArg,
+                outsideContent, note, roles, fixed);
+    }
+
+    /**
+     * What an input is for: the job of a check that reads it (what the call acts on, which way, how many, who
+     * receives it), else the role the label gives it; null when the label says nothing about it.
+     */
+    public LabelRole role(String input) {
+        if (input == null) {
+            return null;
+        }
+        if (input.equals(targetArg)) {
+            return LabelRole.TARGET;
+        }
+        if (input.equals(sideArg)) {
+            return LabelRole.ACTION;
+        }
+        if (input.equals(quantityArg)) {
+            return LabelRole.QUANTITY;
+        }
+        if (input.equals(recipientArg)) {
+            return LabelRole.RECIPIENT;
+        }
+        return inputs.get(input);
+    }
+
+    /**
+     * The inputs this call gives a value that the label doesn't understand (build order step 83, rule 45), in name
+     * order: an input the label says nothing about, or one whose role no check reads yet (see {@link LabelRole}). An
+     * input the call leaves out, or gives null, never counts: a tool that gains an optional input keeps working for
+     * the calls that don't use it.
+     */
+    public List<String> uncovered(Map<String, Object> arguments) {
+        List<String> checks = labelledArguments();
+        List<String> out = new ArrayList<>();
+        for (String input : given(arguments)) {
+            if (checks.contains(input)) {
+                continue;
+            }
+            LabelRole role = inputs.get(input);
+            if (role == null || !(role.understoodAlone() || role == LabelRole.PINNED || role == LabelRole.FORBIDDEN)) {
+                out.add(input);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * The inputs this call gives a value its label doesn't allow (build order step 83), in name order: any value in a
+     * {@link LabelRole#FORBIDDEN} input, and a value other than the fixed one in a {@link LabelRole#PINNED} input
+     * (compared as trimmed text, a decimal as plain text).
+     */
+    public List<String> notAllowed(Map<String, Object> arguments) {
+        List<String> checks = labelledArguments();
+        List<String> out = new ArrayList<>();
+        for (String input : given(arguments)) {
+            if (checks.contains(input)) {
+                continue;
+            }
+            LabelRole role = inputs.get(input);
+            if (role == LabelRole.FORBIDDEN || (role == LabelRole.PINNED
+                    && !Objects.equals(plainText(arguments.get(input)), pinned.get(input) == null ? null
+                    : pinned.get(input).trim()))) {
+                out.add(input);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /** The inputs a call gives a value, in name order. */
+    private static List<String> given(Map<String, Object> arguments) {
+        if (arguments == null || arguments.isEmpty()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, Object> e : arguments.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null) {
+                out.add(e.getKey());
+            }
+        }
+        Collections.sort(out);
+        return out;
+    }
+
+    /** The inputs the label's checks read, those named, in this order: target, action, quantity, recipient. */
+    private static List<String> checkedOf(String target, String action, String quantity, String recipient) {
+        List<String> out = new ArrayList<>(4);
+        for (String arg : new String[]{target, action, quantity, recipient}) {
+            if (arg != null) {
+                out.add(arg);
+            }
+        }
+        return List.copyOf(out);
+    }
 
     /**
      * Every target this call names, as trimmed text, with empty items dropped.
@@ -80,13 +223,7 @@ public record ToolLabel(
      * have would silently find nothing, so such a label must be treated as broken.
      */
     public List<String> labelledArguments() {
-        List<String> out = new ArrayList<>(4);
-        for (String arg : new String[]{targetArg, sideArg, quantityArg, recipientArg}) {
-            if (arg != null) {
-                out.add(arg);
-            }
-        }
-        return List.copyOf(out);
+        return checkedOf(targetArg, sideArg, quantityArg, recipientArg);
     }
 
     /**

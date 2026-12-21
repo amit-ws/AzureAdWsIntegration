@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.PinFormat;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
@@ -39,8 +40,20 @@ public final class LabelPack {
     /** The finance reference pack (the finance demo's tools and skills). */
     public static final String FINANCE = "intent/packs/finance/labels.json";
 
-    /** The only pack format version this loader understands. */
-    static final int FORMAT_VERSION = 2;
+    /**
+     * The pack format this gateway writes: 3 since build order step 83 (a tool's label may give its other inputs roles
+     * and fix a value for a pinned one). The loader also reads format 2, which has neither.
+     */
+    static final int FORMAT_VERSION = 3;
+
+    /** The format before input roles: still read, without them. */
+    static final int FORMAT_WITHOUT_INPUTS = 2;
+
+    /** The most inputs one label may give roles. */
+    static final int MAX_INPUTS = 64;
+
+    /** The longest value a label may fix for a pinned input. */
+    static final int MAX_PINNED_LENGTH = 256;
 
     /** How a version fingerprint looks: 43 characters of unpadded base64url (a SHA-256 digest). */
     private static final Pattern PIN = Pattern.compile("[A-Za-z0-9_-]{43}");
@@ -171,6 +184,16 @@ public final class LabelPack {
         m.put("outsideContent", label.outsideContent());
         m.put("riskTier", riskTier == null ? null : riskTier.name());
         m.put("note", label.note());
+        // Build order step 83: the other inputs' roles and fixed values, only when there are any, so a label that
+        // gives none keeps the content (and digest) it always had.
+        if (!label.inputs().isEmpty()) {
+            Map<String, Object> roles = new LinkedHashMap<>();
+            label.inputs().forEach((input, role) -> roles.put(input, role.name()));
+            m.put("inputs", roles);
+        }
+        if (!label.pinned().isEmpty()) {
+            m.put("pinned", new LinkedHashMap<>(label.pinned()));
+        }
         return new String(CanonicalJson.bytes(m), java.nio.charset.StandardCharsets.UTF_8);
     }
 
@@ -202,7 +225,8 @@ public final class LabelPack {
                     String pinFormat, String pin, ToolEffect effect,
                     String targetArg, Boolean targetIsList,
                     String sideArg, String quantityArg, String recipientArg,
-                    Boolean outsideContent, LabelRiskTier riskTier, String note) {
+                    Boolean outsideContent, LabelRiskTier riskTier, String note,
+                    Map<String, LabelRole> inputs, Map<String, String> pinned) {
     }
 
     /**
@@ -224,8 +248,9 @@ public final class LabelPack {
         }
 
         List<String> problems = new ArrayList<>();
-        if (file.version() == null || file.version() != FORMAT_VERSION) {
-            problems.add("version must be " + FORMAT_VERSION + " (found " + file.version() + ")");
+        if (file.version() == null || (file.version() != FORMAT_VERSION && file.version() != FORMAT_WITHOUT_INPUTS)) {
+            problems.add("version must be " + FORMAT_VERSION + " or " + FORMAT_WITHOUT_INPUTS + " (found "
+                    + file.version() + ")");
         }
         if (file.pack() == null || !PACK_ID.matcher(file.pack()).matches()) {
             problems.add("pack must be a short id: lower-case letters, digits and '-', starting with a letter");
@@ -249,6 +274,11 @@ public final class LabelPack {
                 continue;
             }
             List<String> own = check(r);
+            if (file.version() != null && file.version() == FORMAT_WITHOUT_INPUTS
+                    && (r.inputs() != null || r.pinned() != null)) {
+                own = new ArrayList<>(own);
+                own.add("inputs and pinned need format " + FORMAT_VERSION);
+            }
             own.forEach(p -> problems.add(where + ": " + p));
             if (!own.isEmpty()) {
                 continue;
@@ -263,7 +293,8 @@ public final class LabelPack {
             }
             out.add(new PackLabel(r.protocol(), r.owner(), r.key(), r.pinFormat(), r.pin(), r.riskTier(),
                     new ToolLabel(r.type(), r.name(), r.effect(), r.targetArg(), Boolean.TRUE.equals(r.targetIsList()),
-                            r.sideArg(), r.quantityArg(), r.recipientArg(), r.outsideContent(), r.note())));
+                            r.sideArg(), r.quantityArg(), r.recipientArg(), r.outsideContent(), r.note(),
+                            r.inputs(), r.pinned())));
         }
 
         if (!problems.isEmpty()) {
@@ -377,6 +408,7 @@ public final class LabelPack {
         if (list && r.targetArg() == null) {
             p.add("targetIsList needs a targetArg");
         }
+        checkInputs(p, r, used);
 
         // Roles must make sense for what the capability is and does.
         if (r.type() == CapabilityType.SKILL) {
@@ -413,6 +445,46 @@ public final class LabelPack {
             }
         }
         return p;
+    }
+
+    /**
+     * Build order step 83: the roles of a tool's other inputs. Exact input names, none an input whose role a check
+     * already gives (target, side, quantity or recipient), every one with a role, at most {@link #MAX_INPUTS}; a fixed
+     * value for every pinned input and for nothing else, plain and short.
+     */
+    private static void checkInputs(List<String> p, RawLabel r, Set<String> fieldArgs) {
+        Map<String, LabelRole> inputs = r.inputs() == null ? Map.of() : r.inputs();
+        Map<String, String> pinned = r.pinned() == null ? Map.of() : r.pinned();
+        if (r.type() == CapabilityType.SKILL && (!inputs.isEmpty() || !pinned.isEmpty())) {
+            p.add("a skill carries only free text, so it can't give inputs roles");
+            return;
+        }
+        if (inputs.size() > MAX_INPUTS) {
+            p.add("inputs may give at most " + MAX_INPUTS + " inputs roles");
+        }
+        for (Map.Entry<String, LabelRole> e : new java.util.TreeMap<>(inputs).entrySet()) {
+            String input = e.getKey();
+            if (!isPlainVisible(input)) {
+                p.add("inputs must name each input exactly: plain visible characters only, no spaces");
+                continue;
+            }
+            if (fieldArgs.contains(input)) {
+                p.add("input '" + input + "' already has its role from the label's checks; leave it out of inputs");
+            } else if (e.getValue() == null) {
+                p.add("input '" + input + "' has no role");
+            } else if (e.getValue() == LabelRole.PINNED && pinned.get(input) == null) {
+                p.add("input '" + input + "' is pinned, so pinned must give its one value");
+            }
+        }
+        for (Map.Entry<String, String> e : new java.util.TreeMap<>(pinned).entrySet()) {
+            if (inputs.get(e.getKey()) != LabelRole.PINNED) {
+                p.add("pinned gives a value for '" + e.getKey() + "', which inputs doesn't mark PINNED");
+            } else if (e.getValue() == null || e.getValue().isBlank() || e.getValue().length() > MAX_PINNED_LENGTH
+                    || !e.getValue().equals(e.getValue().strip())) {
+                p.add("the pinned value of '" + e.getKey() + "' must be plain text of 1 to " + MAX_PINNED_LENGTH
+                        + " characters, with no spaces around it");
+            }
+        }
     }
 
     private static boolean exactName(List<String> p, String field, String value) {

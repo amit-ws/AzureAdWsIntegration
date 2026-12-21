@@ -41,8 +41,10 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li><b>Reviewed:</b> the description, and the wording inside its input shape, of the version its label was
  *       approved for. Wording the approved version doesn't have (a new input's description) is left out, never shown
  *       unreviewed. The input shape itself is the one it declares now: a tool whose inputs changed counts as unknown
- *       until approved again, so nothing runs on the new inputs unreviewed.</li>
- *   <li><b>Title:</b> only while its label decides (unchanged, or changed in wording only), and the approved one.</li>
+ *       until approved again, so nothing runs on the new inputs unreviewed; one that only gained optional inputs keeps
+ *       its label (build order step 83), and a call that uses a new input asks the person first.</li>
+ *   <li><b>Title:</b> only while its label decides (unchanged, changed in wording only, or only gained optional
+ *       inputs), and the approved one.</li>
  *   <li><b>Output shape:</b> only while its label decides, when the shape it declares now is the approved one (wording
  *       aside), and every answer of this version checked so far matched it, at least one: the library turns an answer
  *       without a matching structured part into an error once a shape is listed.</li>
@@ -124,7 +126,8 @@ public class ApprovedWording implements ToolListing {
      * A reviewed tool as agents are shown it: the approved description, the input shape it declares now with the
      * approved wording, and its approved title and output shape where they may be shown.
      *
-     * @param decides whether its label decides steps (unchanged, or changed in wording only)
+     * @param decides whether its label decides steps (unchanged, changed in wording only, or only gained optional
+     *                inputs)
      * @param checked whether every answer of the version declared now matched its output shape, at least one
      */
     static View reviewed(CapabilityDescriptor d, JsonNode approved, boolean decides, boolean checked) {

@@ -71,11 +71,13 @@
       "intent-loop": "The same call repeated",
       "intent-handover": "Work handed to another agent",
       "intent-unlabelled-value": "An unreviewed tool passing on an address or an amount",
+      "intent-input-not-allowed": "A value the tool's review doesn't allow",
       "intent-unlabelled": "A tool with no label",
       "intent-change-in-research": "A change in a request for information",
       "intent-change-not-confirmed": "A change to confirm",
       "intent-any-send": "Anything sent",
       "intent-call-budget": "The request's step allowance",
+      "intent-uncovered-input": "An input nobody has reviewed",
       "intent-add-offered": "A value to add to the request",
       "intent-question-or-condition": "A question or a condition"
     },

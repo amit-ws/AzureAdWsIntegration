@@ -26,6 +26,10 @@ import java.util.TreeSet;
  *       named, never reviewed by this answer.</li>
  *   <li><b>WORDING</b>: only its wording differs: texts an agent reads, never what it takes, returns, claims or needs.
  *       It keeps working, and agents get the approved wording until someone approves the new text.</li>
+ *   <li><b>INPUT_ADDED</b> (build order step 83): a tool only gained optional inputs, perhaps with new wording: inputs
+ *       a call may leave out, with no default the server would apply to calls that leave them out, and nothing else
+ *       about its inputs changed. It keeps working for the calls that leave them out; its label gives the new inputs no
+ *       role, so a call that uses one asks the person (rule 45) until someone approves the tool again.</li>
  *   <li><b>CHANGED</b>: anything else differs (inputs, output shape, hints, modes, security, signers). It counts as
  *       unknown, a change and a send, until someone approves it again.</li>
  *   <li><b>UNCLEAR</b>: either version can't be read, or its format isn't one this gateway knows: the stricter answer,
@@ -44,11 +48,11 @@ public final class DefinitionChange {
 
     /** The kinds of answer, strictest last. */
     public enum Kind {
-        SAME, FORMAT, WORDING, CHANGED, UNCLEAR;
+        SAME, FORMAT, WORDING, INPUT_ADDED, CHANGED, UNCLEAR;
 
         /** Whether a label approved for the other version still decides for this one. */
         public boolean labelDecides() {
-            return this == SAME || this == FORMAT || this == WORDING;
+            return this == SAME || this == FORMAT || this == WORDING || this == INPUT_ADDED;
         }
 
         /** The kind as stored beside a stale label: only the kinds a stale label can have. */
@@ -74,12 +78,18 @@ public final class DefinitionChange {
      *                  again), then the wording ones, each group in name order, so a new description that came with
      *                  the change is named too; empty for SAME, FORMAT and UNCLEAR
      * @param newlyKept for FORMAT, the members the newer format keeps that the approved version's format didn't
+     * @param addedInputs for INPUT_ADDED, the optional inputs the tool gained, in name order; empty otherwise
      */
-    public record Result(Kind kind, List<String> parts, List<String> newlyKept) {
+    public record Result(Kind kind, List<String> parts, List<String> newlyKept, List<String> addedInputs) {
 
         public Result {
             parts = parts == null ? List.of() : List.copyOf(parts);
             newlyKept = newlyKept == null ? List.of() : List.copyOf(newlyKept);
+            addedInputs = addedInputs == null ? List.of() : List.copyOf(addedInputs);
+        }
+
+        public Result(Kind kind, List<String> parts, List<String> newlyKept) {
+            this(kind, parts, newlyKept, List.of());
         }
 
         static Result of(Kind kind) {
@@ -167,6 +177,8 @@ public final class DefinitionChange {
         Set<String> schemaMembers = SCHEMA_MEMBERS.getOrDefault(kind, Set.of());
         List<String> wording = new ArrayList<>();
         List<String> changed = new ArrayList<>();
+        List<String> grew = new ArrayList<>();
+        List<String> added = new ArrayList<>();
         for (String name : names(approved, now)) {
             JsonNode a = approved.get(name);
             JsonNode b = now.get(name);
@@ -176,8 +188,14 @@ public final class DefinitionChange {
             if (wordingMembers.contains(name)) {
                 wording.add(name);
             } else if (schemaMembers.contains(name)) {
-                if (equalOrBothMissing(stripSchema(a), stripSchema(b))) {
+                JsonNode sa = stripSchema(a);
+                JsonNode sb = stripSchema(b);
+                List<String> gained = "TOOL".equals(kind) && "inputSchema".equals(name) ? optionalAdded(sa, sb) : null;
+                if (equalOrBothMissing(sa, sb)) {
                     wording.add(name);
+                } else if (gained != null) {
+                    grew.add(name);
+                    added.addAll(gained);
                 } else {
                     changed.add(name);
                 }
@@ -193,8 +211,14 @@ public final class DefinitionChange {
         }
         if (!changed.isEmpty()) {
             List<String> all = new ArrayList<>(changed);
+            all.addAll(grew);
             all.addAll(wording);
             return new Result(Kind.CHANGED, all, List.of());
+        }
+        if (!grew.isEmpty()) {
+            List<String> all = new ArrayList<>(grew);
+            all.addAll(wording);
+            return new Result(Kind.INPUT_ADDED, all, List.of(), new TreeSet<>(added).stream().toList());
         }
         return new Result(Kind.WORDING, wording, List.of());
     }
@@ -405,6 +429,78 @@ public final class DefinitionChange {
         a.fieldNames().forEachRemaining(names::add);
         b.fieldNames().forEachRemaining(names::add);
         return names;
+    }
+
+    /**
+     * Build order step 83: the inputs an input shape gained, when that is all that changed (wording already left out):
+     * every input it had is there unchanged, each new one may be left out (not required) and declares no default the
+     * server would apply when a call leaves it out, and the rest of the shape (what it requires, its type, any rule
+     * about extra inputs) is the same. Null otherwise, and when nothing was added.
+     */
+    static List<String> optionalAdded(JsonNode approved, JsonNode now) {
+        if (approved == null || now == null || !approved.isObject() || !now.isObject()) {
+            return null;
+        }
+        JsonNode had = approved.has("properties") ? approved.get("properties") : NODES.objectNode();
+        JsonNode has = now.get("properties");
+        if (!had.isObject() || has == null || !has.isObject()) {
+            return null;
+        }
+        for (Iterator<String> it = had.fieldNames(); it.hasNext(); ) {
+            String input = it.next();
+            if (!had.get(input).equals(has.get(input))) {
+                return null;
+            }
+        }
+        ObjectNode restBefore = ((ObjectNode) approved).deepCopy();
+        restBefore.remove("properties");
+        ObjectNode restNow = ((ObjectNode) now).deepCopy();
+        restNow.remove("properties");
+        if (!restBefore.equals(restNow)) {
+            return null;
+        }
+        Set<String> required = new TreeSet<>();
+        JsonNode req = now.get("required");
+        if (req != null && req.isArray()) {
+            req.forEach(r -> required.add(r.asText()));
+        }
+        List<String> added = new ArrayList<>();
+        for (Iterator<Map.Entry<String, JsonNode>> it = has.fields(); it.hasNext(); ) {
+            Map.Entry<String, JsonNode> e = it.next();
+            if (had.has(e.getKey())) {
+                continue;
+            }
+            if (required.contains(e.getKey()) || mentionsDefault(e.getValue())) {
+                return null;
+            }
+            added.add(e.getKey());
+        }
+        return added.isEmpty() ? null : added;
+    }
+
+    /**
+     * Whether a new input's schema has a "default" anywhere in it, which a server may apply to calls that leave the
+     * input out. Read strictly: a member of that name at any depth counts, even an inner input called "default".
+     */
+    private static boolean mentionsDefault(JsonNode schema) {
+        if (schema == null) {
+            return false;
+        }
+        if (schema.isObject()) {
+            for (Iterator<Map.Entry<String, JsonNode>> it = schema.fields(); it.hasNext(); ) {
+                Map.Entry<String, JsonNode> e = it.next();
+                if ("default".equals(e.getKey()) || mentionsDefault(e.getValue())) {
+                    return true;
+                }
+            }
+        } else if (schema.isArray()) {
+            for (JsonNode item : schema) {
+                if (mentionsDefault(item)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean equalOrBothMissing(JsonNode a, JsonNode b) {

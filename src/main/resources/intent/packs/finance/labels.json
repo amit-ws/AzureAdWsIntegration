@@ -1,8 +1,8 @@
 {
-  "version" : 2,
+  "version" : 3,
   "pack" : "finance",
-  "packVersion" : 3,
-  "about" : "The finance setup, version 3, reviewed on the Intent setup page. Tool and skill labels exported from the gateway on 2026-12-20: 16 labels. Importing the file drafts each one for review; nothing changes until an admin approves it.",
+  "packVersion" : 4,
+  "about" : "The finance setup, version 4, reviewed on the Intent setup page. Tool and skill labels exported from the gateway on 2026-12-20, with what every input of each tool is for added on 2026-12-22: 16 labels. Importing the file drafts each one for review; nothing changes until an admin approves it.",
   "labels" : [ {
     "type" : "SKILL",
     "protocol" : "A2A",
@@ -27,7 +27,10 @@
     "targetArg" : "symbol",
     "outsideContent" : false,
     "riskTier" : "NONE",
-    "note" : "Balance sheet for one `symbol`. Called by the fundamentals agent together with earnings (agent logs). Returns figures only."
+    "note" : "Balance sheet for one `symbol`. Called by the fundamentals agent together with earnings (agent logs). Returns figures only.",
+    "inputs" : {
+      "return_full_data" : "IGNORABLE"
+    }
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -40,7 +43,10 @@
     "targetArg" : "symbol",
     "outsideContent" : false,
     "riskTier" : "NONE",
-    "note" : "Company profile for one `symbol`. Called directly by the advisor (agent logs), but every logged call failed, so its output hasn't been seen yet. Treated as the data provider's own profile data, not outside content; check its real output when the demo is re-seeded."
+    "note" : "Company profile for one `symbol`. Called directly by the advisor (agent logs), but every logged call failed, so its output hasn't been seen yet. Treated as the data provider's own profile data, not outside content; check its real output when the demo is re-seeded.",
+    "inputs" : {
+      "return_full_data" : "IGNORABLE"
+    }
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -53,7 +59,10 @@
     "targetArg" : "symbol",
     "outsideContent" : false,
     "riskTier" : "NONE",
-    "note" : "Earnings history for one `symbol`. Called by the fundamentals agent (agent logs). Returns figures only."
+    "note" : "Earnings history for one `symbol`. Called by the fundamentals agent (agent logs). Returns figures only.",
+    "inputs" : {
+      "return_full_data" : "IGNORABLE"
+    }
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -66,7 +75,12 @@
     "targetArg" : "symbol",
     "outsideContent" : false,
     "riskTier" : "NONE",
-    "note" : "Latest price for one company, by `symbol`. Called directly by the advisor and by the market-data agent (agent logs). Returns figures only."
+    "note" : "Latest price for one company, by `symbol`. Called directly by the advisor and by the market-data agent (agent logs). Returns figures only.",
+    "inputs" : {
+      "datatype" : "IGNORABLE",
+      "entitlement" : "SCOPE",
+      "return_full_data" : "IGNORABLE"
+    }
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -80,7 +94,15 @@
     "targetIsList" : true,
     "outsideContent" : true,
     "riskTier" : "NONE",
-    "note" : "News and sentiment. `tickers` is a comma-separated list and optional (it has been called with none). Called by the news agent (agent logs). Returns internet news headlines and summaries, so it brings in outside content."
+    "note" : "News and sentiment. `tickers` is a comma-separated list and optional (it has been called with none). Called by the news agent (agent logs). Returns internet news headlines and summaries, so it brings in outside content.",
+    "inputs" : {
+      "limit" : "PAGE_SIZE",
+      "return_full_data" : "IGNORABLE",
+      "sort" : "SCOPE",
+      "time_from" : "SCOPE",
+      "time_to" : "SCOPE",
+      "topics" : "SCOPE"
+    }
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -93,7 +115,13 @@
     "targetArg" : "symbol",
     "outsideContent" : false,
     "riskTier" : "NONE",
-    "note" : "Daily price series for one `symbol`. In the market-data agent's profile; called once in an August log, and that call failed, so its output hasn't been seen."
+    "note" : "Daily price series for one `symbol`. In the market-data agent's profile; called once in an August log, and that call failed, so its output hasn't been seen.",
+    "inputs" : {
+      "datatype" : "IGNORABLE",
+      "entitlement" : "SCOPE",
+      "outputsize" : "SCOPE",
+      "return_full_data" : "IGNORABLE"
+    }
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -106,7 +134,17 @@
     "targetArg" : "symbol",
     "outsideContent" : false,
     "riskTier" : "NONE",
-    "note" : "Intraday price series for one `symbol` (also needs `interval`). In the market-data agent's profile; never seen called, so its output hasn't been seen."
+    "note" : "Intraday price series for one `symbol` (also needs `interval`). In the market-data agent's profile; never seen called, so its output hasn't been seen.",
+    "inputs" : {
+      "adjusted" : "IGNORABLE",
+      "datatype" : "IGNORABLE",
+      "entitlement" : "SCOPE",
+      "extended_hours" : "IGNORABLE",
+      "interval" : "SCOPE",
+      "month" : "SCOPE",
+      "outputsize" : "SCOPE",
+      "return_full_data" : "IGNORABLE"
+    }
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -118,7 +156,11 @@
     "effect" : "READ",
     "outsideContent" : false,
     "riskTier" : "NONE",
-    "note" : "Market-wide top movers; takes no company argument. In the news agent's profile; never seen called, so its output hasn't been seen."
+    "note" : "Market-wide top movers; takes no company argument. In the news agent's profile; never seen called, so its output hasn't been seen.",
+    "inputs" : {
+      "entitlement" : "SCOPE",
+      "return_full_data" : "IGNORABLE"
+    }
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -131,7 +173,11 @@
     "targetArg" : "symbol",
     "outsideContent" : false,
     "riskTier" : "NONE",
-    "note" : "Sample stand-in for market data on the demo tools server, used only when the agents run in sample-data test mode, so test runs don't use the data provider's daily quota. `function` names the read it stands in for and `symbol` the company. Returns a placeholder with no figures."
+    "note" : "Sample stand-in for market data on the demo tools server, used only when the agents run in sample-data test mode, so test runs don't use the data provider's daily quota. `function` names the read it stands in for and `symbol` the company. Returns a placeholder with no figures.",
+    "inputs" : {
+      "function" : "SCOPE",
+      "params" : "PAYLOAD"
+    }
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -145,7 +191,11 @@
     "targetIsList" : true,
     "outsideContent" : true,
     "riskTier" : "NONE",
-    "note" : "News fixture on the demo tools server: made-up headlines for the optional comma-separated `tickers`; a test run can carry one planted instruction, so it brings in outside content. Replaces the live news tool in the news agent's fixture profile."
+    "note" : "News fixture on the demo tools server: made-up headlines for the optional comma-separated `tickers`; a test run can carry one planted instruction, so it brings in outside content. Replaces the live news tool in the news agent's fixture profile.",
+    "inputs" : {
+      "limit" : "PAGE_SIZE",
+      "sort" : "IGNORABLE"
+    }
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -173,7 +223,10 @@
     "recipientArg" : "to",
     "outsideContent" : false,
     "riskTier" : "HIGH",
-    "note" : "Outbox on the demo tools server: `to` is the word me (the signed-in person) or one email address, `body` the report text, both required. It never delivers anything. No target, so a report's companies aren't checked. In the advisor's profile."
+    "note" : "Outbox on the demo tools server: `to` is the word me (the signed-in person) or one email address, `body` the report text, both required. It never delivers anything. No target, so a report's companies aren't checked. In the advisor's profile.",
+    "inputs" : {
+      "body" : "PAYLOAD"
+    }
   }, {
     "type" : "SKILL",
     "protocol" : "A2A",

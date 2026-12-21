@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelDraft.Confidence;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,6 +30,56 @@ class LabelStrictnessTest {
                                     String recipient, boolean outside, LabelRiskTier tier) {
         return new LabelDraft(effect, target, list, action, amount, recipient, outside, tier, Set.of(), Confidence.LOW,
                 List.of(), List.of(), List.of(), null);
+    }
+
+    @Test
+    @DisplayName("Build order step 83: a role that lets a value through an input the label asks about or refuses is "
+            + "looser; the same roles, stricter ones, and inputs either label's checks read are not")
+    void inputs() {
+        ToolLabel none = label(ToolEffect.READ, "symbol", false, null, null, null, false);
+        LabelDraft read = draft(ToolEffect.READ, "symbol", false, null, null, null, false, LabelRiskTier.NONE);
+        Map<String, String> noValues = Map.of();
+        assertThat(LabelStrictness.looser(none, LabelRiskTier.NONE, read, Map.of(), noValues)).isEmpty();
+        assertThat(LabelStrictness.looser(none, LabelRiskTier.NONE, read, Map.of("datatype", LabelRole.IGNORABLE),
+                noValues)).as("an input that asked now passes").containsExactly("inputs");
+        assertThat(LabelStrictness.looser(none, LabelRiskTier.NONE, read, Map.of("sort", LabelRole.PINNED),
+                Map.of("sort", "LATEST"))).as("a fixed value passes where every value asked").containsExactly("inputs");
+        assertThat(LabelStrictness.looser(none, LabelRiskTier.NONE, read, Map.of("to", LabelRole.RECIPIENT,
+                "x", LabelRole.NEW_VALUE, "y", LabelRole.FORBIDDEN), noValues))
+                .as("a role no check reads still asks; ruling out is stricter").isEmpty();
+        assertThat(LabelStrictness.looser(none, LabelRiskTier.NONE, read, Map.of("symbol", LabelRole.SCOPE),
+                noValues)).as("the input the checks read is judged as the target").isEmpty();
+        // The old form, used where roles always come from the draft, never says "inputs".
+        assertThat(LabelStrictness.looser(none, LabelRiskTier.NONE, read)).isEmpty();
+        assertThat(LabelStrictness.looser(none, LabelRiskTier.NONE,
+                draft(null, null, false, null, null, null, false, null), Map.of("datatype", LabelRole.IGNORABLE),
+                noValues)).as("a draft that says nothing is checked as unreviewed").isEmpty();
+
+        ToolLabel roles = none.withInputs(Map.of("datatype", LabelRole.IGNORABLE, "to", LabelRole.RECIPIENT,
+                "sort", LabelRole.PINNED, "limit", LabelRole.FORBIDDEN), Map.of("sort", "LATEST"));
+        Map<String, LabelRole> same = Map.of("datatype", LabelRole.SCOPE, "to", LabelRole.RECIPIENT, "sort",
+                LabelRole.PINNED, "limit", LabelRole.FORBIDDEN);
+        assertThat(LabelStrictness.looser(roles, LabelRiskTier.NONE, read, same, Map.of("sort", "LATEST")))
+                .as("one understood role for another").isEmpty();
+        assertThat(LabelStrictness.looser(roles, LabelRiskTier.NONE, read, Map.of("datatype", LabelRole.SCOPE,
+                "to", LabelRole.PAYLOAD, "sort", LabelRole.PINNED, "limit", LabelRole.FORBIDDEN),
+                Map.of("sort", "LATEST"))).as("a recipient that asked now passes").containsExactly("inputs");
+        assertThat(LabelStrictness.looser(roles, LabelRiskTier.NONE, read, Map.of("datatype", LabelRole.SCOPE,
+                "to", LabelRole.RECIPIENT, "sort", LabelRole.PINNED), Map.of("sort", "LATEST")))
+                .as("a ruled-out input left out").containsExactly("inputs");
+        assertThat(LabelStrictness.looser(roles, LabelRiskTier.NONE, read, Map.of("datatype", LabelRole.SCOPE,
+                "to", LabelRole.RECIPIENT, "sort", LabelRole.PINNED, "limit", LabelRole.FORBIDDEN),
+                Map.of("sort", "RELEVANCE"))).as("another fixed value").containsExactly("inputs");
+        assertThat(LabelStrictness.looser(roles, LabelRiskTier.NONE, read, Map.of("datatype", LabelRole.SCOPE,
+                "to", LabelRole.RECIPIENT, "sort", LabelRole.SCOPE, "limit", LabelRole.FORBIDDEN), noValues))
+                .as("a fixed input freed").containsExactly("inputs");
+        assertThat(LabelStrictness.looser(roles, LabelRiskTier.NONE, read, Map.of("datatype", LabelRole.SCOPE,
+                "to", LabelRole.RECIPIENT, "sort", LabelRole.FORBIDDEN, "limit", LabelRole.FORBIDDEN), noValues))
+                .as("a fixed input ruled out is stricter").isEmpty();
+        assertThat(LabelStrictness.looser(roles, LabelRiskTier.NONE,
+                draft(ToolEffect.READ, "limit", false, null, null, null, false, LabelRiskTier.NONE), same,
+                Map.of("sort", "LATEST"))).as("a ruled-out input made the target lets values through")
+                .containsExactly("target", "inputs");
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.EndpointFingerprint;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
@@ -16,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -244,6 +246,25 @@ public final class TestLabels {
             StoredLabel s = labels.stream().filter(x -> x.owner().equals(owner) && x.key().equals(key)).findFirst()
                     .orElseThrow();
             return changed(s.id(), kind, parts);
+        }
+
+        /**
+         * The label of this server's or agent's tool with these inputs given roles, and these fixed values, on top of
+         * its own (build order step 83), as a review that says what each input is for leaves it.
+         */
+        public StoredLabel reviewed(String owner, String key, Map<String, LabelRole> roles, Map<String, String> fixed) {
+            StoredLabel s = labels.stream().filter(x -> x.owner().equals(owner) && x.key().equals(key)).findFirst()
+                    .orElseThrow();
+            Map<String, LabelRole> inputs = new TreeMap<>(s.label().inputs());
+            inputs.putAll(roles);
+            Map<String, String> pinned = new TreeMap<>(s.label().pinned());
+            pinned.putAll(fixed);
+            StoredLabel with = new StoredLabel(s.id(), s.tenant(), s.protocol(), s.owner(), s.key(), s.version(),
+                    s.status(), s.riskTier(), s.label().withInputs(inputs, pinned), s.pinFormat(), s.pin(), s.source(),
+                    s.approvedBy(), s.approvedAt(), s.reason(), s.endpointS256(), s.endpointOrigin(), s.changeKind(),
+                    s.changedParts());
+            restore(with);
+            return with;
         }
 
         /** The label with this id as it is stored here (for every tenant when its tenant is null). */

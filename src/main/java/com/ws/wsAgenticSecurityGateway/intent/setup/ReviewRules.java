@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
@@ -41,10 +42,26 @@ public final class ReviewRules {
      * @param outsideContent true when the result may carry text someone else wrote
      * @param riskTier       none for a read, low, medium or high for a change or a handover, high for a send
      * @param note           a note for people, or null
+     * @param inputs         build order step 83: what the tool's other inputs are for, as the draft proposed them
+     * @param pinned         the one value of each pinned input
      */
     public record Proposed(ToolEffect effect, String targetArg, boolean targetIsList, String actionArg,
                            String quantityArg, String recipientArg, boolean outsideContent, LabelRiskTier riskTier,
-                           String note) {
+                           String note, Map<String, LabelRole> inputs, Map<String, String> pinned) {
+
+        /** A proposal that gives the tool's other inputs no roles. */
+        public Proposed(ToolEffect effect, String targetArg, boolean targetIsList, String actionArg,
+                        String quantityArg, String recipientArg, boolean outsideContent, LabelRiskTier riskTier,
+                        String note) {
+            this(effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg, outsideContent, riskTier, note,
+                    Map.of(), Map.of());
+        }
+
+        /** This proposal with these roles for the tool's other inputs. */
+        public Proposed withInputs(Map<String, LabelRole> roles, Map<String, String> fixed) {
+            return new Proposed(effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg, outsideContent,
+                    riskTier, note, roles, fixed);
+        }
 
         public Proposed {
             targetArg = blankToNull(targetArg);
@@ -52,6 +69,8 @@ public final class ReviewRules {
             quantityArg = blankToNull(quantityArg);
             recipientArg = blankToNull(recipientArg);
             note = blankToNull(note);
+            inputs = inputs == null ? Map.of() : Map.copyOf(inputs);
+            pinned = pinned == null ? Map.of() : Map.copyOf(pinned);
         }
 
         /** As the strictness check reads a draft. */
@@ -63,7 +82,7 @@ public final class ReviewRules {
         /** As a label of this kind, published under this name. */
         ToolLabel asLabel(CapabilityType type, String publishedName) {
             return new ToolLabel(type, publishedName, effect, targetArg, targetIsList, actionArg, quantityArg,
-                    recipientArg, outsideContent, note);
+                    recipientArg, outsideContent, note, inputs, pinned);
         }
     }
 
@@ -75,7 +94,51 @@ public final class ReviewRules {
         return new Proposed(d.getEffect() == null ? null : ToolEffect.valueOf(d.getEffect()), d.getTargetArg(),
                 d.isTargetIsList(), d.getActionArg(), d.getQuantityArg(), d.getRecipientArg(), d.isOutsideContent(),
                 d.getRiskTier() == null ? null : LabelRiskTier.valueOf(d.getRiskTier()),
-                d.getNote() == null || d.getNote().isBlank() ? null : d.getNote());
+                d.getNote() == null || d.getNote().isBlank() ? null : d.getNote(), draftedRoles(d.getRolesJson()),
+                Map.of());
+    }
+
+    /**
+     * Build order step 83: the roles a draft proposed for the tool's inputs, as a label keeps them: a format input
+     * counts as one that doesn't change what a call does; an input the drafter found no role for gets none, so a call
+     * that uses it asks the person. Only the drafter's own roles are taken: fixing an input to one value or ruling it
+     * out is a person's decision, never a draft's. Roles that can't be read give none (the stricter answer).
+     */
+    static Map<String, LabelRole> draftedRoles(String rolesJson) {
+        if (rolesJson == null || rolesJson.isBlank()) {
+            return Map.of();
+        }
+        Map<String, LabelRole> out = new LinkedHashMap<>();
+        try {
+            JsonNode roles = JSON.readTree(rolesJson);
+            if (roles == null || !roles.isArray()) {
+                return Map.of();
+            }
+            for (JsonNode r : roles) {
+                String input = r.path("input").asText(null);
+                String role = r.path("role").asText(null);
+                if (input == null || role == null || !r.path("role").isTextual()) {
+                    continue;
+                }
+                LabelRole kept = drafted(role);
+                if (kept != null) {
+                    out.put(input, kept);
+                }
+            }
+        } catch (Exception e) {
+            return Map.of();
+        }
+        return out;
+    }
+
+    /** A role the drafter proposes, as a label keeps it; null for any other word. */
+    private static LabelRole drafted(String role) {
+        for (LabelDraft.Role r : LabelDraft.Role.values()) {
+            if (r.name().equals(role)) {
+                return r == LabelDraft.Role.FORMAT ? LabelRole.IGNORABLE : LabelRole.valueOf(r.name());
+            }
+        }
+        return null;
     }
 
     /**
@@ -199,7 +262,8 @@ public final class ReviewRules {
             "list", "whether that input is a list",
             "action", "the input saying which way the change goes",
             "amount", "the input with the amount",
-            "recipient", "the input naming who receives it");
+            "recipient", "the input naming who receives it",
+            "inputs", "what its other inputs are for");
 
     /** The parts in words, joined: "its risk and the input it acts on". */
     static String words(List<String> parts) {

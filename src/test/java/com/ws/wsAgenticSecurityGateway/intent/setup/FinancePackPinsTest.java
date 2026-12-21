@@ -1,6 +1,10 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.DeclaredCapability;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
@@ -9,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -79,5 +84,40 @@ class FinancePackPinsTest {
         long moved = OfflinePins.pinsOf("broker", changed).items().stream()
                 .filter(d -> !d.pin().equals(before.get(d.upstreamKey()))).count();
         assertThat(moved).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("every input of every finance tool has a role (build order step 83), so a call that uses all of "
+            + "them is never asked about an input")
+    void everyInputHasARole() throws IOException {
+        LabelPack pack = LabelPack.load(LabelPack.FINANCE);
+        ObjectMapper json = new ObjectMapper();
+        int inputs = 0;
+        for (LabelPack.PackLabel p : pack.labels()) {
+            if (p.type() != CapabilityType.TOOL) {
+                assertThat(p.label().inputs()).as("a skill gives no input roles").isEmpty();
+                continue;
+            }
+            JsonNode tool = null;
+            for (JsonNode t : json.readTree(read(SAVED.get(p.owner()))).path("tools")) {
+                if (p.key().equals(t.path("name").asText())) {
+                    tool = t;
+                }
+            }
+            assertThat(tool).as("a saved declaration for %s", p.label().name()).isNotNull();
+            ToolLabel label = p.label();
+            Map<String, Object> everything = new HashMap<>();
+            for (Iterator<String> it = tool.path("inputSchema").path("properties").fieldNames(); it.hasNext(); ) {
+                String input = it.next();
+                assertThat(label.role(input)).as("the role of %s's input %s", label.name(), input).isNotNull();
+                everything.put(input, "x");
+                inputs++;
+            }
+            assertThat(label.uncovered(everything)).as("inputs of %s nobody reviewed", label.name()).isEmpty();
+            assertThat(label.notAllowed(everything)).as("inputs of %s not allowed", label.name()).isEmpty();
+            assertThat(label.inputs().keySet()).as("roles of %s for inputs it has", label.name())
+                    .isSubsetOf(everything.keySet());
+        }
+        assertThat(inputs).isEqualTo(44);
     }
 }

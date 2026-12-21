@@ -201,8 +201,8 @@ class SetupServiceDbTest {
         setup.reconcile(tenant, null, null, Instant.now());
         assertThat(open(tenant)).isEmpty();
 
-        // Two broker tools change: one in wording only, one gets a new input.
-        keep(tenant, "broker", withNewInput(changed("broker", "market_data"), "send_report"));
+        // Two broker tools change: one in wording only, one gets a new input every call must give.
+        keep(tenant, "broker", withNewInput(changed("broker", "market_data"), "send_report", true));
         upkeep.upkeep(tenant);
         setup.reconcile(tenant, "MCP", "broker", Instant.now());
         assertThat(store.deciding(tenant).size()).as("the tool with a new input decides nothing").isEqualTo(15);
@@ -222,14 +222,49 @@ class SetupServiceDbTest {
         assertThat(view.draft(tenant, blocked).orElseThrow()).containsEntry("change", "CHANGED");
     }
 
-    /** An owner's saved tool list (as given) with one tool given a new input. */
-    private static String withNewInput(String saved, String tool) {
+    @Test
+    void aToolThatOnlyGainedAnOptionalInputStillDecidesAndItsDraftSaysSo() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        setup.reconcile(tenant, null, null, Instant.now());
+        devSeed.seed(tenant);
+        setup.reconcile(tenant, null, null, Instant.now());
+
+        keep(tenant, "broker", withNewInput(declarations("broker"), "market_data", false));
+        upkeep.upkeep(tenant);
+        setup.reconcile(tenant, "MCP", "broker", Instant.now());
+        assertThat(store.deciding(tenant).size()).as("its label still decides").isEqualTo(16);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> owners = (List<Map<String, Object>>) view.queues(tenant).get("owners");
+        assertThat(owners).filteredOn(q -> "broker".equals(q.get("server"))).singleElement()
+                .satisfies(q -> assertThat(q).containsEntry("changedInputs", 1).containsEntry("changedBlocked", 0)
+                        .containsEntry("changedWording", 0));
+        assertThat(owners).filteredOn(q -> !"broker".equals(q.get("server")))
+                .allSatisfy(q -> assertThat(q).containsEntry("changedInputs", 0));
+        List<Map<String, Object>> broker = view.drafts(tenant, "MCP", "broker");
+        assertThat(broker).extracting(m -> m.get("name")).containsExactly("market_data");
+        assertThat(broker.get(0)).containsEntry("change", "INPUT_ADDED")
+                .containsEntry("changedParts", List.of("inputs"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> now = (Map<String, Object>) view.draft(tenant,
+                UUID.fromString((String) broker.get(0).get("id"))).orElseThrow().get("now");
+        assertThat(now).containsEntry("state", "inputAdded").containsEntry("text", "It only gained inputs a call may "
+                + "leave out since its label was approved. Its label still decides; a step that uses a new input is "
+                + "asked about until an admin approves it again.");
+    }
+
+    /** An owner's saved tool list (as given) with one tool given a new input, required by every call or not. */
+    private static String withNewInput(String saved, String tool, boolean required) {
         try {
             JsonNode tree = JSON.readTree(saved);
             for (JsonNode t : tree.path("tools")) {
                 if (tool.equals(t.path("name").asText())) {
                     ((ObjectNode) t.path("inputSchema")).withObject("properties").putObject("note")
                             .put("type", "string");
+                    if (required) {
+                        ((ObjectNode) t.path("inputSchema")).withArray("required").add("note");
+                    }
                     return JSON.writeValueAsString(tree);
                 }
             }

@@ -39,6 +39,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.TypedWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
@@ -121,7 +122,8 @@ class IntentFactsServiceTest {
             MOVERS, new ToolLabel(CapabilityType.TOOL, MOVERS, ToolEffect.READ, null, false, null, null, null, false, "n"),
             ORDER, new ToolLabel(CapabilityType.TOOL, ORDER, ToolEffect.WRITE, "symbol", false, "side", "quantity", null,
                     false, "n"),
-            SEND, new ToolLabel(CapabilityType.TOOL, SEND, ToolEffect.SEND, null, false, null, null, "to", false, "n"),
+            SEND, new ToolLabel(CapabilityType.TOOL, SEND, ToolEffect.SEND, null, false, null, null, "to", false, "n")
+                    .withInputs(Map.of("body", LabelRole.PAYLOAD), Map.of()),
             SKILL, new ToolLabel(CapabilityType.SKILL, SKILL, ToolEffect.READ, null, false, null, null, null, true, "n"),
             CHANGE_SKILL, new ToolLabel(CapabilityType.SKILL, CHANGE_SKILL, ToolEffect.WRITE, "symbol", false, "side",
                     "quantity", null, false, "n"),
@@ -1136,6 +1138,72 @@ class IntentFactsServiceTest {
                 .as("no labelled inputs: nothing to break").containsEntry(IntentFacts.LABEL_BROKEN, false);
         assertThat(logs.list.stream().filter(e -> e.getFormattedMessage().contains("names inputs the tool doesn't have")))
                 .hasSize(1);
+    }
+
+    @Test
+    @DisplayName("Build order step 83: an input of a reviewed tool its review says nothing about asks (rule 45), and "
+            + "only when the step gives it a value; the label's own checks and inputs understood alone ask nothing")
+    void uncoveredInput() {
+        givenTask(research("TSLA"));
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", null))))
+                .as("an input left out, or given null, asks nothing")
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, false).containsEntry(IntentFacts.INPUT_NOT_ALLOWED, false)
+                .containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", "US"))))
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, true).containsEntry(IntentFacts.INPUT_NOT_ALLOWED, false)
+                .containsEntry(IntentFacts.REASON_CODE, "INPUT_NOT_REVIEWED")
+                .containsEntry(IntentFacts.REASON, "this step uses the input 'region' of the tool, which nobody has "
+                        + "said what it's for");
+
+        fake.put(labels.get(NEWS).withInputs(Map.of("limit", LabelRole.PAGE_SIZE, "sort", LabelRole.IGNORABLE,
+                "region", LabelRole.SCOPE, "company", LabelRole.TARGET), Map.of()));
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", "US", "limit", 5, "sort", "LATEST"))))
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, false).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "company", "TSLA", "b", 1, "c", 2, "d", 3, "e", 4))))
+                .as("a role no check reads yet isn't understood alone; at most four inputs are named")
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, true)
+                .containsEntry(IntentFacts.REASON, "this step uses the inputs 'b', 'c', 'company', 'd' and 1 more of "
+                        + "the tool, which nobody has said what it's for");
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "b", 1, "c", 2))))
+                .containsEntry(IntentFacts.REASON, "this step uses the inputs 'b' and 'c' of the tool, which nobody "
+                        + "has said what it's for");
+
+        assertThat(facts(hop(CapabilityType.SKILL, SKILL, args("input", "News for TSLA", "extra", "x"))))
+                .as("a skill carries free text: its inputs have no roles")
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, false).containsEntry(IntentFacts.INPUT_NOT_ALLOWED, false);
+        assertThat(facts(tool("github_create_issue", args("title", "x"))))
+                .as("a tool nobody reviewed is asked about as a whole, not input by input")
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, false).containsEntry(IntentFacts.INPUT_NOT_ALLOWED, false);
+    }
+
+    @Test
+    @DisplayName("Build order step 83: a value a tool's review doesn't allow is refused: any value in an input it rules "
+            + "out, or another value in a fixed input; the fixed value, or leaving either out, is fine")
+    void inputNotAllowed() {
+        givenTask(research("TSLA"));
+        fake.put(labels.get(NEWS).withInputs(Map.of("sort", LabelRole.PINNED, "limit", LabelRole.FORBIDDEN),
+                Map.of("sort", "LATEST")));
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA"))))
+                .containsEntry(IntentFacts.INPUT_NOT_ALLOWED, false).containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "sort", " LATEST "))))
+                .as("the fixed value, spaces around it aside")
+                .containsEntry(IntentFacts.INPUT_NOT_ALLOWED, false).containsEntry(IntentFacts.UNCOVERED_INPUT, false)
+                .containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        for (Object other : List.of("RELEVANCE", "latest", List.of("LATEST"), 1)) {
+            assertThat(facts(tool(NEWS, args("tickers", "TSLA", "sort", other)))).as("sort %s", other)
+                    .containsEntry(IntentFacts.INPUT_NOT_ALLOWED, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "INPUT_NOT_ALLOWED")
+                    .containsEntry(IntentFacts.REASON, "this step gives the input 'sort' of the tool a value its "
+                            + "review doesn't allow");
+        }
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "limit", ""))))
+                .as("an input the review rules out, with any value")
+                .containsEntry(IntentFacts.INPUT_NOT_ALLOWED, true);
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "limit", 5, "sort", "TOP", "region", "US"))))
+                .as("a value not allowed is named before an input nobody reviewed: the block beats the ask")
+                .containsEntry(IntentFacts.INPUT_NOT_ALLOWED, true).containsEntry(IntentFacts.UNCOVERED_INPUT, true)
+                .containsEntry(IntentFacts.REASON, "this step gives the inputs 'limit' and 'sort' of the tool a value "
+                        + "its review doesn't allow");
     }
 
     @Test

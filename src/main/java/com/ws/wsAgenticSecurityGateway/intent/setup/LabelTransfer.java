@@ -218,7 +218,8 @@ public class LabelTransfer {
         ToolLabel l = s.label();
         return new LabelPack.RawLabel(l.type(), s.protocol(), s.owner(), s.key(), l.name(), s.pinFormat(), s.pin(),
                 l.effect(), l.targetArg(), l.targetIsList() ? Boolean.TRUE : null, l.sideArg(), l.quantityArg(),
-                l.recipientArg(), l.outsideContent(), tier, l.note());
+                l.recipientArg(), l.outsideContent(), tier, l.note(), l.inputs().isEmpty() ? null : l.inputs(),
+                l.pinned().isEmpty() ? null : l.pinned());
     }
 
     static String about(String day, int written, int raised, int leftOut) {

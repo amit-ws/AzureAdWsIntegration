@@ -117,7 +117,7 @@ class LabelStoreDbTest {
         assertThat(all).allSatisfy(l -> {
             assertThat(l.status()).isEqualTo(LabelStatus.APPROVED);
             assertThat(l.version()).isEqualTo(1);
-            assertThat(l.source()).isEqualTo("pack:finance/3");
+            assertThat(l.source()).isEqualTo("pack:finance/4");
             assertThat(l.approvedBy()).isEqualTo(DevSeed.ACTOR);
             assertThat(l.approvedAt()).isNotNull();
             assertThat(l.reason()).contains("Finance reference pack").contains("approved automatically");
@@ -549,6 +549,40 @@ class LabelStoreDbTest {
     }
 
     @Test
+    void aToolThatOnlyGainedAnOptionalInputKeepsDecidingAndSaysSoUntilItIsBack() {
+        String tenant = tenant();
+        keepFinance(tenant, Map.of());
+        devSeed.seed(tenant);
+        StoredLabel order = label(tenant, "broker", "place_order");
+
+        keep(tenant, "broker", withNewInput("place_order", true, false));
+        assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(1, 0, 0));
+        IntentLabelEntity added = row(tenant, "broker", "place_order");
+        assertThat(added.getStatus()).isEqualTo("STALE");
+        assertThat(added.getChangeKind()).isEqualTo("INPUT_ADDED");
+        assertThat(added.getChangedParts()).isEqualTo("inputSchema,description");
+        StoredLabel now = label(tenant, "broker", "place_order");
+        assertThat(now.changeKind()).isEqualTo("INPUT_ADDED");
+        assertThat(now.decides()).isTrue();
+        assertThat(now.changedSinceApproval()).isFalse();
+        assertThat(catalog.findByKey(tenant, CapabilityType.TOOL, "broker", "place_order"))
+                .as("a tool that only gained an optional input still decides").isPresent();
+        assertThat(catalog.changedByKey(tenant, CapabilityType.TOOL, "broker", "place_order")).isEmpty();
+        assertThat(catalog.deciding(tenant)).anyMatch(l -> l.id().equals(order.id()));
+        assertThat(now.label().uncovered(Map.of("symbol", "MSFT", "side", "BUY", "quantity", 1))).isEmpty();
+        assertThat(now.label().uncovered(Map.of("symbol", "MSFT", "note", "x"))).containsExactly("note");
+        assertThat(last(tenant, order.id()).getReason()).isEqualTo("This tool gained inputs after its label was "
+                + "approved (note), which a call may leave out. The label still applies to calls that leave them "
+                + "out; a call that uses one asks the person until someone approves the tool again.");
+        assertThat(upkeep.upkeep(tenant)).as("nothing is flagged twice").isEqualTo(new LabelUpkeep.Result(0, 0, 0));
+
+        keep(tenant, "broker", declarations("broker", null));
+        assertThat(upkeep.upkeep(tenant)).isEqualTo(new LabelUpkeep.Result(0, 1, 0));
+        assertThat(row(tenant, "broker", "place_order").getStatus()).isEqualTo("APPROVED");
+        assertThat(row(tenant, "broker", "place_order").getChangeKind()).isNull();
+    }
+
+    @Test
     void aToolWhoseHintsChangedCountsAsUnknownButItsTitleAloneIsWording() {
         String tenant = tenant();
         keepFinance(tenant, Map.of());
@@ -909,12 +943,20 @@ class LabelStoreDbTest {
 
     /** The broker's declarations with one tool given a new input (and, when {@code alsoWording}, new wording). */
     private static String withNewInput(String tool, boolean alsoWording) {
+        return withNewInput(tool, alsoWording, true);
+    }
+
+    /** The broker's declarations with one tool given a new input, which every call must give or which may be left out. */
+    private static String withNewInput(String tool, boolean alsoWording, boolean required) {
         try {
             JsonNode tree = JSON.readTree(read(SAVED.get("broker")));
             for (JsonNode t : tree.path("tools")) {
                 if (tool.equals(t.path("name").asText())) {
                     ObjectNode schema = (ObjectNode) t.path("inputSchema");
                     schema.withObject("properties").putObject("note").put("type", "string");
+                    if (required) {
+                        schema.withArray("required").add("note");
+                    }
                     if (alsoWording) {
                         ((ObjectNode) t).put("description", t.path("description").asText() + " Changed.");
                     }

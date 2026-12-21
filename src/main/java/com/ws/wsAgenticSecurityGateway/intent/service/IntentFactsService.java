@@ -791,7 +791,8 @@ public class IntentFactsService {
                         boolean unknownTool, boolean unmarked, boolean handover, OffTask off, boolean sendNotAsked,
                         boolean changeInReadOnly, boolean changeNotConfirmed, boolean anySend,
                         ValueScan.Result scan, boolean unlabelledValue, String loopKey, boolean marksOutsideContent,
-                        MessageScanner.Result carried, Clause.Mood mood, boolean pastedValue) {
+                        MessageScanner.Result carried, Clause.Mood mood, boolean pastedValue,
+                        List<String> uncovered, List<String> notAllowed) {
     }
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
@@ -845,11 +846,18 @@ public class IntentFactsService {
         // text in it. A broken label's values can't be told, and an unreviewed tool's card has no value to type.
         boolean pastedValue = label != null && !broken && pastedValue(effect, label, hop.arguments(), spec, envelope,
                 kinds);
+        // Build order step 83 (rule 45): a reviewed tool's call that gives a value to an input its label doesn't
+        // understand asks the person, and a value its label doesn't allow is refused. A broken label's roles can't be
+        // trusted, and an unreviewed tool is asked about as a whole.
+        boolean rolesApply = label != null && !broken && type == CapabilityType.TOOL;
+        List<String> uncovered = rolesApply ? label.uncovered(hop.arguments()) : List.of();
+        List<String> notAllowed = rolesApply ? label.notAllowed(hop.arguments()) : List.of();
         return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
                 sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ,
                 changes && spec.mode() == TaskMode.WRITE, sends, scan, unknownTool && scan.flagged(),
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
-                readByKind || unlabelled || label.outsideContent(), carried, mood, pastedValue);
+                readByKind || unlabelled || label.outsideContent(), carried, mood, pastedValue, uncovered,
+                notAllowed);
     }
 
     /**
@@ -1011,10 +1019,12 @@ public class IntentFactsService {
         facts.put(IntentFacts.HANDOVER, s.handover());
         facts.put(IntentFacts.HANDOVER_VALUES, s.carried().carried());
         facts.put(IntentFacts.UNLABELLED_VALUE, s.unlabelledValue());
+        facts.put(IntentFacts.INPUT_NOT_ALLOWED, !s.notAllowed().isEmpty()); // build order step 83
+        facts.put(IntentFacts.UNCOVERED_INPUT, !s.uncovered().isEmpty()); // build order step 83, rule 45
         Reason reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.carried(), s.unlabelledValue(), s.scan(), s.changeInReadOnly(), s.changeNotConfirmed(),
-                s.anySend(), addWhy, budgetReached, s.mood()), words);
+                s.anySend(), addWhy, budgetReached, s.mood(), s.uncovered(), s.notAllowed()), words);
         putReason(facts, notReadWhy(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
@@ -1448,7 +1458,7 @@ public class IntentFactsService {
                        boolean handover, boolean unmarked, MessageScanner.Result carried,
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInReadOnly,
                        boolean changeNotConfirmed, boolean anySend, Reason addWhy, boolean budgetReached,
-                       Clause.Mood mood) {
+                       Clause.Mood mood, List<String> uncovered, List<String> notAllowed) {
     }
 
     /**
@@ -1478,7 +1488,10 @@ public class IntentFactsService {
         }
     }
 
-    /** The reason, in rule order: wrong place, send not asked, off task, loop, handover, unlabelled value, the asks. */
+    /**
+     * The reason, in rule order: wrong place, send not asked, off task, loop, handover, unlabelled value, a value the
+     * tool's review doesn't allow, then the asks in their cards' order.
+     */
     private Reason firstReason(Hop hop, Why w, Wording words) {
         if (wrongPlace(hop)) {
             return words.reason(ReasonCode.WORDS_WRONG_PLACE);
@@ -1524,8 +1537,14 @@ public class IntentFactsService {
                     : words.reason(ReasonCode.UNREVIEWED_PASSES_VALUES,
                     fills("tool", unreviewed.text(), "kinds", kinds(w.scan().kinds())));
         }
+        if (!w.notAllowed().isEmpty()) {
+            return words.reason(ReasonCode.INPUT_NOT_ALLOWED, fills("inputs", inputNames(w.notAllowed())));
+        }
         if (w.unlabelled()) {
             return unreviewed;
+        }
+        if (!w.uncovered().isEmpty()) {
+            return words.reason(ReasonCode.INPUT_NOT_REVIEWED, fills("inputs", inputNames(w.uncovered())));
         }
         // What the request only asked about, or asked for only on a condition (build order step 68), as its card says.
         if (w.mood() == Clause.Mood.CONDITION) {
@@ -1551,6 +1570,27 @@ public class IntentFactsService {
             return words.reason(ReasonCode.MORE_CALLS_NEEDED);
         }
         return words.reason(ReasonCode.ON_TASK);
+    }
+
+    /**
+     * Build order step 83: a tool's inputs as a reason names them: "the input 'a'", "the inputs 'a' and 'b'", up to
+     * four by name and then how many more. Input names are the tool's own words, never a value.
+     */
+    static String inputNames(List<String> inputs) {
+        List<String> named = new ArrayList<>();
+        for (String input : inputs) {
+            if (named.size() == 4) {
+                break;
+            }
+            named.add("'" + input + "'");
+        }
+        int more = inputs.size() - named.size();
+        if (more > 0) {
+            named.add(more + " more");
+        }
+        String list = named.size() == 1 ? named.get(0)
+                : String.join(", ", named.subList(0, named.size() - 1)) + " and " + named.get(named.size() - 1);
+        return (inputs.size() == 1 ? "the input " : "the inputs ") + list;
     }
 
     /** What the scan found, in plain words: "a", "a and b", "a, b and c", or the first two "and more". */

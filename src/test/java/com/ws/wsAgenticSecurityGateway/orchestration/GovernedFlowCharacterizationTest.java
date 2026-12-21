@@ -700,10 +700,18 @@ class GovernedFlowCharacterizationTest {
 
     /** An approved label saying this tool or skill reads, under the server or agent the registry gives it. */
     private void labelRead(com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType type, String name) {
+        // Build order step 83: the one input the tests' tool calls give ("title") is reviewed, as a search, so only
+        // what each test sets up asks.
+        labelRead(type, name, type == com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType.TOOL
+                ? Map.of("title", com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.QUERY) : Map.of());
+    }
+
+    private void labelRead(com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType type, String name,
+                           Map<String, com.ws.wsAgenticSecurityGateway.intent.model.LabelRole> roles) {
         com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel label =
                 new com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel(type, name,
                         com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect.READ, null, false, null, null, null,
-                        false, "test");
+                        false, "test").withInputs(roles, Map.of());
         Optional<CapabilityDescriptor> d = registryService.lookupByPublicName(name);
         if (d != null && d.isPresent()) {
             intentLabelStore.put(d.get().getServerConfigName(), d.get().getOriginalName(), label);
@@ -802,6 +810,30 @@ class GovernedFlowCharacterizationTest {
         assertThat(waiting.summary()).startsWith("[-33020]").contains("Waiting for the person to allow more lookups");
         assertThat(store.created).hasSize(1);
         assertThat(stepsUsed(intentRegistry)).isEqualTo(1);
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("Build order step 83: over the allowance with an input nobody reviewed, the step gets its own card "
+            + "(no 'continue?'), which runs only it if approved")
+    void hold_budgetAndUncoveredInput_ownCard() {
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
+        org.mockito.Mockito.doReturn(PolicyEvaluationResult.requireApproval(
+                Set.of(com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.CALL_BUDGET,
+                        com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.UNCOVERED_INPUT), 1L))
+                .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
+        intentProps.setMaxCalls(1);
+        intentRegistry.get(TASK_ID, java.time.Instant.now()).reserveStep();
+        labelRead(com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType.TOOL, TOOL_PUBLIC, Map.of());
+        givenTool();
+
+        McpSchema.CallToolResult held = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        assertThat(text(held)).startsWith("[-33020] Waiting for approval").doesNotContain("asked whether to continue");
+        assertThat(store.created).hasSize(1);
+        assertThat(store.created.get(0).kind()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.HoldKind.CALL);
+        assertThat(store.created.get(0).card())
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.HoldCard.UNCOVERED_INPUT);
+        assertThat(intentRegistry.get(TASK_ID, java.time.Instant.now()).budgetQuestionPending()).isFalse();
         verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 

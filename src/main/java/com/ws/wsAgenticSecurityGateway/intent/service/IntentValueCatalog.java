@@ -103,6 +103,10 @@ public final class IntentValueCatalog {
                 + "wording, so it counts as not reviewed until an admin approves it again."));
         e.add(yesNo(IntentFacts.UNLABELLED_VALUE, "An unreviewed tool whose inputs carry an email address, a phone "
                 + "number, a web link, an account number, an amount of money, or a recipient or destination, or couldn't be checked."));
+        e.add(yesNo(IntentFacts.INPUT_NOT_ALLOWED, "The step gives one of the tool's inputs a value its review "
+                + "doesn't allow: an input the review says must never be used, or a fixed input with another value."));
+        e.add(yesNo(IntentFacts.UNCOVERED_INPUT, "The step uses an input of a reviewed tool that the review doesn't "
+                + "say what it's for, such as one the tool gained after its review. The person is asked first."));
         e.add(yesNo(IntentFacts.HANDOVER, "A step handed to another assistant that nobody marked as acting only "
                 + "through the gateway, or that is unreviewed, or would change or send something, or whose message "
                 + "carries an address the request doesn't include or can't be checked."));

@@ -27,7 +27,9 @@ import java.util.UUID;
  * @param endpointS256   the fingerprint of the address of the server or agent the label was reviewed at
  * @param endpointOrigin that address's scheme://host[:port], for display (never the address itself)
  * @param changeKind     while Stale, how the tool or skill differs from the version the label was approved for
- *                       (engine plan, build order step 41): WORDING (the label still decides), CHANGED or UNCLEAR (it
+ *                       (engine plan, build order step 41): WORDING (the label still decides), INPUT_ADDED (build
+ *                       order step 83: it only gained optional inputs; the label still decides, and a call that uses
+ *                       a new input asks the person), CHANGED or UNCLEAR (it
  *                       decides nothing: the tool counts as unknown until approved again); null in any other state, and
  *                       on a Stale label not compared yet (it decides nothing until it is)
  * @param changedParts   while Stale, which parts differ, comma-separated, when that can be told; else null
@@ -39,6 +41,11 @@ public record StoredLabel(UUID id, String tenant, String protocol, String owner,
 
     /** While Stale: only the tool's wording changed (the label still decides). */
     public static final String WORDING = "WORDING";
+    /**
+     * While Stale: the tool only gained optional inputs (build order step 83). The label still decides; a call that
+     * uses a new input asks the person, since the label gives it no role.
+     */
+    public static final String INPUT_ADDED = "INPUT_ADDED";
     /** While Stale: the tool changed beyond wording (the label decides nothing). */
     public static final String CHANGED = "CHANGED";
     /** While Stale: whether it changed beyond wording can't be told (as CHANGED). */
@@ -54,11 +61,17 @@ public record StoredLabel(UUID id, String tenant, String protocol, String owner,
     }
 
     /**
-     * Whether the label decides steps: Approved, or Stale with only its tool's wording changed (build order step 41).
-     * A Stale label whose tool changed beyond wording, or not compared yet, decides nothing.
+     * Whether the label decides steps: Approved, or Stale with only its tool's wording changed (build order step 41)
+     * or only optional inputs added (build order step 83). A Stale label whose tool changed otherwise, or not compared
+     * yet, decides nothing.
      */
     public boolean decides() {
-        return status == LabelStatus.APPROVED || (status == LabelStatus.STALE && WORDING.equals(changeKind));
+        return status == LabelStatus.APPROVED || (status == LabelStatus.STALE && stillDecides(changeKind));
+    }
+
+    /** Whether a Stale label with this change still decides: only wording changed, or only optional inputs added. */
+    public static boolean stillDecides(String changeKind) {
+        return WORDING.equals(changeKind) || INPUT_ADDED.equals(changeKind);
     }
 
     /**
@@ -66,7 +79,7 @@ public record StoredLabel(UUID id, String tenant, String protocol, String owner,
      * Stale and not deciding. Its tool counts as unknown until someone approves it again.
      */
     public boolean changedSinceApproval() {
-        return status == LabelStatus.STALE && !WORDING.equals(changeKind);
+        return status == LabelStatus.STALE && !stillDecides(changeKind);
     }
 
     /** The name the gateway publishes the tool or skill under. */

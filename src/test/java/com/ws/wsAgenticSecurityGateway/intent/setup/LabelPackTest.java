@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
@@ -73,14 +74,14 @@ class LabelPackTest {
 
         @Test
         @DisplayName("loads cleanly: the 8 Alpha Vantage tools, the 4 demo tools and the 4 demo skills, as the "
-                + "finance setup's version 3, exported from the Intent setup page")
+                + "finance setup's version 4, exported from the Intent setup page")
         void loadsCleanly() {
             assertThat(pack.labels()).hasSize(16);
             assertThat(pack.labels().stream().filter(p -> p.type() == CapabilityType.TOOL)).hasSize(12);
             assertThat(pack.labels().stream().filter(p -> p.type() == CapabilityType.SKILL)).hasSize(4);
             assertThat(pack.id()).isEqualTo("finance");
-            assertThat(pack.packVersion()).isEqualTo(3);
-            assertThat(pack.source()).isEqualTo("pack:finance/3");
+            assertThat(pack.packVersion()).isEqualTo(4);
+            assertThat(pack.source()).isEqualTo("pack:finance/4");
             assertThat(pack.displayName()).isEqualTo("Finance reference pack");
         }
 
@@ -243,6 +244,103 @@ class LabelPackTest {
         }
     }
 
+    // ── Input roles (build order step 83) ───────────────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("what a tool's other inputs are for")
+    class InputRoles {
+
+        private String withInputs(String inputs) {
+            return GOOD_READ.substring(0, GOOD_READ.length() - 1) + "," + inputs + "}";
+        }
+
+        private String format3(String labels) {
+            return file(labels).replace("\"version\": 2", "\"version\": 3");
+        }
+
+        @Test
+        @DisplayName("format 3 reads each input's role and a fixed input's value into the label, and its content")
+        void read() {
+            LabelPack pack = parse(format3(withInputs("\"inputs\":{\"limit\":\"PAGE_SIZE\",\"region\":\"PINNED\","
+                    + "\"debug\":\"FORBIDDEN\"},\"pinned\":{\"region\":\"EU\"}")));
+            ToolLabel l = pack.labels().get(0).label();
+            assertThat(l.inputs()).containsExactlyInAnyOrderEntriesOf(Map.of("limit", LabelRole.PAGE_SIZE, "region",
+                    LabelRole.PINNED, "debug", LabelRole.FORBIDDEN));
+            assertThat(l.pinned()).containsExactlyEntriesOf(Map.of("region", "EU"));
+            assertThat(pack.labels().get(0).contentJson())
+                    .contains("\"inputs\":{\"debug\":\"FORBIDDEN\",\"limit\":\"PAGE_SIZE\",\"region\":\"PINNED\"}")
+                    .contains("\"pinned\":{\"region\":\"EU\"}");
+        }
+
+        @Test
+        @DisplayName("a label with no input roles keeps the content it always had, in either format")
+        void sameContentWithout() {
+            LabelPack.PackLabel two = parse(file(GOOD_READ)).labels().get(0);
+            LabelPack.PackLabel three = parse(format3(GOOD_READ)).labels().get(0);
+            assertThat(three.contentJson()).isEqualTo(two.contentJson()).doesNotContain("inputs")
+                    .doesNotContain("pinned");
+            assertThat(three.contentS256()).isEqualTo(two.contentS256());
+            LabelPack.PackLabel roles = parse(format3(withInputs("\"inputs\":{\"limit\":\"PAGE_SIZE\"}")))
+                    .labels().get(0);
+            assertThat(roles.contentS256()).isNotEqualTo(two.contentS256());
+        }
+
+        @Test
+        @DisplayName("format 2 can't carry input roles: they need format 3")
+        void needsFormat3() {
+            assertThatThrownBy(() -> parse(file(withInputs("\"inputs\":{\"limit\":\"PAGE_SIZE\"}"))))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("need format 3");
+            assertThatThrownBy(() -> parse(file(withInputs("\"pinned\":{}"))))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("need format 3");
+        }
+
+        @Test
+        @DisplayName("refused: a skill with roles, a checked input listed again, a missing role, an inexact name")
+        void refused() {
+            String skill = GOOD_SKILL.substring(0, GOOD_SKILL.length() - 1) + ",\"inputs\":{\"q\":\"QUERY\"}}";
+            assertThatThrownBy(() -> parse(format3(skill))).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("a skill carries only free text");
+            assertThatThrownBy(() -> parse(format3(withInputs("\"inputs\":{\"symbol\":\"SCOPE\"}"))))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("input 'symbol' already has its role from the label's checks");
+            assertThatThrownBy(() -> parse(format3(withInputs("\"inputs\":{\"limit\":null}"))))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("input 'limit' has no role");
+            assertThatThrownBy(() -> parse(format3(withInputs("\"inputs\":{\"page size\":\"PAGE_SIZE\"}"))))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("name each input exactly");
+            assertThatThrownBy(() -> parse(format3(withInputs("\"inputs\":{\"limit\":\"SOMETHING\"}"))))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+
+        @Test
+        @DisplayName("a fixed input needs its one value, and only a fixed input has one: plain, short, no spaces around")
+        void pinned() {
+            assertThatThrownBy(() -> parse(format3(withInputs("\"inputs\":{\"region\":\"PINNED\"}"))))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("input 'region' is pinned, so pinned must give its one value");
+            assertThatThrownBy(() -> parse(format3(withInputs("\"inputs\":{\"region\":\"SCOPE\"},"
+                    + "\"pinned\":{\"region\":\"EU\"}")))).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("pinned gives a value for 'region', which inputs doesn't mark PINNED");
+            for (String bad : List.of("\"\"", "\" EU\"", "\"" + "x".repeat(257) + "\"")) {
+                assertThatThrownBy(() -> parse(format3(withInputs("\"inputs\":{\"region\":\"PINNED\"},"
+                        + "\"pinned\":{\"region\":" + bad + "}")))).as(bad).isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("the pinned value of 'region' must be plain text");
+            }
+            assertThat(parse(format3(withInputs("\"inputs\":{\"region\":\"PINNED\"},\"pinned\":{\"region\":\""
+                    + "x".repeat(256) + "\"}"))).labels().get(0).label().pinned()).containsKey("region");
+        }
+
+        @Test
+        @DisplayName("at most 64 inputs get roles")
+        void most() {
+            StringBuilder many = new StringBuilder("\"inputs\":{");
+            for (int i = 0; i < 65; i++) {
+                many.append(i == 0 ? "" : ",").append("\"in").append(i).append("\":\"IGNORABLE\"");
+            }
+            assertThatThrownBy(() -> parse(format3(withInputs(many + "}")))).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("at most 64 inputs");
+        }
+    }
+
     // ── Names for people ────────────────────────────────────────────────────────────────────────────────
 
     @Test
@@ -317,9 +415,11 @@ class LabelPackTest {
         @DisplayName("wrong or missing format version, a bad pack id or version, or no labels → refused")
         void fileFields() {
             assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"version\": 2", "\"version\": 1")))
-                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 2");
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 3 or 2");
+            assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"version\": 2", "\"version\": 4")))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 3 or 2");
             assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"version\": 2, ", "")))
-                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 2");
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 3 or 2");
             assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"pack\": \"test\"", "\"pack\": \"Test Pack\"")))
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("pack must be a short id");
             assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"pack\": \"test\", ", "")))

@@ -166,7 +166,9 @@ public class IntentLabelEntity {
 
     /**
      * While the label is Stale, how its tool differs from the version it was approved for (engine plan, build order
-     * step 41): WORDING (only wording: the label still decides, and agents get the approved wording), CHANGED (the
+     * step 41): WORDING (only wording: the label still decides, and agents get the approved wording), INPUT_ADDED
+     * (build order step 83: it only gained optional inputs, so the label still decides, and a call that uses a new
+     * input asks the person), CHANGED (the
      * label decides nothing: the tool counts as unknown, a change and a send, until someone approves it again) or
      * UNCLEAR (that can't be told: as CHANGED). Null in any other state, and on a Stale label not compared yet, which
      * decides nothing until it is. Replaces the inputs-only flag of Step 40.
@@ -177,6 +179,14 @@ public class IntentLabelEntity {
     /** While Stale, which parts of the tool differ (comma-separated member names), when they can be told. */
     @Column(name = "changed_parts", length = 256)
     private String changedParts;
+
+    /**
+     * Build order step 83: what the tool's other inputs are for and the one value of each pinned input, as canonical
+     * JSON ({@code {"inputs":{name:role},"pinned":{name:value}}}), or null when the label gives its other inputs no
+     * roles. Part of the label's content, so its digest covers it.
+     */
+    @Column(name = "input_roles", columnDefinition = "text")
+    private String inputRoles;
 
     /** Optimistic lock: two changes to one label never both apply. */
     @Version

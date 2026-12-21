@@ -112,6 +112,18 @@ public final class IntentFacts {
      */
     public static final String UNLABELLED_VALUE = "intentUnlabelledValue";
     /**
+     * A step through a reviewed tool that gives a value to an input its label doesn't understand (build order step 83,
+     * rule 45): an input with no role, one the tool gained after its review, or one whose role needs it to be one of
+     * the label's own checked inputs. Asks the person, since nobody has said what that input does. An input the call
+     * leaves out asks nothing.
+     */
+    public static final String UNCOVERED_INPUT = "intentUncoveredInput";
+    /**
+     * A step through a reviewed tool that gives a value its label doesn't allow (build order step 83): an input marked
+     * never to be used, or a fixed input with another value. Blocks: the tool's review rules the call out.
+     */
+    public static final String INPUT_NOT_ALLOWED = "intentInputNotAllowed";
+    /**
      * The step's tool or skill was reviewed, but it changed beyond wording since (its inputs, output shape, hints, modes,
      * security or signers): its label decides nothing until an admin approves it again, so the step is also
      * {@link #UNLABELLED} (build order step 41). Read with it to tell the person the tool changed.

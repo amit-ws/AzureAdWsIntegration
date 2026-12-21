@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
@@ -16,6 +17,7 @@ import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -243,6 +245,68 @@ class LabelStoreTest {
     }
 
     @Test
+    @DisplayName("Build order step 83: a label's input roles are kept beside it in one canonical form and read back "
+            + "exactly; roles that can't be read make the whole row decide nothing")
+    void inputRoles() {
+        ToolLabel plain = new ToolLabel(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE", ToolEffect.READ, "symbol",
+                false, null, null, null, false, "n");
+        assertThat(LabelStore.inputRolesJson(plain)).as("no roles: kept as none, so the label reads as reviewed for "
+                + "them").isEqualTo("{\"inputs\":{}}");
+        assertThat(LabelStore.withStoredInputs(plain, "{\"inputs\":{}}").inputs()).isEmpty();
+        ToolLabel roles = plain.withInputs(Map.of("entitlement", LabelRole.SCOPE, "datatype", LabelRole.PINNED,
+                "symbol", LabelRole.TARGET), Map.of("datatype", "json"));
+        String kept = LabelStore.inputRolesJson(roles);
+        assertThat(kept).as("the label's own check is never kept twice; names in order")
+                .isEqualTo("{\"inputs\":{\"datatype\":\"PINNED\",\"entitlement\":\"SCOPE\"},"
+                        + "\"pinned\":{\"datatype\":\"json\"}}");
+        assertThat(LabelStore.inputRolesJson(plain.withInputs(Map.of("a", LabelRole.QUERY), Map.of())))
+                .isEqualTo("{\"inputs\":{\"a\":\"QUERY\"}}");
+        ToolLabel back = LabelStore.withStoredInputs(plain, kept);
+        assertThat(back).isEqualTo(roles);
+        assertThat(back.inputs()).containsExactlyInAnyOrderEntriesOf(Map.of("datatype", LabelRole.PINNED,
+                "entitlement", LabelRole.SCOPE));
+        assertThat(back.pinned()).containsExactlyInAnyOrderEntriesOf(Map.of("datatype", "json"));
+        assertThat(LabelStore.withStoredInputs(plain, null)).isSameAs(plain);
+        assertThat(LabelStore.withStoredInputs(plain, " ")).isSameAs(plain);
+
+        for (String bad : List.of("{bad", "[]", "{}", "{\"inputs\":[]}", "{\"inputs\":{\"a\":\"NOPE\"}}",
+                "{\"inputs\":{\"a\":1}}", "{\"inputs\":{\"a\":\"PINNED\"}}",
+                "{\"inputs\":{\"a\":\"PINNED\"},\"pinned\":[]}", "{\"inputs\":{\"a\":\"PINNED\"},\"pinned\":{\"a\":2}}",
+                "{\"inputs\":{\"a\":\"PINNED\"},\"pinned\":{\"b\":\"x\"}}")) {
+            assertThatThrownBy(() -> LabelStore.withStoredInputs(plain, bad)).as(bad)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        IntentLabelEntity good = row("GLOBAL_QUOTE", "APPROVED");
+        good.setInputRoles(kept);
+        IntentLabelEntity broken = row("TIME_SERIES_DAILY", "APPROVED");
+        broken.setInputRoles("{\"inputs\":{\"a\":\"PINNED\"}}");
+        when(labels.findByWsTenantNameAndStatusIn(eq(TENANT), anyCollection())).thenReturn(List.of(good, broken));
+        LabelStore.TenantLabels deciding = store(5000).deciding(TENANT);
+        assertThat(deciding.size()).as("the row whose roles can't be read decides nothing").isEqualTo(1);
+        assertThat(LabelStore.stored(good).label().inputs()).containsEntry("datatype", LabelRole.PINNED);
+        assertThat(LabelStore.stored(broken)).isNull();
+    }
+
+    @Test
+    @DisplayName("Build order step 83: a stale label decides while its tool's wording alone changed, or it only gained "
+            + "inputs a call may leave out; any other change makes it decide nothing and say the tool changed")
+    void staleByChange() {
+        for (String kind : List.of("WORDING", "INPUT_ADDED", "CHANGED", "UNCLEAR")) {
+            IntentLabelEntity e = row("GLOBAL_QUOTE", "STALE");
+            e.setChangeKind(kind);
+            e.setChangedParts("description");
+            StoredLabel s = LabelStore.stored(e);
+            boolean decides = kind.equals("WORDING") || kind.equals("INPUT_ADDED");
+            assertThat(s.decides()).as(kind).isEqualTo(decides);
+            assertThat(s.changedSinceApproval()).as(kind).isEqualTo(!decides);
+            when(labels.findByWsTenantNameAndStatusIn(eq(TENANT), anyCollection())).thenReturn(List.of(e));
+            LabelStore.TenantLabels read = store(5000).deciding(TENANT);
+            assertThat(read.size()).as(kind).isEqualTo(decides ? 1 : 0);
+        }
+    }
+
+    @Test
     @DisplayName("A change to a label of another tenant, or at another version, finds nothing to change")
     void notFoundOrMoved() {
         IntentLabelEntity e = row("GLOBAL_QUOTE", "DRAFT");
@@ -252,6 +316,30 @@ class LabelStoreTest {
         assertThat(store.approve(TENANT, e.getId(), 2, "a", LabelStore.ADMIN, "ok", null, null)).isFalse();
         verify(labels, never()).saveAndFlush(any());
         verify(events, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Build order step 83: a label approved for this version is drafted for its inputs only when it was "
+            + "written before inputs had roles and its tool declares an input none of its checks reads")
+    void inputsToReview() {
+        String def = "{\"name\":\"q\",\"inputSchema\":{\"properties\":{\"symbol\":{\"type\":\"string\"},"
+                + "\"datatype\":{\"type\":\"string\"}},\"required\":[\"symbol\"]}}";
+        IntentCapabilityDefinitionEntity kept = IntentCapabilityDefinitionEntity.builder().pin("p").definitionText(def)
+                .build();
+        IntentLabelEntity legacy = row("GLOBAL_QUOTE", "APPROVED");
+        assertThat(SetupService.inputsToReview(legacy, kept, "p")).as("written before roles; datatype asks").isTrue();
+        IntentLabelEntity none = row("GLOBAL_QUOTE", "APPROVED");
+        none.setInputRoles("{\"inputs\":{}}");
+        assertThat(SetupService.inputsToReview(none, kept, "p")).as("reviewed, with no roles given").isFalse();
+        String onlyTarget = "{\"name\":\"q\",\"inputSchema\":{\"properties\":{\"symbol\":{\"type\":"
+                + "\"string\"}}}}";
+        assertThat(SetupService.inputsToReview(legacy, IntentCapabilityDefinitionEntity.builder().pin("p")
+                .definitionText(onlyTarget).build(), "p")).as("every input is read by a check").isFalse();
+        assertThat(SetupService.inputsToReview(legacy, kept, "other")).as("not the version it declares now").isFalse();
+        assertThat(SetupService.inputsToReview(legacy, null, "p")).as("its declaration can't be read yet").isFalse();
+        IntentLabelEntity broken = row("GLOBAL_QUOTE", "APPROVED");
+        broken.setEffect("NOT_AN_EFFECT");
+        assertThat(SetupService.inputsToReview(broken, kept, "p")).as("a label that decides nothing").isFalse();
     }
 
     private static IntentLabelEntity row(String key, String status) {

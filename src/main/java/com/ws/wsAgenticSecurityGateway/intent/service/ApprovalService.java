@@ -1550,6 +1550,16 @@ public class ApprovalService {
         // Build order step 75: values the person named only in an earlier message are restated, never used silently.
         earlierWarning(earlierNamed(task, held != null && held.label() != null && values != null
                 ? held.label().targets(values) : List.of(), cardKinds), said, warned);
+        // Build order step 83: a card that asks about inputs nobody has reviewed shows each with the exact value this
+        // step gives it, so the person sees what they would approve, not only its name.
+        if (h.card() == HoldCard.UNCOVERED_INPUT && values != null) {
+            StoredLabel reviewed = held != null ? held : heldLabel(env, r);
+            if (reviewed != null && reviewed.label() != null) {
+                for (String input : reviewed.label().uncovered(values)) {
+                    warned.add(uncoveredWarning(input, values.get(input)));
+                }
+            }
+        }
         card.put("warnings", warned);
         Map<String, Object> retype = null;
         if (needsRetype(env) && r != null && r.args() != null && r.args().get(env.retypeArg()) != null) {
@@ -1816,6 +1826,7 @@ public class ApprovalService {
         return switch (card) {
             case CHANGED_TOOL -> "This uses a tool that changed since it was reviewed";
             case UNLABELLED -> "This uses a tool nobody has reviewed yet";
+            case UNCOVERED_INPUT -> "This uses an input of the tool nobody has reviewed";
             case CONDITION -> w.text(WordingKey.CARD_CONDITION);
             case QUESTION -> w.text(WordingKey.CARD_QUESTION);
             case CHANGE_IN_RESEARCH -> w.text(WordingKey.CARD_CHANGE_IN_READ);
@@ -1875,6 +1886,30 @@ public class ApprovalService {
         if (!earlier.isEmpty()) {
             warned.add(0, w.text(WordingKey.CARD_EARLIER_VALUE, Map.of("values", joined(earlier))));
         }
+    }
+
+    /** At most this many characters of a value a card shows in a sentence; the exact value stays in its details. */
+    static final int SHOWN_VALUE_MAX = 200;
+
+    /**
+     * One input nobody has reviewed, with the value this step gives it (build order step 83): text as it is, anything
+     * else as JSON, shortened past {@value #SHOWN_VALUE_MAX} characters.
+     */
+    static String uncoveredWarning(String input, Object value) {
+        String shown;
+        if (value instanceof String text) {
+            shown = text;
+        } else {
+            try {
+                shown = READER.writeValueAsString(value);
+            } catch (Exception e) {
+                shown = String.valueOf(value);
+            }
+        }
+        if (shown.codePointCount(0, shown.length()) > SHOWN_VALUE_MAX) {
+            shown = shown.substring(0, shown.offsetByCodePoints(0, SHOWN_VALUE_MAX)) + "\u2026";
+        }
+        return "Nobody has said what the input '" + input + "' is for. This step gives it: " + shown;
     }
 
     private static List<String> warnings(HoldEnvelope env, boolean question, Wording w) {

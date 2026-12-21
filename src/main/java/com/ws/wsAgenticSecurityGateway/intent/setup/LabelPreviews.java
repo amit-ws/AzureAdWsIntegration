@@ -144,7 +144,11 @@ public class LabelPreviews {
             if (address == null || !address.equals(p.getEndpointS256())) {
                 continue; // the server or agent is somewhere else now: the draft wasn't written for it
             }
-            return Optional.of(applied(p));
+            try {
+                return Optional.of(applied(p));
+            } catch (IllegalArgumentException e) {
+                continue; // a preview that can't be read previews nothing
+            }
         }
         return Optional.empty();
     }
@@ -152,9 +156,10 @@ public class LabelPreviews {
     /** The preview as the step's checks read it. */
     static Applied applied(IntentLabelPreviewEntity p) {
         CapabilityType type = CapabilityType.valueOf(p.getKind());
-        ToolLabel label = new ToolLabel(type, p.getPublishedName() != null ? p.getPublishedName() : p.getUpstreamKey(),
-                ToolEffect.valueOf(p.getEffect()), p.getTargetArg(), p.isTargetIsList(), p.getActionArg(),
-                p.getQuantityArg(), p.getRecipientArg(), p.isOutsideContent(), null);
+        ToolLabel label = LabelStore.withStoredInputs(new ToolLabel(type, p.getPublishedName() != null
+                ? p.getPublishedName() : p.getUpstreamKey(), ToolEffect.valueOf(p.getEffect()), p.getTargetArg(),
+                p.isTargetIsList(), p.getActionArg(), p.getQuantityArg(), p.getRecipientArg(), p.isOutsideContent(),
+                null), p.getInputRoles());
         return new Applied(p.getId(), label, LabelRiskTier.valueOf(p.getRiskTier()), p.getProtocol(),
                 p.getOwnerName(), p.getUpstreamKey());
     }
