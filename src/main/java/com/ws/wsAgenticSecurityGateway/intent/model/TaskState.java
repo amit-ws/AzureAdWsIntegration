@@ -46,6 +46,12 @@ public final class TaskState {
      * way then refuses instead of holding, and every later step of the request is refused (M1).
      */
     private final AtomicReference<String> stopCode = new AtomicReference<>();
+    /**
+     * Build order step 72: a newer message from the person in the same conversation ended the task while this state was
+     * in memory. Like a stop it refuses the task's later steps here even if the store couldn't be written, but it
+     * leaves its exact-action cards answerable.
+     */
+    private final AtomicBoolean superseded = new AtomicBoolean();
     /** How many of the task's steps were refused by a decision (M1); waits and faults aren't counted. */
     private final AtomicInteger refusals = new AtomicInteger();
     /** Serialises this task's hold decisions in this gateway (the pending cap and the same-call check). */
@@ -210,6 +216,19 @@ public final class TaskState {
     /** Whether the task was stopped while this state was in memory. */
     public boolean isStopped() {
         return stopCode.get() != null;
+    }
+
+    /**
+     * Build order step 72: the person's newer message ended the task. Returns true when this call marked it, false when
+     * it was already marked.
+     */
+    public boolean markSuperseded() {
+        return superseded.compareAndSet(false, true);
+    }
+
+    /** Whether the person's newer message ended the task while this state was in memory (step 72). */
+    public boolean isSuperseded() {
+        return superseded.get();
     }
 
     /** Why the task was stopped (the first stop's code), or null while it runs or when no code was given. */

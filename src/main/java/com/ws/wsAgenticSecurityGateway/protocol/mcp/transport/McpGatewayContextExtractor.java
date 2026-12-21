@@ -23,12 +23,16 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
     static final String TURN_ID_HEADER = "X-WS-Turn-Id";
     /** The console's earlier turn this turn finishes (build order step 71, "Finish the answer"). */
     static final String FINISHES_TURN_HEADER = "X-WS-Finishes-Turn";
+    /** The console's conversation (chat) the turn belongs to (build order step 72). */
+    static final String CONVERSATION_ID_HEADER = "X-WS-Conversation-Id";
+    /** When the console received the person's message, epoch milliseconds (build order step 72). */
+    static final String MESSAGE_AT_HEADER = "X-WS-Message-At";
 
     private static final Set<String> EXCLUDED_HEADERS = Set.of(
             "authorization", "cookie", "set-cookie",
             "proxy-authorization", "www-authenticate",
             // The person's words never go into the headers bag that policies and audit can read.
-            "x-ws-user-utterance", "x-ws-turn-id", "x-ws-finishes-turn"
+            "x-ws-user-utterance", "x-ws-turn-id", "x-ws-finishes-turn", "x-ws-conversation-id", "x-ws-message-at"
     );
 
     private final ClientAddress clientAddress;
@@ -97,6 +101,16 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
         String finishes = request.getHeader(FINISHES_TURN_HEADER);
         if (TurnWords.validTurnId(finishes)) {
             ctx.put(RequestAttributeKeys.FINISHES_TURN, finishes);
+        }
+        // Build order step 72: the turn's conversation and when its message came, each only when well-formed; the time
+        // only with a conversation (it orders a conversation's messages and means nothing on its own).
+        String conversation = request.getHeader(CONVERSATION_ID_HEADER);
+        if (TurnWords.validConversationId(conversation)) {
+            ctx.put(RequestAttributeKeys.CONVERSATION_ID, conversation);
+            Long messageAt = TurnWords.messageAt(request.getHeader(MESSAGE_AT_HEADER));
+            if (messageAt != null) {
+                ctx.put(RequestAttributeKeys.MESSAGE_AT, messageAt);
+            }
         }
 
         Map<String, String> httpHeaders = captureHttpHeaders(request);

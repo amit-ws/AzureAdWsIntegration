@@ -528,7 +528,7 @@ public class IntentFactsService {
     }
 
     /** Task-check answers whose steps the person may see: about the person's own task (owner checked first). */
-    private static final Set<String> FILED = Set.of("VALID", "STOPPED", "REVOKED", "EXPIRED");
+    private static final Set<String> FILED = Set.of("VALID", "STOPPED", "REVOKED", "SUPERSEDED", "EXPIRED");
 
     /**
      * Files the step that just ended in its task's step list, for the person's own screens (piece 13). Only a step
@@ -638,8 +638,13 @@ public class IntentFactsService {
             return invalid(hop, TaskCheck.Result.NONE.name(), noTaskReason(hop), null);
         }
         Instant checkedAt = Instant.now();
-        TaskCheck check = taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt,
-                executingApproval);
+        // Build order step 72: a request the person's newer message ended still allows the run of an exact action
+        // they approved on one of its cards, and nothing else.
+        boolean exactApproved = executingApproval && hop.exactApprovedAction();
+        TaskCheck check = exactApproved
+                ? taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt,
+                        TaskStore.Use.APPROVED_EXACT_ACTION, null)
+                : taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt, executingApproval);
         // Build order step 71: a step of a turn that finishes this request's answer may use it until the time its
         // approved results are kept ends, and may get those results instead of running their calls again.
         if (finishes(hop, ref.id())) {
@@ -647,8 +652,11 @@ public class IntentFactsService {
             if (check != null && check.result() == TaskCheck.Result.EXPIRED) {
                 Optional<RequestResultStore.Window> window = keptWindow(ref.id(), tenant, checkedAt);
                 if (window.isPresent()) {
-                    check = taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt,
-                            executingApproval, window.get().until());
+                    check = exactApproved
+                            ? taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt,
+                                    TaskStore.Use.APPROVED_EXACT_ACTION, window.get().until())
+                            : taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt,
+                                    executingApproval, window.get().until());
                 }
             }
         }
@@ -709,6 +717,12 @@ public class IntentFactsService {
             // Stopped in this gateway (a limit, the person's Stop, or a step in Off) while the store may not show it
             // yet: refused like a stored stop, before anything is reserved (M1).
             return invalid(hop, TaskCheck.Result.STOPPED.name(), stoppedReason(state.stopCode()), ref.id());
+        }
+        if (state.isSuperseded() && !exactApproved) {
+            // Build order step 72: ended in this gateway by the person's newer message while the store may not show it
+            // (it couldn't be written): refused like a stored end, before anything is reserved.
+            return invalid(hop, TaskCheck.Result.SUPERSEDED.name(), statusReason(TaskCheck.Result.SUPERSEDED),
+                    ref.id());
         }
         boolean loopReserved = false;
         int loopCount;
@@ -1485,6 +1499,7 @@ public class IntentFactsService {
             case TOKEN_MISMATCH -> ReasonCode.TASK_TOKEN_MISMATCH;
             case STOPPED -> ReasonCode.TASK_STOPPED;
             case REVOKED -> ReasonCode.TASK_REVOKED;
+            case SUPERSEDED -> ReasonCode.TASK_SUPERSEDED;
             case WRONG_OWNER -> ReasonCode.TASK_OTHER_OWNER;
             case WRONG_TENANT -> ReasonCode.TASK_OTHER_TENANT;
             case EXPIRED -> ReasonCode.TASK_EXPIRED;
@@ -1794,6 +1809,31 @@ public class IntentFactsService {
     }
 
     /** The input names a tool's schema declares, or null when it has no readable schema. */
+    /**
+     * Build order step 72: what makes two calls of one tool the same action on the same thing, for a newer card to
+     * replace an older one. From the call's identity values ({@link #holdIdentityArgs}), by the roles the tool's label
+     * gives its inputs: the things it acts on, who receives it and which way the change goes; an amount and the other
+     * values may differ, since the newer card is the one the person now means. A call whose label names no target and
+     * no recipient, or that carries neither, is the same only as an identical call: all its identity values are kept.
+     */
+    static Map<String, Object> replaceIdentity(Map<String, Object> args, ToolLabel label, Set<String> declaredInputs,
+                                               String ownerEmail, DoorKinds kinds) {
+        Map<String, Object> all = holdIdentityArgs(args, label, declaredInputs, ownerEmail, kinds);
+        if (label == null) {
+            return all;
+        }
+        List<String> targets = label.targets(all);
+        Optional<String> to = label.recipient(all);
+        if (targets.isEmpty() && to.isEmpty()) {
+            return all;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("targets", targets);
+        out.put("recipient", to.orElse(null));
+        out.put("action", label.action(all).orElse(null));
+        return out;
+    }
+
     static Set<String> schemaInputNames(String inputSchema) {
         if (inputSchema == null || inputSchema.isBlank()) {
             return null;

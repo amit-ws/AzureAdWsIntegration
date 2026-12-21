@@ -269,6 +269,12 @@ public class ApprovalQueueService {
                 item = described(h, h.envelope(), names);
                 item.put("status", statusWord(h, now));
                 item.put("message", statusMessage(h, now));
+                // Who or what withdrew it (build order step 72): an administrator, the person's newer message, or
+                // their newer request that replaced it; none for any other card.
+                String by = ApprovalService.withdrawnBy(h);
+                if (by != null) {
+                    item.put("withdrawnBy", by);
+                }
                 item.put("heldAt", Instant.ofEpochSecond(h.envelope().iat()).toString());
                 item.put("intact", true);
             }

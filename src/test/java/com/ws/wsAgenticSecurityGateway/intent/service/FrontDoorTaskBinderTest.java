@@ -409,10 +409,11 @@ class FrontDoorTaskBinderTest {
         assertThat(t.task()).isEqualTo(modelSpec());
         assertThat(t.traceIdHint()).isEqualTo("trace-1");
         // Build order step 65: sealed as a person's, read with the reader's form for the door; no door registry here,
-        // so no door id, and no conversation yet.
+        // so no door id, and no conversation (the console sent none).
         assertThat(t.source()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.Source.PERSON);
         assertThat(t.doorId()).isNull();
         assertThat(t.conversation()).isNull();
+        assertThat(t.sentAt()).isNull();
         verify(capture).formDigest(any(), anyInt());
     }
 
@@ -1188,5 +1189,68 @@ class FrontDoorTaskBinderTest {
         Map<String, Object> secondTurn = consoleAttrs();
         secondTurn.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "turn-2"));
         assertThat(bind(secondTurn).detail()).contains("too many new messages");
+    }
+
+    // ── A newer message (build order step 72) ──────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("step 72: the conversation and when the message came are sealed into the new request, and the "
+            + "newer-message check runs with the request as stored; a malformed conversation id is dropped")
+    void conversationSealed() {
+        NewerMessageService newer = mock(NewerMessageService.class);
+        binder.setNewerMessageService(newer);
+        TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
+        com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope stored =
+                mock(com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.class);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, true, stored));
+        Map<String, Object> a = consoleAttrs();
+        a.put(RequestAttributeKeys.CONVERSATION_ID, "chat-7");
+        a.put(RequestAttributeKeys.MESSAGE_AT, 1_766_300_000_000L);
+
+        assertThat(bind(a).outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+
+        ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
+        verify(store).createTask(task.capture(), any());
+        assertThat(task.getValue().conversation()).isEqualTo("chat-7");
+        assertThat(task.getValue().sentAt()).isEqualTo(1_766_300_000_000L);
+        verify(newer).requestMade(eq(ref.id()), eq(stored), any(), eq("ON"), any());
+
+        // A conversation id that isn't one: no conversation, and no message time without one.
+        clearInvocations(store, newer);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, true, stored));
+        Map<String, Object> bad = consoleAttrs();
+        bad.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "5c0f3f4e-9d55-4c8a-a2c4-3a1d2e5b6c7d"));
+        bad.put(RequestAttributeKeys.CONVERSATION_ID, "has space");
+        bad.put(RequestAttributeKeys.MESSAGE_AT, 1_766_300_000_000L);
+        bind(bad);
+        verify(store).createTask(task.capture(), any());
+        assertThat(task.getValue().conversation()).isNull();
+        assertThat(task.getValue().sentAt()).isNull();
+    }
+
+    @Test
+    @DisplayName("step 72: a turn's later step finds its request already made: the newer-message check doesn't run "
+            + "again, and a failing check never stops the request from being used")
+    void newerMessageOnlyOnce() {
+        NewerMessageService newer = mock(NewerMessageService.class);
+        binder.setNewerMessageService(newer);
+        TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, false));
+        Map<String, Object> a = consoleAttrs();
+        a.put(RequestAttributeKeys.CONVERSATION_ID, "chat-7");
+        bind(a);
+        verifyNoInteractions(newer);
+
+        com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope stored =
+                mock(com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.class);
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, true, stored));
+        when(newer.requestMade(any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("boom"));
+        Map<String, Object> b = consoleAttrs();
+        b.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "0b6a9e2c-7f41-4d3b-8e5a-1c2d3e4f5a6b"));
+        b.put(RequestAttributeKeys.CONVERSATION_ID, "chat-7");
+        assertThat(bind(b).outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
     }
 }

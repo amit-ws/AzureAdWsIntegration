@@ -3321,4 +3321,68 @@ class IntentFactsServiceTest {
         assertThat(IntentFactsService.OffTask.off(null).toAdd()).isEmpty();
         assertThat(IntentFactsService.OffTask.add(Map.of("GM", "GM")).off()).isFalse();
     }
+
+    // ── A newer message (build order step 72) ────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("step 72: a request the person's newer message ended: its later steps are refused at every door "
+            + "with a plain reason, nothing reserved, whether the store says so or only this gateway's memory does")
+    void supersededRefused() {
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-1", "w", research("TSLA"),
+                exp - 900, exp);
+        when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.SUPERSEDED,
+                        new StoredTask(taskId, env, "SUPERSEDED", "trace", TaskStore.END_NEWER_MESSAGE)));
+        for (Hop h : List.of(tool(QUOTE, args("symbol", "TSLA")),
+                hop(CapabilityType.SKILL, "news.sentiment", args("input", "TSLA")))) {
+            Map<String, Object> f = facts(h);
+            assertThat(f).as(h.capabilityType().name()).containsEntry(IntentFacts.TASK_VALID, false)
+                    .containsEntry(IntentFacts.TASK_STATUS, "SUPERSEDED")
+                    .containsEntry(IntentFacts.REASON, "your newer message ended this request")
+                    .containsEntry(IntentFacts.REASON_CODE, "TASK_SUPERSEDED")
+                    .doesNotContainKeys(IntentFacts.OFF_TASK, IntentFacts.STEPS_USED);
+            assertThat(h.intentReservation()).isNull();
+        }
+
+        // Ended in this gateway's memory while the store still reads it as running (the end couldn't be saved).
+        givenTask(research("TSLA"));
+        TaskState state = registry.find(taskId).orElseThrow();
+        state.markSuperseded();
+        Hop h = tool(QUOTE, args("symbol", "TSLA"));
+        assertThat(facts(h)).containsEntry(IntentFacts.TASK_VALID, false)
+                .containsEntry(IntentFacts.TASK_STATUS, "SUPERSEDED")
+                .containsEntry(IntentFacts.REASON_CODE, "TASK_SUPERSEDED");
+        assertThat(state.stepsUsed()).isZero();
+    }
+
+    @Test
+    @DisplayName("step 72: the run of an exact action the person approved on the ended request's card is still "
+            + "checked as valid; any other approved run of it is refused")
+    void supersededExactActionRuns() {
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-1", "w", research("TSLA"),
+                exp - 900, exp);
+        StoredTask ended = new StoredTask(taskId, env, "SUPERSEDED", "trace", TaskStore.END_NEWER_MESSAGE);
+        when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.SUPERSEDED, ended));
+        when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), eq(TaskStore.Use.APPROVED_EXACT_ACTION),
+                any())).thenReturn(new TaskCheck(TaskCheck.Result.VALID, ended));
+        registry.register(taskId, Instant.ofEpochSecond(exp)).markSuperseded();
+
+        PolicyEvaluationRequest other = PolicyEvaluationRequest.builder().build();
+        service.applyForApprovedRun(tool(QUOTE, args("symbol", "TSLA")), chain("advisor"), TENANT, other,
+                QUOTE_SCHEMA);
+        assertThat(other.getCustomAttributes()).containsEntry(IntentFacts.TASK_VALID, false)
+                .containsEntry(IntentFacts.TASK_STATUS, "SUPERSEDED");
+
+        Hop exact = tool(QUOTE, args("symbol", "TSLA"));
+        exact.markExactApprovedAction();
+        PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().build();
+        service.applyForApprovedRun(exact, chain("advisor"), TENANT, request, QUOTE_SCHEMA);
+        assertThat(request.getCustomAttributes()).containsEntry(IntentFacts.TASK_VALID, true)
+                .containsEntry(IntentFacts.TASK_STATUS, "VALID");
+        verify(store).check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(),
+                eq(TaskStore.Use.APPROVED_EXACT_ACTION), any());
+    }
 }

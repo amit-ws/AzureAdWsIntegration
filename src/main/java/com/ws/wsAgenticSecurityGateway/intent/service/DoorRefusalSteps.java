@@ -32,7 +32,7 @@ import java.util.Set;
  * tenant the door decided for the call; a reference on any other token is ignored, as the task binder ignores it. It
  * is then checked as every step's request is (TaskStore.check): the same fingerprint, the verified person at the root
  * of the pass's chain as its owner, the same tenant. Only a refusal inside the person's own request is filed, as for
- * any step (VALID, STOPPED, REVOKED or EXPIRED). The request's state is never created here, so nothing is filed for a
+ * any step (VALID, STOPPED, REVOKED, SUPERSEDED or EXPIRED). The request's state is never created here, so nothing is filed for a
  * request the gateway doesn't hold (task checks off), and a request in Watch only has no view to show it. Only the
  * step's kind, the plain names of the agent or server and of the skill or tool, and the reason in the step list's own
  * words are kept. Never throws.
@@ -43,7 +43,7 @@ public class DoorRefusalSteps {
 
     /** The request checks whose steps the person may see: about the person's own request (as IntentFactsService). */
     private static final Set<TaskCheck.Result> FILED = Set.of(TaskCheck.Result.VALID, TaskCheck.Result.STOPPED,
-            TaskCheck.Result.REVOKED, TaskCheck.Result.EXPIRED);
+            TaskCheck.Result.REVOKED, TaskCheck.Result.SUPERSEDED, TaskCheck.Result.EXPIRED);
 
     /**
      * The calls by which an agent acts for a request at either door: one refused for who was asking is a step of the

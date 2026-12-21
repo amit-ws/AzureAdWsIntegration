@@ -39,7 +39,8 @@ class StopCauseTest {
     @DisplayName("the plain names the screens get; checks off keeps the name step 19 gave it")
     void codes() {
         assertThat(Arrays.stream(StopCause.values()).map(StopCause::code))
-                .containsExactly("repeat-limit", "refusal-limit", "person", "checks-off", "admin");
+                .containsExactly("repeat-limit", "refusal-limit", "person", "checks-off", "admin", "newer-message",
+                        "replaced");
         assertThat(StopCause.CHECKS_OFF.code()).isEqualTo(ReaderCauses.CHECKS_OFF);
     }
 

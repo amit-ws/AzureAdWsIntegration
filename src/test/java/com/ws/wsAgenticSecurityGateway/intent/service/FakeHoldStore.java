@@ -84,6 +84,8 @@ public class FakeHoldStore extends HoldStore {
             if (h.hasAddCall()) {
                 addArgs.put(id, h.argsJson());
             }
+        } else if (h.hasCall() && h.argsJson() != null) {
+            callArgs.put(id, h.argsJson()); // the exact call, as the real store keeps it encrypted (step 72 reads it)
         }
         return new Created(s, true);
     }
@@ -94,6 +96,8 @@ public class FakeHoldStore extends HoldStore {
     private final Map<UUID, String> addValues = new ConcurrentHashMap<>();
     /** The waiting tool call a value-to-add row keeps, as the real store keeps it encrypted. */
     private final Map<UUID, String> addArgs = new ConcurrentHashMap<>();
+    /** The exact call an action card keeps (build order step 72: a newer card compares its values). */
+    private final Map<UUID, String> callArgs = new ConcurrentHashMap<>();
     /** Added rows whose answer a test marked as not matching its seal: they count as not added. */
     public final Set<UUID> forgedAdds = ConcurrentHashMap.newKeySet();
     /**
@@ -171,6 +175,9 @@ public class FakeHoldStore extends HoldStore {
     public Optional<String> argsJson(HoldCheck check) {
         if (check != null && check.hold() != null && addArgs.containsKey(check.hold().id())) {
             return Optional.of(addArgs.get(check.hold().id()));
+        }
+        if (check != null && check.isValid() && check.hold() != null && callArgs.containsKey(check.hold().id())) {
+            return Optional.of(callArgs.get(check.hold().id()));
         }
         return super.argsJson(check);
     }

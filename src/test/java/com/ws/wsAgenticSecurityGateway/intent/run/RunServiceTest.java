@@ -33,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -125,7 +126,7 @@ class RunServiceTest {
         @Test
         @DisplayName("memory stays bounded: more turns than the cache holds keep at most its limit, oldest dropped first")
         void cacheBounded() {
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenAnswer(inv -> row(UUID.randomUUID()));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> row(UUID.randomUUID()));
             UUID first = null;
             for (int i = 0; i < RunService.MAX_CACHED + 50; i++) {
                 Map<String, Object> attrs = consoleAttrs();
@@ -140,7 +141,7 @@ class RunServiceTest {
 
             Map<String, Object> again = consoleAttrs();
             again.put(RequestAttributeKeys.TURN_ID, "turn-0");
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(first));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(first));
             Hop h = hop(again, IntentMode.ON);
             runs.resolve(h, TENANT, NOW);
             assertThat(h.runId()).as("a dropped run is read back from the store, same id").isEqualTo(first);
@@ -150,7 +151,7 @@ class RunServiceTest {
         @DisplayName("the console's call for a message: one run keyed by its turn, like the turn's task")
         void consoleTurn() {
             UUID id = UUID.randomUUID();
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(id));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(id));
             Hop h = hop(consoleAttrs(), IntentMode.ON);
 
             RunRef ref = runs.resolve(h, TENANT, NOW);
@@ -159,21 +160,21 @@ class RunServiceTest {
             assertThat(h.runId()).isEqualTo(id);
             assertThat(h.runOrigin()).isEqualTo(RunOrigin.CONSOLE);
             verify(store).findOrCreate(eq(new RunKey(TENANT, SUB, "agent-console", TURN)), eq(RunOrigin.CONSOLE),
-                    eq("person"), eq("ON"), eq(NOW));
+                    eq("person"), eq("ON"), isNull(), eq(NOW));
         }
 
         @Test
         @DisplayName("later steps of the same turn come from memory: one store call per turn")
         void cached() {
             UUID id = UUID.randomUUID();
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(id));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(id));
             runs.resolve(hop(consoleAttrs(), IntentMode.ON), TENANT, NOW);
             Hop second = hop(consoleAttrs(), IntentMode.ON);
 
             runs.resolve(second, TENANT, NOW.plusSeconds(5));
 
             assertThat(second.runId()).isEqualTo(id);
-            verify(store, times(1)).findOrCreate(any(), any(), any(), any(), any());
+            verify(store, times(1)).findOrCreate(any(), any(), any(), any(), any(), any());
             verify(store, never()).touch(any(), any(), any());
         }
 
@@ -182,13 +183,13 @@ class RunServiceTest {
         void consoleWithoutTurn() {
             Map<String, Object> attrs = consoleAttrs();
             attrs.remove(RequestAttributeKeys.TURN_ID);
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
 
             RunRef ref = runs.resolve(hop(attrs, IntentMode.ON), TENANT, NOW);
 
             assertThat(ref.origin()).isEqualTo(RunOrigin.GATEWAY);
             verify(store).findOrCreate(eq(new RunKey(TENANT, SUB, "agent-console", "trace trace-1")),
-                    eq(RunOrigin.GATEWAY), any(), any(), any());
+                    eq(RunOrigin.GATEWAY), any(), any(), any(), any());
         }
 
         @Test
@@ -198,13 +199,13 @@ class RunServiceTest {
             @SuppressWarnings("unchecked")
             Map<String, Object> raw = (Map<String, Object>) attrs.get(RequestAttributeKeys.RAW_JWT_CLAIMS);
             raw.put("azp", "some-other-client");
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
 
             RunRef ref = runs.resolve(hop(attrs, IntentMode.ON), TENANT, NOW);
 
             assertThat(ref.origin()).isEqualTo(RunOrigin.GATEWAY);
             verify(store).findOrCreate(eq(new RunKey(TENANT, SUB, "some-other-client", "trace trace-1")),
-                    eq(RunOrigin.GATEWAY), any(), any(), any());
+                    eq(RunOrigin.GATEWAY), any(), any(), any(), any());
         }
 
         @Test
@@ -215,7 +216,7 @@ class RunServiceTest {
             when(doors.takesWords(TENANT, "support-portal")).thenReturn(true);
             when(doors.takesWords(TENANT, "agent-console")).thenReturn(true);
             runs.setDoorRegistry(doors);
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
             Map<String, Object> attrs = consoleAttrs();
             @SuppressWarnings("unchecked")
             Map<String, Object> raw = (Map<String, Object>) attrs.get(RequestAttributeKeys.RAW_JWT_CLAIMS);
@@ -223,7 +224,7 @@ class RunServiceTest {
 
             assertThat(runs.resolve(hop(attrs, IntentMode.ON), TENANT, NOW).origin()).isEqualTo(RunOrigin.CONSOLE);
             verify(store).findOrCreate(eq(new RunKey(TENANT, SUB, "support-portal", TURN)), eq(RunOrigin.CONSOLE),
-                    any(), any(), any());
+                    any(), any(), any(), any());
 
             raw.put("azp", "mcp-client-stateful"); // a door without words, or no door at all
             assertThat(runs.resolve(hop(attrs, IntentMode.ON), TENANT, NOW).origin()).isEqualTo(RunOrigin.GATEWAY);
@@ -247,7 +248,7 @@ class RunServiceTest {
 
             assertThat(ref).isEqualTo(new RunRef(id, RunOrigin.CARRIED, false));
             assertThat(h.runOrigin()).isEqualTo(RunOrigin.CARRIED);
-            verify(store, never()).findOrCreate(any(), any(), any(), any(), any());
+            verify(store, never()).findOrCreate(any(), any(), any(), any(), any(), any());
 
             runs.resolve(hop(agentAttrs(id.toString(), TENANT), IntentMode.ON), TENANT, NOW.plusSeconds(10));
             verify(store, times(1)).touch(any(), any(), any()); // within 30 seconds: from memory
@@ -273,7 +274,7 @@ class RunServiceTest {
         void otherTenantsRun() {
             UUID foreign = UUID.randomUUID();
             UUID own = UUID.randomUUID();
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(own));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(own));
             Hop h = hop(agentAttrs(foreign.toString(), "other.tenant"), IntentMode.ON);
 
             RunRef ref = runs.resolve(h, TENANT, NOW);
@@ -286,7 +287,7 @@ class RunServiceTest {
         @Test
         @DisplayName("a malformed run id in the gateway's token is ignored")
         void malformedRunId() {
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
 
             RunRef ref = runs.resolve(hop(agentAttrs("not-a-run", TENANT), IntentMode.ON), TENANT, NOW);
 
@@ -299,7 +300,7 @@ class RunServiceTest {
         void runIdOnForeignToken() {
             Map<String, Object> attrs = agentAttrs(UUID.randomUUID().toString(), TENANT);
             attrs.put(RequestAttributeKeys.IDP_ISSUER, IDP);
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
 
             RunRef ref = runs.resolve(hop(attrs, IntentMode.ON), TENANT, NOW);
 
@@ -319,7 +320,7 @@ class RunServiceTest {
         @Test
         @DisplayName("a run that can't be saved: the step has none, is marked, and the gap is counted")
         void storeFails() {
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("db"));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("db"));
             Hop h = hop(consoleAttrs(), IntentMode.ON);
 
             RunRef ref = runs.resolve(h, TENANT, NOW);
@@ -334,7 +335,7 @@ class RunServiceTest {
         @DisplayName("a stored Off mark comes back on the step")
         void storedOffMark() {
             UUID id = UUID.randomUUID();
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(new RunStore.RunRow(id, true, null));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(new RunStore.RunRow(id, true, null));
             Hop h = hop(consoleAttrs(), IntentMode.ON);
 
             RunRef ref = runs.resolve(h, TENANT, NOW);
@@ -348,12 +349,12 @@ class RunServiceTest {
         void longUserName() {
             Map<String, Object> attrs = consoleAttrs();
             attrs.put(RequestAttributeKeys.USER_IDENTITY, "u".repeat(400));
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
 
             runs.resolve(hop(attrs, IntentMode.ON), TENANT, NOW);
 
             ArgumentCaptor<String> name = ArgumentCaptor.forClass(String.class);
-            verify(store).findOrCreate(any(), any(), name.capture(), any(), any());
+            verify(store).findOrCreate(any(), any(), name.capture(), any(), any(), any());
             assertThat(name.getValue()).hasSize(RunService.MAX_USERNAME);
         }
     }
@@ -651,7 +652,7 @@ class RunServiceTest {
             UUID runId = UUID.randomUUID();
             UUID taskId = UUID.randomUUID();
             UUID original = UUID.randomUUID();
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(runId));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(runId));
             Hop step = hop(consoleAttrs(), IntentMode.ON);
             runs.resolve(step, TENANT, NOW);
             when(store.linkFinish(runId, TENANT, taskId, original, NOW))
@@ -665,7 +666,7 @@ class RunServiceTest {
         @Test
         @DisplayName("an ordinary turn's run, once known, finishes nothing: no read per step")
         void ordinaryRunFromMemory() {
-            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
+            when(store.findOrCreate(any(), any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
             Hop step = hop(consoleAttrs(), IntentMode.ON);
             runs.resolve(step, TENANT, NOW);
             UUID runId = step.runId();

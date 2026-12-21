@@ -49,6 +49,9 @@ final class A2aMessageMapper {
     static final String TURN_ID_KEY = "turnId";
     /** Message-metadata key carrying the console's earlier turn this turn finishes (build order step 71). */
     static final String FINISHES_TURN_KEY = "finishesTurn";
+    /** Message-metadata keys carrying the console's conversation and its message's time (build order step 72). */
+    static final String CONVERSATION_ID_KEY = "conversationId";
+    static final String MESSAGE_AT_KEY = "messageAt";
 
     /** Turns a data part's value into the plain maps, lists and values the SDK writes. */
     private static final ObjectMapper DATA_JSON = new ObjectMapper();
@@ -92,6 +95,25 @@ final class A2aMessageMapper {
         Map<String, Object> messageMeta = params.message() != null ? params.message().metadata() : null;
         Object value = metaValue(messageMeta, FINISHES_TURN_KEY);
         return value instanceof String s && TurnWords.validTurnId(s) ? s : null;
+    }
+
+    /**
+     * Build order step 72: the console's conversation (chat) this turn belongs to, from the message metadata, when it is
+     * well-formed. Null otherwise. Never added to the skill arguments.
+     */
+    static String conversationId(MessageSendParams params) {
+        Map<String, Object> messageMeta = params.message() != null ? params.message().metadata() : null;
+        Object value = metaValue(messageMeta, CONVERSATION_ID_KEY);
+        return value instanceof String s && TurnWords.validConversationId(s) ? s : null;
+    }
+
+    /**
+     * Build order step 72: when the console received the person's message (epoch milliseconds), from the message
+     * metadata, when it is well-formed. Null otherwise. Never added to the skill arguments.
+     */
+    static Long messageAt(MessageSendParams params) {
+        Map<String, Object> messageMeta = params.message() != null ? params.message().metadata() : null;
+        return TurnWords.messageAt(metaValue(messageMeta, MESSAGE_AT_KEY));
     }
 
     /** The target skill name from the message metadata (then the params metadata), or {@code null} if unnamed. */

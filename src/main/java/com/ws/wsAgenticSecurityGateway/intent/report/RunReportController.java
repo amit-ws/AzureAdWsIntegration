@@ -90,6 +90,7 @@ public class RunReportController {
                                   @RequestParam(value = "agent", required = false) String agent,
                                   @RequestParam(value = "tool", required = false) String tool,
                                   @RequestParam(value = "outcome", required = false) String outcome,
+                                  @RequestParam(value = "conversation", required = false) String conversation,
                                   @RequestParam(value = "limit", required = false) String limit,
                                   @RequestParam(value = "before", required = false) String before) {
         AdminActor admin = AdminActor.of(request);
@@ -101,7 +102,7 @@ public class RunReportController {
         Optional<Instant> start = from == null || from.isBlank()
                 ? end.map(e -> e.minus(DEFAULT_RANGE)) : instant(from);
         Optional<Integer> size = limit == null || limit.isBlank() ? Optional.of(DEFAULT_LIMIT) : number(limit);
-        Optional<RunFilter> filter = RunFilter.of(door, person, state, agent, tool, outcome);
+        Optional<RunFilter> filter = RunFilter.of(door, person, state, agent, tool, outcome, conversation);
         Optional<RunCursor.Position> cursor = before == null || before.isBlank() ? Optional.empty()
                 : RunCursor.decode(before.strip());
         if (start.isEmpty() || end.isEmpty() || !start.get().isBefore(end.get())

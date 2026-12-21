@@ -259,6 +259,29 @@ class ApprovalQueueServiceTest {
                 "The person continued the request.");
         assertThat(recent.get(0)).containsEntry("person", "Alice Rao").containsEntry("agent", "advisor-agent")
                 .containsEntry("changedAt", NOW.minusSeconds(60).toString()).doesNotContainKey("inputs");
+        assertThat(recent).allSatisfy(m -> assertThat(m).doesNotContainKey("withdrawnBy"));
+    }
+
+    @Test
+    void aCardThePersonsNewerMessageClosedOrReplacedSaysSo() {
+        Held closed = held(HoldKind.BUDGET, HoldCard.BUDGET, HoldStatus.CANCELLED, "sub-alice", advisorId.toString(),
+                false, 300, 60, StoredHold.WITHDRAWN_NO_LONGER_NEEDED);
+        Held replaced = held(HoldKind.CALL, HoldCard.SEND, HoldStatus.CANCELLED, "sub-alice", advisorId.toString(),
+                true, 300, 60, StoredHold.WITHDRAWN_REPLACED);
+        Held byAdmin = held(HoldKind.CALL, HoldCard.SEND, HoldStatus.CANCELLED, "sub-alice", advisorId.toString(),
+                true, 300, 60, StoredHold.WITHDRAWN_BY_ADMIN);
+        when(holds.findTop50ByWsTenantNameAndStatusChangedAtAfterOrderByStatusChangedAtDesc(eq(TENANT), any()))
+                .thenReturn(List.of(closed.row(), replaced.row(), byAdmin.row()));
+        waitingRows();
+
+        List<Map<String, Object>> recent = list(queue.overview(TENANT, ZoneOffset.UTC, NOW), "recent");
+
+        assertThat(recent).extracting(m -> m.get("status")).containsOnly("withdrawn");
+        assertThat(recent).extracting(m -> m.get("withdrawnBy")).containsExactly("newer-message", "replaced", "admin");
+        assertThat(recent).extracting(m -> m.get("message")).containsExactly(
+                "Closed: no longer needed after the person's newer message.",
+                "Replaced by the person's newer request for the same action.",
+                "Withdrawn by an administrator.");
     }
 
     @Test

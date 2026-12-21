@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
 import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
 import com.ws.wsAgenticSecurityGateway.intent.service.StopCause;
@@ -25,7 +26,8 @@ final class RunTexts {
     static final String NOT_FOUND = "There is no run with that reference in this tenant.";
     static final String BAD_LIST = "Check the time range (at most 92 days, start before end), the page size (1 to 100) "
             + "and the filters: a front door name, a person, agent or tool of at most 200 characters, a state of on, "
-            + "watch or off, and an outcome of stopped, asked, waiting, watch or unread.";
+            + "watch or off, an outcome of stopped, asked, waiting, watch or unread, and a conversation id of at most 64 "
+            + "letters, digits, dots, colons, dashes or underscores.";
     static final String BAD_REFERENCE = "Paste a run id, a trace id or a correlation id: letters, digits, dots, colons, "
             + "dashes or underscores, at most 128 characters.";
     static final String NOT_FOUND_BY_REFERENCE = "No run in this tenant matches that id. Paste a run id, or a trace id "
@@ -54,7 +56,11 @@ final class RunTexts {
     static final String SEAL_BROKEN = "This request's stored record no longer matches its seal.";
     static final String SEAL_EARLIER = "Stored before requests were sealed with who made them, the door they came "
             + "through and the key that sealed them.";
-    static final String CONVERSATION_NOT_TRACKED = "Not tracked yet";
+    /** Build order step 72: a request whose app named no conversation (a message from before, or another app). */
+    static final String CONVERSATION_NONE = "Not given by the app";
+    /** Build order step 72: a run whose message ended the person's earlier request in the same conversation. */
+    static final String ENDED_EARLIER = "This run's message ended the person's earlier request in the same "
+            + "conversation.";
 
     /** Who made a request, in plain words; null for a source this version doesn't know. */
     static String source(String source) {
@@ -154,7 +160,28 @@ final class RunTexts {
         if ("held".equals(outcome) && "added, not run".equals(holdEnd)) {
             return "Not sent: the person added the value it waited on; the assistant has to ask again";
         }
+        // Build order step 72: the person's newer message.
+        if ("held".equals(outcome) && "replaced".equals(holdEnd)) {
+            return "Not sent: replaced by the person's newer request for the same action";
+        }
+        if ("held".equals(outcome) && "no longer needed".equals(holdEnd)) {
+            return "Not sent: no longer needed after the person's newer message";
+        }
         return outcome(outcome);
+    }
+
+    /** A withdrawn card's line in a run's timeline: why it was withdrawn, from its record. */
+    private static String withdrawnLine(JsonNode payload) {
+        String why = payload != null && payload.isObject() ? payload.path("why").asText("") : "";
+        if (StoredHold.WITHDRAWN_REPLACED.equals(why)) {
+            return "A waiting card was replaced by the person's newer request for the same action"; // step 72
+        }
+        if (StoredHold.WITHDRAWN_NO_LONGER_NEEDED.equals(why)) {
+            return "A waiting question was closed: no longer needed after the person's newer message"; // step 72
+        }
+        return adminText(payload, "by") != null || adminText(payload, "reason") != null
+                ? "A waiting card was withdrawn by an administrator" + byAdmin(payload) // step 13
+                : "A waiting question was withdrawn: the request ran a step while the checks were off";
     }
 
     /** The person's answer about a value to add to the request (build order step 69). */
@@ -395,7 +422,25 @@ final class RunTexts {
             m.put("by", by);
             m.put("reason", adminText(p, "reason"));
         }
+        if (cause == StopCause.NEWER_MESSAGE) {
+            // Build order step 72: the run of the person's newer message, to link the two runs.
+            m.put("newerRunId", uuidText(p, "newerRunId"));
+        }
         return m;
+    }
+
+    /** A run or request id kept on a record, only when it is one; null otherwise. */
+    static String uuidText(JsonNode p, String field) {
+        String v = adminText(p, field);
+        if (v == null) {
+            return null;
+        }
+        try {
+            return java.util.UUID.fromString(v).toString().equals(v.toLowerCase(Locale.ROOT)) ? v.toLowerCase(Locale.ROOT)
+                    : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** An admin's name or reason kept on a record (step 13): text only, null when missing or blank. */
@@ -454,9 +499,7 @@ final class RunTexts {
             case INTENT_HOLD_ANSWER_REFUSED -> "An answer from the person wasn't accepted";
             case INTENT_HOLD_RUN -> "An approved step ran once";
             case INTENT_HOLD_EXPIRED -> "A held step expired: nobody answered in time";
-            case INTENT_HOLD_WITHDRAWN -> adminText(payload, "by") != null || adminText(payload, "reason") != null
-                    ? "A waiting card was withdrawn by an administrator" + byAdmin(payload) // step 13
-                    : "A waiting question was withdrawn: the request ran a step while the checks were off";
+            case INTENT_HOLD_WITHDRAWN -> withdrawnLine(payload);
             case INTENT_SIDE_DOOR_REFUSED -> "A direct call from the dashboard was refused";
             case INTENT_SIDE_DOOR_WATCHED -> "A direct call from the dashboard would have been refused (Watch only)";
             case NHI_CONNECTION_REJECTED, HUMAN_CONNECTION_REJECTED, AGENT_CONNECTION_REJECTED ->

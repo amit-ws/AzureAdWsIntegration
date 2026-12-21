@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -110,5 +111,34 @@ class TurnWordsTest {
     void toStringHidesWords() {
         TurnWords tw = TurnWords.fromValues("my secret plan", TURN);
         assertThat(tw.toString()).doesNotContain("secret").contains("PRESENT");
+    }
+
+    @Test
+    @DisplayName("build order step 72: a conversation id is short plain text the door chose; anything else is none")
+    void conversationId() {
+        for (String ok : List.of("chat-1", "7c1e4a2b-3d5f-4e6a-9b8c-0d1e2f3a4b5c", "a", "A.b_c:d-e", "x".repeat(64))) {
+            assertThat(TurnWords.validConversationId(ok)).as(ok).isTrue();
+        }
+        for (String bad : java.util.Arrays.asList(null, "", " chat", "-chat", ".chat", "has space", "x".repeat(65),
+                "chat/1", "chat\n", "caf\u00e9", "chat;drop")) {
+            assertThat(TurnWords.validConversationId(bad)).as(String.valueOf(bad)).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("build order step 72: when the message came is a whole number of milliseconds after 1970, as text or "
+            + "a whole number; a fraction, a sign, a huge number or anything else is none, never rounded or wrapped")
+    void messageAt() {
+        assertThat(TurnWords.messageAt("1766300000000")).isEqualTo(1_766_300_000_000L);
+        assertThat(TurnWords.messageAt(" 1766300000000 ")).isEqualTo(1_766_300_000_000L);
+        assertThat(TurnWords.messageAt(1_766_300_000_000L)).isEqualTo(1_766_300_000_000L);
+        assertThat(TurnWords.messageAt(42)).isEqualTo(42L);
+        assertThat(TurnWords.messageAt(java.math.BigInteger.valueOf(7))).isEqualTo(7L);
+        assertThat(TurnWords.messageAt("999999999999999")).isEqualTo(999_999_999_999_999L);
+        for (Object bad : java.util.Arrays.asList(null, "", "0", 0, 0L, "-5", -5L, "+5", "1.5", 1.5d, 1.5f,
+                new java.math.BigDecimal("1766300000000.7"), "1e12", "1000000000000000", "abc", true,
+                java.math.BigInteger.TWO.pow(64).add(java.math.BigInteger.valueOf(5)), List.of(1))) {
+            assertThat(TurnWords.messageAt(bad)).as(String.valueOf(bad)).isNull();
+        }
     }
 }

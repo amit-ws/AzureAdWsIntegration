@@ -87,6 +87,9 @@ class RunReportDatabaseTest {
     private IntentTaskRepository taskRows;
 
     @Autowired
+    private com.ws.wsAgenticSecurityGateway.intent.run.IntentRunRepository runRepository;
+
+    @Autowired
     private JdbcTemplate jdbc;
 
     private final String tenant = "throwaway-reports-" + UUID.randomUUID();
@@ -444,6 +447,41 @@ class RunReportDatabaseTest {
         jdbc.update("update ws_agentic_security.intent_hold set expires_at = ?, status = 'DONE' where ws_tenant_name = ?",
                 LocalDateTime.now(ZoneOffset.UTC).plusHours(1), tenant);
         assertThat(filtered(tenant, filter(null, null, null, null, "waiting"))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("step 72: a run keeps the conversation its message was sent in, the first time only; the list narrows "
+            + "to one conversation; a conversation's runs come newest first, in the tenant only; an id that isn't one "
+            + "is refused")
+    void conversations() {
+        Instant t = now();
+        RunStore.RunRow first = store.findOrCreate(new RunKey(tenant, SUB, "agent-console", "turn-c1"),
+                RunOrigin.CONSOLE, "person", "ON", "chat-db-1", t.minusSeconds(300));
+        RunStore.RunRow second = store.findOrCreate(new RunKey(tenant, SUB, "agent-console", "turn-c2"),
+                RunOrigin.CONSOLE, "person", "ON", "chat-db-1", t.minusSeconds(200));
+        RunStore.RunRow apart = store.findOrCreate(new RunKey(tenant, SUB, "agent-console", "turn-c3"),
+                RunOrigin.CONSOLE, "person", "ON", "chat-db-2", t.minusSeconds(100));
+        RunStore.RunRow none = runOf(SUB, "person", "turn-c4", "ON", t.minusSeconds(50));
+        RunStore.RunRow theirs = store.findOrCreate(new RunKey(other, SUB, "agent-console", "turn-c1"),
+                RunOrigin.CONSOLE, "person", "ON", "chat-db-1", t.minusSeconds(40));
+        // The same turn again names its run, never moving it to another conversation.
+        assertThat(store.findOrCreate(new RunKey(tenant, SUB, "agent-console", "turn-c1"), RunOrigin.CONSOLE,
+                "person", "ON", "chat-db-9", t).id()).isEqualTo(first.id());
+
+        assertThat(filtered(tenant, RunFilter.of(null, null, null, null, null, null, "chat-db-1").orElseThrow()))
+                .containsExactlyInAnyOrder(first.id().toString(), second.id().toString());
+        assertThat(filtered(tenant, RunFilter.of(null, null, null, null, null, null, "chat-db-2").orElseThrow()))
+                .containsExactly(apart.id().toString());
+        assertThat(filtered(tenant, RunFilter.of(null, null, null, null, null, null, " ").orElseThrow()))
+                .contains(first.id().toString(), second.id().toString(), apart.id().toString(), none.id().toString());
+        assertThat(RunFilter.of(null, null, null, null, null, null, "has space")).isEmpty();
+        assertThat(RunFilter.of(null, null, null, null, null, null, "x".repeat(65))).isEmpty();
+
+        assertThat(runRepository.findByWsTenantNameAndConversationIdOrderByStartedAtDescIdDesc(tenant, "chat-db-1",
+                PageRequest.of(0, 50))).extracting(r -> r.getId()).containsExactly(second.id(), first.id());
+        assertThat(runRepository.findByWsTenantNameAndConversationIdOrderByStartedAtDescIdDesc(other, "chat-db-1",
+                PageRequest.of(0, 50))).extracting(r -> r.getId()).containsExactly(theirs.id());
+        assertThat(runRepository.findById(none.id()).orElseThrow().getConversationId()).isNull();
     }
 
     @Test

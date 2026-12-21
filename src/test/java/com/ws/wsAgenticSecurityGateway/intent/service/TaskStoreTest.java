@@ -41,9 +41,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -112,6 +114,29 @@ class TaskStoreTest {
             e.setStatusKeyId(inv.getArgument(4));
             return 1;
         });
+
+        when(repository.markSuperseded(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            IntentTaskEntity e = rows.get((UUID) inv.getArgument(0));
+            if (e == null || !"ACTIVE".equals(e.getStatus())) {
+                return 0;
+            }
+            e.setStatus("SUPERSEDED");
+            e.setStatusReason(inv.getArgument(1));
+            e.setStatusChangedAt(inv.getArgument(2));
+            e.setStatusSeal(inv.getArgument(3));
+            e.setStatusKeyId(inv.getArgument(4));
+            return 1;
+        });
+        when(repository.findInConversation(any(), any(), any(), any(), any(), any(), any())).thenAnswer(inv ->
+                rows.values().stream()
+                        .filter(r -> r.getWsTenantName().equals(inv.getArgument(0))
+                                && r.getOwnerSub().equals(inv.getArgument(1))
+                                && r.getFrontDoorAzp().equals(inv.getArgument(2))
+                                && inv.getArgument(3).equals(r.getConversationId())
+                                && !r.getCreatedAt().isBefore(inv.getArgument(4))
+                                && !r.getId().equals(inv.getArgument(5)))
+                        .sorted(java.util.Comparator.comparing(IntentTaskEntity::getCreatedAt).reversed())
+                        .toList());
 
         IntentProperties props = new IntentProperties();
         states = new TaskStateRegistry(props);
@@ -287,7 +312,7 @@ class TaskStoreTest {
             TaskEnvelope env = c.task().envelope();
             assertThat(env.v()).isEqualTo(3);
             assertThat(env.id()).isEqualTo(ref.id().toString());
-            assertThat(env.seal()).isEqualTo(new TaskEnvelope.Seal(TaskEnvelope.Source.PERSON, null, null, null,
+            assertThat(env.seal()).isEqualTo(new TaskEnvelope.Seal(TaskEnvelope.Source.PERSON, null, null, null, null,
                     rows.get(ref.id()).getKeyId()));
             assertThat(env.tenant()).isEqualTo("tenant-a");
             assertThat(env.owner().sub()).isEqualTo("sub-1");
@@ -1258,7 +1283,7 @@ class TaskStoreTest {
             String key = rows.get(ref.id()).getKeyId();
             assertThat(key).isEqualTo(crypto.activeKeyId("tenant-a"));
             assertThat(c.task().envelope().seal()).isEqualTo(new TaskEnvelope.Seal(TaskEnvelope.Source.PERSON, DOOR,
-                    "conversation-1", form, key));
+                    "conversation-1", null, form, key));
             assertThat(rows.get(ref.id()).getTaskJson()).contains("\"seal\":{\"conversation\":\"conversation-1\","
                     + "\"door\":\"" + DOOR + "\",\"form\":\"" + form + "\",\"key\":\"" + key
                     + "\",\"source\":\"PERSON\"}");
@@ -1360,6 +1385,172 @@ class TaskStoreTest {
             assertThat(rows).isEmpty();
             TaskRef ref = store.create(sealed("t65-8", DOOR, "x".repeat(128), form), NOW);
             assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.VALID);
+        }
+    }
+
+    @Nested
+    @DisplayName("build order step 72: a newer message ends the old request")
+    class NewerMessage72 {
+
+        private static final String IDP = "https://idp.example/realms/r";
+        private static final String CHAT = "chat-1";
+
+        private NewTask inChat(String turn, String conversation, Long sentAt) {
+            return new NewTask("tenant-a", "sub-1", IDP, "agent-console", "person@example.com", "person", turn,
+                    WORDS, readSpec(), "trace-1", false, null, null, TaskEnvelope.Source.PERSON, null, conversation,
+                    sentAt, null);
+        }
+
+        private TaskStore.Created made(String turn, String conversation, Long sentAt, Instant at) {
+            return store.createTask(inChat(turn, conversation, sentAt), at);
+        }
+
+        private TaskCheck use(TaskRef ref, TaskStore.Use use, Instant at) {
+            return store.check(ref.id(), ref.s256(), "sub-1", IDP, "tenant-a", at, use, null);
+        }
+
+        @Test
+        @DisplayName("the conversation and the message's time are sealed inside the request; with no conversation "
+                + "no time is kept, and the stored bytes are as before")
+        void sealed() {
+            TaskStore.Created c = made("t72-1", CHAT, 1_766_300_000_123L, NOW);
+            assertThat(c.envelope().seal().conversation()).isEqualTo(CHAT);
+            assertThat(c.envelope().seal().sentAt()).isEqualTo(1_766_300_000_123L);
+            IntentTaskEntity row = rows.get(c.ref().id());
+            assertThat(row.getConversationId()).isEqualTo(CHAT);
+            assertThat(row.getTaskJson()).contains("\"sentAt\":1766300000123");
+            assertThat(check(c.ref()).task().envelope().seal().sentAt()).isEqualTo(1_766_300_000_123L);
+
+            TaskStore.Created none = made("t72-2", null, 1_766_300_000_999L, NOW);
+            assertThat(none.envelope().seal().sentAt()).as("no conversation: no time").isNull();
+            assertThat(rows.get(none.ref().id()).getTaskJson()).doesNotContain("sentAt");
+            assertThat(rows.get(none.ref().id()).getConversationId()).isNull();
+            assertThat(check(none.ref()).result()).isEqualTo(TaskCheck.Result.VALID);
+        }
+
+        @Test
+        @DisplayName("a request stored before step 72 (no message time in its seal) still reads, with none")
+        void olderRowsRead() {
+            TaskStore.Created c = made("t72-3", CHAT, null, NOW);
+            assertThat(rows.get(c.ref().id()).getTaskJson()).doesNotContain("sentAt");
+            TaskCheck t = check(c.ref());
+            assertThat(t.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(t.task().envelope().seal().conversation()).isEqualTo(CHAT);
+            assertThat(t.task().envelope().seal().sentAt()).isNull();
+        }
+
+        @Test
+        @DisplayName("a message time that isn't after 1970 is refused")
+        void badTime() {
+            assertThatThrownBy(() -> made("t72-4", CHAT, 0L, NOW)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> made("t72-5", CHAT, -5L, NOW)).isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @Test
+        @DisplayName("ended, its status is sealed and kept: every use but an approved exact action reads SUPERSEDED, "
+                + "and it stays so for a fresh gateway reading the same store")
+        void supersede() {
+            TaskRef ref = made("t72-6", CHAT, 1L, NOW).ref();
+            assertThat(store.supersede(ref.id(), NOW.plusSeconds(5))).isTrue();
+            IntentTaskEntity row = rows.get(ref.id());
+            assertThat(row.getStatus()).isEqualTo("SUPERSEDED");
+            assertThat(row.getStatusReason()).isEqualTo(TaskStore.END_NEWER_MESSAGE);
+            assertThat(TaskStatusSeal.matches(crypto, row)).isTrue();
+            assertThat(store.supersede(ref.id(), NOW.plusSeconds(6))).as("only once").isFalse();
+
+            assertThat(use(ref, TaskStore.Use.STEP, NOW).result()).isEqualTo(TaskCheck.Result.SUPERSEDED);
+            assertThat(use(ref, TaskStore.Use.APPROVED_RUN, NOW).result()).isEqualTo(TaskCheck.Result.SUPERSEDED);
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.SUPERSEDED);
+            TaskCheck exact = use(ref, TaskStore.Use.APPROVED_EXACT_ACTION, NOW);
+            assertThat(exact.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(exact.task().superseded()).isTrue();
+            // The approved card's own expiry bounds that run; the request's time doesn't.
+            assertThat(use(ref, TaskStore.Use.APPROVED_EXACT_ACTION, NOW.plusSeconds(86_400)).result())
+                    .isEqualTo(TaskCheck.Result.VALID);
+
+            // A restart: another gateway, nothing in memory, the same store.
+            IntentProperties props = new IntentProperties();
+            TaskStore fresh = new TaskStore(repository, crypto, props, new TaskStateRegistry(props));
+            assertThat(fresh.check(ref.id(), ref.s256(), "sub-1", IDP, "tenant-a", NOW, false).result())
+                    .isEqualTo(TaskCheck.Result.SUPERSEDED);
+            assertThat(fresh.findInTenant("tenant-a", ref.id()).orElseThrow().superseded()).isTrue();
+        }
+
+        @Test
+        @DisplayName("only an active request ends: a stopped one stays stopped, and a status set outside the gateway "
+                + "reads as edited")
+        void onlyActive() {
+            TaskRef stopped = made("t72-7", CHAT, 1L, NOW).ref();
+            assertThat(store.stop(stopped.id(), TaskStore.STOP_PERSON, NOW)).isTrue();
+            assertThat(store.supersede(stopped.id(), NOW)).isFalse();
+            assertThat(rows.get(stopped.id()).getStatus()).isEqualTo("STOPPED");
+            verify(repository, never()).markSuperseded(eq(stopped.id()), any(), any(), any(), any());
+
+            TaskRef planted = made("t72-8", CHAT, 1L, NOW).ref();
+            rows.get(planted.id()).setStatus("SUPERSEDED"); // set in the database, not by the gateway
+            assertThat(check(planted).result()).isEqualTo(TaskCheck.Result.EDITED);
+            assertThat(use(planted, TaskStore.Use.APPROVED_EXACT_ACTION, NOW).result())
+                    .isEqualTo(TaskCheck.Result.EDITED);
+        }
+
+        @Test
+        @DisplayName("a conversation's other requests: the same person at the same door in the same conversation, "
+                + "each checked against its sealed bytes")
+        void others() {
+            TaskStore.Created first = made("t72-10", CHAT, 1_000L, NOW);
+            TaskStore.Created second = made("t72-11", CHAT, 2_000L, NOW.plusSeconds(10));
+            made("t72-12", "chat-2", 3_000L, NOW.plusSeconds(20)); // another conversation
+            store.createTask(new NewTask("tenant-a", "sub-2", IDP, "agent-console", "x@example.com", "x", "t72-13",
+                    WORDS, readSpec(), "trace-1", false, null, null, TaskEnvelope.Source.PERSON, null, CHAT, 4_000L,
+                    null), NOW.plusSeconds(30)); // another person
+            store.createTask(new NewTask("tenant-a", "sub-1", IDP, "support-portal", "person@example.com", "person",
+                    "t72-14", WORDS, readSpec(), "trace-1", false, null, null, TaskEnvelope.Source.PERSON, null, CHAT,
+                    5_000L, null), NOW.plusSeconds(40)); // another door
+            TaskStore.Created newest = made("t72-15", CHAT, 6_000L, NOW.plusSeconds(50));
+
+            List<UUID> ids = store.othersInConversation(newest.ref().id(), newest.envelope(), NOW.minusSeconds(60))
+                    .stream().map(t -> t.id()).toList();
+            assertThat(ids).containsExactly(second.ref().id(), first.ref().id());
+            assertThat(store.othersInConversation(newest.ref().id(), newest.envelope(), NOW.plusSeconds(5)))
+                    .as("made before the look-back: left out").hasSize(1);
+
+            // A row moved into this conversation by changing its plain copy: its sealed bytes say otherwise.
+            TaskStore.Created elsewhere = made("t72-16", "chat-9", 7_000L, NOW.plusSeconds(55));
+            rows.get(elsewhere.ref().id()).setConversationId(CHAT);
+            // A row moved to this person by changing its plain copy of the owner: its sealed owner is someone else.
+            TaskStore.Created someone = store.createTask(new NewTask("tenant-a", "sub-2", IDP, "agent-console",
+                    "x@example.com", "x", "t72-18", WORDS, readSpec(), "trace-1", false, null, null,
+                    TaskEnvelope.Source.PERSON, null, CHAT, 8_000L, null), NOW.plusSeconds(56));
+            rows.get(someone.ref().id()).setOwnerSub("sub-1");
+            // The same account name at another sign-in provider is another person.
+            store.createTask(new NewTask("tenant-a", "sub-1", "https://other.example/realms/r", "agent-console",
+                    "y@example.com", "y", "t72-19", WORDS, readSpec(), "trace-1", false, null, null,
+                    TaskEnvelope.Source.PERSON, null, CHAT, 9_000L, null), NOW.plusSeconds(57));
+            // A row whose status was changed outside the gateway.
+            rows.get(first.ref().id()).setStatusReason("planted");
+            ids = store.othersInConversation(newest.ref().id(), newest.envelope(), NOW.minusSeconds(60))
+                    .stream().map(t -> t.id()).toList();
+            assertThat(ids).containsExactly(second.ref().id());
+
+            assertThat(store.othersInConversation(newest.ref().id(), made("t72-17", null, null, NOW).envelope(),
+                    NOW.minusSeconds(60))).as("no conversation: none").isEmpty();
+        }
+
+        @Test
+        @DisplayName("which came first: by the message's time when both say, else by when each was made; the same "
+                + "moment is neither")
+        void earlier() {
+            TaskEnvelope a = made("t72-20", CHAT, 1_000L, NOW.plusSeconds(30)).envelope();
+            TaskEnvelope b = made("t72-21", CHAT, 2_000L, NOW).envelope();
+            assertThat(TaskStore.earlier(a, b)).as("sent first, made later: still the older").isTrue();
+            assertThat(TaskStore.earlier(b, a)).isFalse();
+            TaskEnvelope c = made("t72-22", CHAT, null, NOW.plusSeconds(60)).envelope();
+            assertThat(TaskStore.earlier(b, c)).as("one without a time: by when made").isTrue();
+            assertThat(TaskStore.earlier(c, b)).isFalse();
+            TaskEnvelope d = made("t72-23", CHAT, 2_000L, NOW.plusSeconds(90)).envelope();
+            assertThat(TaskStore.earlier(b, d)).isFalse();
+            assertThat(TaskStore.earlier(d, b)).isFalse();
+            assertThat(TaskStore.earlier(null, b)).isFalse();
         }
     }
 }

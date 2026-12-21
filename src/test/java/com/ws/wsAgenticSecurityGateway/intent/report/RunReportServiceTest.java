@@ -625,7 +625,8 @@ class RunReportServiceTest {
         assertThat(seal).containsEntry("sealed", true).containsEntry("intact", true)
                 .containsEntry("source", "PERSON").containsEntry("sourceText", "A signed-in person")
                 .containsEntry("door", SEAL_DOOR).containsEntry("doorName", "Travel desk")
-                .containsEntry("conversation", null).containsEntry("conversationText", "Not tracked yet")
+                .containsEntry("conversation", null).containsEntry("conversationText", "Not given by the app")
+                .containsEntry("messageAt", null)
                 .containsEntry("form", "a".repeat(43)).containsEntry("fingerprint", s256)
                 .containsEntry("key", SEAL_KEY)
                 .containsEntry("text", "Made by a signed-in person through Travel desk, and sealed with its key.");
@@ -1111,7 +1112,7 @@ class RunReportServiceTest {
         IntentRunEntity c = run("ON");
         c.setId(UUID.fromString("00000000-0000-4000-8000-000000000003"));
         c.setStartedAt(LocalDateTime.parse("2026-12-12T23:30:00"));
-        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b, c));
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b, c));
         when(gateway.countRunSteps(eq(TENANT), any())).thenReturn(List.<Object[]>of(
                 new Object[]{RUN.toString(), 5L, 1L, 2L, 0L, 0L, 3L}));
         when(gateway.findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_CREATED),
@@ -1148,7 +1149,7 @@ class RunReportServiceTest {
         c.setFrontDoorAzp("never-a-door");
         c.setStartedAt(LocalDateTime.parse("2026-12-12T23:30:00"));
         when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                eq(4))).thenReturn(List.of(a, b, c));
+                any(), eq(4))).thenReturn(List.of(a, b, c));
         DoorRegistry doors = mock(DoorRegistry.class);
         when(doors.door(TENANT, "agent-console")).thenReturn(Optional.of(new DoorRegistry.Door(UUID.randomUUID(),
                 TENANT, "agent-console", "Agent console", true, "agent-console", DoorSetting.FOLLOW, true, 0L, null,
@@ -1280,7 +1281,7 @@ class RunReportServiceTest {
         IntentRunEntity b = run("ON");
         b.setId(UUID.fromString("00000000-0000-4000-8000-000000000002"));
         b.setStartedAt(LocalDateTime.parse("2026-12-12T23:40:00"));
-        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b));
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(3))).thenReturn(List.of(a, b));
         when(gateway.countRunSteps(eq(TENANT), any())).thenReturn(List.of());
         when(gateway.findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_CREATED),
                 any())).thenReturn(List.of());
@@ -1314,7 +1315,7 @@ class RunReportServiceTest {
     @Test
     @DisplayName("an empty list has no next page and reads nothing more")
     void emptyList() {
-        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt())).thenReturn(List.of());
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), anyInt())).thenReturn(List.of());
         Map<String, Object> page = service.page(TENANT, LocalDateTime.parse("2026-12-06T00:00:00"),
                 LocalDateTime.parse("2026-12-13T00:00:00"), RunFilter.door("agent-console"), 25, null);
         assertThat((Collection<?>) page.get("runs")).isEmpty();
@@ -1398,5 +1399,100 @@ class RunReportServiceTest {
                     .isEqualTo(c.path("summary"));
         }
     }
-}
 
+    // ── A newer message (build order step 72) ──────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("step 72: the run of a newer message lists the earlier runs of the conversation it ended and links "
+            + "them; an ended run says the person's newer message ended it, linking that run; a run in no "
+            + "conversation lists none and is never looked up")
+    @SuppressWarnings("unchecked")
+    void newerMessageLinks() throws IOException {
+        UUID older = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        UUID oldest = UUID.randomUUID();
+        IntentRunEntity newer = run("ON");
+        newer.setConversationId("chat-7");
+        IntentRunEntity olderRun = run("ON");
+        olderRun.setId(older);
+        olderRun.setConversationId("chat-7");
+        olderRun.setStartedAt(LocalDateTime.parse("2026-12-12T23:49:00"));
+        IntentRunEntity otherRun = run("ON");
+        otherRun.setId(other);
+        otherRun.setConversationId("chat-7");
+        otherRun.setStartedAt(LocalDateTime.parse("2026-12-12T23:48:00"));
+        IntentRunEntity oldestRun = run("ON");
+        oldestRun.setId(oldest);
+        oldestRun.setConversationId("chat-7");
+        oldestRun.setStartedAt(LocalDateTime.parse("2026-12-12T23:40:00"));
+        given(newer, stored("on-lookup-sent"));
+        when(runs.findByWsTenantNameAndConversationIdOrderByStartedAtDescIdDesc(eq(TENANT), eq("chat-7"), any()))
+                .thenReturn(List.of(newer, olderRun, otherRun, oldestRun));
+        when(gateway.findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_STOPPED),
+                any())).thenReturn(List.of(
+                taskStopped(older, "{\"taskId\":\"t\",\"why\":\"ended by a newer message\",\"newerRunId\":\""
+                        + RUN + "\"}", "2026-12-12T23:50:01"),
+                // ended by another run's message, and stopped by the person: not this run's
+                taskStopped(other, "{\"taskId\":\"t\",\"why\":\"ended by a newer message\",\"newerRunId\":\""
+                        + oldest + "\"}", "2026-12-12T23:49:01"),
+                taskStopped(oldest, "{\"taskId\":\"t\",\"why\":\"stopped by the person\"}",
+                        "2026-12-12T23:41:00")));
+
+        Map<String, Object> report = service.report(newer);
+        Map<?, ?> header = (Map<?, ?>) report.get("run");
+        assertThat(header.get("conversation")).isEqualTo("chat-7");
+        assertThat(header.get("endedEarlier")).isEqualTo(List.of(Map.of("runId", older.toString(),
+                "startedAt", "2026-12-12T23:49:00Z",
+                "text", "This run's message ended the person's earlier request in the same conversation.")));
+        org.mockito.ArgumentCaptor<java.util.Collection<UUID>> asked =
+                org.mockito.ArgumentCaptor.forClass(java.util.Collection.class);
+        verify(gateway).findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_STOPPED),
+                asked.capture());
+        assertThat(asked.getValue()).as("never its own run").containsExactlyInAnyOrder(older, other, oldest);
+
+        // The ended run's own report.
+        GatewayAuditLog ended = taskStopped(RUN, "{\"taskId\":\"t\",\"why\":\"ended by a newer message\","
+                + "\"newerTaskId\":\"" + TASK + "\",\"newerRunId\":\"" + older + "\"}", "2026-12-13T05:21:00");
+        given(run("ON"), stored("on-lookup-sent"), ended);
+        Map<String, Object> stop = (Map<String, Object>) service.report(run("ON")).get("stop");
+        assertThat(stop).containsEntry("cause", "newer-message").containsEntry("newerRunId", older.toString())
+                .containsEntry("text", "Ended by the person's newer message");
+
+        // A run in no conversation.
+        org.mockito.Mockito.clearInvocations(runs);
+        given(run("ON"), stored("on-lookup-sent"));
+        assertThat(((Map<?, ?>) service.report(run("ON")).get("run")).get("endedEarlier")).isEqualTo(List.of());
+        verify(runs, org.mockito.Mockito.never())
+                .findByWsTenantNameAndConversationIdOrderByStartedAtDescIdDesc(any(), any(), any());
+
+        // The look-up fails: the report still reads, listing none.
+        when(runs.findByWsTenantNameAndConversationIdOrderByStartedAtDescIdDesc(any(), any(), any()))
+                .thenThrow(new IllegalStateException("db down"));
+        given(newer, stored("on-lookup-sent"));
+        assertThat(((Map<?, ?>) service.report(newer).get("run")).get("endedEarlier")).isEqualTo(List.of());
+    }
+
+    @Test
+    @DisplayName("step 72: a seal in a conversation shows it and when the message came; a message time without a "
+            + "conversation, or one that isn't a time, isn't shown")
+    void sealConversation() {
+        String json = sealedJson("{\"conversation\":\"chat-7\",\"door\":\"" + SEAL_DOOR + "\",\"form\":\""
+                + "a".repeat(43) + "\",\"key\":\"" + SEAL_KEY + "\",\"sentAt\":1766300000000,\"source\":\"PERSON\"}");
+        String s256 = com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json);
+        assertThat(RunReportService.seal(json, s256, SEAL_KEY, id -> null)).containsEntry("intact", true)
+                .containsEntry("conversation", "chat-7").containsEntry("conversationText", null)
+                .containsEntry("messageAt", "2025-12-21T06:53:20Z");
+        for (String sentAt : List.of("\"1766300000000\"", "-5", "1.5", "0")) {
+            String odd = sealedJson("{\"conversation\":\"chat-7\",\"door\":\"" + SEAL_DOOR + "\",\"form\":\""
+                    + "a".repeat(43) + "\",\"key\":\"" + SEAL_KEY + "\",\"sentAt\":" + sentAt
+                    + ",\"source\":\"PERSON\"}");
+            assertThat(RunReportService.seal(odd, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(odd),
+                    SEAL_KEY, id -> null)).as(sentAt).containsEntry("messageAt", null);
+        }
+        String noChat = sealedJson("{\"conversation\":null,\"door\":\"" + SEAL_DOOR + "\",\"form\":\""
+                + "a".repeat(43) + "\",\"key\":\"" + SEAL_KEY + "\",\"sentAt\":1766300000000,\"source\":\"PERSON\"}");
+        assertThat(RunReportService.seal(noChat,
+                com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(noChat), SEAL_KEY, id -> null))
+                .containsEntry("messageAt", null).containsEntry("conversationText", "Not given by the app");
+    }
+}

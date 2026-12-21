@@ -58,6 +58,9 @@ public class RequestStopService {
             + "so work it already handed to other agents may still finish.";
     static final String ALREADY_STOPPED = "This request had already stopped.";
     static final String ALREADY_ENDED = "This request had already ended: its time ran out.";
+    /** Build order step 72: a request the person's newer message already ended; a card of it may still wait. */
+    static final String ALREADY_ENDED_NEWER = "This request had already ended: the person sent a newer message. A card "
+            + "of it that still waits can be withdrawn on its own.";
     static final String END_NOT_SAVED = "Ended in this gateway for now, but it couldn't be saved. Press End again.";
     /** What each card an admin's End withdrew keeps: the plain name. */
     static final String ADMIN_CARD_REASON = StopCause.ADMIN.cardReason(null);
@@ -192,6 +195,9 @@ public class RequestStopService {
             return ApprovalService.error(404, NOT_FOUND);
         }
         StoredTask t = found.get();
+        if (t.superseded()) {
+            return reply("already-ended", ALREADY_ENDED_NEWER);
+        }
         if (!TaskStore.ACTIVE.equals(t.status())) {
             return reply("already-stopped", ALREADY_STOPPED);
         }

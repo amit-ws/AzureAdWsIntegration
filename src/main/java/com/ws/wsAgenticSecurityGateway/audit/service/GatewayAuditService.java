@@ -2767,8 +2767,29 @@ public class GatewayAuditService {
                 writeIntentTaskStopped(tenant, taskId, TaskStore.STOP_ADMIN, null, run, firedAt, by, reason);
         }
 
+        /**
+         * Build order step 72: the person's newer message in the same conversation ended their earlier request. The same
+         * record as any stop, filed under the earlier request's run, naming the newer request and its run so the run
+         * reports can link the two.
+         */
+        @Async("auditExecutor")
+        public void auditIntentTaskSuperseded(String tenant, java.util.UUID taskId, java.util.UUID newerTaskId,
+                        java.util.UUID newerRunId, RunStamp run, LocalDateTime firedAt) {
+                java.util.Map<String, Object> extra = new java.util.LinkedHashMap<>();
+                extra.put("newerTaskId", newerTaskId != null ? newerTaskId.toString() : null);
+                extra.put("newerRunId", newerRunId != null ? newerRunId.toString() : null);
+                writeIntentTaskStopped(tenant, taskId, TaskStore.END_NEWER_MESSAGE, null, run, firedAt, null, null,
+                                extra);
+        }
+
         private void writeIntentTaskStopped(String tenant, java.util.UUID taskId, String code, Integer limit,
                         RunStamp run, LocalDateTime firedAt, String by, String reason) {
+                writeIntentTaskStopped(tenant, taskId, code, limit, run, firedAt, by, reason, null);
+        }
+
+        private void writeIntentTaskStopped(String tenant, java.util.UUID taskId, String code, Integer limit,
+                        RunStamp run, LocalDateTime firedAt, String by, String reason,
+                        java.util.Map<String, Object> extra) {
                 java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
                 payload.put("taskId", taskId != null ? taskId.toString() : null);
                 payload.put("why", code);
@@ -2780,6 +2801,9 @@ public class GatewayAuditService {
                 }
                 if (reason != null) {
                         payload.put("reason", reason);
+                }
+                if (extra != null) {
+                        payload.putAll(extra);
                 }
                 String line = StopCause.recordLine(StopCause.ofTask(code), limit);
                 persistStamped(GatewayAuditLog.builder()

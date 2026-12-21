@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.report;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
+
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -16,12 +18,18 @@ import java.util.regex.Pattern;
  *   <li>{@code tool}: a tool or skill the run called, ignoring case;</li>
  *   <li>{@code outcome}: {@code stopped} (a step or the request was stopped), {@code asked} (the person was asked),
  *       {@code waiting} (a question still waits for the person), {@code watch} (Watch only would have stopped or
- *       asked) or {@code unread} (no admin has opened its report).</li>
+ *       asked) or {@code unread} (no admin has opened its report);</li>
+ *   <li>{@code conversation}: the chat the run's message was sent in, as the app named it (build order step 72).</li>
  * </ul>
  */
-public record RunFilter(String door, String person, String state, String agent, String tool, String outcome) {
+public record RunFilter(String door, String person, String state, String agent, String tool, String outcome,
+                        String conversation) {
 
-    public static final RunFilter NONE = new RunFilter(null, null, null, null, null, null);
+    public static final RunFilter NONE = new RunFilter(null, null, null, null, null, null, null);
+
+    public RunFilter(String door, String person, String state, String agent, String tool, String outcome) {
+        this(door, person, state, agent, tool, outcome, null);
+    }
 
     static final Set<String> STATES = Set.of("ON", "WATCH", "OFF");
     static final Set<String> OUTCOMES = Set.of("stopped", "asked", "waiting", "watch", "unread");
@@ -41,6 +49,16 @@ public record RunFilter(String door, String person, String state, String agent, 
      */
     public static Optional<RunFilter> of(String door, String person, String state, String agent, String tool,
                                          String outcome) {
+        return of(door, person, state, agent, tool, outcome, null);
+    }
+
+    /** As {@link #of(String, String, String, String, String, String)}, also by conversation (build order step 72). */
+    public static Optional<RunFilter> of(String door, String person, String state, String agent, String tool,
+                                         String outcome, String conversation) {
+        String c = blankToNull(conversation);
+        if (c != null && !TurnWords.validConversationId(c)) {
+            return Optional.empty();
+        }
         String d = blankToNull(door);
         String p = blankToNull(person);
         String s = blankToNull(state);
@@ -67,7 +85,7 @@ public record RunFilter(String door, String person, String state, String agent, 
                 return Optional.empty();
             }
         }
-        return Optional.of(new RunFilter(d, p, s, a, t, o));
+        return Optional.of(new RunFilter(d, p, s, a, t, o, c));
     }
 
     private static String blankToNull(String value) {

@@ -18,7 +18,8 @@ package com.ws.wsAgenticSecurityGateway.intent.model;
  * @param captureMode   the state of the step that captured it (OFF, WATCH or ON), or null
  * @param source        who the request came from (build order step 65): a person; the store refuses any other
  * @param doorId        the id of the door the words came through, or null when no door is known
- * @param conversation  the conversation the request belongs to, or null (conversations are tracked from M11)
+ * @param conversation  the conversation the request belongs to, or null when its door sent none
+ * @param sentAt        when the door received the person's message (epoch milliseconds), or null when it sent none
  * @param formDigest    the fingerprint of the form the request was read with, or null when not known
  */
 public record NewTask(
@@ -38,14 +39,24 @@ public record NewTask(
         TaskEnvelope.Source source,
         String doorId,
         String conversation,
+        Long sentAt,
         String formDigest) {
+
+    /** A request with no message time (tests, and doors that send none). */
+    public NewTask(String tenant, String ownerSub, String ownerIdp, String frontDoorAzp, String ownerEmail,
+                   String ownerUsername, String turnId, String words, TaskSpec task, String traceIdHint,
+                   boolean watchOnly, Integer captureMs, String captureMode, TaskEnvelope.Source source, String doorId,
+                   String conversation, String formDigest) {
+        this(tenant, ownerSub, ownerIdp, frontDoorAzp, ownerEmail, ownerUsername, turnId, words, task, traceIdHint,
+                watchOnly, captureMs, captureMode, source, doorId, conversation, null, formDigest);
+    }
 
     /** A person's request with no door or form recorded (tests and samples). */
     public NewTask(String tenant, String ownerSub, String ownerIdp, String frontDoorAzp, String ownerEmail,
                    String ownerUsername, String turnId, String words, TaskSpec task, String traceIdHint,
                    boolean watchOnly, Integer captureMs, String captureMode) {
         this(tenant, ownerSub, ownerIdp, frontDoorAzp, ownerEmail, ownerUsername, turnId, words, task, traceIdHint,
-                watchOnly, captureMs, captureMode, TaskEnvelope.Source.PERSON, null, null, null);
+                watchOnly, captureMs, captureMode, TaskEnvelope.Source.PERSON, null, null, null, null);
     }
 
     /** A task captured in On, with no capture timing (the form used before M0b's Watch only). */

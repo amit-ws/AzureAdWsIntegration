@@ -5,7 +5,9 @@ import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
@@ -158,6 +160,75 @@ class TaskStoreDatabaseTest {
                 .hasValueSatisfying(t -> assertThat(t.stoppedForIntentOff()).isTrue());
         assertThat(store.check(loop.id(), loop.s256(), "sub-db", "https://idp.example/realms/r", tenant, now, false)
                 .task().stoppedForIntentOff()).isFalse();
+    }
+
+    /** A request typed in a conversation at the console, its message received at {@code sentAt}. */
+    private NewTask chatTask(String conversation, String turn, long sentAt) {
+        NewTask plain = newTask(turn);
+        return new NewTask(plain.tenant(), plain.ownerSub(), plain.ownerIdp(), plain.frontDoorAzp(),
+                plain.ownerEmail(), plain.ownerUsername(), plain.turnId(), plain.words(), plain.task(),
+                plain.traceIdHint(), false, null, null, TaskEnvelope.Source.PERSON, null, conversation, sentAt, null);
+    }
+
+    @Test
+    @DisplayName("build order step 72: a request finds the person's earlier requests of its conversation only; ended by "
+            + "a newer message once, it reads back as ended from the database (as after a restart), with why, its "
+            + "status sealed; only the run of an approved exact action still checks valid; a stop no longer applies")
+    void newerMessage() {
+        Instant now = Instant.now();
+        TaskStore.Created older = store.createTask(chatTask("db-chat-1", "db-turn-c1", 1_000L), now.minusSeconds(30));
+        created.add(older.ref().id());
+        TaskStore.Created newer = store.createTask(chatTask("db-chat-1", "db-turn-c2", 2_000L), now);
+        created.add(newer.ref().id());
+        TaskStore.Created apart = store.createTask(chatTask("db-chat-2", "db-turn-c3", 3_000L), now);
+        created.add(apart.ref().id());
+        TaskRef none = store.create(newTask("db-turn-c4"), now);
+        created.add(none.id());
+
+        assertThat(newer.envelope().seal().conversation()).isEqualTo("db-chat-1");
+        assertThat(newer.envelope().seal().sentAt()).isEqualTo(2_000L);
+        List<StoredTask> others = store.othersInConversation(newer.ref().id(), newer.envelope(),
+                now.minusSeconds(3600));
+        assertThat(others).extracting(StoredTask::id).containsExactly(older.ref().id());
+        assertThat(TaskStore.earlier(others.get(0).envelope(), newer.envelope())).isTrue();
+        assertThat(store.othersInConversation(newer.ref().id(), newer.envelope(), now.minusSeconds(5)))
+                .as("made before the look-back").isEmpty();
+
+        assertThat(store.supersede(older.ref().id(), now)).isTrue();
+        assertThat(store.supersede(older.ref().id(), now)).as("once").isFalse();
+        assertThat(store.stop(older.ref().id(), TaskStore.STOP_PERSON, now)).as("no longer running").isFalse();
+        // The database itself ends only a running request: the update leaves a stopped one as it was.
+        TaskStore.Created stoppedFirst = store.createTask(chatTask("db-chat-3", "db-turn-c5", 1_500L),
+                now.minusSeconds(20));
+        created.add(stoppedFirst.ref().id());
+        assertThat(store.stop(stoppedFirst.ref().id(), TaskStore.STOP_PERSON, now)).isTrue();
+        assertThat(repository.markSuperseded(stoppedFirst.ref().id(), TaskStore.END_NEWER_MESSAGE,
+                java.time.LocalDateTime.now(java.time.ZoneOffset.UTC), "x", "k")).isZero();
+        assertThat(repository.findById(stoppedFirst.ref().id()).orElseThrow().getStatus()).isEqualTo("STOPPED");
+
+        String sub = "sub-db";
+        String idp = "https://idp.example/realms/r";
+        TaskCheck step = store.check(older.ref().id(), older.ref().s256(), sub, idp, tenant, now, false);
+        assertThat(step.result()).isEqualTo(TaskCheck.Result.SUPERSEDED);
+        assertThat(step.task().stopCode()).isEqualTo(TaskStore.END_NEWER_MESSAGE);
+        assertThat(step.task().superseded()).isTrue();
+        assertThat(store.check(older.ref().id(), older.ref().s256(), sub, idp, tenant, now, true).result())
+                .as("any approved run").isEqualTo(TaskCheck.Result.SUPERSEDED);
+        assertThat(store.check(older.ref().id(), older.ref().s256(), sub, idp, tenant, now,
+                TaskStore.Use.APPROVED_EXACT_ACTION, null).result()).isEqualTo(TaskCheck.Result.VALID);
+        assertThat(store.findOwnTurn(tenant, sub, idp, "agent-console", "db-turn-c1"))
+                .hasValueSatisfying(t -> assertThat(t.superseded()).isTrue());
+        assertThat(store.check(newer.ref().id(), newer.ref().s256(), sub, idp, tenant, now, false).result())
+                .isEqualTo(TaskCheck.Result.VALID);
+
+        // Its status set back to running outside the gateway: the seal no longer matches.
+        IntentTaskEntity row = repository.findById(older.ref().id()).orElseThrow();
+        row.setStatus("ACTIVE");
+        repository.saveAndFlush(row);
+        assertThat(store.check(older.ref().id(), older.ref().s256(), sub, idp, tenant, now, false).result())
+                .isNotIn(TaskCheck.Result.VALID, TaskCheck.Result.SUPERSEDED);
+        assertThat(store.othersInConversation(newer.ref().id(), newer.envelope(), now.minusSeconds(3600)))
+                .as("a changed row is left alone").isEmpty();
     }
 
     @Test

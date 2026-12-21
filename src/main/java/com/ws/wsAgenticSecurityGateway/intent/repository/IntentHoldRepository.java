@@ -154,6 +154,18 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
                              @Param("at") LocalDateTime at);
 
     /**
+     * Build order step 72: every waiting open-ended hold of a task (a "continue?" question, a value to add) to CANCELLED,
+     * because the person's newer message ended the task; its exact-action holds keep waiting. Returns how many.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'CANCELLED', h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.budgetSlot = NULL, h.version = h.version + 1 WHERE h.taskId = :taskId AND h.status = 'PENDING' "
+            + "AND h.kind <> 'CALL'")
+    int markOpenEndedCancelledForTask(@Param("taskId") UUID taskId, @Param("reason") String reason,
+                                      @Param("at") LocalDateTime at);
+
+    /**
      * Holds that were running when the gateway stopped: whether they ran is unknown. Only runs that started before
      * this boot ({@code bootedAt}), so a run started since then is never touched. Returns how many.
      */

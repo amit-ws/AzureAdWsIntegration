@@ -90,6 +90,18 @@ public final class RequestAttributeKeys {
     public static final String FINISHES_TURN = "intentFinishesTurn";
 
     /**
+     * Build order step 72: the conversation (chat) the console's turn belongs to, when it sent a well-formed id. Read
+     * only by the front-door binder and to group the turn's run; never put into policy context, arguments or audit.
+     */
+    public static final String CONVERSATION_ID = "intentConversationId";
+
+    /**
+     * Build order step 72: when the door received the person's message (epoch milliseconds, a {@code Long}), which
+     * orders a conversation's requests by the person's messages. Read only by the front-door binder.
+     */
+    public static final String MESSAGE_AT = "intentMessageAt";
+
+    /**
      * The tenant the door decided for this request from its verified sign-in (M0b, step 4; TenantResolver). The
      * step reads it first, so every record of the step is filed under the tenant the sign-in belongs to.
      */

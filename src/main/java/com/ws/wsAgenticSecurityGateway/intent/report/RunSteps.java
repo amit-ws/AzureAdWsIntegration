@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -80,9 +81,15 @@ public final class RunSteps {
      * another step had already asked about, or it isn't a tool call. It was never sent; the assistant has to ask again.
      */
     static final String ADDED_NOT_RUN = "added, not run";
+    /**
+     * Build order step 72: a held step whose card the person's newer request replaced with its own card for the same
+     * action and target, and one whose open-ended card closed because the person's newer message ended its request.
+     */
+    static final String REPLACED = "replaced";
+    static final String NO_LONGER_NEEDED = "no longer needed";
     /** Every way a held step can end, in the order a report's contract lists their words. */
     public static final List<String> HELD_ENDS = List.of("expired", "withdrawn", "approved", "declined", "stopped",
-            "continued", ADDED, NOT_ADDED, ADDED_NOT_RUN);
+            "continued", ADDED, NOT_ADDED, ADDED_NOT_RUN, REPLACED, NO_LONGER_NEEDED);
 
     /** Where a step's call went: the server, the tool, and whether its tool-call record says it succeeded. */
     public record SentTo(String server, String tool, boolean ok) {
@@ -268,7 +275,7 @@ public final class RunSteps {
             } else if (event == AuditEventType.INTENT_HOLD_EXPIRED) {
                 step.holdEnd = "expired";
             } else if (event == AuditEventType.INTENT_HOLD_WITHDRAWN) {
-                step.holdEnd = "withdrawn";
+                step.holdEnd = withdrawnEnd(r.getRequestPayload());
             }
         }
         if (!holds.isEmpty()) {
@@ -451,6 +458,19 @@ public final class RunSteps {
         if (end != null && "held".equals(step.outcome) && step.holdEnd == null) {
             step.holdEnd = end;
         }
+    }
+
+    /**
+     * How a withdrawn card ended its held step (build order step 72): replaced by the person's newer request, closed as
+     * no longer needed after their newer message, or withdrawn for another reason (checks off, an administrator).
+     */
+    static String withdrawnEnd(JsonNode payload) {
+        String why = payload != null && payload.isObject() ? payload.path("why").asText("") : "";
+        return switch (why) {
+            case StoredHold.WITHDRAWN_REPLACED -> REPLACED;
+            case StoredHold.WITHDRAWN_NO_LONGER_NEEDED -> NO_LONGER_NEEDED;
+            default -> "withdrawn";
+        };
     }
 
     /** Whether a held step's card was answered by the person. */

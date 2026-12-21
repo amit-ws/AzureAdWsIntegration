@@ -35,7 +35,9 @@ import java.util.UUID;
                 @Index(name = "idx_intent_run_tenant_started", columnList = "ws_tenant_name, started_at, id"),
                 // Build order step 24: one person's own runs over a window, newest first (My requests).
                 @Index(name = "idx_intent_run_owner_started",
-                        columnList = "ws_tenant_name, owner_sub, started_at, id")})
+                        columnList = "ws_tenant_name, owner_sub, started_at, id"),
+                // Build order step 72: one conversation's runs.
+                @Index(name = "idx_intent_run_conversation", columnList = "ws_tenant_name, conversation_id")})
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -114,4 +116,11 @@ public class IntentRunEntity {
     /** When {@link #noTaskCause} was set. */
     @Column(name = "no_task_at")
     private LocalDateTime noTaskAt;
+
+    /**
+     * Build order step 72: the console's conversation (chat) the run's turn belongs to, as the door sent it, for
+     * grouping a conversation's runs; null when it sent none. A request's own conversation is the one sealed in it.
+     */
+    @Column(name = "conversation_id", length = 128)
+    private String conversationId;
 }

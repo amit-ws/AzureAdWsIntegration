@@ -227,6 +227,16 @@ public final class Hop {
     /** Set by the spine before it runs an approved call. */
     public void markApprovedRun() { this.approvedRun = true; }
 
+    /**
+     * Build order step 72: this approved run is of an exact-action card (one exact tool call), the one run a request the
+     * person's newer message ended still allows. Set only by the approval that runs such a card.
+     */
+    private boolean exactApprovedAction;
+
+    public boolean exactApprovedAction() { return exactApprovedAction; }
+
+    public void markExactApprovedAction() { this.exactApprovedAction = true; }
+
     /** Whether the call failed before anything left the gateway, although it was handed on (piece 13). */
     public boolean notSentAfterAll() { return notSentAfterAll; }
 

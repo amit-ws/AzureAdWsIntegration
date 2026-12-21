@@ -33,7 +33,17 @@ public enum StopCause {
      * A gateway admin ended it (build order step 13). A card kept as withdrawn by an admin on its own (the request goes
      * on) reads with this cause too, marked {@link Withdrawn#onlyThisCard}.
      */
-    ADMIN("admin");
+    ADMIN("admin"),
+    /**
+     * The person's newer message in the same conversation ended the request (build order step 72). Its open-ended cards
+     * (a "continue?" question, values to add) close as no longer needed; its exact-action cards stay answerable.
+     */
+    NEWER_MESSAGE("newer-message"),
+    /**
+     * Build order step 72: an exact-action card the person's newer request replaced with its own card for the same
+     * action and target. Only that card: read with {@link Withdrawn#onlyThisCard}.
+     */
+    REPLACED("replaced");
 
     /** Cards withdrawn before step 23 kept these sentences. */
     static final String OLD_REPEAT_CARD = "the request was stopped: a step repeated too often";
@@ -62,6 +72,7 @@ public enum StopCause {
             case TaskStore.STOP_PERSON -> PERSON;
             case TaskStore.STOP_INTENT_OFF -> CHECKS_OFF;
             case TaskStore.STOP_ADMIN -> ADMIN;
+            case TaskStore.END_NEWER_MESSAGE -> NEWER_MESSAGE;
             default -> null;
         };
     }
@@ -82,6 +93,12 @@ public enum StopCause {
     public String cardReason(Integer limit) {
         if (this == CHECKS_OFF) {
             return StoredHold.WITHDRAWN_INTENT_OFF; // what the card screens already read for checks off
+        }
+        if (this == NEWER_MESSAGE) {
+            return StoredHold.WITHDRAWN_NO_LONGER_NEEDED;
+        }
+        if (this == REPLACED) {
+            return StoredHold.WITHDRAWN_REPLACED;
         }
         return limit != null && (this == REPEAT_LIMIT || this == REFUSAL_LIMIT) ? code + ":" + limit : code;
     }
@@ -112,6 +129,10 @@ public enum StopCause {
                 return new Withdrawn(CHECKS_OFF, null);
             case StoredHold.WITHDRAWN_BY_ADMIN:
                 return new Withdrawn(ADMIN, null, true);
+            case StoredHold.WITHDRAWN_NO_LONGER_NEEDED:
+                return new Withdrawn(NEWER_MESSAGE, null);
+            case StoredHold.WITHDRAWN_REPLACED:
+                return new Withdrawn(REPLACED, null, true);
             default:
                 break;
         }
@@ -129,7 +150,8 @@ public enum StopCause {
             }
         }
         for (StopCause c : values()) {
-            if (c.code.equals(name) && c != CHECKS_OFF && (limit == null || c == REPEAT_LIMIT || c == REFUSAL_LIMIT)) {
+            if (c.code.equals(name) && c != CHECKS_OFF && c != NEWER_MESSAGE && c != REPLACED
+                    && (limit == null || c == REPEAT_LIMIT || c == REFUSAL_LIMIT)) {
                 return new Withdrawn(c, limit);
             }
         }
@@ -149,6 +171,8 @@ public enum StopCause {
             case PERSON -> "the person stopped it";
             case CHECKS_OFF -> "one of its steps ran while task checks were off";
             case ADMIN -> "an administrator ended it";
+            case NEWER_MESSAGE -> "the person sent a newer message";
+            case REPLACED -> "the person's newer request asks for the same action";
         };
     }
 
@@ -166,6 +190,12 @@ public enum StopCause {
             return w.onlyThisCard() ? "An administrator withdrew this approval. It won't run."
                     : "An administrator ended this request. It won't run.";
         }
+        if (w.cause() == NEWER_MESSAGE) {
+            return "No longer needed: your newer message ended this request. It won't run.";
+        }
+        if (w.cause() == REPLACED) {
+            return "Replaced by your newer request. It won't run.";
+        }
         return "The request was stopped because " + w.cause().because(w.limit()) + ". It won't run.";
     }
 
@@ -180,6 +210,12 @@ public enum StopCause {
         if (w.cause() == ADMIN) {
             return w.onlyThisCard() ? "An administrator withdrew this approval, so this won't run."
                     : "An administrator ended this request, so this won't run.";
+        }
+        if (w.cause() == NEWER_MESSAGE) {
+            return "This is no longer needed: your newer message ended this request, so it won't run.";
+        }
+        if (w.cause() == REPLACED) {
+            return "Your newer request replaced this, so it won't run. Answer the newer card instead.";
         }
         return "This request was stopped because " + w.cause().because(w.limit()) + ", so this won't run.";
     }
@@ -196,6 +232,12 @@ public enum StopCause {
             return w.onlyThisCard() ? "Withdrawn by an administrator."
                     : "Withdrawn: an administrator ended the request while it waited.";
         }
+        if (w.cause() == NEWER_MESSAGE) {
+            return "Closed: no longer needed after the person's newer message.";
+        }
+        if (w.cause() == REPLACED) {
+            return "Replaced by the person's newer request for the same action.";
+        }
         return "Withdrawn: the request was stopped because " + w.cause().because(w.limit()) + ".";
     }
 
@@ -210,6 +252,12 @@ public enum StopCause {
         if (w.cause() == ADMIN) {
             return w.onlyThisCard() ? "An administrator withdrew this action (ref %s). It was not run and won't be."
                     : "An administrator ended this request (ref %s). This action was not run and won't be.";
+        }
+        if (w.cause() == NEWER_MESSAGE) {
+            return "The person's newer message ended this request (ref %s). This was not run and won't be.";
+        }
+        if (w.cause() == REPLACED) {
+            return "The person's newer request replaced this action (ref %s). It was not run and won't be.";
         }
         return "This request was stopped (ref %s) because " + w.cause().because(w.limit())
                 + ". This action was not run and won't be.";
@@ -232,6 +280,7 @@ public enum StopCause {
             case REPEAT_LIMIT -> w.reason(ReasonCode.STOPPED_REPEAT_LIMIT, Map.of("because", because(limit)));
             case REFUSAL_LIMIT -> w.reason(ReasonCode.STOPPED_REFUSAL_LIMIT, Map.of("because", because(limit)));
             case CHECKS_OFF -> w.reason(ReasonCode.RAN_WITH_CHECKS_OFF);
+            case NEWER_MESSAGE, REPLACED -> w.reason(ReasonCode.TASK_SUPERSEDED);
         };
     }
 
@@ -246,6 +295,9 @@ public enum StopCause {
         if (cause == ADMIN) {
             return "The request was ended by an administrator";
         }
+        if (cause == NEWER_MESSAGE || cause == REPLACED) {
+            return "The request was ended by the person's newer message";
+        }
         return "The request was stopped: " + cause.because(limit);
     }
 
@@ -259,6 +311,9 @@ public enum StopCause {
         }
         if (cause == ADMIN) {
             return "Ended by an administrator";
+        }
+        if (cause == NEWER_MESSAGE || cause == REPLACED) {
+            return "Ended by the person's newer message";
         }
         return "Stopped: " + cause.because(limit);
     }

@@ -804,6 +804,15 @@ class TaskViewServiceTest {
                 .containsEntry("stopLimit", null).containsEntry("nextStep", null);
         assertThat(task(Instant.ofEpochSecond(EXP))).containsEntry("status", "ended").containsEntry("stopCause", "time")
                 .containsEntry("stopLimit", null).containsEntry("nextStep", "send-again");
+
+        // Build order step 72: ended by the person's newer message, during its time or after it; the newer message
+        // is already the next step.
+        when(tasks.findOwnTurn(TENANT, SUB, IDP, FRONT_DOOR, TURN)).thenReturn(Optional.of(
+                new StoredTask(taskId, env, "SUPERSEDED", "trace", TaskStore.END_NEWER_MESSAGE, false)));
+        for (Instant at : List.of(DURING, Instant.ofEpochSecond(EXP + 10))) {
+            assertThat(task(at)).containsEntry("status", "ended").containsEntry("stopCause", "newer-message")
+                    .containsEntry("stopLimit", null).containsEntry("nextStep", null);
+        }
     }
 
     @Test
@@ -825,6 +834,11 @@ class TaskViewServiceTest {
         assertThat(TaskViewService.nextStep("stopped", StopCause.ADMIN, none)).isEqualTo("ask-admin");
         assertThat(TaskViewService.nextStep("stopped", StopCause.ADMIN, waiting))
                 .as("its cards were withdrawn").isEqualTo("ask-admin");
+        // step 72: ended by the person's newer message: an exact action still waiting comes first, else nothing
+        assertThat(TaskViewService.nextStep("ended", StopCause.NEWER_MESSAGE, waiting)).isEqualTo("answer-waiting");
+        assertThat(TaskViewService.nextStep("ended", StopCause.NEWER_MESSAGE, none)).isNull();
+        assertThat(TaskViewService.nextStep("ended", StopCause.NEWER_MESSAGE, none, true))
+                .as("no finishing an answer the person moved on from").isNull();
     }
 
     @Test

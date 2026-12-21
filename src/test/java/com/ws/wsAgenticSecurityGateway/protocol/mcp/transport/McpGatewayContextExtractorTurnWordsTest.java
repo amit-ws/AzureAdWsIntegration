@@ -116,4 +116,38 @@ class McpGatewayContextExtractorTurnWordsTest {
         assertThat(extractor.extract(new MockHttpServletRequest("POST", "/mcp")).get(RequestAttributeKeys.FINISHES_TURN))
                 .isNull();
     }
+
+    @Test
+    @DisplayName("build order step 72: the conversation and when the message came are read from their own headers "
+            + "when well formed, the time only with a conversation, and neither reaches the headers bag")
+    void conversation() {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/mcp");
+        req.addHeader("X-WS-Turn-Id", TURN);
+        req.addHeader("X-WS-Conversation-Id", "chat-7");
+        req.addHeader("X-WS-Message-At", "1766300000000");
+        req.addHeader("X-Other", "kept");
+        McpTransportContext ctx = extractor.extract(req);
+        assertThat(ctx.get(RequestAttributeKeys.CONVERSATION_ID)).isEqualTo("chat-7");
+        assertThat(ctx.get(RequestAttributeKeys.MESSAGE_AT)).isEqualTo(1_766_300_000_000L);
+        @SuppressWarnings("unchecked")
+        Map<String, String> bag = (Map<String, String>) ctx.get(RequestAttributeKeys.HTTP_HEADERS);
+        assertThat(bag.keySet()).noneMatch(k -> k.equalsIgnoreCase("X-WS-Conversation-Id")
+                || k.equalsIgnoreCase("X-WS-Message-At")).anyMatch(k -> k.equalsIgnoreCase("X-Other"));
+
+        MockHttpServletRequest bad = new MockHttpServletRequest("POST", "/mcp");
+        bad.addHeader("x-ws-conversation-id", "has space");
+        bad.addHeader("x-ws-message-at", "-5");
+        bad.addHeader("X-Other", "kept");
+        McpTransportContext badCtx = extractor.extract(bad);
+        assertThat(badCtx.get(RequestAttributeKeys.CONVERSATION_ID)).isNull();
+        assertThat(badCtx.get(RequestAttributeKeys.MESSAGE_AT)).isNull();
+        @SuppressWarnings("unchecked")
+        Map<String, String> badBag = (Map<String, String>) badCtx.get(RequestAttributeKeys.HTTP_HEADERS);
+        assertThat(badBag.keySet()).noneMatch(k -> k.equalsIgnoreCase("X-WS-Conversation-Id")
+                || k.equalsIgnoreCase("X-WS-Message-At"));
+
+        MockHttpServletRequest timeOnly = new MockHttpServletRequest("POST", "/mcp");
+        timeOnly.addHeader("X-WS-Message-At", "1766300000000");
+        assertThat(extractor.extract(timeOnly).get(RequestAttributeKeys.MESSAGE_AT)).as("no conversation").isNull();
+    }
 }

@@ -165,6 +165,40 @@ public record TurnWords(Status status, String turnId, String words) {
         return true;
     }
 
+    /**
+     * Build order step 72: whether a conversation id has the shape a door sends: an opaque id of 1 to 64 letters,
+     * digits and . _ : -, starting with a letter or digit, so it can be shown and searched for as it is.
+     */
+    public static boolean validConversationId(String c) {
+        return c != null && CONVERSATION_ID.matcher(c).matches();
+    }
+
+    /** An opaque id the app gives a chat: a letter or digit, then letters, digits and . _ : -, at most 64 in all. */
+    private static final java.util.regex.Pattern CONVERSATION_ID =
+            java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,63}");
+
+    /**
+     * Build order step 72: when the door received the person's message, as the door sends it (epoch milliseconds, 1 to
+     * 15 digits, after 1970), or null for anything else.
+     */
+    public static Long messageAt(Object value) {
+        // Whole numbers only, read as written: a fraction or a number too big for the length check is refused, never
+        // rounded or wrapped into another time.
+        String v = value instanceof String s ? s.trim()
+                : value instanceof Integer || value instanceof Long || value instanceof java.math.BigInteger
+                ? value.toString() : null;
+        if (v == null || v.isEmpty() || v.length() > 15) {
+            return null;
+        }
+        for (int i = 0; i < v.length(); i++) {
+            if (v.charAt(i) < '0' || v.charAt(i) > '9') {
+                return null;
+            }
+        }
+        long at = Long.parseLong(v);
+        return at > 0 ? at : null;
+    }
+
     /** True when the text has no broken surrogate pairs (it encodes to UTF-8 exactly). */
     private static boolean wellFormed(String s) {
         try {

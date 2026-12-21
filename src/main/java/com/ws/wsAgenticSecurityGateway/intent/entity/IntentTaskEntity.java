@@ -34,7 +34,10 @@ import java.util.UUID;
         indexes = {
                 @Index(name = "idx_intent_task_expires_at", columnList = "expires_at"),
                 // Build order step 19: a tenant's requests over a time window, for the Request reader card.
-                @Index(name = "idx_intent_task_tenant_created", columnList = "ws_tenant_name, created_at")})
+                @Index(name = "idx_intent_task_tenant_created", columnList = "ws_tenant_name, created_at"),
+                // Build order step 72: a conversation's requests, to end the earlier ones when a newer message comes.
+                @Index(name = "idx_intent_task_conversation",
+                        columnList = "ws_tenant_name, owner_sub, front_door_azp, conversation_id, created_at")})
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -141,6 +144,13 @@ public class IntentTaskEntity {
     /** The trace id the task was created under, for linking screens only; never a key. */
     @Column(name = "trace_id_hint", length = 128)
     private String traceIdHint;
+
+    /**
+     * Build order step 72: the conversation the request belongs to, a lookup copy of the one sealed inside it (the
+     * sealed one decides), or null when its door sent none.
+     */
+    @Column(name = "conversation_id", length = 128)
+    private String conversationId;
 
     /**
      * Captured by a Watch only step (M0b): the person's screens answer as Off does (no request) until an On step uses

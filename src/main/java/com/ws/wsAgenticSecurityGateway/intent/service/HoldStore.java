@@ -795,6 +795,19 @@ public class HoldStore {
     }
 
     /**
+     * Build order step 72: every waiting open-ended hold of a task (a question, a value to add) to CANCELLED, its
+     * exact-action holds left waiting. Returns how many.
+     */
+    public int cancelOpenEndedForTask(UUID taskId, String reason, Instant now) {
+        try {
+            return repository.markOpenEndedCancelledForTask(taskId, cut(reason, MAX_REASON),
+                    utc(now.getEpochSecond()));
+        } finally {
+            forgetTask(taskId);
+        }
+    }
+
+    /**
      * Holds whose run started before this boot and never finished become OUTCOME_UNKNOWN (whether they ran is
      * unknown). Returns how many. For startup, before the gateway takes calls (so no request has a copy to drop).
      */

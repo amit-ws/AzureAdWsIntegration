@@ -149,9 +149,8 @@ public class TaskViewService {
         Optional<TaskState> state = states.find(t.id()); // never created here
 
         Map<String, Object> task = summary(env);
-        String status = !TaskStore.ACTIVE.equals(t.status()) ? "stopped"
-                : now.getEpochSecond() >= env.exp() ? "ended" : "active";
-        StopCause cause = "stopped".equals(status) ? StopCause.ofTask(t.stopCode()) : null;
+        String status = statusOf(t, now);
+        StopCause cause = causeOf(t, status);
         task.put("status", status);
         task.put("readCause", readCause(env.task()));
         // Step 23: why it stopped or ended, and a limit's number (as the gateway runs it now).
@@ -208,7 +207,8 @@ public class TaskViewService {
         Map<String, Object> out = new LinkedHashMap<>();
         Optional<RequestResultStore.Window> w = Optional.empty();
         RequestResultStore r = results;
-        if (r != null && !"stopped".equals(status)) {
+        // Nor once the person's newer message ended it (build order step 72): they moved on.
+        if (r != null && !"stopped".equals(status) && !t.superseded()) {
             try {
                 w = r.window(t.id(), t.envelope().tenant(), now);
             } catch (RuntimeException e) {
@@ -270,6 +270,24 @@ public class TaskViewService {
     }
 
     /**
+     * A request's state for the person's screens: {@code stopped} (a stop, a limit, checks off or an administrator),
+     * {@code ended} (its time ran out, or, from build order step 72, the person's newer message in its conversation
+     * ended it: its exact-action cards may still wait) or {@code active}.
+     */
+    static String statusOf(StoredTask t, Instant now) {
+        if (t.superseded()) {
+            return "ended";
+        }
+        return !TaskStore.ACTIVE.equals(t.status()) ? "stopped"
+                : now.getEpochSecond() >= t.envelope().exp() ? "ended" : "active";
+    }
+
+    /** Why a request stopped, or was ended by the person's newer message (step 72); null otherwise. */
+    static StopCause causeOf(StoredTask t, String status) {
+        return "stopped".equals(status) || t.superseded() ? StopCause.ofTask(t.stopCode()) : null;
+    }
+
+    /**
      * What the person can do next (step 23), by its plain name; null for an open request with nothing waiting. An
      * action or question still waiting comes first (a stopped request has none: its cards were withdrawn); a request
      * the refusal limit stopped is best sent again narrower; one an administrator ended, asked about first (step 13);
@@ -284,6 +302,9 @@ public class TaskViewService {
         boolean waiting = approvals != null && approvals.stream().anyMatch(a -> "waiting".equals(a.get("status")));
         if (!"stopped".equals(status) && waiting) {
             return NEXT_ANSWER;
+        }
+        if (cause == StopCause.NEWER_MESSAGE) {
+            return null; // build order step 72: the person's newer message is already the next step
         }
         if (!"stopped".equals(status) && finishable) {
             return NEXT_FINISH;
@@ -408,8 +429,9 @@ public class TaskViewService {
                 if (ApprovalService.withdrawn(o.hold())) {
                     a.put("withdrawn", true);
                 }
-                if (ApprovalService.withdrawnByAdmin(o.hold())) {
-                    a.put("withdrawnBy", ApprovalService.WITHDRAWN_BY_ADMIN);
+                String by = ApprovalService.withdrawnBy(o.hold());
+                if (by != null) {
+                    a.put("withdrawnBy", by);
                 }
                 a.put("carriesCall", o.env().call() != null);
                 a.put("expiresAt", Instant.ofEpochSecond(o.env().exp()).toString());

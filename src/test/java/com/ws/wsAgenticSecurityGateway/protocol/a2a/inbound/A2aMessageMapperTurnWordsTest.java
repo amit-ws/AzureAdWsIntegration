@@ -126,4 +126,27 @@ class A2aMessageMapperTurnWordsTest {
                 .isNull();
         assertThat(A2aMessageMapper.finishesTurn(params(null, null))).isNull();
     }
+
+    @Test
+    @DisplayName("build order step 72: the conversation and when the message came are read from the message metadata "
+            + "when well formed; never from elsewhere, and never skill arguments")
+    void conversation() {
+        MessageSendParams p = params(meta("skillId", "a.b", "turnId", TURN, "conversationId", "chat-7", "messageAt",
+                1_766_300_000_000L), null);
+        assertThat(A2aMessageMapper.conversationId(p)).isEqualTo("chat-7");
+        assertThat(A2aMessageMapper.messageAt(p)).isEqualTo(1_766_300_000_000L);
+        assertThat(A2aMessageMapper.toArguments(p)).doesNotContainKeys("conversationId", "messageAt");
+        assertThat(A2aMessageMapper.messageAt(params(meta("skillId", "a.b", "messageAt", "1766300000000"), null)))
+                .isEqualTo(1_766_300_000_000L);
+        assertThat(A2aMessageMapper.conversationId(params(meta("skillId", "a.b", "conversationId", "has space"), null)))
+                .isNull();
+        assertThat(A2aMessageMapper.conversationId(params(meta("skillId", "a.b", "conversationId", 42), null)))
+                .isNull();
+        assertThat(A2aMessageMapper.messageAt(params(meta("skillId", "a.b", "messageAt", 1.5d), null))).isNull();
+        assertThat(A2aMessageMapper.conversationId(params(meta("skillId", "a.b"), meta("conversationId", "chat-7"))))
+                .isNull();
+        assertThat(A2aMessageMapper.messageAt(params(meta("skillId", "a.b"), meta("messageAt", 5L)))).isNull();
+        assertThat(A2aMessageMapper.conversationId(params(null, null))).isNull();
+        assertThat(A2aMessageMapper.messageAt(params(null, null))).isNull();
+    }
 }

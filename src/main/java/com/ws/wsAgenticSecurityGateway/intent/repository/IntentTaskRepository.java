@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.repository;
 
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -34,6 +35,30 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
             + "WHERE t.id = :id AND t.status = 'ACTIVE'")
     int markStopped(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at,
                     @Param("seal") String seal, @Param("keyId") String keyId);
+
+    /**
+     * Build order step 72: ends an active task because a newer message in its conversation came, with the seal of its new
+     * status. Returns 1 if it was active and is now ended, 0 otherwise.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentTaskEntity t SET t.status = 'SUPERSEDED', t.statusReason = :reason, "
+            + "t.statusChangedAt = :at, t.statusSeal = :seal, t.statusKeyId = :keyId, t.version = t.version + 1 "
+            + "WHERE t.id = :id AND t.status = 'ACTIVE'")
+    int markSuperseded(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at,
+                       @Param("seal") String seal, @Param("keyId") String keyId);
+
+    /**
+     * Build order step 72: one person's other requests in one conversation at one door, made since {@code after},
+     * newest first (the caller checks each against its sealed bytes).
+     */
+    @Query("SELECT t FROM IntentTaskEntity t WHERE t.wsTenantName = :tenant AND t.ownerSub = :sub "
+            + "AND t.frontDoorAzp = :door AND t.conversationId = :conversation AND t.createdAt >= :after "
+            + "AND t.id <> :exclude ORDER BY t.createdAt DESC, t.id DESC")
+    List<IntentTaskEntity> findInConversation(@Param("tenant") String tenant, @Param("sub") String sub,
+                                              @Param("door") String door, @Param("conversation") String conversation,
+                                              @Param("after") LocalDateTime after, @Param("exclude") UUID exclude,
+                                              Pageable page);
 
     /** Build order step 57: what a task's status seal is made from, read without loading the task. */
     interface StopFacts {

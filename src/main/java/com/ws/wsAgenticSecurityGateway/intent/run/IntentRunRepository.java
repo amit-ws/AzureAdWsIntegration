@@ -19,12 +19,14 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
     /** A new run, unless one with the same key exists (a parallel step of the same request made it first). */
     @Modifying
     @Query(value = "insert into ws_agentic_security.intent_run (id, ws_tenant_name, origin, owner_sub, owner_username, "
-            + "front_door_azp, turn_id, started_at, last_activity_at, mode_at_start) values (:id, :tenant, :origin, "
-            + ":sub, :username, :azp, :turnId, :at, :at, :mode) on conflict on constraint uk_intent_run_turn do nothing",
+            + "front_door_azp, turn_id, started_at, last_activity_at, mode_at_start, conversation_id) values (:id, "
+            + ":tenant, :origin, :sub, :username, :azp, :turnId, :at, :at, :mode, :conversation) "
+            + "on conflict on constraint uk_intent_run_turn do nothing",
             nativeQuery = true)
     int insertIfAbsent(@Param("id") UUID id, @Param("tenant") String tenant, @Param("origin") String origin,
                        @Param("sub") String sub, @Param("username") String username, @Param("azp") String azp,
-                       @Param("turnId") String turnId, @Param("at") LocalDateTime at, @Param("mode") String mode);
+                       @Param("turnId") String turnId, @Param("at") LocalDateTime at, @Param("mode") String mode,
+                       @Param("conversation") String conversation);
 
     Optional<IntentRunEntity> findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(String wsTenantName,
                                                                                     String ownerSub,
@@ -32,6 +34,13 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
                                                                                     String turnId);
 
     Optional<IntentRunEntity> findByIdAndWsTenantName(UUID id, String wsTenantName);
+
+    /**
+     * Build order step 72: a tenant's runs in one conversation, newest first, by the conversation index; the tenant is
+     * always named, so another tenant's run is never read.
+     */
+    List<IntentRunEntity> findByWsTenantNameAndConversationIdOrderByStartedAtDescIdDesc(
+            String wsTenantName, String conversationId, org.springframework.data.domain.Pageable page);
 
     /** The run, locked until the transaction ends: the Off mark and a task's link take this same lock. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
@@ -107,13 +116,15 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
             + "AND h.correlation_id IN (SELECT g.correlation_id FROM ws_agentic_security.gateway_audit_log g WHERE g.ws_tenant_name = :tenant AND g.run_id = r.id))) "
             + "OR (CAST(:outcome AS varchar) = 'unread' AND NOT EXISTS (SELECT 1 FROM ws_agentic_security.gateway_audit_log g WHERE g.ws_tenant_name = :tenant AND g.run_id = r.id "
             + "AND g.event_type = 'INTENT_RUN_REPORT_VIEWED'))) "
+            + "AND (CAST(:conversation AS varchar) IS NULL OR r.conversation_id = CAST(:conversation AS varchar)) "
             + "AND (r.started_at, r.id) < (:beforeAt, :beforeId) "
             + "ORDER BY r.started_at DESC, r.id DESC LIMIT :limit", nativeQuery = true)
     List<IntentRunEntity> findPage(@Param("tenant") String tenant, @Param("from") LocalDateTime from,
                                    @Param("to") LocalDateTime to, @Param("door") String door,
                                    @Param("person") String person, @Param("state") String state,
                                    @Param("agent") String agent, @Param("tool") String tool,
-                                   @Param("outcome") String outcome, @Param("now") LocalDateTime now,
+                                   @Param("outcome") String outcome, @Param("conversation") String conversation,
+                                   @Param("now") LocalDateTime now,
                                    @Param("beforeAt") LocalDateTime beforeAt, @Param("beforeId") UUID beforeId,
                                    @Param("limit") int limit);
 

@@ -398,6 +398,22 @@ class RequestStopServiceTest {
     }
 
     @Test
+    @DisplayName("step 72: a request the person's newer message already ended says so to the admin, during its time "
+            + "or after it, and is left alone: nothing stopped, withdrawn or recorded")
+    void adminEndAfterNewerMessage() {
+        inTenant(new StoredTask(taskId, env, "SUPERSEDED", "trace-1", TaskStore.END_NEWER_MESSAGE));
+        for (Instant at : List.of(Instant.now(), Instant.ofEpochSecond(env.exp()).plusSeconds(1))) {
+            ApprovalService.Reply r = stops.endForAdmin(TENANT, taskId, "a", "r", at);
+            assertThat(r.status()).isEqualTo(200);
+            assertThat(r.body()).containsEntry("outcome", "already-ended")
+                    .containsEntry("message", RequestStopService.ALREADY_ENDED_NEWER);
+        }
+        verify(tasks, never()).stop(any(), any(), any());
+        verify(holds, never()).taskStopped(any(), any(), any(), any(), any());
+        verify(audit, never()).auditIntentTaskEndedByAdmin(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("step 13: a store failure keeps the End in this gateway, withdraws the cards, records it, and asks "
             + "the admin to press End again (503); a repeated End records nothing more")
     void adminEndStoreFailureAndRepeat() {

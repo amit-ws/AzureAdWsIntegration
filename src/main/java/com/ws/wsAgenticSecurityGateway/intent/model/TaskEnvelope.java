@@ -56,13 +56,22 @@ public record TaskEnvelope(
      * @param door         the id of the door record the words came through (the app it stands for is the owner's
      *                     front door; one app keeps one door record, removed and added again); null when the gateway
      *                     knew no door for it
-     * @param conversation the conversation the request belongs to; null until conversations are tracked (M11)
+     * @param conversation the conversation the request belongs to; null when its door sent none (tracked since build
+     *                     order step 72)
+     * @param sentAt       when the door received the person's message, in epoch milliseconds, which orders a
+     *                     conversation's requests by the person's messages (a request read later than a newer one's is
+     *                     still the older); null when the door sent none, or in a request stored before build order
+     *                     step 72 (then they are ordered by when they were made); left out of the stored bytes
+     *                     when null, so a request with no conversation is stored as before
      * @param form         the fingerprint of the form the request was read with: the reader's prompt and the door's
      *                     request forms in force
      * @param key          the id of the tenant key that sealed the request's words and its first status; the store
      *                     keeps the same id beside the request, and the two must agree
      */
-    public record Seal(Source source, String door, String conversation, String form, String key) {
+    public record Seal(Source source, String door, String conversation,
+                       @com.fasterxml.jackson.annotation.JsonInclude(
+                               com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Long sentAt,
+                       String form, String key) {
     }
 
     /** Who a request came from (build order step 65). */

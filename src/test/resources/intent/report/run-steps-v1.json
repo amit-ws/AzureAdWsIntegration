@@ -50,7 +50,9 @@
       "The person let the request go on",
       "Added to the request by the person",
       "Not sent: the person didn't add a value it reads",
-      "Not sent: the person added the value it waited on; the assistant has to ask again"
+      "Not sent: the person added the value it waited on; the assistant has to ask again",
+      "Not sent: replaced by the person's newer request for the same action",
+      "Not sent: no longer needed after the person's newer message"
     ],
     "deciders": {
       "once-only check": "An earlier answer about the same call",

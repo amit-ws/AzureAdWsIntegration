@@ -92,9 +92,16 @@ public class RunStore {
     /** The run with this key, made now when there is none (a parallel step may make it first; both get the same). */
     @Transactional(timeout = 2)
     public RunRow findOrCreate(RunKey key, RunOrigin origin, String username, String mode, Instant now) {
+        return findOrCreate(key, origin, username, mode, null, now);
+    }
+
+    /** As above, with the conversation the turn belongs to (build order step 72), or null. */
+    @Transactional(timeout = 2)
+    public RunRow findOrCreate(RunKey key, RunOrigin origin, String username, String mode, String conversation,
+                               Instant now) {
         LocalDateTime at = utc(now);
         runs.insertIfAbsent(UUID.randomUUID(), key.tenant(), origin.name(), key.sub(), username, key.azp(),
-                key.turnId(), at, mode);
+                key.turnId(), at, mode, conversation);
         IntentRunEntity row = runs.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(key.tenant(), key.sub(),
                 key.azp(), key.turnId()).orElseThrow(() -> new IllegalStateException("the run wasn't stored"));
         return new RunRow(row.getId(), row.getOffSeenAt() != null, row.getTaskId(), row.getFinishTaskId());

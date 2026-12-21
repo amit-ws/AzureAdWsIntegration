@@ -13,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
 import com.ws.wsAgenticSecurityGateway.intent.service.GrantChain;
 import com.ws.wsAgenticSecurityGateway.intent.service.GrantChainStore;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
@@ -207,7 +208,7 @@ public class RunReportService {
                                     int limit, RunCursor.Position before) {
         RunFilter f = filter != null ? filter : RunFilter.NONE;
         List<IntentRunEntity> found = runs.findPage(tenant, fromUtc, toUtc, f.door(), f.person(), f.state(), f.agent(),
-                f.tool(), f.outcome(), LocalDateTime.now(ZoneOffset.UTC),
+                f.tool(), f.outcome(), f.conversation(), LocalDateTime.now(ZoneOffset.UTC),
                 before != null ? before.startedAt() : END_OF_TIME, before != null ? before.id() : LAST_ID, limit + 1);
         boolean more = found.size() > limit;
         List<IntentRunEntity> shown = more ? found.subList(0, limit) : found;
@@ -389,6 +390,7 @@ public class RunReportService {
         Map<String, Object> header = runHeader(run, lastStep);
         header.put("finishes", finishes(run, tenant));
         header.put("finishedIn", finishedIn(run, tenant));
+        header.put("endedEarlier", endedByThis(run, tenant));
         out.put("run", header);
         String state = RunTexts.stateOfRun(run.getModeAtStart());
         out.put("heading", "off".equals(state) ? RunTexts.OFF_HEADING : null);
@@ -469,7 +471,55 @@ public class RunReportService {
         m.put("stateAtStart", state);
         m.put("stateAtStartLabel", RunTexts.state(state));
         m.put("offSeen", run.getOffSeenAt() != null);
+        // Build order step 72: the chat the run's message was sent in, as the app named it; null for none.
+        m.put("conversation", run.getConversationId());
         return m;
+    }
+
+    /** How many of a conversation's runs a report looks at for the earlier requests a run's message ended. */
+    static final int CONVERSATION_RUNS = 50;
+
+    /**
+     * Build order step 72: the earlier runs of this run's conversation whose request this run's message ended, newest
+     * first, each with a line saying so; empty for a run in no conversation, or when they can't be read now.
+     */
+    private List<Map<String, Object>> endedByThis(IntentRunEntity run, String tenant) {
+        String conversation = run.getConversationId();
+        if (conversation == null || tenant == null) {
+            return List.of();
+        }
+        try {
+            List<IntentRunEntity> inChat = runs.findByWsTenantNameAndConversationIdOrderByStartedAtDescIdDesc(tenant,
+                    conversation, PageRequest.of(0, CONVERSATION_RUNS));
+            List<UUID> others = inChat.stream().map(IntentRunEntity::getId).filter(id -> !id.equals(run.getId()))
+                    .toList();
+            if (others.isEmpty()) {
+                return List.of();
+            }
+            String me = run.getId().toString();
+            Set<UUID> ended = new LinkedHashSet<>();
+            for (GatewayAuditLog r : gatewayRows.findByWsTenantNameAndEventTypeAndRunIdIn(tenant,
+                    AuditEventType.INTENT_TASK_STOPPED, others)) {
+                JsonNode p = r.getRequestPayload();
+                if (p != null && TaskStore.END_NEWER_MESSAGE.equals(p.path("why").asText(null))
+                        && me.equals(p.path("newerRunId").asText(null))) {
+                    ended.add(r.getRunId());
+                }
+            }
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (IntentRunEntity o : inChat) {
+                if (ended.contains(o.getId())) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("runId", o.getId().toString());
+                    m.put("startedAt", o.getStartedAt().toInstant(ZoneOffset.UTC).toString());
+                    m.put("text", RunTexts.ENDED_EARLIER);
+                    out.add(m);
+                }
+            }
+            return out;
+        } catch (RuntimeException e) {
+            return List.of(); // the report still shows the run; it lists no ended requests
+        }
     }
 
     /**
@@ -605,13 +655,17 @@ public class RunReportService {
             }
         }
         String conversation = token(seal.path("conversation").asText(null));
+        JsonNode sentAt = seal.path("sentAt");
         m.put("intact", intact);
         m.put("source", source);
         m.put("sourceText", RunTexts.source(source));
         m.put("door", door);
         m.put("doorName", doorName);
         m.put("conversation", conversation);
-        m.put("conversationText", conversation == null ? RunTexts.CONVERSATION_NOT_TRACKED : null);
+        m.put("conversationText", conversation == null ? RunTexts.CONVERSATION_NONE : null);
+        // When the door received the message (build order step 72): how a conversation's messages are ordered.
+        m.put("messageAt", conversation != null && sentAt.isIntegralNumber() && sentAt.asLong() > 0
+                ? Instant.ofEpochMilli(sentAt.asLong()).toString() : null);
         m.put("form", token(seal.path("form").asText(null)));
         m.put("fingerprint", token(s256));
         m.put("key", key);

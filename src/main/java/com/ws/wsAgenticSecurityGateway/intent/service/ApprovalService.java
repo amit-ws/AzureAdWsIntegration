@@ -420,8 +420,9 @@ public class ApprovalService {
                 if (withdrawn(o.hold())) {
                     item.put("withdrawn", true);
                 }
-                if (withdrawnByAdmin(o.hold())) {
-                    item.put("withdrawnBy", WITHDRAWN_BY_ADMIN);
+                String by = withdrawnBy(o.hold());
+                if (by != null) {
+                    item.put("withdrawnBy", by);
                 }
                 item.put("heldAt", Instant.ofEpochSecond(o.env().iat()).toString());
                 out.add(item);
@@ -450,8 +451,9 @@ public class ApprovalService {
         if (withdrawn(o.hold())) {
             body.put("withdrawn", true);
         }
-        if (withdrawnByAdmin(o.hold())) {
-            body.put("withdrawnBy", WITHDRAWN_BY_ADMIN);
+        String by = withdrawnBy(o.hold());
+        if (by != null) {
+            body.put("withdrawnBy", by);
         }
         return ok(body);
     }
@@ -479,8 +481,9 @@ public class ApprovalService {
         if (r.cannot() != null) {
             return refusedWaiting(p, o, answer, 409, "CANNOT_RUN", r.cannot() + " You can decline it.");
         }
+        // Build order step 72: an exact action stays answerable after the person's newer message ended its request.
         TaskCheck t = tasks.check(o.hold().taskId(), o.env().task().s256(), o.env().owner().sub(),
-                o.env().owner().idp(), o.env().tenant(), now, true);
+                o.env().owner().idp(), o.env().tenant(), now, TaskStore.Use.APPROVED_EXACT_ACTION, null);
         Reply ended = requestEnded(p, o, answer, t, now);
         if (ended != null) {
             return ended;
@@ -600,6 +603,11 @@ public class ApprovalService {
         TaskCheck t = tasks.check(taskId, o.env().task().s256(), o.env().owner().sub(), o.env().owner().idp(),
                 o.env().tenant(), now, true);
         TaskCheck.Result result = t != null ? t.result() : TaskCheck.Result.NONE;
+        if (result == TaskCheck.Result.SUPERSEDED) {
+            // Build order step 72: the person's newer message already ended it; the question is closed as no longer
+            // needed (never a way to stop or run anything).
+            return requestEnded(p, o, answer, t, now);
+        }
         if (result != TaskCheck.Result.VALID && result != TaskCheck.Result.STOPPED
                 && result != TaskCheck.Result.REVOKED) {
             return refusedWaiting(p, o, answer, 409, "REQUEST_ENDED", NOT_CHECKED);
@@ -764,6 +772,11 @@ public class ApprovalService {
         // The run is decided with the label the person's card was checked with (build order step 35): a label
         // approved or changed from here on applies to the next step, never to this one.
         hop.keepLabelRead(new LabelRead(r.label()));
+        if (o.hold().kind() == HoldKind.CALL) {
+            // Build order step 72: one exact tool call the person approved, the one run a request their newer message
+            // ended still allows.
+            hop.markExactApprovedAction();
+        }
         ApprovedCall call = new ApprovedCall(o.hold().id(), env.tenant(), new TaskRef(o.hold().taskId(),
                 env.task().s256()), env.capability().publicName(), env.capability().server(),
                 env.capability().original(), env.capability().protocol(), r.agentId(), env.actor().sessionId(),
@@ -1157,6 +1170,9 @@ public class ApprovalService {
     private String stoppedReply(UUID taskId) {
         StopCause cause = taskId == null ? null
                 : states.find(taskId).map(TaskState::stopCode).map(StopCause::ofTask).orElse(null);
+        if (cause == null && taskId != null && states.find(taskId).map(TaskState::isSuperseded).orElse(false)) {
+            cause = StopCause.NEWER_MESSAGE; // build order step 72
+        }
         if (cause == StopCause.CHECKS_OFF) {
             return WITHDRAWN_OFF;
         }
@@ -1273,6 +1289,19 @@ public class ApprovalService {
             return null;
         }
         TaskCheck.Result result = t != null ? t.result() : TaskCheck.Result.NONE;
+        if (result == TaskCheck.Result.SUPERSEDED) {
+            // Build order step 72: the person's newer message ended the request. Only an exact action they approve
+            // still runs (checked as such, so it never comes here); anything else on it is no longer needed.
+            String reason = StopCause.NEWER_MESSAGE.cardReason(null);
+            try {
+                store.close(o.check(), HoldStatus.CANCELLED, reason, now);
+            } catch (RuntimeException e) {
+                log.warn("Intent approval: couldn't close hold {} of a request a newer message ended ({})",
+                        o.hold().id(), e.getClass().getSimpleName());
+            }
+            return refused(p, o, answer, 409, "REQUEST_ENDED",
+                    StopCause.personAnswerRefused(StopCause.ofCard(reason)));
+        }
         if (result == TaskCheck.Result.STOPPED || result == TaskCheck.Result.REVOKED) {
             // A request stopped because one of its steps ran with task checks off withdraws the card with that reason,
             // so every screen says why (M0b).
@@ -1514,7 +1543,7 @@ public class ApprovalService {
             TaskCheck t = tasks.check(o.hold().taskId(), env.task().s256(), env.owner().sub(), env.owner().idp(),
                     env.tenant(), now, true);
             return switch (t.result()) {
-                case VALID, STOPPED, REVOKED, EXPIRED -> t.task() != null ? t.task().envelope() : null;
+                case VALID, STOPPED, REVOKED, SUPERSEDED, EXPIRED -> t.task() != null ? t.task().envelope() : null;
                 default -> null;
             };
         } catch (RuntimeException e) {
@@ -1746,7 +1775,7 @@ public class ApprovalService {
                 case "unknown" -> "Added; whether the waiting " + w.call() + " ran is unknown";
                 case "declined" -> "Not added";
                 case "expired" -> "Expired";
-                default -> withdrawnByAdmin(h) ? "Withdrawn by an administrator" : "Withdrawn";
+                default -> withdrawnLabel(h, "Withdrawn");
             };
         }
         return switch (statusWord(h, now)) {
@@ -1761,9 +1790,26 @@ public class ApprovalService {
             case "expired" -> "Expired";
             // One an administrator withdrew, alone or by ending its request, says so (step 13); one withdrawn because
             // its request ran a step while task checks were off says "Withdrawn", even a "continue?" one.
-            default -> withdrawnByAdmin(h) ? "Withdrawn by an administrator"
-                    : question && !withdrawn(h) ? "Stopped" : "Withdrawn";
+            default -> withdrawnLabel(h, question && !withdrawn(h) ? "Stopped" : "Withdrawn");
         };
+    }
+
+    /**
+     * The label of a withdrawn card: by an administrator (step 13), no longer needed after the person's newer message,
+     * or replaced by their newer request (step 72); {@code otherwise} for any other.
+     */
+    private static String withdrawnLabel(StoredHold h, String otherwise) {
+        String by = withdrawnBy(h);
+        if (WITHDRAWN_BY_ADMIN.equals(by)) {
+            return "Withdrawn by an administrator";
+        }
+        if (WITHDRAWN_BY_NEWER_MESSAGE.equals(by)) {
+            return "No longer needed";
+        }
+        if (WITHDRAWN_BY_REPLACED.equals(by)) {
+            return "Replaced by your newer request";
+        }
+        return otherwise;
     }
 
     /**
@@ -1877,14 +1923,32 @@ public class ApprovalService {
     /** {@code withdrawnBy}'s value for a card an administrator withdrew, alone or by ending its request (step 13). */
     static final String WITHDRAWN_BY_ADMIN = "admin";
 
-    /** Whether an administrator withdrew the card: on its own, or by ending its request (step 13). */
-    static boolean withdrawnByAdmin(StoredHold h) {
+    /** {@code withdrawnBy}'s value for a card the person's newer message closed as no longer needed (step 72). */
+    static final String WITHDRAWN_BY_NEWER_MESSAGE = "newer-message";
+
+    /** {@code withdrawnBy}'s value for a card the person's newer request replaced (step 72). */
+    static final String WITHDRAWN_BY_REPLACED = "replaced";
+
+    /**
+     * Who or what withdrew a card, for the screens: an administrator (step 13), the person's newer message, or their
+     * newer request that replaced it (step 72); null for any other card.
+     */
+    static String withdrawnBy(StoredHold h) {
         if (h == null || h.status() != HoldStatus.CANCELLED) {
-            return false;
+            return null;
         }
         StopCause.Withdrawn w = StopCause.ofCard(h.statusReason());
-        return w != null && w.cause() == StopCause.ADMIN;
+        if (w == null) {
+            return null;
+        }
+        return switch (w.cause()) {
+            case ADMIN -> WITHDRAWN_BY_ADMIN;
+            case NEWER_MESSAGE -> WITHDRAWN_BY_NEWER_MESSAGE;
+            case REPLACED -> WITHDRAWN_BY_REPLACED;
+            default -> null;
+        };
     }
+
 
     // ── Records ──────────────────────────────────────────────────────────────────────────────────────────
 

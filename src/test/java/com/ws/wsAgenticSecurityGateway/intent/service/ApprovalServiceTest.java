@@ -358,6 +358,8 @@ class ApprovalServiceTest {
                 "trace");
         when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
                 .thenReturn(new TaskCheck(result, result == TaskCheck.Result.EDITED ? null : task));
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), any(TaskStore.Use.class), any()))
+                .thenReturn(new TaskCheck(result, result == TaskCheck.Result.EDITED ? null : task));
     }
 
     private static ActChain chain(String actor, boolean rootVerified) {
@@ -1777,6 +1779,8 @@ class ApprovalServiceTest {
         }
         when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
                 .thenThrow(new IllegalStateException("database down"));
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), any(TaskStore.Use.class), any()))
+                .thenThrow(new IllegalStateException("database down"));
         assertThat(onlyCard()).as("a failed read: the card is still listed").containsEntry("request", null)
                 .containsEntry("canRun", true);
     }
@@ -2188,6 +2192,9 @@ class ApprovalServiceTest {
         when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
                 .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
                         new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_ADMIN)));
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), any(TaskStore.Use.class), any()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
+                        new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_ADMIN)));
 
         ApprovalService.Reply r = approve(call);
 
@@ -2210,6 +2217,9 @@ class ApprovalServiceTest {
         when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
                 .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
                         new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_INTENT_OFF)));
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), any(TaskStore.Use.class), any()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
+                        new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_INTENT_OFF)));
 
         ApprovalService.Reply r = approve(call);
 
@@ -2224,6 +2234,9 @@ class ApprovalServiceTest {
         when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
                 .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
                         new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_PERSON)));
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), any(TaskStore.Use.class), any()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
+                        new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_PERSON)));
         assertThat(approve(other).body()).containsEntry("error", "You stopped this request, so this won't run.");
         assertThat(rows.get(other).getStatusReason()).as("step 23: the card keeps what stopped it").isEqualTo("person");
         assertThat(service.status(person, other.toString(), Instant.now()).body()).doesNotContainKey("withdrawn")
@@ -2232,6 +2245,9 @@ class ApprovalServiceTest {
         UUID third = hold(QUOTE, new HashMap<>(Map.of("symbol", "THIRD")), QUOTE_SCHEMA, facts("READ"),
                 chain("advisor", true), false, AGENT_ID, "admin-quotes");
         when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
+                        new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_LOOP)));
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), any(TaskStore.Use.class), any()))
                 .thenReturn(new TaskCheck(TaskCheck.Result.STOPPED,
                         new StoredTask(taskId, envelope, "STOPPED", "trace", TaskStore.STOP_LOOP)));
         assertThat(approve(third).body()).containsEntry("error",
@@ -2559,5 +2575,94 @@ class ApprovalServiceTest {
         assertThat(call.getValue().askedBy()).contains(IntentRules.ADD_OFFERED, "admin-quotes");
         assertThat(store.addLedger(taskId).asked()).isZero();
         assertThat(state.addedCount()).isZero();
+    }
+
+    // ── A newer message (build order step 72) ──────────────────────────────────────────────────────────────
+
+    /** The request as the store reads it once the person's newer message ended it. */
+    private void endedByNewerMessage() {
+        StoredTask ended = new StoredTask(taskId, envelope, "SUPERSEDED", "trace", TaskStore.END_NEWER_MESSAGE);
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.SUPERSEDED, ended));
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), any(TaskStore.Use.class), any()))
+                .thenAnswer(inv -> new TaskCheck(inv.getArgument(6) == TaskStore.Use.APPROVED_EXACT_ACTION
+                        ? TaskCheck.Result.VALID : TaskCheck.Result.SUPERSEDED, ended));
+    }
+
+    @Test
+    @DisplayName("step 72: after the person's newer message, a waiting exact action of the old request still runs "
+            + "once when approved, checked as an approved exact action")
+    void exactActionRunsAfterNewerMessage() {
+        UUID id = quoteHold();
+        endedByNewerMessage();
+        runs(ApprovedRun.Outcome.DONE, ok());
+
+        ApprovalService.Reply r = approve(id);
+
+        assertThat(r.status()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("outcome", "done");
+        assertThat(status(id)).isEqualTo(HoldStatus.DONE);
+        verify(tasks).check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(),
+                eq(TaskStore.Use.APPROVED_EXACT_ACTION), any());
+        ArgumentCaptor<Hop> hop = ArgumentCaptor.forClass(Hop.class);
+        verify(orchestrator).runApproved(any(), hop.capture(), any());
+        assertThat(hop.getValue().exactApprovedAction()).as("its step is checked as the approved action").isTrue();
+        assertThat(approve(id).status()).as("once").isEqualTo(409);
+    }
+
+    @Test
+    @DisplayName("step 72: after the person's newer message, a \"continue?\" question of the old request is closed as "
+            + "no longer needed when answered, and says so; nothing runs")
+    void questionNoLongerNeeded() {
+        UUID q = questionWithCall(false);
+        endedByNewerMessage();
+
+        ApprovalService.Reply r = service.continueRequest(person, q.toString(), null, Instant.now());
+
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(r.body()).containsEntry("error",
+                "This is no longer needed: your newer message ended this request, so it won't run.");
+        assertThat(status(q)).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(rows.get(q).getStatusReason()).isEqualTo(StoredHold.WITHDRAWN_NO_LONGER_NEEDED);
+        assertThat(service.status(person, q.toString(), Instant.now()).body())
+                .containsEntry("withdrawnBy", "newer-message");
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("step 72: 'Stop the request' on a question of a request the person's newer message ended closes the "
+            + "question as no longer needed: nothing is stopped, and the request's exact action still waits")
+    void stopAfterNewerMessage() {
+        UUID call = quoteHold();
+        UUID q = question();
+        endedByNewerMessage();
+
+        ApprovalService.Reply r = service.stop(person, q.toString(), Instant.now());
+
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(r.body()).containsEntry("error",
+                "This is no longer needed: your newer message ended this request, so it won't run.");
+        assertThat(status(q)).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(rows.get(q).getStatusReason()).isEqualTo(StoredHold.WITHDRAWN_NO_LONGER_NEEDED);
+        assertThat(status(call)).as("its exact action keeps waiting").isEqualTo(HoldStatus.PENDING);
+        assertThat(state.isStopped()).isFalse();
+        verify(tasks, never()).stop(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("step 72: a card replaced by the person's newer request reads as replaced, and answering it says to "
+            + "answer the newer card")
+    void replacedCard() {
+        UUID id = quoteHold();
+        rows.get(id).setStatus(HoldStatus.CANCELLED.name());
+        rows.get(id).setStatusReason(StoredHold.WITHDRAWN_REPLACED);
+
+        assertThat(service.status(person, id.toString(), Instant.now()).body())
+                .containsEntry("withdrawnBy", "replaced");
+        ApprovalService.Reply r = approve(id);
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(r.body()).containsEntry("error",
+                "Your newer request replaced this, so it won't run. Answer the newer card instead.");
+        verify(orchestrator, never()).runApproved(any(), any(), any());
     }
 }

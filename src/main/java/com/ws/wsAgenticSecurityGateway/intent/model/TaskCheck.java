@@ -5,8 +5,8 @@ package com.ws.wsAgenticSecurityGateway.intent.model;
  * denied; the result says why, in a way that can be explained.
  *
  * @param result the answer
- * @param task   the verified task when its bytes could be trusted (VALID, STOPPED, REVOKED, WRONG_OWNER, WRONG_TENANT,
- *               EXPIRED); null when there is no task or it can't be trusted (NONE, EDITED, TOKEN_MISMATCH)
+ * @param task   the verified task when its bytes could be trusted (VALID, STOPPED, REVOKED, SUPERSEDED, WRONG_OWNER,
+ *               WRONG_TENANT, EXPIRED); null when there is no task or it can't be trusted (NONE, EDITED, TOKEN_MISMATCH)
  */
 public record TaskCheck(Result result, StoredTask task) {
 
@@ -24,6 +24,12 @@ public record TaskCheck(Result result, StoredTask task) {
         STOPPED,
         /** The task was revoked. */
         REVOKED,
+        /**
+         * The same person sent a newer message in the same conversation at the same door, which ended this request (build
+         * order step 72). Its later steps are refused; only an action the person approves on one of its exact-action
+         * cards still runs, once.
+         */
+        SUPERSEDED,
         /** The task belongs to someone else. */
         WRONG_OWNER,
         /** The task belongs to another tenant. */

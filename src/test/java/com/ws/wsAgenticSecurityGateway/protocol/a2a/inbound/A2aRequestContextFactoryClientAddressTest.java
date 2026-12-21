@@ -42,4 +42,24 @@ class A2aRequestContextFactoryClientAddressTest {
 
         assertThat(rc.attributes().get(RequestAttributeKeys.CLIENT_IP)).isEqualTo("198.51.100.4");
     }
+
+    @Test
+    @DisplayName("build order step 72: the conversation and when its message came are carried when well formed, the "
+            + "time only with a conversation")
+    void conversation() {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/a2a");
+        req.setRemoteAddr("127.0.0.1");
+        RequestContext rc = A2aRequestContextFactory.from(req, addresses, null, WorkloadIdentity.ANONYMOUS, null, null,
+                null, "chat-7", 1_766_300_000_000L);
+        assertThat(rc.attributes().get(RequestAttributeKeys.CONVERSATION_ID)).isEqualTo("chat-7");
+        assertThat(rc.attributes().get(RequestAttributeKeys.MESSAGE_AT)).isEqualTo(1_766_300_000_000L);
+
+        RequestContext bad = A2aRequestContextFactory.from(req, addresses, null, WorkloadIdentity.ANONYMOUS, null,
+                null, null, "has space", 1_766_300_000_000L);
+        assertThat(bad.attributes().get(RequestAttributeKeys.CONVERSATION_ID)).isNull();
+        assertThat(bad.attributes().get(RequestAttributeKeys.MESSAGE_AT)).isNull();
+        RequestContext noTime = A2aRequestContextFactory.from(req, addresses, null, WorkloadIdentity.ANONYMOUS, null,
+                null, null, "chat-7", -5L);
+        assertThat(noTime.attributes().get(RequestAttributeKeys.MESSAGE_AT)).isNull();
+    }
 }

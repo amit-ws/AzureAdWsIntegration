@@ -25,6 +25,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
@@ -157,6 +158,9 @@ public class HoldService {
     /** On, for a call a Watch only step of the same request already sent (M0b): there is no card, so no ref. */
     static final String WATCH_SENT = "This exact action already ran for this request, so it will not run again.";
     static final String STOPPED = "This request was stopped, so this action was not run and won't be.";
+    /** Build order step 72: a hold decision under way when the person's newer message ended the request. */
+    static final String ENDED_BY_NEWER_MESSAGE = "The person's newer message ended this request, so this action was not "
+            + "run and won't be.";
     static final String POLICY_REASON = "an approval rule asked for this action";
     static final String BUDGET_REASON = "this request has used its allowance of steps";
     static final String APPROVED = "approved by the person";
@@ -175,6 +179,14 @@ public class HoldService {
 
     /** The run a card belongs to, for the record of a card withdrawn at its approval (M0b). Optional, for tests. */
     private volatile RunStore runs;
+
+    /** Build order step 72: the requests, to find a conversation's earlier requests whose cards a newer one replaces. */
+    @Autowired(required = false)
+    public void setTasks(TaskStore tasks) {
+        this.tasks = tasks;
+    }
+
+    private volatile TaskStore tasks;
 
     @Autowired(required = false)
     public void setRunStore(RunStore runs) {
@@ -270,8 +282,13 @@ public class HoldService {
             return HoldOutcome.off();
         }
         try {
-            HoldOutcome outcome = decide(q);
+            java.util.concurrent.atomic.AtomicReference<UUID> made = new java.util.concurrent.atomic.AtomicReference<>();
+            HoldOutcome outcome = decide(q, made);
             record(q, outcome);
+            if (made.get() != null) {
+                // Build order step 72: the newer card replaces an earlier request's card for the same action and target.
+                replaceOlderCards(q, made.get(), Instant.now());
+            }
             return outcome;
         } catch (RuntimeException e) {
             log.warn("Intent hold [{}]: couldn't hold '{}' ({}); it was refused", q != null ? q.correlationId() : null,
@@ -363,7 +380,7 @@ public class HoldService {
 
     // ── Deciding ─────────────────────────────────────────────────────────────────────────────────────────
 
-    private HoldOutcome decide(HoldRequest q) {
+    private HoldOutcome decide(HoldRequest q, java.util.concurrent.atomic.AtomicReference<UUID> made) {
         Hop hop = q.hop();
         IntentReservation r = hop != null ? hop.intentReservation() : null;
         TaskRef ref = hop != null ? hop.taskRef() : null;
@@ -406,6 +423,11 @@ public class HoldService {
             if (state.isStopped()) {
                 return refused(HoldOutcome.Result.CANCELLED, STOPPED); // a loop stopped the task while this was decided
             }
+            if (state.isSuperseded()) {
+                // Build order step 72: the person's newer message ended the request while this was decided; an ended
+                // request gets no new card.
+                return refused(HoldOutcome.Result.CANCELLED, ENDED_BY_NEWER_MESSAGE);
+            }
             if (tool && state.watchSent(callMac)) {
                 // A Watch only step of this request already sent this exact call (M0b): no card, so it can't run twice.
                 return refused(HoldOutcome.Result.ALREADY_HANDLED, WATCH_SENT);
@@ -442,6 +464,7 @@ public class HoldService {
                     argsJson), now);
             if (c.created()) {
                 state.rearmWatchWithdraw();
+                made.set(c.hold().id());
                 return new HoldOutcome(HoldOutcome.Result.HELD, c.hold().id(), true, String.format(HELD, c.hold().id()));
             }
             return byStatus(q, c.hold(), now);
@@ -989,6 +1012,11 @@ public class HoldService {
             if (state.isStopped()) {
                 return Claim.STOPPED;
             }
+            if (state.isSuperseded() && h.kind() != HoldKind.CALL) {
+                // Build order step 72: the person's newer message ended the request; only an exact action they approve
+                // on one of its cards still runs. A question or a value to add is no longer needed.
+                return Claim.STOPPED;
+            }
             if (h.callMac() != null && state.watchSent(h.callMac())) {
                 // A Watch only step of this request already sent this exact call (M0b): the card is withdrawn, as Off
                 // withdraws it, instead of run a second time.
@@ -1281,6 +1309,169 @@ public class HoldService {
         return withdrawn;
     }
 
+    // ── A newer message (build order step 72) ───────────────────────────────────────────────────────────
+
+    /**
+     * The person's newer message in the same conversation ended the request (build order step 72): its open-ended cards
+     * (a "continue?" question, a value to add) close as no longer needed, each recorded under the request's run, while
+     * its exact-action cards keep waiting, answerable until they expire. The task's state is marked first and the
+     * closing runs under the task's lock, like a stop, so a hold decision already under way either finishes first (and
+     * an open-ended card it made is closed with the rest) or sees the mark and refuses. Returns how many were closed.
+     * Never throws.
+     */
+    public int requestSuperseded(UUID taskId, TaskState state, UUID runId, String tenant, Instant now) {
+        if (state != null) {
+            state.markSuperseded();
+        }
+        if (taskId == null) {
+            return 0;
+        }
+        ReentrantLock lock = state != null ? state.holdLock() : null;
+        boolean locked = lock != null && tryLock(lock);
+        int closed = 0;
+        try {
+            if (state != null) {
+                state.clearQuestion();
+            }
+            List<StoredHold> cards = store.forTask(taskId);
+            for (StoredHold h : cards) {
+                if (h.kind() == HoldKind.CALL || h.status() != HoldStatus.PENDING
+                        || !store.withdraw(h.id(), StoredHold.WITHDRAWN_NO_LONGER_NEEDED, now)) {
+                    continue; // an exact action, or already answered, expired or withdrawn
+                }
+                closed++;
+                withdrawnRecord(h, runId, tenant, null, Map.of("why", StoredHold.WITHDRAWN_NO_LONGER_NEEDED),
+                        StopCause.adminCard(new StopCause.Withdrawn(StopCause.NEWER_MESSAGE, null)));
+            }
+            if (cards.size() >= MAX_LISTED_FOR_TASK) {
+                // More than the list shows: the rest go in one statement (recorded together, not one by one).
+                int rest = store.cancelOpenEndedForTask(taskId, StoredHold.WITHDRAWN_NO_LONGER_NEEDED, now);
+                if (rest > 0) {
+                    log.info("Intent hold: {} more open-ended card(s) of task {} closed", rest, taskId);
+                    closed += rest;
+                }
+            }
+            if (closed > 0) {
+                log.info("Intent hold: task {} was ended by a newer message; {} open-ended card(s) closed", taskId,
+                        closed);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: task {} was ended by a newer message, but its open-ended cards couldn't all be "
+                    + "closed ({}); they can't be used, since the task is ended", taskId, e.getClass().getSimpleName());
+        } finally {
+            if (locked) {
+                lock.unlock();
+            }
+        }
+        return closed;
+    }
+
+    /**
+     * Build order step 72: a newer card replaces an older one. The person's newer request in a conversation just made an
+     * exact-action card; a waiting exact-action card of one of their earlier requests in that conversation, for the
+     * same tool on the same server, acting on the same things for the same recipient the same way (by the roles the
+     * tool's label gives its inputs), is withdrawn as replaced, under its own request's lock, and recorded under its run with the card that
+     * replaced it, so the person never faces two live cards for one action. Both cards' values are read with the label
+     * the newer card was checked with; a tool whose label names no target or recipient matches only an identical call.
+     * Only cards whose stored bytes verify, owned by the same person in the same tenant, are looked at. Runs after the
+     * newer request's lock is let go. Returns how many were replaced. Never throws.
+     */
+    int replaceOlderCards(HoldRequest q, UUID newHoldId, Instant now) {
+        TaskStore t = tasks;
+        Hop hop = q != null ? q.hop() : null;
+        IntentReservation r = hop != null ? hop.intentReservation() : null;
+        TaskRef ref = hop != null ? hop.taskRef() : null;
+        TaskEnvelope env = r != null ? r.envelope() : null;
+        if (t == null || hop == null || ref == null || env == null || env.seal() == null || newHoldId == null
+                || env.seal().conversation() == null || hop.capabilityType() != CapabilityType.TOOL) {
+            return 0;
+        }
+        int replaced = 0;
+        try {
+            List<StoredTask> earlier = t.othersInConversation(ref.id(), env, now.minus(NewerMessageService.LOOK_BACK))
+                    .stream().filter(o -> TaskStore.earlier(o.envelope(), env)).toList();
+            if (earlier.isEmpty()) {
+                return 0;
+            }
+            ToolLabel label = labels.labelForHop(hop, env.tenant()).orElse(null);
+            Set<String> declared = IntentFactsService.schemaInputNames(q.inputSchema());
+            DoorKinds k = kindsOf(env);
+            String email = env.owner() != null ? env.owner().email() : null;
+            Map<String, Object> mine = IntentFactsService.replaceIdentity(hop.arguments(), label, declared, email, k);
+            for (StoredTask o : earlier) {
+                for (StoredHold h : store.forTask(o.id())) {
+                    if (h.kind() != HoldKind.CALL || !h.pendingAt(now) || h.id().equals(newHoldId)) {
+                        continue;
+                    }
+                    HoldCheck old = store.verify(h.id());
+                    HoldEnvelope e = old != null && old.isValid() && old.hold() != null ? old.hold().envelope() : null;
+                    if (e == null || !sameAction(env, hop, e)) {
+                        continue;
+                    }
+                    Map<String, Object> theirs = store.argsJson(old).map(HoldService::argsOf)
+                            .map(a -> IntentFactsService.replaceIdentity(a, label, declared, email, k)).orElse(null);
+                    if (theirs != null && theirs.equals(mine) && replace(old.hold(), o, newHoldId, now)) {
+                        replaced++;
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: couldn't look for earlier cards that card {} replaces ({})", newHoldId,
+                    e.getClass().getSimpleName());
+        }
+        return replaced;
+    }
+
+    /** The same person and tenant, and the same tool on the same server, as the newer request's step (as sealed). */
+    private static boolean sameAction(TaskEnvelope env, Hop hop, HoldEnvelope e) {
+        return e.owner() != null && e.capability() != null && env.owner() != null
+                && Objects.equals(env.tenant(), e.tenant())
+                && Objects.equals(env.owner().sub(), e.owner().sub())
+                && Objects.equals(env.owner().idp(), e.owner().idp())
+                && CapabilityType.TOOL.name().equals(String.valueOf(e.capability().type()))
+                && Objects.equals(hop.publicName(), e.capability().publicName())
+                && Objects.equals(hop.serverName(), e.capability().server())
+                && Objects.equals(hop.originalName(), e.capability().original());
+    }
+
+    /** A card's kept call values, or null when they can't be read. */
+    private static Map<String, Object> argsOf(String json) {
+        try {
+            return ARGS.readValue(json, ARGS_TYPE);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper ARGS =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>> ARGS_TYPE =
+            new com.fasterxml.jackson.core.type.TypeReference<>() {
+            };
+
+    /** Withdraws one older card as replaced, under its own request's lock, and records it. */
+    private boolean replace(StoredHold h, StoredTask t, UUID by, Instant now) {
+        TaskState state = states.find(t.id()).orElse(null);
+        ReentrantLock lock = state != null ? state.holdLock() : null;
+        boolean locked = lock != null && tryLock(lock);
+        try {
+            if (!store.withdraw(h.id(), StoredHold.WITHDRAWN_REPLACED, now)) {
+                return false; // answered, expired or withdrawn meanwhile
+            }
+        } finally {
+            if (locked) {
+                lock.unlock();
+            }
+        }
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put("why", StoredHold.WITHDRAWN_REPLACED);
+        extra.put("replacedBy", by.toString());
+        withdrawnRecord(h, runOf(h), h.tenant(), null, extra,
+                StopCause.adminCard(new StopCause.Withdrawn(StopCause.REPLACED, null, true)));
+        log.info("Intent hold: card {} replaced by the person's newer card {}", h.id(), by);
+        return true;
+    }
+
     // ── An admin withdraws one card (build order step 13) ────────────────────────────────────────────────
 
     /** How an admin's withdrawal of one card went. */
@@ -1481,7 +1672,7 @@ public class HoldService {
         boolean onlyBudget = budgetAsked && asks.isEmpty() && askedBy.equals(List.of(IntentRules.CALL_BUDGET));
         TaskState state = r.state();
         Instant now = Instant.now();
-        if (state.isStopped()) {
+        if (state.isStopped() || state.isSuperseded()) {
             return new WouldHave.Projection(HoldOutcome.Result.CANCELLED, null);
         }
         if (tool && state.watchSent(callMac)) {

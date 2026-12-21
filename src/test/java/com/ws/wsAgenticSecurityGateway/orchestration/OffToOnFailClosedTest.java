@@ -454,9 +454,10 @@ class OffToOnFailClosedTest {
             return stopped.putIfAbsent(taskId, TaskStore.STOP_INTENT_OFF) == null;
         }
 
+        // The form every run is made with since build order step 72 (the shorter form calls it).
         @Override
         public synchronized RunRow findOrCreate(RunKey key, RunOrigin origin, String username, String mode,
-                                                Instant now) {
+                                                String conversation, Instant now) {
             up();
             UUID id = keys.computeIfAbsent(key, k -> {
                 UUID made = UUID.randomUUID();

@@ -68,6 +68,11 @@ public enum ReasonCode {
     STOPPED_BY_PERSON(Group.REQUEST, "you stopped this request"),
     /** An administrator ended the request. */
     STOPPED_BY_ADMIN(Group.REQUEST, "an administrator ended this request"),
+    /**
+     * The person's newer message in the same conversation ended the request (build order step 72): its later steps are
+     * refused, and only an action they approve on one of its exact-action cards still runs.
+     */
+    TASK_SUPERSEDED(Group.REQUEST, "your newer message ended this request"),
     /** The request was stopped when the same call was repeated too often ({because} says how often). */
     STOPPED_REPEAT_LIMIT(Group.REQUEST, "this request was stopped because {because}"),
     /** The request was stopped when too many of its steps were refused ({because} says how many). */

@@ -195,11 +195,16 @@ public class RunService {
             key = traceKey(hop.traceId());
         }
         String username = attrs != null ? str(attrs.get(RequestAttributeKeys.USER_IDENTITY)) : null;
+        // Build order step 72: a console turn's conversation, to group a conversation's runs.
+        String conversation = origin == RunOrigin.CONSOLE && attrs != null
+                && TurnWords.validConversationId(str(attrs.get(RequestAttributeKeys.CONVERSATION_ID)))
+                ? str(attrs.get(RequestAttributeKeys.CONVERSATION_ID)) : null;
         return keyed(hop, new RunKey(tenant, nz(sub), nz(azp), key), origin, cut(username, MAX_USERNAME),
-                hop.stepMode().mode().name(), now);
+                hop.stepMode().mode().name(), conversation, now);
     }
 
-    private RunRef keyed(Hop hop, RunKey key, RunOrigin origin, String username, String mode, Instant now) {
+    private RunRef keyed(Hop hop, RunKey key, RunOrigin origin, String username, String mode, String conversation,
+                         Instant now) {
         UUID cachedId;
         Cached c;
         synchronized (lock) {
@@ -212,7 +217,7 @@ public class RunService {
         }
         RunStore.RunRow row;
         try {
-            row = store.findOrCreate(key, origin, username, mode, now);
+            row = store.findOrCreate(key, origin, username, mode, conversation, now);
         } catch (RuntimeException e) {
             return failed(hop, key.tenant(), now, e);
         }

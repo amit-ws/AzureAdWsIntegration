@@ -231,9 +231,8 @@ public class MyRequestsService {
         if (readOn) {
             TaskEnvelope env = t.envelope();
             Map<String, Object> request = view.summary(env);
-            status = !TaskStore.ACTIVE.equals(t.status()) ? "stopped"
-                    : now.getEpochSecond() >= env.exp() ? "ended" : "active";
-            cause = "stopped".equals(status) ? StopCause.ofTask(t.stopCode()) : null;
+            status = TaskViewService.statusOf(t, now);
+            cause = TaskViewService.causeOf(t, status);
             request.put("status", status);
             request.put("readCause", TaskViewService.readCause(env.task()));
             request.put("stopCause", cause != null ? cause.code()

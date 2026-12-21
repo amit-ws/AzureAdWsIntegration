@@ -28,6 +28,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
@@ -2103,5 +2104,143 @@ class HoldServiceTest {
         assertThat(second.result()).isEqualTo(HoldOutcome.Result.ADD_WAITING);
         assertThat(second.holdId()).isEqualTo(first.holdId());
         assertThat(racing.rows).hasSize(1);
+    }
+
+    // ── A newer message (build order step 72) ────────────────────────────────────────────────────────────
+
+    /** Makes the test's current request one sealed in a conversation, its message sent at {@code sentAt}. */
+    private void sealedTask(String conversation, Long sentAt) {
+        taskId = UUID.randomUUID();
+        long exp = Instant.now().getEpochSecond() + 900;
+        state = registry.register(taskId, Instant.ofEpochSecond(exp));
+        TaskSpec spec = TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        envelope = new TaskEnvelope(3, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", "person@example.com"), "turn", "w", spec,
+                exp - 900, exp, new TaskEnvelope.Seal(TaskEnvelope.Source.PERSON, null, conversation, sentAt, null,
+                "key-1"));
+    }
+
+    @Test
+    @DisplayName("step 72: a newer message ends the request: its question and values to add close as no longer "
+            + "needed, each recorded; its exact-action cards keep waiting and can still be claimed to run once")
+    @SuppressWarnings("unchecked")
+    void requestSuperseded() {
+        UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        UUID question = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F")).holdId();
+        UUID run = UUID.randomUUID();
+
+        int n = service.requestSuperseded(taskId, state, run, TENANT, Instant.now());
+
+        assertThat(n).isEqualTo(1);
+        assertThat(state.isSuperseded()).isTrue();
+        assertThat(state.isStopped()).as("ended, not stopped").isFalse();
+        assertThat(state.budgetQuestionPending()).isFalse();
+        assertThat(store.rows.get(question).status()).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(store.rows.get(question).statusReason()).isEqualTo(StoredHold.WITHDRAWN_NO_LONGER_NEEDED);
+        assertThat(store.rows.get(held).status()).as("an exact action keeps waiting").isEqualTo(HoldStatus.PENDING);
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_WITHDRAWN), eq(TENANT), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), payload.capture(),
+                eq("Closed: no longer needed after the person's newer message."), any(), any(),
+                eq(new RunStamp(run, null)));
+        assertThat(payload.getValue()).containsEntry("holdId", question.toString())
+                .containsEntry("why", StoredHold.WITHDRAWN_NO_LONGER_NEEDED);
+
+        // The exact action still runs once when the person approves it.
+        assertThat(service.claimForRun(store.verify(held), state, Instant.now()))
+                .isEqualTo(HoldService.Claim.WON);
+        // A new question for the ended request isn't made.
+        HoldOutcome again = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "GM"));
+        assertThat(again.result()).isEqualTo(HoldOutcome.Result.CANCELLED);
+        assertThat(service.requestSuperseded(taskId, state, run, TENANT, Instant.now())).as("once").isZero();
+        assertThat(service.requestSuperseded(null, null, run, TENANT, Instant.now())).isZero();
+    }
+
+    @Test
+    @DisplayName("step 72: once the request is ended, a question card it couldn't close (its closing failed, or "
+            + "raced) still never runs on the person's answer; an exact-action card does")
+    void endedRequestQuestionNeverRuns() {
+        UUID held = holdTool(QUOTE, args("symbol", "TSLA")).holdId();
+        UUID question = overBudget(CapabilityType.TOOL, QUOTE, args("symbol", "F")).holdId();
+        state.markSuperseded(); // ended in this gateway; its cards weren't closed
+
+        assertThat(store.rows.get(question).status()).isEqualTo(HoldStatus.PENDING);
+        assertThat(service.claimForRun(store.verify(question), state, Instant.now()))
+                .isEqualTo(HoldService.Claim.STOPPED);
+        assertThat(service.claimForRun(store.verify(held), state, Instant.now()))
+                .isEqualTo(HoldService.Claim.WON);
+    }
+
+    @Test
+    @DisplayName("step 72: 'Buy 10 MSFT' twice in one conversation: the newer card replaces the older one for the "
+            + "same action and target (any amount, any case), recorded with the card that replaced it; another "
+            + "target, the other way, or another tool keeps its card")
+    @SuppressWarnings("unchecked")
+    void newerCardReplacesOlder() {
+        TaskStore tasks = mock(TaskStore.class);
+        service.setTasks(tasks);
+        sealedTask("chat-1", 1_000L);
+        UUID olderTask = taskId;
+        TaskEnvelope olderEnv = envelope;
+        UUID older = holdTool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 10)).holdId();
+        UUID otherTarget = holdTool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 10)).holdId();
+        UUID otherWay = holdTool(ORDER, args("symbol", "MSFT", "side", "SELL", "quantity", 10)).holdId();
+        sealedTask("chat-1", 1_500L); // another earlier request, with a card for another tool
+        UUID quoteTask = taskId;
+        TaskEnvelope quoteEnv = envelope;
+        UUID quote = holdTool(QUOTE, args("symbol", "MSFT")).holdId();
+        assertThat(List.of(older, otherTarget, otherWay)).doesNotContainNull();
+        assertThat(quote).isNotNull();
+
+        sealedTask("chat-1", 2_000L);
+        when(tasks.othersInConversation(eq(taskId), eq(envelope), any())).thenReturn(List.of(
+                new StoredTask(quoteTask, quoteEnv, "SUPERSEDED", "trace", TaskStore.END_NEWER_MESSAGE),
+                new StoredTask(olderTask, olderEnv, "SUPERSEDED", "trace", TaskStore.END_NEWER_MESSAGE)));
+        UUID newer = holdTool(ORDER, args("symbol", "msft", "side", "buy", "quantity", 12)).holdId();
+
+        assertThat(store.rows.get(newer).status()).isEqualTo(HoldStatus.PENDING);
+        assertThat(store.rows.get(older).status()).isEqualTo(HoldStatus.CANCELLED);
+        assertThat(store.rows.get(older).statusReason()).isEqualTo(StoredHold.WITHDRAWN_REPLACED);
+        assertThat(store.rows.get(otherTarget).status()).isEqualTo(HoldStatus.PENDING);
+        assertThat(store.rows.get(otherWay).status()).isEqualTo(HoldStatus.PENDING);
+        assertThat(store.rows.get(quote).status()).isEqualTo(HoldStatus.PENDING);
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_WITHDRAWN), eq(TENANT), any(), any(), any(), any(),
+                eq(ORDER), any(), any(), any(), any(), payload.capture(),
+                eq("Replaced by the person's newer request for the same action."), any(), any(), any());
+        assertThat(payload.getValue()).containsEntry("holdId", older.toString())
+                .containsEntry("why", StoredHold.WITHDRAWN_REPLACED).containsEntry("replacedBy", newer.toString());
+    }
+
+    @Test
+    @DisplayName("step 72: nothing is replaced for a request in no conversation, by an earlier message's card, or "
+            + "when the earlier requests can't be read")
+    void replaceOnlyFromNewer() {
+        TaskStore tasks = mock(TaskStore.class);
+        service.setTasks(tasks);
+        sealedTask("chat-1", 5_000L);
+        UUID newerTask = taskId;
+        TaskEnvelope newerEnv = envelope;
+        UUID kept = holdTool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 10)).holdId();
+
+        // A card of an older message, made after the newer message's card: it replaces nothing.
+        sealedTask("chat-1", 4_000L);
+        when(tasks.othersInConversation(eq(taskId), eq(envelope), any())).thenReturn(List.of(
+                new StoredTask(newerTask, newerEnv, "ACTIVE", "trace")));
+        holdTool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 10));
+        assertThat(store.rows.get(kept).status()).isEqualTo(HoldStatus.PENDING);
+
+        // No conversation: never looked up.
+        newTask();
+        holdTool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 10));
+        assertThat(store.rows.get(kept).status()).isEqualTo(HoldStatus.PENDING);
+
+        // The lookup fails: the newer card still waits, the older one is left alone.
+        sealedTask("chat-1", 9_000L);
+        when(tasks.othersInConversation(eq(taskId), eq(envelope), any())).thenThrow(new IllegalStateException("db"));
+        HoldOutcome o = holdTool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 10));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(store.rows.get(kept).status()).isEqualTo(HoldStatus.PENDING);
     }
 }

@@ -7,7 +7,7 @@ import java.util.UUID;
  *
  * @param id          the task id
  * @param envelope    the verified, fingerprinted content
- * @param status      ACTIVE, STOPPED or REVOKED
+ * @param status      ACTIVE, STOPPED, REVOKED or SUPERSEDED (build order step 72)
  * @param traceIdHint the trace id it was created under, for linking screens only
  * @param stopCode    why a stopped task was stopped ({@code loop}, {@code person} or {@code intent-off}; older rows
  *                    may hold a phrase), or null
@@ -25,6 +25,11 @@ public record StoredTask(UUID id, TaskEnvelope envelope, String status, String t
     /** A task that wasn't captured in Watch only (or where that doesn't matter to the caller). */
     public StoredTask(UUID id, TaskEnvelope envelope, String status, String traceIdHint, String stopCode) {
         this(id, envelope, status, traceIdHint, stopCode, false);
+    }
+
+    /** Build order step 72: whether the person's newer message in the same conversation ended the task. */
+    public boolean superseded() {
+        return "SUPERSEDED".equals(status);
     }
 
     /** Whether the task was stopped because one of its request's steps ran while task checks were off (M0b). */

@@ -136,6 +136,14 @@ public class FrontDoorTaskBinder {
      * M1: a Stop the person pressed before the turn's request existed is applied as soon as the request is made or
      * found, so the step that follows sees a stopped request. Optional, so tests can leave it out.
      */
+    /** Build order step 72: a newer message ends the old request. Optional, for tests. */
+    private volatile NewerMessageService newer;
+
+    @Autowired(required = false)
+    public void setNewerMessageService(NewerMessageService newer) {
+        this.newer = newer;
+    }
+
     @Autowired(required = false)
     public void setRequestStopService(RequestStopService stops) {
         this.stops = stops;
@@ -174,6 +182,24 @@ public class FrontDoorTaskBinder {
         } catch (RuntimeException e) {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STORE_ERROR, e.getClass().getSimpleName()));
             log.warn("Front door: could not bind the person's task ({})", e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Build order step 72: the person's new message in a conversation ends their earlier requests in it (or this one,
+     * when its message is the older). After the request is stored and recorded, before its first step is checked, so
+     * that step already sees the end. Never throws.
+     */
+    private void newerMessage(Hop hop, TaskStore.Created made) {
+        NewerMessageService n = newer;
+        if (n == null || made == null || !made.stored() || made.envelope() == null) {
+            return;
+        }
+        try {
+            n.requestMade(made.ref().id(), made.envelope(), hop.runId(), hop.stepMode().mode().name(), Instant.now());
+        } catch (RuntimeException e) {
+            log.warn("Front door: couldn't end the earlier requests of task {}'s conversation ({})", made.ref().id(),
+                    e.getClass().getSimpleName());
         }
     }
 
@@ -274,18 +300,26 @@ public class FrontDoorTaskBinder {
             // The trace id is only a hint for linking screens. A caller can set it on MCP; one too long for the
             // store would make it refuse the task after the capture already ran, so leave it out instead.
             String traceHint = hop.traceId() != null && hop.traceId().length() <= MAX_TRACE_HINT ? hop.traceId() : null;
-            // Sealed with it (build order step 65): a person made it, through this door, read with this form. No
-            // conversation yet: conversations are tracked from M11.
+            // Sealed with it (build order step 65): a person made it, through this door, read with this form. Since
+            // build order step 72 also the conversation the console turn belongs to and when its message came.
+            String conversation = str(attrs.get(RequestAttributeKeys.CONVERSATION_ID));
+            if (!TurnWords.validConversationId(conversation)) {
+                conversation = null;
+            }
+            Long sentAt = conversation != null && attrs.get(RequestAttributeKeys.MESSAGE_AT) instanceof Long at
+                    && at > 0 ? at : null;
             TaskStore.Created made = taskStore.createTask(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
                     str(attrs.get(RequestAttributeKeys.USER_IDENTITY)), words.turnId(), words.words(),
                     captured.spec(), traceHint, capturedIn == IntentMode.WATCH,
                     (int) Math.min(Integer.MAX_VALUE, captureMs), capturedIn.name(), TaskEnvelope.Source.PERSON,
-                    doorId(tenant, azp), null, captureService.formDigest(forms, namedMost)), Instant.now());
+                    doorId(tenant, azp), conversation, sentAt, captureService.formDigest(forms, namedMost)),
+                    Instant.now());
             TaskRef ref = made.ref();
             applyPendingStop(tenant, sub, idp, azp, words.turnId());
             if (!linked(hop, ref, words.turnId())) {
                 if (made.stored()) {
                     recordCaptured(hop, tenant, sub, idp, azp, words.turnId());
+                    newerMessage(hop, made);
                 }
                 return;
             }
@@ -300,6 +334,7 @@ public class FrontDoorTaskBinder {
             log.info("Front door: task {} created for turn {} (capture: {}, {} ms)",
                     ref.id(), words.turnId(), captured.outcome(), captured.latencyMs());
             recordCaptured(hop, tenant, sub, idp, azp, words.turnId());
+            newerMessage(hop, made);
         } catch (TaskStore.TaskConflictException e) {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.CONFLICT, "different words in the same turn"));
             log.warn("Front door: turn {} already has a task for different words; no task", words.turnId());

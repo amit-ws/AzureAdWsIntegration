@@ -32,6 +32,7 @@ import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -40,6 +41,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -104,6 +106,15 @@ public class TaskStore implements TaskKeyIds {
     static final String ACTIVE = "ACTIVE";
     static final String REVOKED = "REVOKED";
     static final String STOPPED = "STOPPED";
+    /**
+     * Build order step 72: the same person's newer message in the same conversation at the same door ended the request.
+     * Its later steps are refused; an action the person approves on one of its exact-action cards still runs once.
+     */
+    static final String SUPERSEDED = "SUPERSEDED";
+    /** Why a request was ended by a newer message: kept in its status reason, sealed with its status (step 72). */
+    public static final String END_NEWER_MESSAGE = "ended by a newer message";
+    /** The most earlier requests one newer message ends, or looks at for cards to replace, at once (step 72). */
+    static final int MOST_IN_CONVERSATION = 20;
 
     /** Why a task was stopped (kept in the task's status reason). A step repeated too often. */
     public static final String STOP_LOOP = "loop";
@@ -151,7 +162,10 @@ public class TaskStore implements TaskKeyIds {
      * A task for a turn, and whether this call stored it (piece 13): false when the turn already had a task for the same
      * words, including one a parallel call stored a moment ago.
      */
-    public record Created(TaskRef ref, boolean stored) {
+    public record Created(TaskRef ref, boolean stored, TaskEnvelope envelope) {
+        public Created(TaskRef ref, boolean stored) {
+            this(ref, stored, null);
+        }
     }
 
     /** The same turn already has a task with different words. */
@@ -253,7 +267,8 @@ public class TaskStore implements TaskKeyIds {
         TaskEnvelope envelope = new TaskEnvelope(FORMAT_VERSION, id.toString(), t.tenant(),
                 new TaskEnvelope.Owner(t.ownerSub(), t.ownerIdp(), t.frontDoorAzp(), t.ownerEmail()),
                 t.turnId(), wordsS256, spec, iat, exp,
-                new TaskEnvelope.Seal(t.source(), t.doorId(), t.conversation(), t.formDigest(), keyId));
+                new TaskEnvelope.Seal(t.source(), t.doorId(), t.conversation(), t.conversation() != null
+                        ? t.sentAt() : null, t.formDigest(), keyId));
         String taskJson = new String(CanonicalJson.bytes(envelope), StandardCharsets.UTF_8);
         String taskS256 = CanonicalJson.s256(taskJson);
         IntentTaskEntity row = IntentTaskEntity.builder()
@@ -280,6 +295,9 @@ public class TaskStore implements TaskKeyIds {
                 .grantsCount(0)
                 .grantsSeal(GrantChain.end(crypto, keyId, id, 0, null))
                 .traceIdHint(t.traceIdHint())
+                // Build order step 72: a lookup copy of the conversation sealed inside it, to find its conversation's
+                // other requests (each is checked against its own sealed bytes before anything is done to it).
+                .conversationId(t.conversation())
                 .watchOnly(t.watchOnly())
                 .captureMs(t.captureMs())
                 .captureMode(t.captureMode())
@@ -299,10 +317,26 @@ public class TaskStore implements TaskKeyIds {
                         + "valid for {}s{}", id, spec.mode(), spec.clauses().size(), spec.targets().size(),
                 spec.offer(), spec.sendAsked(), spec.ceilings().size(), spec.capture().method(), ttl.getSeconds(),
                 t.watchOnly() ? ", in Watch only" : "");
-        return new Created(new TaskRef(id, taskS256), true);
+        return new Created(new TaskRef(id, taskS256), true, envelope);
     }
 
     // ── Checking ─────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * What a step uses its request for (build order step 72): an ordinary step, the run of a card the person approved
+     * (its request's own lifetime isn't checked: the card's sealed expiry bounds the run), or the run of an exact-action
+     * card the person approved, the one use a request ended by the person's newer message still allows.
+     */
+    public enum Use {
+        STEP,
+        APPROVED_RUN,
+        APPROVED_EXACT_ACTION;
+
+        /** Whether the person approved this use on a card. */
+        public boolean approved() {
+            return this != STEP;
+        }
+    }
 
     /**
      * Can this step use this task? Reads the row fresh, verifies its bytes, then checks status, owner, tenant and
@@ -331,6 +365,18 @@ public class TaskStore implements TaskKeyIds {
      */
     public TaskCheck check(UUID taskId, String tokenS256, String ownerSub, String ownerIdp, String tenant,
                            Instant now, boolean executingApproval, Instant usableUntil) {
+        return check(taskId, tokenS256, ownerSub, ownerIdp, tenant, now,
+                executingApproval ? Use.APPROVED_RUN : Use.STEP, usableUntil);
+    }
+
+    /**
+     * As {@link #check(UUID, String, String, String, String, Instant, boolean, Instant)}, for a given use (build order
+     * step 72): a request ended by the person's newer message is {@link TaskCheck.Result#SUPERSEDED} for every use but
+     * the run of an exact action the person approved on one of its cards, which it still allows.
+     */
+    public TaskCheck check(UUID taskId, String tokenS256, String ownerSub, String ownerIdp, String tenant,
+                           Instant now, Use use, Instant usableUntil) {
+        Use u = use != null ? use : Use.STEP;
         if (taskId == null) {
             return TaskCheck.of(TaskCheck.Result.NONE);
         }
@@ -397,12 +443,20 @@ public class TaskStore implements TaskKeyIds {
         if (tenant == null || !tenant.equals(env.tenant())) {
             return new TaskCheck(TaskCheck.Result.WRONG_TENANT, task);
         }
+        if (SUPERSEDED.equals(row.getStatus())) {
+            // Build order step 72: a newer message ended it. Only an exact action the person approves on one of its
+            // cards still runs (bounded by that card's own sealed expiry, as for any approved run).
+            if (u != Use.APPROVED_EXACT_ACTION) {
+                return new TaskCheck(TaskCheck.Result.SUPERSEDED, task);
+            }
+            return new TaskCheck(TaskCheck.Result.VALID, task);
+        }
         if (!ACTIVE.equals(row.getStatus())) {
             return new TaskCheck(REVOKED.equals(row.getStatus())
                     ? TaskCheck.Result.REVOKED : TaskCheck.Result.STOPPED, task);
         }
         long until = usableUntil != null ? Math.max(env.exp(), usableUntil.getEpochSecond()) : env.exp();
-        if (!executingApproval && now.getEpochSecond() >= until) {
+        if (!u.approved() && now.getEpochSecond() >= until) {
             return new TaskCheck(TaskCheck.Result.EXPIRED, task);
         }
         return new TaskCheck(TaskCheck.Result.VALID, task);
@@ -450,6 +504,84 @@ public class TaskStore implements TaskKeyIds {
             log.info("Task {} stopped: {}", taskId, r);
         }
         return stopped;
+    }
+
+    /**
+     * Ends an active request because the same person sent a newer message in the same conversation at the same door
+     * (build order step 72), keeping why, and seals its new status with the tenant's active key in the same update, as
+     * a stop does. Unlike a stop it leaves the request's exact-action cards answerable. Returns false if it wasn't
+     * active.
+     */
+    public boolean supersede(UUID taskId, Instant now) {
+        if (taskId == null) {
+            return false;
+        }
+        LocalDateTime at = utc(now.getEpochSecond());
+        Optional<IntentTaskRepository.StopFacts> facts = repository.findStopFacts(taskId);
+        if (facts.isEmpty() || !ACTIVE.equals(facts.get().getStatus())) {
+            return false;
+        }
+        String keyId = crypto.activeKeyId(facts.get().getWsTenantName());
+        String seal = TaskStatusSeal.seal(crypto, keyId, taskId, facts.get().getTaskS256(), SUPERSEDED,
+                END_NEWER_MESSAGE, at);
+        boolean ended = repository.markSuperseded(taskId, END_NEWER_MESSAGE, at, seal, keyId) > 0;
+        if (ended) {
+            log.info("Task {} ended by a newer message in its conversation", taskId);
+        }
+        return ended;
+    }
+
+    /**
+     * Build order step 72: the same person's other requests in the same conversation at the same door, made no longer
+     * ago than {@code since}, newest first, at most {@link #MOST_IN_CONVERSATION}. Each is verified as
+     * {@link #findInTenant} verifies a request, its status must still match its seal, and its sealed owner, door and
+     * conversation must be this one's: a row whose plain copies don't match its sealed bytes is left out (and logged),
+     * so a changed row can't make a message end someone else's request. Which of them came first is for
+     * {@link #earlier} to say.
+     */
+    public List<StoredTask> othersInConversation(UUID id, TaskEnvelope n, Instant since) {
+        if (id == null || n == null || n.owner() == null || n.seal() == null || n.seal().conversation() == null
+                || isBlank(n.tenant()) || since == null) {
+            return List.of();
+        }
+        String conversation = n.seal().conversation();
+        List<IntentTaskEntity> rows = repository.findInConversation(n.tenant(), n.owner().sub(), n.owner().azp(),
+                conversation, utc(since.getEpochSecond()), id, PageRequest.of(0, MOST_IN_CONVERSATION));
+        List<StoredTask> out = new ArrayList<>();
+        for (IntentTaskEntity row : rows) {
+            Optional<StoredTask> t = verifiedInTenant(row, n.tenant());
+            TaskEnvelope e = t.map(StoredTask::envelope).orElse(null);
+            boolean same = e != null && e.owner() != null && n.owner().sub() != null
+                    && n.owner().sub().equals(e.owner().sub()) && n.owner().idp() != null
+                    && n.owner().idp().equals(e.owner().idp()) && n.owner().azp() != null
+                    && n.owner().azp().equals(e.owner().azp())
+                    && e.seal() != null && conversation.equals(e.seal().conversation())
+                    && TaskStatusSeal.matches(crypto, row);
+            if (!same) {
+                log.warn("Task {} is listed in a conversation its sealed record doesn't put it in, or was changed "
+                        + "outside the gateway; a newer message leaves it alone", row.getId());
+                continue;
+            }
+            out.add(t.get());
+        }
+        return out;
+    }
+
+    /**
+     * Build order step 72: whether request {@code a} came from an earlier message of its conversation than request
+     * {@code b}. By when the door received each message when both say (a request read later than a newer one's is still
+     * the older); otherwise by when each was made. Never for the same moment: then neither is earlier.
+     */
+    public static boolean earlier(TaskEnvelope a, TaskEnvelope b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        Long x = a.seal() != null ? a.seal().sentAt() : null;
+        Long y = b.seal() != null ? b.seal().sentAt() : null;
+        if (x != null && y != null) {
+            return x < y;
+        }
+        return a.iat() < b.iat();
     }
 
     /**
@@ -589,6 +721,10 @@ public class TaskStore implements TaskKeyIds {
      */
     static TaskEnvelope readEnvelope(String json) throws IOException {
         JsonNode root = READER.readTree(json);
+        // Build order step 72: a seal stored before then has no message time in its bytes and is read as having none.
+        if (root != null && root.path("seal") instanceof ObjectNode seal && !seal.has("sentAt")) {
+            seal.putNull("sentAt");
+        }
         JsonNode clauses = root == null ? null : root.path("task").path("clauses");
         if (clauses != null && clauses.isArray()) {
             for (JsonNode c : clauses) {
@@ -682,6 +818,9 @@ public class TaskStore implements TaskKeyIds {
                 || !plainVisible(conversation))) {
             throw new IllegalArgumentException("A conversation id must be 1 to " + MAX_CONVERSATION_LENGTH
                     + " plain characters with no spaces");
+        }
+        if (t.sentAt() != null && t.sentAt() <= 0) {
+            throw new IllegalArgumentException("A message time must be after 1970"); // build order step 72
         }
         if (t.formDigest() != null && !S256.matcher(t.formDigest()).matches()) {
             throw new IllegalArgumentException("The form's fingerprint isn't a fingerprint");

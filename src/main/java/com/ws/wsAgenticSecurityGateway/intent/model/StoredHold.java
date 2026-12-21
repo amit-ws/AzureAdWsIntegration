@@ -29,6 +29,18 @@ public record StoredHold(
     /** Why a card was withdrawn because a gateway admin withdrew that one card (build order step 13). */
     public static final String WITHDRAWN_BY_ADMIN = "admin-withdrawn";
 
+    /**
+     * Build order step 72: why an open-ended card (a "continue?" question or values to add) was closed: the person's
+     * newer message in the same conversation ended its request, so it is no longer needed.
+     */
+    public static final String WITHDRAWN_NO_LONGER_NEEDED = "no-longer-needed";
+
+    /**
+     * Build order step 72: why an exact-action card was withdrawn: the person's newer request in the same conversation
+     * has a card for the same action and target, which replaces it.
+     */
+    public static final String WITHDRAWN_REPLACED = "replaced";
+
     /** A hold whose reason for its status isn't known (or doesn't matter to the caller). */
     public StoredHold(UUID id, HoldKind kind, HoldCard card, HoldStatus status, UUID taskId, String callMac,
                       String publicName, String tenant, Instant expiresAt, HoldEnvelope envelope) {

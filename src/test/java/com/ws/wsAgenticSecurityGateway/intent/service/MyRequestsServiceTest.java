@@ -358,6 +358,24 @@ class MyRequestsServiceTest {
     }
 
     @Test
+    @DisplayName("step 72: a request the person's newer message ended reads as ended by it, during its time or after; "
+            + "the newer message is already the next step")
+    void endedByNewerMessage() {
+        IntentRunEntity during = run("turn-during", 1, "ON", null);
+        task("turn-during", research("TSLA").build(), "SUPERSEDED", TaskStore.END_NEWER_MESSAGE, false, OPEN_EXP);
+        steps(during, 2, 0, 0, 0, 0);
+        IntentRunEntity after = run("turn-after", 20, "ON", null);
+        task("turn-after", research("MSFT").build(), "SUPERSEDED", TaskStore.END_NEWER_MESSAGE, false, ENDED_EXP);
+        steps(after, 2, 0, 0, 0, 0);
+
+        for (Map<String, Object> item : items(reply(null))) {
+            assertThat(map(item.get("request"))).containsEntry("status", "ended")
+                    .containsEntry("stopCause", "newer-message").containsEntry("stopLimit", null)
+                    .containsEntry("nextStep", null);
+        }
+    }
+
+    @Test
     @DisplayName("cards: only the person's own cards of that request, counted by where each stands; one waiting makes "
             + "the outcome 'waiting' and the next step answering it")
     void cardsOwnOnly() {
