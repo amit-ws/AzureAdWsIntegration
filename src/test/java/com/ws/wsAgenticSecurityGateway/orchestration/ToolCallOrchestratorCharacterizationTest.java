@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.ToolCallOrchestrator
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
@@ -17,6 +18,7 @@ import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyContextBuilder;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSessionManager;
+import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.SessionMissingException;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.service.McpClientService;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
@@ -365,5 +367,100 @@ class ToolCallOrchestratorCharacterizationTest {
 
         assertThat(result).isNotNull();
         verify(mcpClientService).readResource(any(), eq(SERVER), eq("file://readme"), any(), any());
+    }
+
+    // ── A call that never left says so on its error record (build order step 69's live check) ───────────────────
+
+    private CapabilityDescriptor prompt() {
+        return CapabilityDescriptor.builder().publicName("github_summary").originalName("summary")
+                .serverConfigName(SERVER).type(CapabilityDescriptor.CapabilityType.PROMPT).build();
+    }
+
+    private CapabilityDescriptor resource() {
+        return CapabilityDescriptor.builder().publicName("github_readme").originalName("readme")
+                .serverConfigName(SERVER).resourceUri("file://readme")
+                .type(CapabilityDescriptor.CapabilityType.RESOURCE).build();
+    }
+
+    /** The one error record the step wrote: its code and whether it says the call never left. */
+    private void recorded(GatewayErrorCode code, boolean notSent) {
+        org.mockito.ArgumentCaptor<GatewayErrorCode> codes = org.mockito.ArgumentCaptor.forClass(GatewayErrorCode.class);
+        org.mockito.ArgumentCaptor<Boolean> marks = org.mockito.ArgumentCaptor.forClass(Boolean.class);
+        verify(auditService).auditOrchestrationError(any(), any(), eq(SERVER), any(), codes.capture(), any(), any(),
+                any(), any(), any(), marks.capture());
+        assertThat(codes.getValue()).isEqualTo(code);
+        assertThat(marks.getValue()).as("the record says the call never left").isEqualTo(notSent);
+    }
+
+    private static void quietly(Runnable call) {
+        try {
+            call.run();
+        } catch (RuntimeException expected) {
+            // prompts and resources report a failure by throwing
+        }
+    }
+
+    @Test
+    @DisplayName("not sent, on the record: a tool, prompt or resource whose server isn't connected")
+    void notConnectedIsMarked() {
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(false);
+        when(registryService.lookupByPublicName(TOOL_PUBLIC)).thenReturn(Optional.of(toolDescriptor()));
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        recorded(GatewayErrorCode.SERVER_UNAVAILABLE, true);
+
+        org.mockito.Mockito.clearInvocations(auditService);
+        when(registryService.lookupByPublicName("github_summary")).thenReturn(Optional.of(prompt()));
+        quietly(() -> orchestrator.orchestrateGetPrompt(exchange, "github_summary", Map.of("k", "v")));
+        recorded(GatewayErrorCode.SERVER_UNAVAILABLE, true);
+
+        org.mockito.Mockito.clearInvocations(auditService);
+        when(registryService.lookupByPublicName("github_readme")).thenReturn(Optional.of(resource()));
+        quietly(() -> orchestrator.orchestrateReadResource(exchange, "github_readme", "file://readme"));
+        recorded(GatewayErrorCode.SERVER_UNAVAILABLE, true);
+    }
+
+    @Test
+    @DisplayName("not sent, on the record: a tool, prompt or resource whose server session was gone at the send")
+    void sessionGoneIsMarked() {
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        SessionMissingException gone = new SessionMissingException(SERVER);
+        when(registryService.lookupByPublicName(TOOL_PUBLIC)).thenReturn(Optional.of(toolDescriptor()));
+        when(mcpClientService.callToolResult(any(), eq(SERVER), any(), any(), any(), any())).thenThrow(gone);
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        recorded(GatewayErrorCode.SERVER_UNAVAILABLE, true);
+
+        org.mockito.Mockito.clearInvocations(auditService);
+        when(registryService.lookupByPublicName("github_summary")).thenReturn(Optional.of(prompt()));
+        when(mcpClientService.getPrompt(eq(SERVER), eq("summary"), any())).thenThrow(gone);
+        quietly(() -> orchestrator.orchestrateGetPrompt(exchange, "github_summary", Map.of("k", "v")));
+        recorded(GatewayErrorCode.SERVER_UNAVAILABLE, true);
+
+        org.mockito.Mockito.clearInvocations(auditService);
+        when(registryService.lookupByPublicName("github_readme")).thenReturn(Optional.of(resource()));
+        when(mcpClientService.readResource(any(), eq(SERVER), eq("file://readme"), any(), any())).thenThrow(gone);
+        quietly(() -> orchestrator.orchestrateReadResource(exchange, "github_readme", "file://readme"));
+        recorded(GatewayErrorCode.SERVER_UNAVAILABLE, true);
+    }
+
+    @Test
+    @DisplayName("no mark: a tool whose server said it's unavailable for another reason, and one that timed out")
+    void otherFailuresCarryNoMark() {
+        when(mcpSessionManager.isConnected(SERVER)).thenReturn(true);
+        when(registryService.lookupByPublicName(TOOL_PUBLIC)).thenReturn(Optional.of(toolDescriptor()));
+        when(mcpClientService.callToolResult(any(), eq(SERVER), any(), any(), any(), any()))
+                .thenThrow(new IllegalArgumentException("unknown server"));
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
+        recorded(GatewayErrorCode.SERVER_UNAVAILABLE, false);
+
+        org.mockito.Mockito.clearInvocations(auditService);
+        org.mockito.Mockito.reset(mcpClientService);
+        when(mcpClientService.callToolResult(any(), eq(SERVER), any(), any(), any(), any()))
+                .thenThrow(new RuntimeException("read timed out"));
+        orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "y"));
+        // It may have run: its record carries no mark.
+        verify(auditService).auditOrchestrationError(any(), any(), eq(SERVER), any(),
+                eq(GatewayErrorCode.ORCHESTRATION_FAILURE), any(), any(), any(), any(), any());
+        verify(auditService, never()).auditOrchestrationError(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), eq(true));
     }
 }

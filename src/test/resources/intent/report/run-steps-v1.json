@@ -29,6 +29,7 @@
     "outcome": {
       "sent": "Sent",
       "sent, the tool reported a failure": "Sent; the tool reported a failure",
+      "sent, no clear answer came back": "Sent; no clear answer came back",
       "sent, the other agent reported a problem": "Sent; the other agent reported a problem",
       "sent (its tool-call record is missing)": "Sent (its tool-call record is missing)",
       "held": "Waiting for the person",
@@ -2768,6 +2769,320 @@
         "outcomeLabel": "Not sent",
         "hold": null,
         "effect": "Hands work to another agent"
+      }
+    },
+    {
+      "name": "on-lookup-no-clear-answer",
+      "about": "On: an allowed lookup was sent, but the service timed out: no answer came back, so it may have run. Its failed tool-call record isn't the tool's own failure (found in build order step 69's live check).",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:49.100",
+        "eventSequence": 4,
+        "correlationId": "corr-21-no-answer",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_quote",
+        "serverName": "alpha-vantage",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_quote",
+          "resourceType": "TOOL",
+          "serverName": "alpha-vantage",
+          "arguments": {
+            "symbol": "TSLA"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "on task",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "CAPABILITY_ACCESS_GRANTED",
+          "module": "CAPABILITY_PROFILES",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.050",
+          "eventSequence": 1,
+          "correlationId": "corr-21-no-answer"
+        },
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.100",
+          "eventSequence": 4,
+          "correlationId": "corr-21-no-answer",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_quote",
+          "serverName": "alpha-vantage",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_quote",
+            "resourceType": "TOOL",
+            "serverName": "alpha-vantage",
+            "arguments": {
+              "symbol": "TSLA"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "on task",
+              "intentEffect": "READ"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.110",
+          "eventSequence": 5,
+          "correlationId": "corr-21-no-answer",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "fin-advisor-to-av",
+          "responsePayload": null
+        },
+        {
+          "eventType": "STS_TOKEN_MINTED",
+          "module": "STS",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.120",
+          "eventSequence": 6,
+          "correlationId": "corr-21-no-answer",
+          "protocolMethod": "sts/mint"
+        },
+        {
+          "eventType": "CLIENT_TOOL_INVOCATION",
+          "module": "MCP_OUTBOUND",
+          "status": "FAILURE",
+          "timestamp": "2026-12-13T05:20:49.300",
+          "eventSequence": 7,
+          "correlationId": "corr-21-no-answer",
+          "protocolMethod": "tools/call",
+          "serverName": "alpha-vantage",
+          "capabilityName": "get_quote"
+        },
+        {
+          "eventType": "ORCHESTRATION_ERROR",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "ERROR",
+          "timestamp": "2026-12-13T05:20:49.310",
+          "eventSequence": 8,
+          "correlationId": "corr-21-no-answer",
+          "serverName": "alpha-vantage",
+          "capabilityName": "get_quote",
+          "errorCode": -33004,
+          "responsePayload": null
+        }
+      ],
+      "expect": {
+        "correlation": "corr-21-no-answer",
+        "agent": "demo-advisor",
+        "resource": "get_quote",
+        "kind": "tool",
+        "server": "alpha-vantage",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "effect": "READ",
+        "decision": "ALLOW",
+        "policy": [
+          "fin-advisor-to-av"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "sent, no clear answer came back",
+        "sent": true,
+        "sentTo": [
+          {
+            "server": "alpha-vantage",
+            "tool": "get_quote",
+            "ok": false
+          }
+        ],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": -33004
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy fin-advisor-to-av",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Sent; no clear answer came back",
+        "hold": null,
+        "effect": "Reads information"
+      }
+    },
+    {
+      "name": "on-lookup-not-sent",
+      "about": "On: an allowed lookup whose server couldn't be reached: the gateway knows nothing left it, and its error record says so, so the failed attempt's tool-call record doesn't make it sent (found in build order step 69's live check).",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:49.100",
+        "eventSequence": 4,
+        "correlationId": "corr-22-not-sent",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_quote",
+        "serverName": "alpha-vantage",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_quote",
+          "resourceType": "TOOL",
+          "serverName": "alpha-vantage",
+          "arguments": {
+            "symbol": "TSLA"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "on task",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "CAPABILITY_ACCESS_GRANTED",
+          "module": "CAPABILITY_PROFILES",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.050",
+          "eventSequence": 1,
+          "correlationId": "corr-22-not-sent"
+        },
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.100",
+          "eventSequence": 4,
+          "correlationId": "corr-22-not-sent",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_quote",
+          "serverName": "alpha-vantage",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_quote",
+            "resourceType": "TOOL",
+            "serverName": "alpha-vantage",
+            "arguments": {
+              "symbol": "TSLA"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "on task",
+              "intentEffect": "READ"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.110",
+          "eventSequence": 5,
+          "correlationId": "corr-22-not-sent",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "fin-advisor-to-av",
+          "responsePayload": null
+        },
+        {
+          "eventType": "STS_TOKEN_MINTED",
+          "module": "STS",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.120",
+          "eventSequence": 6,
+          "correlationId": "corr-22-not-sent",
+          "protocolMethod": "sts/mint"
+        },
+        {
+          "eventType": "CLIENT_TOOL_INVOCATION",
+          "module": "MCP_OUTBOUND",
+          "status": "FAILURE",
+          "timestamp": "2026-12-13T05:20:49.300",
+          "eventSequence": 7,
+          "correlationId": "corr-22-not-sent",
+          "protocolMethod": "tools/call",
+          "serverName": "alpha-vantage",
+          "capabilityName": "get_quote"
+        },
+        {
+          "eventType": "ORCHESTRATION_ERROR",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "ERROR",
+          "timestamp": "2026-12-13T05:20:49.310",
+          "eventSequence": 8,
+          "correlationId": "corr-22-not-sent",
+          "serverName": "alpha-vantage",
+          "capabilityName": "get_quote",
+          "errorCode": -33002,
+          "responsePayload": {
+            "sent": false
+          }
+        }
+      ],
+      "expect": {
+        "correlation": "corr-22-not-sent",
+        "agent": "demo-advisor",
+        "resource": "get_quote",
+        "kind": "tool",
+        "server": "alpha-vantage",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "effect": "READ",
+        "decision": "ALLOW",
+        "policy": [
+          "fin-advisor-to-av"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "not sent",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": -33002
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy fin-advisor-to-av",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Not sent",
+        "hold": null,
+        "effect": "Reads information"
       }
     }
   ]

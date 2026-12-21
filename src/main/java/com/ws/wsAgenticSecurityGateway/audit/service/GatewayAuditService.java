@@ -1384,6 +1384,28 @@ public class GatewayAuditService {
                         String requestId,
                         String agentName,
                         LocalDateTime firedAt, Integer eventSequence) {
+                auditOrchestrationError(correlationId, sessionId, serverName, capabilityName, errorCode, errorMessage,
+                                requestId, agentName, firedAt, eventSequence, false);
+        }
+
+        /**
+         * As {@link #auditOrchestrationError(String, String, String, String, GatewayErrorCode, String, String, String,
+         * LocalDateTime, Integer)}, saying too whether the gateway knows the call never left it (the server isn't
+         * connected or couldn't be reached, or its session was gone before the send). Such a record carries
+         * {@code {"sent": false}}, so a run's report doesn't count a failed attempt's tool-call record as a call that
+         * was sent (found in build order step 69's live check, where a call to a server that couldn't be reached read
+         * "Sent").
+         */
+        @Async("auditExecutor")
+        public void auditOrchestrationError(String correlationId,
+                        String sessionId,
+                        String serverName,
+                        String capabilityName,
+                        GatewayErrorCode errorCode,
+                        String errorMessage,
+                        String requestId,
+                        String agentName,
+                        LocalDateTime firedAt, Integer eventSequence, boolean notSent) {
                 persist(GatewayAuditLog.builder()
                                 .eventType(AuditEventType.ORCHESTRATION_ERROR)
                                 .module(AuditModule.ORCHESTRATION_LAYER)
@@ -1397,9 +1419,15 @@ public class GatewayAuditService {
                                 .capabilityName(capabilityName)
                                 .errorCode(errorCode.getCode())
                                 .errorMessage(errorMessage)
+                                .responsePayload(notSent ? notSentMark() : null)
                                 .timestamp(firedAt)
                                 .eventSequence(eventSequence)
                                 .build());
+        }
+
+        /** The mark of a call the gateway knows never left it: {@code {"sent": false}}. */
+        static com.fasterxml.jackson.databind.JsonNode notSentMark() {
+                return com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("sent", false);
         }
 
         @Async("auditExecutor")

@@ -985,8 +985,9 @@ public class HopOrchestrator {
 
     /**
      * The call failed before anything left the gateway (no live session for the server, or an agent the gateway doesn't
-     * know): noted only for the person's step list (piece 13), so it reads "not run" instead of "sent". The reply and
-     * the counts are as before.
+     * know): noted for the person's step list (piece 13), so it reads "not run" instead of "sent", and on the step's
+     * error record, so a run's report reads "not sent" too (build order step 69). The reply and the counts are as
+     * before.
      */
     private static void notSentIf(Hop hop, Exception e) {
         if (e instanceof SessionMissingException || e instanceof NotSentException) {
@@ -1406,7 +1407,7 @@ public class HopOrchestrator {
                     GatewayErrorCode.SERVER_UNAVAILABLE,
                     why,
                     requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+                    LocalDateTime.now(), ++seq, true);
             return buildErrorResult(GatewayErrorCode.SERVER_UNAVAILABLE,
                     publicName, serverName, why);
         }
@@ -1525,7 +1526,7 @@ public class HopOrchestrator {
                     correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.SERVER_UNAVAILABLE, e.getMessage(),
                     requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+                    LocalDateTime.now(), ++seq, hop.notSentAfterAll());
 
             return buildErrorResult(GatewayErrorCode.SERVER_UNAVAILABLE,
                     publicName, serverName, e.getMessage());
@@ -1541,7 +1542,7 @@ public class HopOrchestrator {
                     correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.SERVER_UNAVAILABLE, e.getMessage(),
                     requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+                    LocalDateTime.now(), ++seq, hop.notSentAfterAll());
 
             return buildErrorResult(GatewayErrorCode.SERVER_UNAVAILABLE,
                     publicName, serverName, e.getMessage());
@@ -1808,7 +1809,7 @@ public class HopOrchestrator {
             log.warn("[{}] Approved run not sent: server '{}' isn't connected", correlationId, serverName);
             auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.SERVER_UNAVAILABLE, "Server '" + serverName + "' is not connected",
-                    requestId, clientName, LocalDateTime.now(), ++seq);
+                    requestId, clientName, LocalDateTime.now(), ++seq, true);
             return ApprovedRun.notRun("SERVER_DOWN", RUN_SERVER_DOWN, true, correlationId, traceId);
         }
         JsonNode argsAsJson;
@@ -1894,7 +1895,7 @@ public class HopOrchestrator {
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.SERVER_UNAVAILABLE, "Server '" + serverName + "' is not connected",
-                    requestId, clientName, LocalDateTime.now(), ++seq);
+                    requestId, clientName, LocalDateTime.now(), ++seq, hop.notSentAfterAll());
             return new ApprovedRun(ApprovedRun.Outcome.FAILED, "NOT_SENT", RUN_NOT_SENT, false, null,
                     correlationId, traceId);
         } catch (Exception e) {
@@ -1904,7 +1905,7 @@ public class HopOrchestrator {
             inFlightRegistry.fail(correlationId, e.getMessage());
             auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.ORCHESTRATION_FAILURE, e.getMessage(), requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+                    LocalDateTime.now(), ++seq, hop.notSentAfterAll());
             return new ApprovedRun(ApprovedRun.Outcome.OUTCOME_UNKNOWN, "UNKNOWN", RUN_UNKNOWN, false, null,
                     correlationId, traceId);
         }
@@ -2148,7 +2149,7 @@ public class HopOrchestrator {
                     GatewayErrorCode.SERVER_UNAVAILABLE,
                     "Agent '" + serverName + "' is not connected",
                     requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+                    LocalDateTime.now(), ++seq, true);
             return buildSkillError(GatewayErrorCode.SERVER_UNAVAILABLE,
                     publicName, serverName, "Agent '" + serverName + "' is not connected");
         }
@@ -2287,7 +2288,7 @@ public class HopOrchestrator {
                     correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.ORCHESTRATION_FAILURE, e.getMessage(),
                     requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+                    LocalDateTime.now(), ++seq, hop.notSentAfterAll());
 
             return buildSkillError(GatewayErrorCode.ORCHESTRATION_FAILURE,
                     publicName, serverName, e.getMessage());
@@ -2475,7 +2476,7 @@ public class HopOrchestrator {
                     GatewayErrorCode.SERVER_UNAVAILABLE,
                     "Server '" + serverName + "' is not connected",
                     requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+                    LocalDateTime.now(), ++seq, true);
             throw new RuntimeException(String.format("[%d] %s: server '%s' is not connected",
                     GatewayErrorCode.SERVER_UNAVAILABLE.getCode(),
                     GatewayErrorCode.SERVER_UNAVAILABLE.getMessage(), serverName));
@@ -2578,7 +2579,7 @@ public class HopOrchestrator {
                     correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.SERVER_UNAVAILABLE, e.getMessage(),
                     requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+                    LocalDateTime.now(), ++seq, hop.notSentAfterAll());
             throw new RuntimeException(String.format("[%d] %s: prompt '%s' on server '%s' — %s",
                     GatewayErrorCode.SERVER_UNAVAILABLE.getCode(),
                     GatewayErrorCode.SERVER_UNAVAILABLE.getMessage(),
@@ -2781,7 +2782,7 @@ public class HopOrchestrator {
                     GatewayErrorCode.SERVER_UNAVAILABLE,
                     "Server '" + serverName + "' is not connected",
                     requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+                    LocalDateTime.now(), ++seq, true);
             throw new RuntimeException(String.format("[%d] %s: server '%s' is not connected",
                     GatewayErrorCode.SERVER_UNAVAILABLE.getCode(),
                     GatewayErrorCode.SERVER_UNAVAILABLE.getMessage(), serverName));
@@ -2882,7 +2883,7 @@ public class HopOrchestrator {
                     correlationId, sessionId, serverName, publicName,
                     GatewayErrorCode.SERVER_UNAVAILABLE, e.getMessage(),
                     requestId, clientName,
-                    LocalDateTime.now(), ++seq);
+                    LocalDateTime.now(), ++seq, hop.notSentAfterAll());
             throw new RuntimeException(String.format("[%d] %s: resource '%s' on server '%s' — %s",
                     GatewayErrorCode.SERVER_UNAVAILABLE.getCode(),
                     GatewayErrorCode.SERVER_UNAVAILABLE.getMessage(),

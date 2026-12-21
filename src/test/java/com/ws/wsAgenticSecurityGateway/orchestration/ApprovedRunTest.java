@@ -477,6 +477,9 @@ class ApprovedRunTest {
         assertThat(r.tryAgain()).isTrue();
         assertThat(claims.get()).isZero();
         nothingSent();
+        verify(auditService).auditOrchestrationError(any(), any(), any(), any(),
+                eq(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.SERVER_UNAVAILABLE), any(), any(),
+                any(), any(), any(), eq(true));
     }
 
     @Test
@@ -615,6 +618,17 @@ class ApprovedRunTest {
         orchestrator.runApproved(call(List.of("admin-quotes")), timedOut, claim(true));
         assertThat(timedOut.dispatched()).isTrue();
         assertThat(timedOut.notSentAfterAll()).as("it may have run: it counts as sent").isFalse();
+        // Runs reads it from the records (build order step 69's live check): each approved run that never left says so
+        // on its error record; the timed-out one doesn't.
+        org.mockito.ArgumentCaptor<Boolean> marks = org.mockito.ArgumentCaptor.forClass(Boolean.class);
+        org.mockito.ArgumentCaptor<com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode> codes =
+                org.mockito.ArgumentCaptor.forClass(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.class);
+        verify(auditService, org.mockito.Mockito.atLeastOnce()).auditOrchestrationError(any(), any(), any(), any(),
+                codes.capture(), any(), any(), any(), any(), any(), marks.capture());
+        assertThat(marks.getAllValues()).as("not sent, gone, unreachable, then timed out")
+                .containsExactly(true, true, true, false);
+        assertThat(codes.getAllValues().get(codes.getAllValues().size() - 1))
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.ORCHESTRATION_FAILURE);
     }
 
     // ── Runs (M0b step 6) ──────────────────────────────────────────────────────────────────────────────────

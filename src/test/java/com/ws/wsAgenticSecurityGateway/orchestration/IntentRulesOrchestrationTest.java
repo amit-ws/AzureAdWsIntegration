@@ -898,6 +898,22 @@ class IntentRulesOrchestrationTest {
         assertThat(state().outsideContentRead()).isFalse();
         assertThat(state().stepsUsed()).isEqualTo(1);
         assertThat(steps()).singleElement().satisfies(s -> assertThat(s.status().name()).isEqualTo("NOT_RUN"));
+        // Its error record says so too, for a run's report (build order step 69's live check).
+        verify(auditService).auditOrchestrationError(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), eq(true));
+    }
+
+    @Test
+    @DisplayName("an agent the gateway doesn't know at the check before the send: not sent, and its record says so")
+    void unknownAgentAtTheCheckIsMarked() {
+        start(true);
+        newsSkill();
+        when(agents.isTargetConnected(any())).thenReturn(false);
+        assertThat(askNews().error()).isTrue();
+        verify(agents, never()).invokeSkill(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(auditService).auditOrchestrationError(any(), any(), any(), any(),
+                eq(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.SERVER_UNAVAILABLE), any(), any(),
+                any(), any(), any(), eq(true));
     }
 
     @Test

@@ -82,6 +82,7 @@ final class RunTexts {
     static final Map<String, String> OUTCOMES = Map.of(
             "sent", "Sent",
             "sent, the tool reported a failure", "Sent; the tool reported a failure",
+            "sent, no clear answer came back", "Sent; no clear answer came back",
             "sent, the other agent reported a problem", "Sent; the other agent reported a problem",
             "sent (its tool-call record is missing)", "Sent (its tool-call record is missing)",
             "held", "Waiting for the person",

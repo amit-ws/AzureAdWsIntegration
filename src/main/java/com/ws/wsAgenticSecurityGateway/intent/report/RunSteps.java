@@ -225,6 +225,7 @@ public final class RunSteps {
         List<GatewayAuditLog> holds = new ArrayList<>();
         boolean answered = false;
         boolean otherSideFailed = false;
+        boolean notSent = false;
         for (GatewayAuditLog r : chain) {
             AuditEventType event = r.getEventType();
             if (event == AuditEventType.PDP_DECISION_RENDERED) {
@@ -254,6 +255,7 @@ public final class RunSteps {
                 otherSideFailed |= downstreamFailed(r.getResponsePayload());
             } else if (event == AuditEventType.ORCHESTRATION_ERROR && r.getErrorCode() != null) {
                 step.errorCode = r.getErrorCode();
+                notSent |= notSent(r.getResponsePayload());
             } else if (event == AuditEventType.STS_TOKEN_MINTED) {
                 step.receipt = true;
             } else if (event == AuditEventType.INTENT_HOLD_EXPIRED) {
@@ -267,10 +269,19 @@ public final class RunSteps {
             step.holdId = holdId(holds.get(holds.size() - 1));
             step.addIds.addAll(addIds(holds.get(holds.size() - 1)));
         }
-        if (!step.sentTo.isEmpty()) {
+        if (notSent) {
+            // The gateway knows nothing left it (the server couldn't be reached, or the session was gone before the
+            // send): the failed attempt's tool-call record doesn't make it sent (found in build order step 69's live
+            // check, where such a step read "Sent").
+            step.sentTo.clear();
+            step.outcome = "not sent";
+        } else if (!step.sentTo.isEmpty()) {
             step.sent = true;
             boolean ok = step.sentTo.stream().allMatch(SentTo::ok);
-            step.outcome = ok ? "sent" : "sent, the tool reported a failure";
+            // A failed call whose answer came back is the tool's own failure; with no answer at all (a time-out), it
+            // was sent and may have run, but no clear answer came back.
+            step.outcome = ok ? "sent" : answered ? "sent, the tool reported a failure"
+                    : "sent, no clear answer came back";
         } else if (answered) {
             step.sent = true;
             step.outcome = "tool".equals(step.kind) ? "sent (its tool-call record is missing)"
@@ -374,6 +385,12 @@ public final class RunSteps {
      * Whether a skill's returned-call record says the other agent itself reported a problem: a task it didn't complete
      * (M2 Stage 8, {@code "downstreamFailed": true} in its payload).
      */
+    /** Whether an error record says the gateway knows the call never left it ({@code {"sent": false}}). */
+    static boolean notSent(JsonNode payload) {
+        return payload != null && payload.isObject() && payload.path("sent").isBoolean()
+                && !payload.get("sent").booleanValue();
+    }
+
     static boolean downstreamFailed(JsonNode payload) {
         return payload != null && payload.isObject() && payload.path("downstreamFailed").isBoolean()
                 && payload.get("downstreamFailed").booleanValue();

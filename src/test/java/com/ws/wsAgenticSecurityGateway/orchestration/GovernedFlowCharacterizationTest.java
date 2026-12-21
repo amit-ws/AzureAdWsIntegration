@@ -576,6 +576,17 @@ class GovernedFlowCharacterizationTest {
                 "FAILED:it was sent, but no clear answer came back",
                 "NOT_RUN:it was allowed, but couldn't be sent (the service may not be connected)");
         assertThat(log.get(3).count()).as("the unreached call is that line again: not run").isEqualTo(2);
+        // Runs reads the same facts from the records (build order step 69's live check): the two calls that never left
+        // say so on their error record; the timed-out one, which may have run, doesn't.
+        verify(auditService, org.mockito.Mockito.times(2)).auditOrchestrationError(any(), any(), eq(SERVER), any(),
+                eq(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.SERVER_UNAVAILABLE), any(), any(),
+                any(), any(), any(), eq(true));
+        verify(auditService).auditOrchestrationError(any(), any(), eq(SERVER), any(),
+                eq(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.ORCHESTRATION_FAILURE), any(), any(),
+                any(), any(), any());
+        verify(auditService, never()).auditOrchestrationError(any(), any(), any(), any(),
+                eq(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.ORCHESTRATION_FAILURE), any(), any(),
+                any(), any(), any(), eq(true));
     }
 
     @Test

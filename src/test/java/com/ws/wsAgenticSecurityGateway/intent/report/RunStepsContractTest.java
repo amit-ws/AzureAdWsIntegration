@@ -126,8 +126,11 @@ class RunStepsContractTest {
         assertThat(effects).contains("READ", "WRITE", "SEND", "UNKNOWN", "none");
         assertThat(columnStates).as("the effect recorded in Off, Watch only and On").contains("off", "watch", "on");
         assertThat(outcomes).contains("sent", "sent, the tool reported a failure",
-                "sent (its tool-call record is missing)", "held", "refused", "no decision recorded", "not sent",
-                "unknown");
+                "sent, no clear answer came back", "sent (its tool-call record is missing)", "held", "refused",
+                "no decision recorded", "not sent", "unknown");
+        assertThat(names)
+                .as("a call that timed out and one the gateway knows never left (build order step 69's live check)")
+                .contains("on-lookup-no-clear-answer", "on-lookup-not-sent");
     }
 
     @Test
