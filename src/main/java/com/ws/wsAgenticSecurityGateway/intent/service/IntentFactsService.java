@@ -140,7 +140,8 @@ public class IntentFactsService {
         this.states = states;
         this.labels = labels;
         this.valueScan = new ValueScan(properties.getMaxHeldArgsBytes());
-        this.messageScanner = new MessageScanner(properties.getMaxHeldArgsBytes());
+        this.messageScanner = new MessageScanner(properties.getMaxHeldArgsBytes(),
+                properties.getCapture() != null ? properties.getCapture().baseCurrencyOrNull() : null);
     }
 
     /** Piece 8: when a loop stops a task, its waiting holds are cancelled too. Optional, so tests can leave it out. */
@@ -739,8 +740,10 @@ public class IntentFactsService {
                 && !marked.getAsBoolean();
         // A handover that may run, to an agent marked as acting only through the gateway, is read for what its message
         // carries (build order step 63): an address the request doesn't have, or a message too large or too deeply
-        // encoded to check, makes it a handover that can't run; values of the door's kinds and amounts of money the
-        // request doesn't have are recorded. Every such handover, the front door's first one too: an agent wrote it.
+        // encoded to check, makes it a handover that can't run; so does, in a request that changes something, an amount
+        // of money the request doesn't allow (build order step 66). Values of the door's kinds the request doesn't have,
+        // and amounts in a request that only reads, are recorded. Every such handover, the front door's first one too:
+        // an agent wrote it.
         MessageScanner.Result carried = type == CapabilityType.SKILL && !unlabelled && effect == ToolEffect.HANDOVER
                 && !unmarked ? messageScanner.scan(hop.arguments(), kinds, requestValues(spec, envelope, kinds))
                 : MessageScanner.Result.NONE;
@@ -767,7 +770,7 @@ public class IntentFactsService {
     /**
      * What a request holds, for telling what a handover's message adds (build order step 63): what it names, its
      * quantity, who it sends to (the person's own email for "me"), and the person's own email, which the request
-     * carries as its owner's.
+     * carries as its owner's; with the amounts it names and whether it changes something (build order step 66).
      */
     static MessageScanner.RequestValues requestValues(TaskSpec spec, TaskEnvelope envelope, DoorKinds kinds) {
         List<String> values = new ArrayList<>();
@@ -789,7 +792,8 @@ public class IntentFactsService {
         if (ownEmail != null && !ownEmail.isBlank()) {
             values.add(ownEmail);
         }
-        return new MessageScanner.RequestValues(values, recipient, ownEmail);
+        return new MessageScanner.RequestValues(values, recipient, ownEmail, spec.ceilings(),
+                spec.mode() == TaskMode.WRITE);
     }
 
     /** A valid step's facts, under one label (or none), from what its check read and reserved. */
@@ -1123,6 +1127,9 @@ public class IntentFactsService {
             }
             if (!w.carried().addresses().isEmpty()) {
                 return words.reason(ReasonCode.HANDOVER_ADDRESS, fills("kinds", kinds(w.carried().addresses())));
+            }
+            if (w.carried().amountRefused()) {
+                return words.reason(ReasonCode.HANDOVER_AMOUNT);
             }
             return words.reason(ReasonCode.HANDOVER_CHANGE_OR_SEND);
         }

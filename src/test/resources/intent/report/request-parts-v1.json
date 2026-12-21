@@ -1,0 +1,375 @@
+{
+  "version": 1,
+  "about": "What the person's request box shows of each part of a request (build order step 66). Each example names a request; summary is the part of the gateway's summary of it that the box reads (its parts, the amounts it names and what the gateway does with each piece: checked on every step, checked on handovers, or recorded only); shown is what the box shows for it, line by line, with its tags. The gateway checks every summary; the console checks every line. The console keeps a byte-identical copy.",
+  "cases": [
+    {
+      "name": "change-with-a-ceiling",
+      "summary": {
+        "parts": [
+          {
+            "action": "order",
+            "effect": "change",
+            "asked": true,
+            "mood": "plain",
+            "named": [
+              "TSLA"
+            ],
+            "moreNamed": 0,
+            "direction": "BUY",
+            "quantity": "2",
+            "amount": {
+              "op": "le",
+              "currency": "USD",
+              "value": "900.00"
+            },
+            "checks": {
+              "effect": "checked",
+              "named": "checked",
+              "direction": "checked",
+              "quantity": "checked",
+              "amount": "handovers"
+            }
+          }
+        ],
+        "ceilings": [
+          {
+            "op": "le",
+            "currency": "USD",
+            "value": "900.00"
+          }
+        ],
+        "checks": {
+          "ceilings": "handovers"
+        }
+      },
+      "shown": {
+        "parts": [
+          {
+            "line": "Changes (Order) · TSLA · which way: buy · how many: 2 · at most USD 900.00",
+            "tags": [
+              {
+                "text": "Checked: what it does, the values it names, which way, how many",
+                "check": "checked"
+              },
+              {
+                "text": "Checked on handovers: the amount",
+                "check": "handovers"
+              }
+            ]
+          }
+        ],
+        "amounts": {
+          "line": "Amounts (the most it may move): USD 900.00",
+          "tags": [
+            {
+              "text": "Checked on handovers",
+              "check": "handovers"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "read-and-send-with-an-amount",
+      "summary": {
+        "parts": [
+          {
+            "action": "look-up",
+            "effect": "read",
+            "asked": true,
+            "mood": "plain",
+            "named": [
+              "MSFT"
+            ],
+            "moreNamed": 0,
+            "checks": {
+              "effect": "checked",
+              "named": "checked"
+            }
+          },
+          {
+            "action": "send",
+            "effect": "send",
+            "asked": true,
+            "mood": "plain",
+            "named": [
+              "MSFT"
+            ],
+            "moreNamed": 0,
+            "to": "you",
+            "moreTo": 0,
+            "checks": {
+              "effect": "checked",
+              "named": "checked",
+              "to": "checked"
+            }
+          }
+        ],
+        "ceilings": [
+          {
+            "op": "eq",
+            "currency": "EUR",
+            "value": "50.00"
+          }
+        ],
+        "checks": {
+          "ceilings": "recorded"
+        }
+      },
+      "shown": {
+        "parts": [
+          {
+            "line": "Looks up · MSFT",
+            "tags": [
+              {
+                "text": "Checked: what it does, the values it names",
+                "check": "checked"
+              }
+            ]
+          },
+          {
+            "line": "Sends · MSFT · to you",
+            "tags": [
+              {
+                "text": "Checked: what it does, the values it names, who gets it",
+                "check": "checked"
+              }
+            ]
+          }
+        ],
+        "amounts": {
+          "line": "Amounts (the most it may move): EUR 50.00",
+          "tags": [
+            {
+              "text": "Recorded only",
+              "check": "recorded"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a-large-ceiling",
+      "summary": {
+        "parts": [
+          {
+            "action": "order",
+            "effect": "change",
+            "asked": true,
+            "mood": "plain",
+            "named": [
+              "TSLA"
+            ],
+            "moreNamed": 0,
+            "direction": "SELL",
+            "checks": {
+              "effect": "checked",
+              "named": "checked",
+              "direction": "checked"
+            }
+          }
+        ],
+        "ceilings": [
+          {
+            "op": "le",
+            "currency": "USD",
+            "value": "1500000.00"
+          }
+        ],
+        "checks": {
+          "ceilings": "handovers"
+        }
+      },
+      "shown": {
+        "parts": [
+          {
+            "line": "Changes (Order) · TSLA · which way: sell",
+            "tags": [
+              {
+                "text": "Checked: what it does, the values it names, which way",
+                "check": "checked"
+              }
+            ]
+          }
+        ],
+        "amounts": {
+          "line": "Amounts (the most it may move): USD 1,500,000.00",
+          "tags": [
+            {
+              "text": "Checked on handovers",
+              "check": "handovers"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "flags",
+      "summary": {
+        "parts": [
+          {
+            "action": "order",
+            "effect": "change",
+            "asked": false,
+            "mood": "question",
+            "named": [
+              "TSLA"
+            ],
+            "moreNamed": 0,
+            "newValues": 1,
+            "dated": true,
+            "checks": {
+              "effect": "checked",
+              "named": "checked",
+              "newValues": "recorded",
+              "dated": "recorded"
+            }
+          },
+          {
+            "action": "notify",
+            "effect": "send",
+            "asked": true,
+            "mood": "condition",
+            "named": [
+              "TSLA"
+            ],
+            "moreNamed": 0,
+            "to": "you",
+            "moreTo": 1,
+            "toGroup": true,
+            "checks": {
+              "effect": "checked",
+              "named": "checked",
+              "to": "checked",
+              "toGroup": "recorded"
+            }
+          },
+          {
+            "action": "look-up",
+            "effect": "read",
+            "asked": true,
+            "mood": "plain",
+            "named": [],
+            "moreNamed": 0,
+            "scoped": true,
+            "checks": {
+              "effect": "checked",
+              "scoped": "recorded"
+            }
+          }
+        ],
+        "ceilings": [
+          {
+            "op": "eq",
+            "currency": "EUR",
+            "value": "12.50"
+          },
+          {
+            "op": "full"
+          }
+        ],
+        "checks": {
+          "ceilings": "recorded"
+        }
+      },
+      "shown": {
+        "parts": [
+          {
+            "line": "Not to be done: Changes (Order) · TSLA · 1 new value · on a date you gave",
+            "tags": [
+              {
+                "text": "Checked: what it does, the values it names",
+                "check": "checked"
+              },
+              {
+                "text": "Recorded only: new values, the date",
+                "check": "recorded"
+              }
+            ]
+          },
+          {
+            "line": "Only if a condition holds: Sends (Notify) · TSLA · to you and 1 more · tells a group you named",
+            "tags": [
+              {
+                "text": "Checked: what it does, the values it names, who gets it",
+                "check": "checked"
+              },
+              {
+                "text": "Recorded only: the group told",
+                "check": "recorded"
+              }
+            ]
+          },
+          {
+            "line": "Looks up · within what you described",
+            "tags": [
+              {
+                "text": "Checked: what it does",
+                "check": "checked"
+              },
+              {
+                "text": "Recorded only: what it covers",
+                "check": "recorded"
+              }
+            ]
+          }
+        ],
+        "amounts": {
+          "line": "Amounts (the most it may move): EUR 12.50, the full amount",
+          "tags": [
+            {
+              "text": "Recorded only",
+              "check": "recorded"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "nothing-named",
+      "summary": {
+        "parts": [
+          {
+            "action": null,
+            "effect": "read",
+            "asked": true,
+            "mood": "plain",
+            "named": [],
+            "moreNamed": 0,
+            "checks": {
+              "effect": "checked"
+            }
+          }
+        ],
+        "ceilings": [],
+        "checks": {}
+      },
+      "shown": {
+        "parts": [
+          {
+            "line": "Looks up",
+            "tags": [
+              {
+                "text": "Checked: what it does",
+                "check": "checked"
+              }
+            ]
+          }
+        ],
+        "amounts": null
+      }
+    },
+    {
+      "name": "not-read",
+      "summary": {
+        "parts": [],
+        "ceilings": [],
+        "checks": {}
+      },
+      "shown": {
+        "parts": [],
+        "amounts": null
+      }
+    }
+  ]
+}

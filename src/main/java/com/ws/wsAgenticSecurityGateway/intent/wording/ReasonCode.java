@@ -131,6 +131,11 @@ public enum ReasonCode {
     HANDOVER_ADDRESS(Group.HANDOVER, "another assistant can't be handed {kinds} that your request doesn't include"),
     /** Work for another agent whose message is too large or too deeply encoded to check (build order step 63). */
     HANDOVER_UNCHECKED(Group.HANDOVER, "this step for another assistant is too large or too deeply encoded to check"),
+    /**
+     * Work for another agent, in a request that changes something, that carries an amount of money the request doesn't
+     * allow, or one that can't be read for sure (build order step 66).
+     */
+    HANDOVER_AMOUNT(Group.HANDOVER, "another assistant can't be handed an amount of money your request doesn't allow"),
 
     /** A change in a request that only asked to read. */
     READ_ONLY_REQUEST(Group.ASK, WordingKey.READ_ONLY_REQUEST),

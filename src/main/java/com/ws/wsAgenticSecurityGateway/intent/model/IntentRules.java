@@ -121,8 +121,9 @@ public final class IntentRules {
                     "Blocks handing work to another agent unless two admins marked that agent as acting only through "
                             + "the gateway, and always blocks handing over a change, a send or an unreviewed step, "
                             + "until such handovers can be approved, and a message that carries an email address, "
-                            + "phone number, web link, account number or destination the request doesn't include, or "
-                            + "that is too large or too deeply encoded to check." + APPLIES,
+                            + "phone number, web link, account number or destination the request doesn't include, "
+                            + "or, in a request that changes something, an amount of money the request doesn't allow, "
+                            + "or that is too large or too deeply encoded to check." + APPLIES,
                     "This work can't be handed to that agent yet, so this step was not run.",
                     "Work handed to another agent"),
             new Rule(UNLABELLED_VALUE, 26, Kind.DENY, IntentFacts.UNLABELLED_VALUE,

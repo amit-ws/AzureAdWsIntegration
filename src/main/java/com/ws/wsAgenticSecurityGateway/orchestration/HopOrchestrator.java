@@ -372,6 +372,9 @@ public class HopOrchestrator {
             if (ReasonCode.HANDOVER_UNCHECKED.name().equals(code)) {
                 return r.toBuilder().notice(PolicyEvaluationResult.NOTICE_HANDOVER_UNCHECKED).build();
             }
+            if (ReasonCode.HANDOVER_AMOUNT.name().equals(code)) {
+                return r.toBuilder().notice(PolicyEvaluationResult.NOTICE_HANDOVER_AMOUNT).build();
+            }
         }
         return r;
     }
@@ -802,6 +805,14 @@ public class HopOrchestrator {
     static final String HANDOVER_UNCHECKED_TEXT = "This message for another agent is too large or too deeply encoded "
             + "to check, so this step was not run. Hand the work over in plain, shorter words.";
 
+    /**
+     * What an agent is told when its handover, in a request that changes something, carried an amount of money the
+     * request doesn't allow (build order step 66).
+     */
+    static final String HANDOVER_AMOUNT_TEXT = "This message for another agent carries an amount of money the person's "
+            + "request doesn't allow, so this step was not run. Hand the work over without it, or within the amounts "
+            + "the person named.";
+
     /** The agent's plain-words detail (for a step in Off, exactly as before). */
     static String approvalDetail(HoldOutcome held) {
         return held.detail() != null ? held.detail() : APPROVAL_REQUIRED_DETAIL;
@@ -854,6 +865,9 @@ public class HopOrchestrator {
         }
         if (result.isDenied() && PolicyEvaluationResult.NOTICE_HANDOVER_UNCHECKED.equals(result.getNotice())) {
             return HANDOVER_UNCHECKED_TEXT;
+        }
+        if (result.isDenied() && PolicyEvaluationResult.NOTICE_HANDOVER_AMOUNT.equals(result.getNotice())) {
+            return HANDOVER_AMOUNT_TEXT;
         }
         java.util.Set<String> ids = result.getMatchedPolicies() != null ? result.getMatchedPolicies() : Set.of();
         // The gateway's own rule that decided, the first in the rules' order when several did.

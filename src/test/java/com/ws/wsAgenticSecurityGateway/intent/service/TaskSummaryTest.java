@@ -48,12 +48,12 @@ class TaskSummaryTest {
     }
 
     @Test
-    @DisplayName("always the same 14 keys, in the same order, and nothing else")
+    @DisplayName("always the same 15 keys, in the same order, and nothing else")
     void keys() {
         assertThat(summary(research("TSLA").build()).keySet()).containsExactly("kind", "named", "moreNamed",
                 "open", "openLimit", "fallback", "direction", "quantity", "send", "parts", "ceilings", "offer",
-                "createdAt", "expiresAt");
-        assertThat(summary(order("TSLA", "BUY", "10").send("me").build()).keySet()).hasSize(14);
+                "checks", "createdAt", "expiresAt");
+        assertThat(summary(order("TSLA", "BUY", "10").send("me").build()).keySet()).hasSize(15);
     }
 
     @Test
@@ -322,7 +322,7 @@ class TaskSummaryTest {
         assertThat(parts).hasSize(2);
         Map<?, ?> change = (Map<?, ?>) parts.get(0);
         assertThat(List.copyOf(change.keySet())).isEqualTo(List.of("action", "effect", "asked", "mood", "named",
-                "moreNamed", "direction", "quantity"));
+                "moreNamed", "direction", "quantity", "checks"));
         assertThat(change.get("action")).isNull();
         assertThat(change.get("effect")).isEqualTo("change");
         assertThat(change.get("asked")).isEqualTo(true);
@@ -379,6 +379,57 @@ class TaskSummaryTest {
         assertThat(s.get("kind")).isEqualTo("read");
         assertThat(String.valueOf(s)).doesNotContain("secret value").doesNotContain("friday")
                 .doesNotContain("the whole desk").doesNotContain("all open orders").doesNotContain("a@example.com");
+    }
+
+    // ── Build order step 66: what the gateway checks of each piece, and what it only keeps ──────────────
+
+    @Test
+    @DisplayName("step 66: each part says what is checked on every step (what it does, its values, which way, how "
+            + "many, who a send goes to) and nothing else; a request with no amount has no amount mark")
+    void checksPerPart() {
+        Map<String, Object> s = summary(order("TSLA", "BUY", "10").send("me").build());
+        List<?> parts = (List<?>) s.get("parts");
+        assertThat(((Map<?, ?>) parts.get(0)).get("checks")).isEqualTo(Map.of("effect", "checked", "named", "checked",
+                "direction", "checked", "quantity", "checked"));
+        assertThat(List.<Object>copyOf(((Map<?, ?>) ((Map<?, ?>) parts.get(0)).get("checks")).keySet()))
+                .as("in the part's own order").isEqualTo(List.of("effect", "named", "direction", "quantity"));
+        assertThat(((Map<?, ?>) parts.get(1)).get("checks")).isEqualTo(Map.of("effect", "checked", "named", "checked",
+                "to", "checked"));
+        assertThat(s.get("checks")).isEqualTo(Map.of());
+
+        Map<?, ?> open = (Map<?, ?>) ((List<?>) summary(research().build()).get("parts")).get(0);
+        assertThat(open.get("checks")).as("a part that names nothing has no values to check")
+                .isEqualTo(Map.of("effect", "checked"));
+    }
+
+    @Test
+    @DisplayName("step 66: amounts are checked on handovers in a request that changes something, kept in one that "
+            + "only reads; new values, dates, groups and scopes are kept, not checked")
+    void checksForAmountsAndKeptPieces() {
+        CaptureInfo model = TaskFixtures.modelCapture();
+        TaskTarget ai = TaskFixtures.target("TSLA");
+        Money most = new Money("USD", 90000L, Money.Op.LE, 0, 4);
+        Clause change = new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.PLAIN,
+                List.of(ai), null, most, null, TaskFixtures.slot("friday"),
+                List.of(new Clause.NewValue("TSLA", "18:30", 0, 3)), List.of(), null, null);
+        Clause send = new Clause("notify", Clause.Effect.SEND, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(ai),
+                null, null, null, null, List.of(), List.of(), TaskFixtures.slot("the crew"), null);
+        Clause read = new Clause("look-up", Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(),
+                null, null, null, null, List.of(), List.of(), null, TaskFixtures.slot("all open tickets"));
+        Map<String, Object> s = summary(new TaskSpec(List.of(change, send, read), List.of(), List.of(most),
+                List.of(), model));
+        List<?> parts = (List<?>) s.get("parts");
+        assertThat(((Map<?, ?>) parts.get(0)).get("checks")).isEqualTo(Map.of("effect", "checked", "named",
+                "checked", "amount", "handovers", "newValues", "recorded", "dated", "recorded"));
+        assertThat(((Map<?, ?>) parts.get(1)).get("checks")).isEqualTo(Map.of("effect", "checked", "named",
+                "checked", "to", "checked", "toGroup", "recorded"));
+        assertThat(((Map<?, ?>) parts.get(2)).get("checks")).isEqualTo(Map.of("effect", "checked", "scoped",
+                "recorded"));
+        assertThat(s.get("checks")).isEqualTo(Map.of("ceilings", "handovers"));
+
+        Map<String, Object> reads = summary(research("TSLA").ceilings(List.of(most)).build());
+        assertThat(reads.get("checks")).as("a request that only reads can move no money: its amounts are kept")
+                .isEqualTo(Map.of("ceilings", "recorded"));
     }
 
     @Test

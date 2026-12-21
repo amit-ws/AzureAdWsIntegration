@@ -105,6 +105,13 @@ public final class TaskFixtures {
      */
     public static TaskSpec spec(TaskMode mode, boolean open, List<TaskTarget> targets, TaskSlot direction,
                                 TaskSlot quantity, boolean sendAsked, TaskSlot recipient, CaptureInfo capture) {
+        return spec(mode, open, targets, direction, quantity, sendAsked, recipient, capture, List.of());
+    }
+
+    /** As above, with the amounts of money the words name (build order steps 64 and 66). */
+    public static TaskSpec spec(TaskMode mode, boolean open, List<TaskTarget> targets, TaskSlot direction,
+                                TaskSlot quantity, boolean sendAsked, TaskSlot recipient, CaptureInfo capture,
+                                List<com.ws.wsAgenticSecurityGateway.intent.model.Money> ceilings) {
         if (capture != null && capture.method() == CaptureMethod.FALLBACK) {
             return LegacyFormMapper.notRead(capture);
         }
@@ -113,7 +120,8 @@ public final class TaskFixtures {
             offer.add(targets == null || targets.isEmpty() ? OfferCause.NOTHING_NAMED : OfferCause.UNNAMED);
         }
         return LegacyFormMapper.map(new LegacyFormMapper.Reading(mode, targets == null ? List.of() : targets,
-                direction, quantity, sendAsked, recipient, offer, List.of()), Map.of(), capture);
+                direction, quantity, sendAsked, recipient, offer, ceilings == null ? List.of() : ceilings), Map.of(),
+                capture);
     }
 
     /** A task the person typed, as words plus what was understood from them. */
@@ -130,6 +138,7 @@ public final class TaskFixtures {
         private String recipient;
         private CaptureInfo capture = modelCapture();
         private String words;
+        private List<com.ws.wsAgenticSecurityGateway.intent.model.Money> ceilings = List.of();
 
         private SpecBuilder(TaskMode mode) {
             this.mode = mode;
@@ -182,6 +191,12 @@ public final class TaskFixtures {
             return this;
         }
 
+        /** The amounts of money the words name, each the most the request may move (build order steps 64 and 66). */
+        public SpecBuilder ceilings(List<com.ws.wsAgenticSecurityGateway.intent.model.Money> amounts) {
+            this.ceilings = amounts == null ? List.of() : List.copyOf(amounts);
+            return this;
+        }
+
         /** Give every value its real span in these words (the real task store checks spans). */
         public SpecBuilder words(String words) {
             this.words = words;
@@ -195,7 +210,7 @@ public final class TaskFixtures {
                 built.add(new TaskTarget(targets.get(i), span[0], span[1], provenance.get(i)));
             }
             return spec(mode, open, List.copyOf(built), slotOf(side), slotOf(quantity), sendAsked,
-                    slotOf(recipient), capture);
+                    slotOf(recipient), capture, ceilings);
         }
 
         private TaskSlot slotOf(String value) {

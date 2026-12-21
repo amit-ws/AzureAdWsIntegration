@@ -124,6 +124,32 @@ class ValueShapesTest {
     }
 
     @Test
+    @DisplayName("step 66: where a text holds amounts written with digits, joined when they touch, in order; an amount "
+            + "in words only when a currency is named; the count is the places, else one for words")
+    void amountPlacesAndWords() {
+        String text = "fares $12 and 1,200.50 EUR, or USD 7.00 - not 10 units";
+        List<int[]> places = ValueShapes.amountPlaces(text);
+        assertThat(places).as("where each amount starts: the shape finds it, the reader reads all of it")
+                .extracting(p -> p[0])
+                .containsExactly(text.indexOf("$12"), text.indexOf("1,200.50"), text.indexOf("USD 7.00"));
+        assertThat(places).allSatisfy(p -> assertThat(p[1]).isGreaterThan(p[0] + 1));
+        assertThat(ValueShapes.amounts(text)).isEqualTo(3);
+        assertThat(ValueShapes.amountPlaces("USD 7")).as("a code needs a number written as money").isEmpty();
+        assertThat(ValueShapes.amountPlaces("AMD 10, ALL 12 and 5%")).as("codes that are everyday words").isEmpty();
+        assertThat(ValueShapes.amountPlaces("EUR 12.50 EUR")).as("one amount, read from both sides").hasSize(1);
+        assertThat(ValueShapes.amountPlaces(null)).isEmpty();
+        assertThat(ValueShapes.amountPlaces("")).isEmpty();
+
+        assertThat(ValueShapes.amountInWords("nine hundred euros")).isTrue();
+        assertThat(ValueShapes.amountInWords("five thousand dollars")).isTrue();
+        assertThat(ValueShapes.amountInWords("nine hundred seats")).isFalse();
+        assertThat(ValueShapes.amountInWords("the euro rate")).isFalse();
+        assertThat(ValueShapes.amountInWords(null)).isFalse();
+        assertThat(ValueShapes.amounts("nine hundred euros")).isEqualTo(1);
+        assertThat(ValueShapes.amounts("10 units")).isZero();
+    }
+
+    @Test
     @DisplayName("destinations, by the input's name: recipients, accounts, routing, addresses, hooks")
     void destinations() {
         assertThat(ValueShapes.underHints(ValueShapes.hints("to"), "5551234567", false)).contains(Kind.DESTINATION);

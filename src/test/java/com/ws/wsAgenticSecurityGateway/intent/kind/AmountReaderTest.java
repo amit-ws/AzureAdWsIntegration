@@ -1,4 +1,4 @@
-package com.ws.wsAgenticSecurityGateway.intent.capture;
+package com.ws.wsAgenticSecurityGateway.intent.kind;
 
 import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import org.junit.jupiter.api.DisplayName;
@@ -216,6 +216,127 @@ class AmountReaderTest {
             assertThat(read("").amounts()).isEmpty();
             assertThat(AmountReader.read(null, null, null, null).amounts()).isEmpty();
         }
+    }
+
+    @Nested
+    @DisplayName("step 66: an amount's size in words, and a number that goes on past what was read")
+    class Sizes {
+
+        @Test
+        @DisplayName("a size word right after the number is part of the amount, read exactly, in any case, before or "
+                + "after the currency; several multiply")
+        void sizeWords() {
+            assertThat(only(read("at most $12 thousand")).minor()).isEqualTo(1_200_000L);
+            assertThat(only(read("up to $1.5 million")).minor()).isEqualTo(150_000_000L);
+            assertThat(only(read("pay $12k")).minor()).isEqualTo(1_200_000L);
+            assertThat(only(read("pay $12 K")).minor()).isEqualTo(1_200_000L);
+            assertThat(only(read("pay USD 2 Billion")).minor()).isEqualTo(200_000_000_000L);
+            assertThat(only(read("pay 2.5 mn USD")).minor()).isEqualTo(250_000_000L);
+            assertThat(only(read("pay 12 thousand dollars")).minor()).isEqualTo(1_200_000L);
+            assertThat(only(read("pay ₹2 lakh")).minor()).isEqualTo(20_000_000L);
+            assertThat(only(read("pay ₹3 crore")).minor()).isEqualTo(3_000_000_000L);
+            assertThat(only(read("pay $12 hundred thousand")).minor()).isEqualTo(120_000_000L);
+            assertThat(only(read("pay €1.234 thousand")).minor()).as("exact once sized").isEqualTo(123_400L);
+            Money sized = only(read("up to $1.5 million, thanks"));
+            assertThat(sized.op()).isEqualTo(Money.Op.LE);
+            assertThat("up to $1.5 million, thanks".substring(sized.start(), sized.end())).isEqualTo("$1.5 million");
+            assertThat(only(read("pay $12 kg")).minor()).as("not a size word: the number alone").isEqualTo(1_200L);
+            assertThat(read("pay $12kg").amounts()).as("a number run into a word isn't read").isEmpty();
+        }
+
+        @Test
+        @DisplayName("a short form with more than one meaning isn't kept, and is noted")
+        void unclearShortForms() {
+            for (String words : List.of("pay $12 M", "pay $1.5M", "pay USD 12 MM", "pay 5 L INR", "pay $3 B",
+                    "pay ₹2 cr")) {
+                AmountReader.Found f = read(words);
+                assertThat(f.amounts()).as(words).isEmpty();
+                assertThat(f.drops()).as(words)
+                        .containsExactly("amount: its size is written in a short form with more than one meaning");
+                assertThat(f.places()).as(words).hasSize(1);
+            }
+            assertThat(only(read("pay $12 more")).minor()).as("a word that starts like one").isEqualTo(1_200L);
+            assertThat(only(read("pay $12 to them")).minor()).isEqualTo(1_200L);
+        }
+
+        @Test
+        @DisplayName("a number that goes on past what was read (digits grouped by a space, a number word, an "
+                + "apostrophe) isn't kept")
+        void goesOn() {
+            for (String words : List.of("pay €12 000", "pay €12\u202F000", "pay 12 000 €", "pay $1, 500",
+                    "pay 1, 500 USD", "pay $12 thousand five hundred", "pay $12 one hundred",
+                    "pay twelve thousand 500 euros", "pay 2,450 000 €", "pay €1 000 000",
+                    // grouped by an apostrophe or another mark, a range, a sign of its own: never its first digits
+                    "pay CHF 1'200", "pay €1\u2019200", "pay EUR 1\u2019200", "pay 1'200 €", "pay 1\u2019200 EUR",
+                    "pay €450-900", "pay €450 \u2013 900", "pay 400-450 EUR", "pay 400 - 450 EUR", "pay EUR -450",
+                    "pay $-450", "pay -450 EUR", "pay EUR \u2212450", "pay 400 \u2013 450 EUR", "pay 400 ~ 450 EUR",
+                    "pay 400 \u2014 450 \u20AC")) {
+                AmountReader.Found f = read(words);
+                assertThat(f.amounts()).as(words).isEmpty();
+                assertThat(f.drops()).as(words).containsExactly("amount: not a plain number");
+            }
+            assertThat(read("fare €450-€900").amounts()).as("two amounts").hasSize(2);
+            assertThat(only(read("fee-450 EUR")).minor()).as("a word before the dash").isEqualTo(45_000L);
+            assertThat(only(read("fare €450, 2 nights")).minor()).isEqualTo(45_000L);
+            assertThat(only(read("fare €450/night")).minor()).isEqualTo(45_000L);
+            assertThat(only(read("fare $450 one way")).minor()).as("'one' alone is read on").isEqualTo(45_000L);
+            assertThat(only(read("fare $450 10:30 flight")).minor()).as("not a group of three").isEqualTo(45_000L);
+            assertThat(read("Room 12, 450 €").amounts()).as("could be 12,450: not read").isEmpty();
+            assertThat(only(read("Room 12: 450 €")).minor()).isEqualTo(45_000L);
+        }
+
+        @Test
+        @DisplayName("more decimals than the currency has is never read, not even trailing zeros")
+        void trailingZeros() {
+            assertThat(read("pay €1.200").amounts()).isEmpty();
+            assertThat(read("pay €1.200").drops()).containsExactly("amount: more decimals than its currency has");
+            assertThat(read("pay ¥1.0").amounts()).isEmpty();
+            assertThat(only(read("pay €1.20")).minor()).isEqualTo(120L);
+            assertThat(AmountReader.plainAmount("1.200", "EUR")).isNull();
+            assertThat(AmountReader.plainAmount("1.20", "EUR").minor()).isEqualTo(120L);
+        }
+
+        @Test
+        @DisplayName("a whole value that is a size word, as an input next to a number may hold")
+        void sizeWord() {
+            for (String w : List.of("thousand", " Thousands ", "k", "K", "million", "mn", "bn", "lakh", "crores", "mm",
+                    "cr")) {
+                assertThat(AmountReader.sizeWord(w)).as(w).isTrue();
+            }
+            for (String w : List.of("m", "b", "t", "l", "kg", "thousand dollars", "", "size")) {
+                assertThat(AmountReader.sizeWord(w)).as(w).isFalse();
+            }
+            assertThat(AmountReader.sizeWord(null)).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("step 66: a plain number is read in whole units of a currency, in its smallest unit; anything else, "
+            + "or a currency that isn't one, is not read")
+    void plainAmount() {
+        assertThat(AmountReader.plainAmount("450", "EUR")).isEqualTo(new Money("EUR", 45_000L, Money.Op.EQ, 0, 3));
+        assertThat(AmountReader.plainAmount(" 1,500.5 ", "USD").minor()).isEqualTo(150_050L);
+        assertThat(AmountReader.plainAmount("900", "JPY").minor()).as("no smaller unit").isEqualTo(900L);
+        assertThat(AmountReader.plainAmount("12.345", "USD")).as("more decimals than the currency has").isNull();
+        assertThat(AmountReader.plainAmount("-450", "USD")).isNull();
+        assertThat(AmountReader.plainAmount("4.5e2", "USD")).isNull();
+        assertThat(AmountReader.plainAmount("nine", "USD")).isNull();
+        assertThat(AmountReader.plainAmount("450", "ZZZ")).isNull();
+        assertThat(AmountReader.plainAmount("450", null)).isNull();
+        assertThat(AmountReader.plainAmount(null, "USD")).isNull();
+        assertThat(AmountReader.plainAmount("9".repeat(Money.MINOR_DIGITS_MOST), "USD")).as("too large").isNull();
+    }
+
+    @Test
+    @DisplayName("step 66: every place that looked like an amount is noted, kept or not, so a caller can tell what "
+            + "the reader saw")
+    void places() {
+        String words = "fares $12, $3.999 and US$ 5";
+        AmountReader.Found f = read(words);
+        assertThat(f.places()).extracting(p -> words.substring(p[0], p[1])).contains("$12", "$3.999");
+        assertThat(f.amounts()).extracting(Money::minor).contains(1_200L);
+        assertThat(f.drops()).isNotEmpty();
+        assertThat(read("no money here").places()).isEmpty();
     }
 
     @Test

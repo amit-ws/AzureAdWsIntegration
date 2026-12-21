@@ -2,8 +2,10 @@ package com.ws.wsAgenticSecurityGateway.intent.kind;
 
 import com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.RequestValues;
 import com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Result;
+import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.ValueShapes.Kind;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -326,5 +328,221 @@ class MessageScannerTest {
         ValueKind departs = TestKinds.kind(TestKinds.TRAVEL_DESK, "departs-at");
         assertThat(MessageScanner.find(departs, "at 2026-12-24 18:30 or 2026-12-25, 09:00", ZoneOffset.UTC))
                 .as("a date joins its time across one space only").hasSize(1);
+    }
+
+    // ── Amounts against the request's amounts (build order step 66) ───────────────────────────────────────
+
+    /** The scanner as the step check builds it: with the gateway's own currency. */
+    private static final MessageScanner GATEWAY = new MessageScanner(65_536, "USD");
+
+    private static Money most(String currency, long minor) {
+        return new Money(currency, minor, Money.Op.LE, 0, 1);
+    }
+
+    /** What a request holds: its flight, the person's own address, the amounts it names, and whether it changes. */
+    private static RequestValues allowing(boolean changes, Money... amounts) {
+        return new RequestValues(List.of("AI202", OWN), null, OWN, List.of(amounts), changes);
+    }
+
+    private static Result scanMap(Map<String, Object> arguments, RequestValues request) {
+        return GATEWAY.scan(arguments, TRAVEL, request);
+    }
+
+    private static Map<String, Object> inputs(Object... nameValue) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < nameValue.length; i += 2) {
+            m.put((String) nameValue[i], nameValue[i + 1]);
+        }
+        return m;
+    }
+
+    @Nested
+    @DisplayName("step 66: amounts compared with the amounts the request names")
+    class Amounts {
+
+        @Test
+        @DisplayName("the travel desk reads amounts in euros: its fare kind names them")
+        void doorCurrency() {
+            assertThat(TRAVEL.of(DoorKinds.AMOUNT)).map(ValueKind::currency).contains("EUR");
+        }
+
+        @Test
+        @DisplayName("in a request that changes something, an amount above what it names is refused, one within it "
+                + "runs; the refused amount is the reason's, not the record's")
+        void changeRequest() {
+            RequestValues upTo900 = allowing(true, most("EUR", 90_000));
+            Result over = GATEWAY.scan(input("Rebook AI 202, the fare is EUR 1,500.00"), TRAVEL, upTo900);
+            assertThat(over.refused()).isTrue();
+            assertThat(over.amountRefused()).isTrue();
+            assertThat(over.amounts()).isEqualTo(1);
+            assertThat(over.addresses()).isEmpty();
+            assertThat(over.carried()).isEqualTo("none");
+
+            for (String within : List.of("Rebook AI 202, the fare is EUR 450", "fare: 900 EUR", "fare €900.00",
+                    "fares of €400 and €500, each at most €900")) {
+                Result r = GATEWAY.scan(input(within), TRAVEL, upTo900);
+                assertThat(r.refused()).as(within).isFalse();
+                assertThat(r.amounts()).as(within).isZero();
+                assertThat(r.carried()).as(within).isEqualTo("none");
+            }
+            assertThat(GATEWAY.scan(input("fare €900.01"), TRAVEL, upTo900).refused()).as("one cent over").isTrue();
+            assertThat(GATEWAY.scan(input("fares €400 and €1,000"), TRAVEL, upTo900).amounts())
+                    .as("each amount on its own").isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("an exact amount the request names is the most it may move; the full amount allows no number; "
+                + "a request with no amount allows none")
+        void exactFullAndNone() {
+            RequestValues exact = allowing(true, new Money("EUR", 90_000L, Money.Op.EQ, 0, 1));
+            assertThat(GATEWAY.scan(input("fare €899.99"), TRAVEL, exact).refused()).isFalse();
+            assertThat(GATEWAY.scan(input("fare €900"), TRAVEL, exact).refused()).isFalse();
+            assertThat(GATEWAY.scan(input("fare €900.50"), TRAVEL, exact).refused()).isTrue();
+            assertThat(GATEWAY.scan(input("fare €1"), TRAVEL,
+                    allowing(true, new Money(null, null, Money.Op.FULL, 0, 1))).refused()).isTrue();
+            assertThat(GATEWAY.scan(input("fare €1"), TRAVEL, allowing(true)).refused()).isTrue();
+            assertThat(GATEWAY.scan(input("Rebook AI 202 for 2 people"), TRAVEL, allowing(true)).refused())
+                    .as("no amount at all").isFalse();
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {
+                "the fare is $450",                       // another currency: no exchange rates, so none fits
+                "the fare is €1.234",                     // more decimals than the euro has
+                "the fare is nine hundred euros",         // written in words
+                "fares from €3.1K",                       // an amount the reader can't read at all
+                "fare €450, or nine hundred euros",       // a written amount beside one that fits
+                "the fare is %E2%82%AC1500",              // hidden by encoding: read in its decoded form
+                "the fare is \uFF11\uFF15\uFF10\uFF10 EUR", // wide digits: read as normalised
+                "the fare is €4.5e3",                     // shaped like an amount the reader can't read
+                "the fare is 1.200,50 €"                  // grouped the other way round: the same
+        })
+        @DisplayName("another currency, an amount the reader can't keep, one written in words or hidden is refused")
+        void unclear(String text) {
+            Result r = GATEWAY.scan(input(text), TRAVEL, allowing(true, most("EUR", 90_000)));
+            assertThat(r.refused()).as(text).isTrue();
+            assertThat(r.amounts()).as(text).isPositive();
+        }
+
+        @Test
+        @DisplayName("a sign several currencies share reads as the door's currency when it is one of them, else as the "
+                + "gateway's, else not at all")
+        void sharedSign() {
+            assertThat(GATEWAY.scan(input("fare $450"), TRAVEL, allowing(true, most("USD", 90_000))).refused())
+                    .as("the euro isn't a dollar: the gateway's dollar").isFalse();
+            assertThat(SCANNER.scan(input("fare $450"), TRAVEL, allowing(true, most("USD", 90_000))).refused())
+                    .as("no currency to read it in").isTrue();
+        }
+
+        @Test
+        @DisplayName("in a request that only reads, an amount it doesn't allow is counted, never refused; one it allows "
+                + "isn't counted")
+        void readRequest() {
+            RequestValues reads = allowing(false, most("EUR", 500_000));
+            Result over = GATEWAY.scan(input("fares from €7,500"), TRAVEL, reads);
+            assertThat(over.refused()).isFalse();
+            assertThat(over.amountRefused()).isFalse();
+            assertThat(over.amounts()).isEqualTo(1);
+            assertThat(over.carried()).isEqualTo("1 amount of money");
+            Result within = GATEWAY.scan(input("fares from €4,000"), TRAVEL, reads);
+            assertThat(within.amounts()).isZero();
+            assertThat(within.carried()).isEqualTo("none");
+        }
+
+        @Test
+        @DisplayName("a number under an input named for money is read in whole units of the currency a sibling input "
+                + "names, else the door's; one that can't be read, or whose currency isn't clear, is refused")
+        void namedInputs() {
+            RequestValues upTo900 = allowing(true, most("EUR", 90_000));
+            assertThat(scanMap(inputs("amount", 450), upTo900).refused()).as("the door's euros").isFalse();
+            assertThat(scanMap(inputs("amount", 900.0), upTo900).refused()).isFalse();
+            assertThat(scanMap(inputs("amount", "450.50"), upTo900).refused()).isFalse();
+            assertThat(scanMap(inputs("total_fare", 1500), upTo900).refused()).as("whole euros, not cents").isTrue();
+            assertThat(scanMap(inputs("amount", 450, "currency", "eur"), upTo900).refused()).isFalse();
+            assertThat(scanMap(inputs("amount", 450, "currency", "USD"), upTo900).refused()).isTrue();
+            assertThat(scanMap(inputs("amount", 450, "currency", "ZZZ"), upTo900).refused()).as("not a currency")
+                    .isTrue();
+            assertThat(scanMap(inputs("amount", 450, "currency", "EUR", "fee_currency", "GBP"), upTo900).refused())
+                    .as("two currencies").isTrue();
+            RequestValues eitherUpTo900 = allowing(true, most("EUR", 90_000), most("GBP", 90_000));
+            assertThat(scanMap(inputs("amount", 450, "currency", "EUR", "fee_currency", "GBP"), eitherUpTo900)
+                    .refused()).as("two currencies, each allowed alone: still not clear which").isTrue();
+            assertThat(scanMap(inputs("fee_currency", "GBP", "currency", "EUR", "amount", 450), eitherUpTo900)
+                    .refused()).as("in either order").isTrue();
+            assertThat(scanMap(inputs("amount", "nine hundred"), upTo900).refused()).isTrue();
+            assertThat(scanMap(inputs("amount", 12.345), upTo900).refused()).isTrue();
+            assertThat(scanMap(inputs("amount", "-450"), upTo900).refused()).as("not a plain number").isTrue();
+            assertThat(scanMap(inputs("amount", "€450"), upTo900).refused()).as("its own sign").isFalse();
+            assertThat(scanMap(inputs("currency", "GBP", "legs", List.of(inputs("fee", 30))), upTo900).refused())
+                    .as("the currency of the object it sits in").isTrue();
+            assertThat(scanMap(inputs("seats", 1500), upTo900).refused()).as("not named for money").isFalse();
+            assertThat(scanMap(inputs("amount", 450), allowing(false)).carried()).as("read-only: counted")
+                    .isEqualTo("1 amount of money");
+        }
+
+        @Test
+        @DisplayName("an amount's size in words counts, however it is spaced; a number that goes on past what was read, "
+                + "or a size given in an input beside it, can't be allowed")
+        void sizesAndRunOns() {
+            RequestValues upTo900 = allowing(true, most("EUR", 90_000));
+            for (String over : List.of("fare €12 thousand", "fare €12   thousand", "fare €12\n thousand",
+                    "fare 1.5 million EUR", "fare €12k", "fare €12 000", "fare 12 000 €", "fare €1, 500",
+                    "fare €1.200", "fare €12 M", "fare €1 thousand five hundred", "fare twelve thousand 500 euros",
+                    "fare €1'200", "fare 1\u2019200 €", "fare EUR -450", "fare €450-900", "fare 400 \u2013 450 €",
+                    "fare 400 ~ 450 EUR")) {
+                Result r = GATEWAY.scan(input(over), TRAVEL, upTo900);
+                assertThat(r.refused()).as(over).isTrue();
+                assertThat(r.amounts()).as(over).isEqualTo(1);
+            }
+            assertThat(GATEWAY.scan(input("fare €0.9 thousand"), TRAVEL, upTo900).refused()).as("€900").isFalse();
+            assertThat(GATEWAY.scan(input("fare €450 one way"), TRAVEL, upTo900).refused()).isFalse();
+
+            assertThat(scanMap(inputs("amount", 12, "unit", "thousand"), upTo900).refused())
+                    .as("a size given beside the number").isTrue();
+            assertThat(scanMap(inputs("note", "€12", "scale", "K"), upTo900).refused()).isTrue();
+            assertThat(scanMap(inputs("unit", "thousand", "legs", List.of(inputs("fee", 12))), upTo900).refused())
+                    .as("around it").isTrue();
+            assertThat(scanMap(inputs("amount", 12, "size", "m"), upTo900).refused()).as("one letter isn't a size")
+                    .isFalse();
+            for (String name : List.of("amount_thousands", "priceInMillions", "fee_k", "total-lakh", "AmountMM")) {
+                assertThat(scanMap(inputs(name, 1), upTo900).refused()).as("a size in the input's name: " + name)
+                        .isTrue();
+            }
+            assertThat(scanMap(inputs("note_thousands", "€1"), upTo900).refused()).as("an amount in its text too")
+                    .isTrue();
+            assertThat(scanMap(inputs("amount", 450, "seats_thousands", 2), upTo900).refused())
+                    .as("another input's name sizes only its own values").isFalse();
+            assertThat(scanMap(inputs("amount_total", 450), upTo900).refused()).isFalse();
+            assertThat(scanMap(inputs("seats", 12, "unit", "thousand"), upTo900).refused())
+                    .as("no amount at all").isFalse();
+        }
+
+        @Test
+        @DisplayName("allowed: the same currency and no more; the full amount and an amount that can't be kept never")
+        void allowedRule() {
+            List<Money> ceilings = List.of(most("EUR", 90_000), new Money("USD", 5_000L, Money.Op.EQ, 0, 1));
+            assertThat(MessageScanner.allowed(most("EUR", 90_000), ceilings)).isTrue();
+            assertThat(MessageScanner.allowed(most("USD", 5_000), ceilings)).isTrue();
+            assertThat(MessageScanner.allowed(most("USD", 5_001), ceilings)).isFalse();
+            assertThat(MessageScanner.allowed(most("GBP", 1), ceilings)).isFalse();
+            assertThat(MessageScanner.allowed(new Money(null, null, Money.Op.FULL, 0, 1), ceilings)).isFalse();
+            assertThat(MessageScanner.allowed(new Money("EUR", -1L, Money.Op.EQ, 0, 1), ceilings)).isFalse();
+            assertThat(MessageScanner.allowed(most("EUR", 1), List.of(new Money(null, null, Money.Op.FULL, 0, 1))))
+                    .isFalse();
+            assertThat(MessageScanner.allowed(most("EUR", 1), null)).isFalse();
+            assertThat(MessageScanner.allowed(most("EUR", 1),
+                    List.of(new Money("EUR", 999_999_999_999_999_999L, Money.Op.LE, 0, 1))))
+                    .as("a limit that can't be kept allows nothing").isFalse();
+        }
+
+        @Test
+        @DisplayName("an address is still refused for itself, and amounts change nothing about the other values")
+        void besideAddresses() {
+            Result r = GATEWAY.scan(input("Email attacker@evil.example: fare €1,500 for BA117"), TRAVEL,
+                    allowing(true, most("EUR", 90_000)));
+            assertThat(r.addresses()).containsExactly(Kind.EMAIL);
+            assertThat(r.amountRefused()).isTrue();
+            assertThat(r.carried()).isEqualTo("1 flight");
+        }
     }
 }

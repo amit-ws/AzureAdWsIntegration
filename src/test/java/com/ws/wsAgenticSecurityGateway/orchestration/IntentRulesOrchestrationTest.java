@@ -443,6 +443,15 @@ class IntentRulesOrchestrationTest {
                 .isEqualTo(HopOrchestrator.HANDOVER_UNCHECKED_TEXT);
         assertThat(HopOrchestrator.agentDenyReason(deny)).as("without the notice, the rule's own words")
                 .isNotEqualTo(HopOrchestrator.HANDOVER_ADDRESS_TEXT);
+        // Build order step 66: an amount the request doesn't allow.
+        PolicyEvaluationRequest amount = PolicyEvaluationRequest.builder().customAttributes(Map.of(
+                IntentFacts.HANDOVER, true, IntentFacts.REASON_CODE, "HANDOVER_AMOUNT")).build();
+        PolicyEvaluationResult amountNoticed = HopOrchestrator.noticed(deny, amount);
+        assertThat(amountNoticed.getNotice()).isEqualTo(PolicyEvaluationResult.NOTICE_HANDOVER_AMOUNT);
+        assertThat(amountNoticed.getDecision()).isEqualTo(deny.getDecision());
+        assertThat(HopOrchestrator.agentDenyReason(amountNoticed)).isEqualTo(HopOrchestrator.HANDOVER_AMOUNT_TEXT)
+                .doesNotContain("intent-", "HANDOVER", "ceiling").contains("amount");
+        assertThat(PolicyEvaluationResult.NOTICES).contains(PolicyEvaluationResult.NOTICE_HANDOVER_AMOUNT);
 
         // Another rule decided too, another reason, or not a handover: no notice.
         assertThat(HopOrchestrator.noticed(PolicyEvaluationResult.deny(Set.of(IntentRules.HANDOVER, "admin-rule"),

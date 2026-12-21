@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.kind;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.ValueShapes;
 import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.ValueShapes.Address;
 import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.ValueShapes.Kind;
@@ -19,6 +20,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -34,15 +36,22 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>addresses: email addresses, phone numbers, web links and account numbers ({@link ValueShapes#addresses}), and
  *       any value under an input named for a recipient or a destination;</li>
- *   <li>amounts of money ({@link ValueShapes#amounts});</li>
+ *   <li>amounts of money: each read by the reader that reads the person's words ({@link AmountReader}, build order
+ *       step 66), any other place {@link ValueShapes#amountPlaces} holds one, an amount written in words, and a number
+ *       under an input named for money;</li>
  *   <li>values of the door's own kinds that can be told apart in any text (strong kinds: a code with digits or a fixed
  *       start, a date, a time). A weak kind, whose values could be ordinary words or numbers, is never searched for in
  *       free text, and an email kind's values are addresses already.</li>
  * </ul>
  *
  * <p>Each is compared with what the request holds, read the same way. An address the request lacks makes the handover
- * refused; values and amounts the request lacks are counted, for the record (an amount is refused once requests carry
- * amounts, M9). Inputs it can't check (deeper than {@value #MAX_DEPTH} levels, more than {@value #MAX_NODES} values,
+ * refused. An amount is compared with the amounts the request names, each the most it may move: it fits one in the
+ * same currency that is at least as large; an amount it can't read for sure (its currency unclear, written in words,
+ * more decimals than its currency has, its size given by its input's name or a neighbouring input) fits none. In a
+ * request that changes something, an amount that fits none makes the handover refused too (build order step 66); in
+ * one that only reads, nothing it asks for can move money, so such amounts are counted for the record, as values of
+ * the door's kinds the request lacks always are. Inputs it can't
+ * check (deeper than {@value #MAX_DEPTH} levels, more than {@value #MAX_NODES} values,
  * more characters than a card can hold, or text still changing after the last decode) are unchecked, and the handover
  * is refused too. Never throws. No value it finds is returned, logged or kept: only kinds and counts.
  */
@@ -76,11 +85,15 @@ public final class MessageScanner {
      *                  to (the person's own email when that is the person themself)
      * @param recipient who it sends to, as the request's recipient reads (the person's own email for "me"), or null
      * @param ownEmail  the person's own email, for a message that says "me", or null
+     * @param ceilings  the amounts of money the request names, each the most it may move (build order step 66)
+     * @param changes   whether the request asks for something to be changed: then an amount it doesn't allow makes a
+     *                  handover refused, else the amount is counted for the record
      */
-    public record RequestValues(List<String> values, String recipient, String ownEmail) {
+    public record RequestValues(List<String> values, String recipient, String ownEmail, List<Money> ceilings,
+                                boolean changes) {
 
         /** A request that holds nothing. */
-        public static final RequestValues NONE = new RequestValues(List.of(), null, null);
+        public static final RequestValues NONE = new RequestValues(List.of(), null, null, List.of(), false);
 
         public RequestValues {
             List<String> kept = new ArrayList<>();
@@ -88,6 +101,12 @@ public final class MessageScanner {
                 values.stream().filter(v -> v != null && !v.isBlank()).forEach(kept::add);
             }
             values = List.copyOf(kept);
+            ceilings = ceilings == null ? List.of() : ceilings.stream().filter(Objects::nonNull).toList();
+        }
+
+        /** A request that names no amount and changes nothing. */
+        public RequestValues(List<String> values, String recipient, String ownEmail) {
+            this(values, recipient, ownEmail, List.of(), false);
         }
     }
 
@@ -104,33 +123,47 @@ public final class MessageScanner {
     /**
      * What a message carries that its request lacks.
      *
-     * @param addresses the kinds of address it carries that the request lacks (each one makes the handover refused)
-     * @param unchecked whether its inputs couldn't be checked (refused too)
-     * @param amounts   how many amounts of money it carries (recorded)
-     * @param values    the values of the door's own kinds it carries that the request lacks (recorded)
+     * @param addresses     the kinds of address it carries that the request lacks (each one makes the handover
+     *                      refused)
+     * @param unchecked     whether its inputs couldn't be checked (refused too)
+     * @param amounts       how many amounts of money it carries that the request doesn't allow (build order step 66)
+     * @param values        the values of the door's own kinds it carries that the request lacks (recorded)
+     * @param amountRefused whether those amounts make the handover refused: they do in a request that changes
+     *                      something; in one that only reads they are recorded
      */
-    public record Result(Set<Kind> addresses, boolean unchecked, int amounts, List<Count> values) {
+    public record Result(Set<Kind> addresses, boolean unchecked, int amounts, List<Count> values,
+                         boolean amountRefused) {
 
         /** Nothing carried: a step that isn't read, or a message with nothing the request lacks. */
-        public static final Result NONE = new Result(Set.of(), false, 0, List.of());
+        public static final Result NONE = new Result(Set.of(), false, 0, List.of(), false);
 
         public Result {
             addresses = ValueShapes.ordered(addresses);
             values = values == null ? List.of() : List.copyOf(values);
+            amountRefused = amountRefused && amounts > 0;
         }
 
-        /** Whether the handover may not run: an address its request lacks, or inputs that couldn't be checked. */
-        public boolean refused() {
-            return unchecked || !addresses.isEmpty();
+        /** What a message carried, with no amount refused. */
+        public Result(Set<Kind> addresses, boolean unchecked, int amounts, List<Count> values) {
+            this(addresses, unchecked, amounts, values, false);
         }
 
         /**
-         * What else it carried that the request lacks, in plain words for the record ("1 amount of money and 2
-         * flights"), or {@value MessageScanner#NOTHING}. At most {@value MessageScanner#MAX_RECORD} characters.
+         * Whether the handover may not run: an address its request lacks, inputs that couldn't be checked, or, in a
+         * request that changes something, an amount of money it doesn't allow.
+         */
+        public boolean refused() {
+            return unchecked || !addresses.isEmpty() || amountRefused;
+        }
+
+        /**
+         * What else it carried that the request lacks and that doesn't stop it, in plain words for the record ("1 amount
+         * of money and 2 flights"), or {@value MessageScanner#NOTHING}: amounts that make it refused are its reason's,
+         * not the record's. At most {@value MessageScanner#MAX_RECORD} characters.
          */
         public String carried() {
             List<String> parts = new ArrayList<>();
-            if (amounts > 0) {
+            if (amounts > 0 && !amountRefused) {
                 parts.add(amounts + (amounts == 1 ? " amount of money" : " amounts of money"));
             }
             for (Count c : values) {
@@ -158,14 +191,57 @@ public final class MessageScanner {
     }
 
     private final int maxChars;
+    private final String baseCurrency;
 
     /** @param maxChars the most characters a message's keys and values may hold (the card limit, in bytes) */
     public MessageScanner(int maxChars) {
-        this.maxChars = maxChars > 0 ? maxChars : 65_536;
+        this(maxChars, null);
     }
 
-    private record Node(Object value, Set<NameHint> hints, int depth) {
+    /**
+     * @param maxChars     the most characters a message's keys and values may hold (the card limit, in bytes)
+     * @param baseCurrency the gateway's own currency (ISO 4217), as the person's words are read with it: what a sign
+     *                     or word several currencies share reads as when the door names none of them; may be null
+     */
+    public MessageScanner(int maxChars, String baseCurrency) {
+        this.maxChars = maxChars > 0 ? maxChars : 65_536;
+        this.baseCurrency = baseCurrency != null && Money.knownCurrency(baseCurrency) ? baseCurrency : null;
     }
+
+    /**
+     * One value to read: under the names it sits under, at its depth, with the currency a number under an input named
+     * for money is read in there (one a sibling input named for a currency gives, {@link #UNCLEAR} when those don't
+     * agree on one the gateway knows, or null when none is given), and whether an input beside it, or around it, gives
+     * an amount's size in a word ("unit": "thousand"), so no amount there can be read for sure.
+     */
+    private record Node(Object value, Set<NameHint> hints, int depth, String currency, boolean sized) {
+
+        Node(Object value, Set<NameHint> hints, int depth) {
+            this(value, hints, depth, null, false);
+        }
+    }
+
+    /** The currency of inputs whose sibling inputs named for a currency don't give one the gateway knows. */
+    private static final String UNCLEAR = "";
+
+    /** How amounts are told apart in one scan: the door's and the gateway's currency, and the request's amounts. */
+    private record Amounts(String doorCurrency, String baseCurrency, List<Money> ceilings) {
+
+        /** The currency a number with none of its own is read in: the input's, else the door's, else the gateway's. */
+        String forBare(String inputCurrency) {
+            if (inputCurrency != null) {
+                return inputCurrency.isEmpty() ? null : inputCurrency;
+            }
+            return doorCurrency != null ? doorCurrency : baseCurrency;
+        }
+    }
+
+    /** How many amounts one text holds, and how many of them the request doesn't allow. */
+    private record Tally(int found, int lacking) {
+    }
+
+    /** A run of spaces, line breaks included. */
+    private static final Pattern SPACES = Pattern.compile("(?U)\\s+");
 
     /** What the request holds, read as the message is read. */
     private record Have(Set<String> addresses, Map<ValueKind, Set<String>> kindKeys) {
@@ -174,6 +250,7 @@ public final class MessageScanner {
     /** What a walk found so far. */
     private static final class Found {
         final EnumSet<Kind> addresses = EnumSet.noneOf(Kind.class);
+        /** The amounts the request doesn't allow. */
         int amounts;
         final Map<ValueKind, Set<String>> values = new LinkedHashMap<>();
     }
@@ -204,11 +281,13 @@ public final class MessageScanner {
             }
             List<ValueKind> strong = strongKinds(k);
             Have have = have(r, k, strong);
+            Amounts money = new Amounts(k.of(DoorKinds.AMOUNT).map(ValueKind::currency).orElse(null), baseCurrency,
+                    r.ceilings());
             Found found = new Found();
-            walk(arguments, k, r, have, strong, found);
+            walk(arguments, k, r, have, strong, money, found);
             List<Count> counts = new ArrayList<>();
             found.values.forEach((kind, keys) -> counts.add(new Count(kind.one(), kind.plural(), keys.size())));
-            return new Result(found.addresses, false, found.amounts, counts);
+            return new Result(found.addresses, false, found.amounts, counts, r.changes());
         } catch (Unchecked e) {
             return unchecked();
         } catch (RuntimeException | StackOverflowError e) {
@@ -317,50 +396,106 @@ public final class MessageScanner {
     // ── The message ───────────────────────────────────────────────────────────────────────────────────────────
 
     private void walk(Map<String, Object> arguments, DoorKinds k, RequestValues r, Have have, List<ValueKind> strong,
-                      Found found) {
+                      Amounts money, Found found) {
         Deque<Node> stack = new ArrayDeque<>();
         stack.push(new Node(arguments, Set.of(), 1));
         while (!stack.isEmpty()) {
             Node n = stack.pop();
             Object v = n.value();
             if (v instanceof Map<?, ?> map) {
+                String currency = currencyOf(map, n.currency());
+                boolean sized = n.sized() || sized(map);
                 for (Map.Entry<?, ?> e : map.entrySet()) {
                     String name = String.valueOf(e.getKey());
                     EnumSet<NameHint> own = EnumSet.noneOf(NameHint.class);
+                    boolean sizedName = false;
                     for (String form : forms(name)) {
                         text(form, k, have, strong, found);
                         own.addAll(ValueShapes.hints(form));
+                        sizedName |= sizedName(form);
                     }
                     EnumSet<NameHint> hints = EnumSet.copyOf(own);
                     hints.addAll(n.hints()); // a value under a recipient's object counts as one too
-                    stack.push(new Node(e.getValue(), hints, n.depth() + 1));
+                    stack.push(new Node(e.getValue(), hints, n.depth() + 1, currency, sized || sizedName));
                 }
             } else if (v instanceof Collection<?> list) {
                 for (Object e : list) {
-                    stack.push(new Node(e, n.hints(), n.depth() + 1));
+                    stack.push(new Node(e, n.hints(), n.depth() + 1, n.currency(), n.sized()));
                 }
             } else if (v instanceof Object[] array) {
                 for (Object e : array) {
-                    stack.push(new Node(e, n.hints(), n.depth() + 1));
+                    stack.push(new Node(e, n.hints(), n.depth() + 1, n.currency(), n.sized()));
                 }
             } else if (v instanceof Number number) {
-                value(plain(number), true, n.hints(), k, r, have, strong, found);
+                value(plain(number), true, n, k, r, have, strong, money, found);
             } else if (v != null && !(v instanceof Boolean)) {
-                value(v.toString(), false, n.hints(), k, r, have, strong, found);
+                value(v.toString(), false, n, k, r, have, strong, money, found);
             }
         }
     }
 
-    /** One value: searched as text, then read by the names it sits under. */
-    private void value(String raw, boolean number, Set<NameHint> hints, DoorKinds k, RequestValues r, Have have,
-                       List<ValueKind> strong, Found found) {
+    /**
+     * The currency the numbers under one object's inputs named for money are read in: the one its inputs named for a
+     * currency give ("currency": "EUR"), {@link #UNCLEAR} when one of them isn't a currency the gateway knows or two of
+     * them differ, else the one the object sits in.
+     */
+    private static String currencyOf(Map<?, ?> map, String inherited) {
+        String named = null;
+        for (Map.Entry<?, ?> e : map.entrySet()) {
+            if (!ValueShapes.hints(TextForms.normalise(String.valueOf(e.getKey()))).contains(NameHint.CURRENCY)) {
+                continue;
+            }
+            String code = e.getValue() instanceof String str ? TextForms.normalise(str).strip()
+                    .toUpperCase(Locale.ROOT) : null;
+            if (code == null || !Money.knownCurrency(code) || named != null && !named.equals(code)) {
+                return UNCLEAR;
+            }
+            named = code;
+        }
+        return named != null ? named : inherited;
+    }
+
+    /**
+     * Whether an input's name gives its values' size ("amount_thousands", "priceInMillions", "fee_k"): a number under
+     * it means more than it reads, so no amount there is read for sure. Only that input's values are affected.
+     */
+    private static boolean sizedName(String name) {
+        for (String part : ValueShapes.nameParts(name)) {
+            if (AmountReader.sizeWord(part)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether one of an object's inputs holds only a word for an amount's size ("unit": "thousand"). */
+    private static boolean sized(Map<?, ?> map) {
+        for (Object value : map.values()) {
+            if (value instanceof String s && AmountReader.sizeWord(TextForms.normalise(s))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * One value: searched as text, then read by the names it sits under. An amount it holds counts once however many of
+     * its forms show it: the form with the most amounts the request doesn't allow decides.
+     */
+    private void value(String raw, boolean number, Node at, DoorKinds k, RequestValues r, Have have,
+                       List<ValueKind> strong, Amounts money, Found found) {
+        Set<NameHint> hints = at.hints();
         List<String> forms = number ? List.of(raw) : forms(raw);
         int amounts = 0;
+        int seen = 0;
         for (String form : forms) {
-            amounts = Math.max(amounts, text(form, k, have, strong, found));
+            text(form, k, have, strong, found);
+            Tally t = amounts(form, money);
+            amounts = Math.max(amounts, t.lacking());
+            seen = Math.max(seen, t.found());
         }
         if (hints.isEmpty()) {
-            found.amounts += amounts;
+            found.amounts += at.sized() ? seen : amounts; // beside a size word, no amount is read for sure
             return;
         }
         String first = forms.isEmpty() ? raw : forms.get(0);
@@ -371,8 +506,14 @@ public final class MessageScanner {
                 found.addresses.add(Kind.PHONE);
             }
         }
-        if (byName.contains(Kind.AMOUNT) && amounts == 0) {
-            amounts = 1;
+        if (byName.contains(Kind.AMOUNT) && seen == 0) {
+            // A number under an input named for money, with no currency of its own: read in whole units of the input's
+            // currency (the larger of the ways it could be meant), and allowed only when it fits the request.
+            Money bare = AmountReader.plainAmount(first, money.forBare(at.currency()));
+            amounts = bare != null && allowed(bare, money.ceilings()) ? 0 : 1;
+        }
+        if (at.sized() && (seen > 0 || byName.contains(Kind.AMOUNT))) {
+            amounts = Math.max(seen, 1); // beside a size word ("unit": "thousand"), no amount is read for sure
         }
         found.amounts += amounts;
         if (byName.contains(Kind.DESTINATION) && !first.isBlank() && !destinationInRequest(first, k, r, have)) {
@@ -408,11 +549,8 @@ public final class MessageScanner {
         return phone == null || have.addresses().contains(phone);
     }
 
-    /**
-     * One form of a text: its addresses the request lacks, its values of the door's strong kinds the request lacks.
-     * Returns how many amounts of money it holds.
-     */
-    private static int text(String t, DoorKinds k, Have have, List<ValueKind> strong, Found found) {
+    /** One form of a text: its addresses the request lacks, its values of the door's strong kinds the request lacks. */
+    private static void text(String t, DoorKinds k, Have have, List<ValueKind> strong, Found found) {
         for (Address a : ValueShapes.addresses(t)) {
             if (!have.addresses().contains(a.key())) {
                 found.addresses.add(a.kind());
@@ -426,7 +564,88 @@ public final class MessageScanner {
                 }
             }
         }
-        return ValueShapes.amounts(t);
+    }
+
+    // ── Amounts of money (build order step 66) ────────────────────────────────────────────────────────────────
+
+    /**
+     * The amounts of money one form of a text holds, and how many of them the request doesn't allow: each the reader
+     * keeps, allowed when it fits one of the request's amounts; each it reads but can't keep (its currency unclear,
+     * more decimals than its currency has, too many digits, too many amounts); each other place the shapes find an
+     * amount and the reader reads none ("$3.1K"); and an amount written in words anywhere else. Only the first can be
+     * allowed: the others can't be read for sure.
+     */
+    private static Tally amounts(String text, Amounts money) {
+        // An amount's parts read together however they are spaced: a run of spaces as one, a run with a line break as
+        // one line break ("$12   thousand" is "$12 thousand").
+        String t = SPACES.matcher(text).replaceAll(r -> r.group().indexOf('\n') >= 0 || r.group().indexOf('\r') >= 0
+                ? "\n" : " ");
+        AmountReader.Found read = AmountReader.read(t, money.doorCurrency(), money.baseCurrency(), List.of());
+        int found = 0;
+        int lacking = 0;
+        for (Money m : read.amounts()) {
+            found++;
+            if (!allowed(m, money.ceilings())) {
+                lacking++;
+            }
+        }
+        found += read.drops().size();
+        lacking += read.drops().size();
+        List<int[]> shapes = ValueShapes.amountPlaces(t);
+        for (int[] place : shapes) {
+            if (!overlapsAny(place, read.places())) {
+                found++;
+                lacking++;
+            }
+        }
+        if (ValueShapes.amountInWords(blank(t, read.places(), shapes))) {
+            found++;
+            lacking++;
+        }
+        return new Tally(found, lacking);
+    }
+
+    /**
+     * Whether a request allows an amount: one of its amounts in the same currency is at least as large (each amount a
+     * request names is the most it may move, whether it was named exactly or as a limit). The full amount, which names
+     * no number, allows none, and an amount the reader couldn't keep is never allowed.
+     */
+    static boolean allowed(Money amount, List<Money> ceilings) {
+        if (amount == null || amount.op() == Money.Op.FULL || amount.problem() != null || ceilings == null) {
+            return false;
+        }
+        for (Money c : ceilings) {
+            if (c != null && c.op() != Money.Op.FULL && c.problem() == null && c.currency().equals(amount.currency())
+                    && amount.minor() <= c.minor()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean overlapsAny(int[] place, List<int[]> places) {
+        for (int[] p : places) {
+            if (place[0] < p[1] && p[0] < place[1]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The text with the places already read as amounts blanked out, so they aren't read again as words. */
+    private static String blank(String t, List<int[]> read, List<int[]> shapes) {
+        if (read.isEmpty() && shapes.isEmpty()) {
+            return t;
+        }
+        char[] c = t.toCharArray();
+        for (List<int[]> places : List.of(read, shapes)) {
+            for (int[] p : places) {
+                for (int i = Math.max(0, p[0]); i < Math.min(c.length, p[1]); i++) {
+                    c[i] = ' ';
+                }
+            }
+        }
+        return new String(c);
     }
 
     /** A text as it is read: normalised, then each decoded form while it changes. Unchecked when it can't be. */

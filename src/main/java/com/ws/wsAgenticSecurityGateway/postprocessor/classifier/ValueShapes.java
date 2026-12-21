@@ -261,6 +261,17 @@ public final class ValueShapes {
         return out;
     }
 
+    /**
+     * An input's name split into its parts, lower case, as {@link #hints} splits it ("amountInThousands" is "amount",
+     * "in", "thousands"); at most its first 256 characters are read.
+     */
+    public static List<String> nameParts(String name) {
+        if (name == null || name.isBlank()) {
+            return List.of();
+        }
+        return parts(name.length() > MAX_NAME ? name.substring(0, MAX_NAME) : name);
+    }
+
     /** A name's parts, lower case. */
     static List<String> parts(String name) {
         return java.util.Arrays.stream(NAME_SPLIT.split(name))
@@ -629,6 +640,21 @@ public final class ValueShapes {
         if (text == null || text.isEmpty()) {
             return 0;
         }
+        int places = amountPlaces(text).size();
+        return places > 0 ? places : amountInWords(text) ? 1 : 0;
+    }
+
+    /**
+     * Where one text holds amounts of money written with digits (build order step 66): each place {@link #inText}
+     * finds one (a currency sign, word or code beside a number), places that touch or overlap joined into one, in the
+     * order they appear. Each is {start inclusive, end exclusive} and covers the sign, word or code and at least the
+     * digit beside it: enough to say an amount is there, not always the whole number. Empty for null or empty text.
+     */
+    public static List<int[]> amountPlaces(String text) {
+        List<int[]> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) {
+            return out;
+        }
         List<int[]> spans = new ArrayList<>();
         for (Pattern p : List.of(SYMBOL_NUMBER, WORD_NUMBER)) {
             Matcher m = p.matcher(text);
@@ -643,19 +669,24 @@ public final class ValueShapes {
                 spans.add(new int[]{m.start(), m.end()});
             }
         }
-        if (spans.isEmpty()) {
-            return NUMBER_WORD.matcher(text).find() && currencyMention(text) ? 1 : 0;
-        }
         spans.sort((a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1]));
-        int count = 0;
-        int end = -1;
         for (int[] sp : spans) {
-            if (sp[0] > end) {
-                count++;
+            int[] last = out.isEmpty() ? null : out.get(out.size() - 1);
+            if (last != null && sp[0] <= last[1]) {
+                last[1] = Math.max(last[1], sp[1]);
+            } else {
+                out.add(new int[]{sp[0], sp[1]});
             }
-            end = Math.max(end, sp[1]);
         }
-        return count;
+        return out;
+    }
+
+    /**
+     * Whether one text writes an amount of money in words (build order step 66): a number word ("nine", "thousand")
+     * and a currency word, sign or code anywhere in it. Such an amount can't be read as a number. False for null.
+     */
+    public static boolean amountInWords(String text) {
+        return text != null && !text.isEmpty() && NUMBER_WORD.matcher(text).find() && currencyMention(text);
     }
 
     /** IBAN mod-97 checksum (ISO 7064): move the first four chars to the end, map letters A→10…Z→35, mod 97 == 1. */

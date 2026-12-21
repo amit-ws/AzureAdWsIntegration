@@ -37,6 +37,11 @@ import java.util.regex.Pattern;
  * an amount, and who a send goes to (you, someone named, or no one named); new values, dates, groups and scopes only as
  * flags, never their text. The amounts the request names ({@link #CEILINGS}) and why it may offer to add values
  * ({@link #OFFER}) are listed as codes.
+ *
+ * <p>Since build order step 66 each part, and the request's amounts, also say what the gateway does with each piece
+ * ({@link #CHECKS}), so the person sees what is enforced today and what is only kept: {@value #CHECKED} (every step is
+ * checked against it), {@value #HANDOVERS} (checked when work is handed to another assistant, kept on the assistant's
+ * own steps) or {@value #RECORDED} (kept with the request, not checked yet).
  */
 final class TaskSummary {
 
@@ -76,6 +81,11 @@ final class TaskSummary {
     static final String CURRENCY = "currency";
     static final String VALUE = "value";
     static final String OP = "op";
+    // Build order step 66: what the gateway does with each piece of a request.
+    static final String CHECKS = "checks";
+    static final String CHECKED = "checked";
+    static final String HANDOVERS = "handovers";
+    static final String RECORDED = "recorded";
 
     /** The most parts a summary lists; the store keeps at most this many. */
     static final int PARTS_MOST = 20;
@@ -120,6 +130,11 @@ final class TaskSummary {
         out.put(CEILINGS, spec.ceilings() == null ? List.of()
                 : spec.ceilings().stream().limit(PARTS_MOST).map(TaskSummary::money).toList());
         out.put(OFFER, spec.offer() == null ? List.of() : spec.offer().stream().map(TaskSummary::code).toList());
+        Map<String, Object> checks = new LinkedHashMap<>();
+        if (spec.ceilings() != null && !spec.ceilings().isEmpty()) {
+            checks.put(CEILINGS, amountCheck(spec));
+        }
+        out.put(CHECKS, checks);
         out.put("createdAt", Instant.ofEpochSecond(iat).toString());
         out.put("expiresAt", Instant.ofEpochSecond(exp).toString());
         return out;
@@ -196,9 +211,50 @@ final class TaskSummary {
             if (c.scope() != null) {
                 p.put(SCOPED, true);
             }
+            p.put(CHECKS, checks(p, spec));
             out.add(p);
         }
         return out;
+    }
+
+    /**
+     * What the gateway does with each piece of one part (build order step 66), for the pieces the part has. Checked on
+     * every step: what it does (a change in a request that only reads, or a send it didn't ask for, is refused, and a
+     * change or a send asks the person first), the values it names (a step about another one is refused), a change's
+     * direction and how many (when the tool's review names the input that carries them) and who a send goes to. An
+     * amount is checked when work is handed to another assistant in a request that changes something, and kept
+     * otherwise. New values, dates, who is told and what a read covers are kept, not checked yet.
+     */
+    private static Map<String, Object> checks(Map<String, Object> part, TaskSpec spec) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put(EFFECT, CHECKED);
+        if (!((List<?>) part.getOrDefault(NAMED, List.of())).isEmpty()
+                || part.get(MORE_NAMED) instanceof Integer more && more > 0) {
+            out.put(NAMED, CHECKED);
+        }
+        for (String piece : List.of(DIRECTION, QUANTITY, TO)) {
+            if (part.get(piece) != null) {
+                out.put(piece, CHECKED);
+            }
+        }
+        if (part.containsKey(AMOUNT)) {
+            out.put(AMOUNT, amountCheck(spec));
+        }
+        for (String piece : List.of(NEW_VALUES, DATED, TO_GROUP, SCOPED)) {
+            if (part.containsKey(piece)) {
+                out.put(piece, RECORDED);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * What the gateway does with the amounts a request names (build order step 66): in a request that changes
+     * something, an amount handed to another assistant that none of them allows is refused; in one that only reads,
+     * nothing it asks for can move money, so they are kept.
+     */
+    private static String amountCheck(TaskSpec spec) {
+        return spec.mode() == TaskMode.WRITE ? HANDOVERS : RECORDED;
     }
 
     /** An amount as codes: its currency, its value in the currency's own form and how it was asked; never the words. */
