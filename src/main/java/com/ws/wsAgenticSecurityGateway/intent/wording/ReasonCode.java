@@ -27,6 +27,11 @@ public enum ReasonCode {
 
     /** The person's words came in on a call other than the one meant for them. */
     WORDS_WRONG_PLACE(Group.REQUEST, "the person's words came from somewhere other than {door}"),
+    /**
+     * No signed-in person is behind the step, or its request wasn't made by one (build order step 65): work with no
+     * person behind it is reserved and can't run yet.
+     */
+    NO_PERSON(Group.REQUEST, "no signed-in person is behind this step, and work without one can't run yet"),
     /** The step's sign-in carries no request. */
     NO_TASK_ON_TOKEN(Group.REQUEST, "this step's token carries no task"),
     /** The step's request reference can't be read. */

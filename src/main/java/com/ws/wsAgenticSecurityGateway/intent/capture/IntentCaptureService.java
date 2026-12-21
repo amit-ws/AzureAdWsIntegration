@@ -19,8 +19,12 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * Capture (intent-authZ MVP, piece 4): the person's words go to the local model once, the model fills a fixed form,
@@ -260,6 +264,29 @@ public class IntentCaptureService {
     /** Version of the instructions and output form, recorded with every task. */
     public String promptVersion() {
         return promptVersion;
+    }
+
+    /**
+     * The fingerprint of the form a request is read with at a door (build order step 65), sealed into the request: the
+     * reader's instructions and output form, the version of its checks, the currency a bare "$" is read as, the most
+     * values one request may name there, and the door's request forms and kinds of value in force. The same setup
+     * always gives the same fingerprint; a change to any part of it gives another.
+     *
+     * @param forms     the request forms the door's config pack has in force
+     * @param namedMost the most values one request may name at the door; 0 for the gateway's own limit
+     */
+    public String formDigest(PackStore.DoorForms forms, int namedMost) {
+        PackStore.DoorForms f = forms == null ? PackStore.DoorForms.NONE : forms;
+        Map<String, Object> form = new LinkedHashMap<>();
+        form.put("reader", promptVersion);
+        form.put("checks", CaptureValidator.VERSION);
+        form.put("currency", properties.getCapture().baseCurrencyOrNull());
+        form.put("namedMost", namedMost);
+        form.put("pack", f.pack());
+        form.put("parts", new ArrayList<>(new TreeSet<>(f.parts())));
+        form.put("actions", new TreeMap<>(f.actions()));
+        form.put("door", f.digest());
+        return CanonicalJson.s256(CanonicalJson.bytes(form));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────

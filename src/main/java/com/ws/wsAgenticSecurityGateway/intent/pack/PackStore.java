@@ -238,8 +238,11 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
      * @param pack    the pack's name, or null when the door has none
      * @param actions the action of the one form in force for a part (build order step 64), by part; a part read by
      *                several forms in force has none here, since today's reader can't tell which of them a request meant
+     * @param digest  the fingerprint of the door's request forms and kinds of value in force, as its config pack has
+     *                them (build order step 65): the pack, and each item's section, key and body; null for a door with
+     *                no pack, and when the forms weren't read from one
      */
-    public record DoorForms(Set<String> parts, String pack, Map<String, String> actions) {
+    public record DoorForms(Set<String> parts, String pack, Map<String, String> actions, String digest) {
 
         public static final DoorForms NONE = new DoorForms(Set.of(), null);
 
@@ -251,6 +254,11 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         /** Forms with no actions named. */
         public DoorForms(Set<String> parts, String pack) {
             this(parts, pack, Map.of());
+        }
+
+        /** Forms not read from a pack's items, so with no fingerprint of them. */
+        public DoorForms(Set<String> parts, String pack, Map<String, String> actions) {
+            this(parts, pack, actions, null);
         }
 
         public boolean has(String part) {
@@ -441,11 +449,36 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     }
                 }
             }
-            return new DoorForms(parts, p.pack(), soleActions(actionsByPart));
+            return new DoorForms(parts, p.pack(), soleActions(actionsByPart), readingDigest(p));
         } catch (Exception e) {
             warnRead(tenant, e);
             return DoorForms.NONE;
         }
+    }
+
+    /**
+     * The fingerprint of what a door reads requests with (build order step 65): its pack's name and version, and the
+     * section, key and body of each request form and kind of value it has in force, in a fixed order, so the same items
+     * always give the same fingerprint and a change to any of them gives another. Null for a door with no pack.
+     */
+    static String readingDigest(DoorPack p) {
+        if (p == null || p.pack() == null) {
+            return null;
+        }
+        List<String> items = new ArrayList<>();
+        for (ItemView i : p.items()) {
+            if ((i.section() == PackSection.FORM || i.section() == PackSection.KIND) && i.state() == State.IN_FORCE) {
+                String body = i.row().getBody();
+                items.add(i.section().name() + "\u0000" + i.row().getItemKey() + "\u0000"
+                        + CanonicalJson.s256(body == null ? "" : body));
+            }
+        }
+        Collections.sort(items);
+        Map<String, Object> reading = new LinkedHashMap<>();
+        reading.put("pack", p.pack());
+        reading.put("packVersion", p.packVersion());
+        reading.put("items", items);
+        return CanonicalJson.s256(CanonicalJson.bytes(reading));
     }
 
     /**

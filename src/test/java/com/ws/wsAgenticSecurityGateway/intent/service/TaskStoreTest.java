@@ -274,7 +274,9 @@ class TaskStoreTest {
             String json = rows.get(ref.id()).getTaskJson();
             assertThat(json).startsWith("{\"exp\":").doesNotContain(": ").doesNotContain(", ");
             assertThat(json).contains("\"direction\":null", "\"amount\":null", "\"recipients\":[]",
-                    "\"excluded\":[]", "\"ceilings\":[]", "\"offer\":[]", "\"v\":2,\"wordsS256\":\"");
+                    "\"excluded\":[]", "\"ceilings\":[]", "\"offer\":[]", TaskStore.FORMAT_MARK,
+                    "\"seal\":{\"conversation\":null,\"door\":null,\"form\":null,\"key\":\""
+                            + rows.get(ref.id()).getKeyId() + "\",\"source\":\"PERSON\"}");
         }
 
         @Test
@@ -283,8 +285,10 @@ class TaskStoreTest {
             TaskRef ref = store.create(newTask("turn-1"), NOW);
             TaskCheck c = check(ref);
             TaskEnvelope env = c.task().envelope();
-            assertThat(env.v()).isEqualTo(2);
+            assertThat(env.v()).isEqualTo(3);
             assertThat(env.id()).isEqualTo(ref.id().toString());
+            assertThat(env.seal()).isEqualTo(new TaskEnvelope.Seal(TaskEnvelope.Source.PERSON, null, null, null,
+                    rows.get(ref.id()).getKeyId()));
             assertThat(env.tenant()).isEqualTo("tenant-a");
             assertThat(env.owner().sub()).isEqualTo("sub-1");
             assertThat(env.owner().azp()).isEqualTo("agent-console");
@@ -891,7 +895,7 @@ class TaskStoreTest {
     // ── build order step 64: format 2, each part of the request ──────────────────────────────────────────
 
     @Nested
-    @DisplayName("step 64: format 2")
+    @DisplayName("step 64: the request as its parts")
     class Format2 {
 
         /** Words naming every kind of value one request may hold, at known places. */
@@ -1072,7 +1076,8 @@ class TaskStoreTest {
         void earlierFormat() {
             TaskRef ref = store.create(newTask("turn-1"), NOW);
             IntentTaskEntity row = rows.get(ref.id());
-            String old = row.getTaskJson().replace("\"v\":2,", "\"v\":1,");
+            String old = row.getTaskJson().replace("\"v\":" + TaskStore.FORMAT_VERSION + ",",
+                    "\"v\":" + (TaskStore.FORMAT_VERSION - 1) + ",");
             row.setTaskJson(old);
             row.setTaskS256(CanonicalJson.s256(old));
             sealAsTheGateway(row);
@@ -1080,14 +1085,14 @@ class TaskStoreTest {
             assertThat(check(oldRef).result()).isEqualTo(TaskCheck.Result.NONE);
             assertThat(store.findForTurn("tenant-a", "sub-1", "agent-console", "turn-1", WORDS)).isPresent();
             // Bytes that aren't a task at all are still an edit.
-            String broken = "{\"v\":2,\"nope\":true}";
+            String broken = "{\"v\":" + TaskStore.FORMAT_VERSION + ",\"nope\":true}";
             row.setTaskJson(broken);
             row.setTaskS256(CanonicalJson.s256(broken));
             sealAsTheGateway(row);
             assertThat(check(new TaskRef(ref.id(), row.getTaskS256())).result()).isEqualTo(TaskCheck.Result.EDITED);
             assertThat(TaskStore.formatOf("not json")).isNull();
             assertThat(TaskStore.formatOf("{\"v\":\"2\"}")).isNull();
-            assertThat(TaskStore.formatOf(old)).isEqualTo(1);
+            assertThat(TaskStore.formatOf(old)).isEqualTo(TaskStore.FORMAT_VERSION - 1);
         }
 
         @Test
@@ -1100,7 +1105,7 @@ class TaskStoreTest {
             when(repository.countTurnKey()).thenReturn(1L);
             when(repository.countNotMarked(anyString())).thenReturn(3L);
             store.checkStoredFormat();
-            verify(repository).countNotMarked("%\"v\":2,\"wordsS256\":\"%");
+            verify(repository).countNotMarked("%\"v\":" + TaskStore.FORMAT_VERSION + ",\"wordsS256\":\"%");
             org.mockito.Mockito.verify(repository, org.mockito.Mockito.never()).deleteAll();
             org.mockito.Mockito.verify(repository, org.mockito.Mockito.never()).deleteById(any());
         }
@@ -1111,10 +1116,143 @@ class TaskStoreTest {
             TaskRef ref = store.create(newTask("t64-mark", ALL_WORDS, full()), NOW);
             assertThat(rows.get(ref.id()).getTaskJson()).containsOnlyOnce(TaskStore.FORMAT_MARK);
             String json = new String(CanonicalJson.bytes(new TaskSpec(List.of(new Clause(null, Clause.Effect.READ,
-                    Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(new TaskTarget("\"v\":2,\"wordsS256\":\"", 0, 1,
+                    Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(new TaskTarget(TaskStore.FORMAT_MARK, 0, 1,
                     TaskTarget.Provenance.LITERAL)), null, null, null, null, List.of(), List.of(), null, null)),
                     List.of(), List.of(), List.of(), model())), java.nio.charset.StandardCharsets.UTF_8);
             assertThat(json).doesNotContain(TaskStore.FORMAT_MARK);
+        }
+    }
+
+    @Nested
+    @DisplayName("step 65: the seal")
+    class Seal65 {
+
+        private static final String IDP = "https://idp.example/realms/r";
+        private static final String DOOR = "6f1c2c0e-4b8e-4a8f-9a57-2f3a9c1d0b11";
+
+        private NewTask sealed(String turn, TaskEnvelope.Source source, String door, String conversation,
+                               String form) {
+            return new NewTask("tenant-a", "sub-1", IDP, "agent-console", "person@example.com", "person", turn,
+                    WORDS, readSpec(), "trace-1", false, null, null, source, door, conversation, form);
+        }
+
+        private NewTask sealed(String turn, String door, String conversation, String form) {
+            return sealed(turn, TaskEnvelope.Source.PERSON, door, conversation, form);
+        }
+
+        @Test
+        @DisplayName("a request is sealed with who made it, its door, its conversation, its form and its key, inside "
+                + "the bytes its fingerprint covers, and reads back exactly")
+        void roundTrip() {
+            String form = CanonicalJson.s256("the form");
+            TaskRef ref = store.create(sealed("t65-1", DOOR, "conversation-1", form), NOW);
+            TaskCheck c = check(ref);
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.VALID);
+            String key = rows.get(ref.id()).getKeyId();
+            assertThat(key).isEqualTo(crypto.activeKeyId("tenant-a"));
+            assertThat(c.task().envelope().seal()).isEqualTo(new TaskEnvelope.Seal(TaskEnvelope.Source.PERSON, DOOR,
+                    "conversation-1", form, key));
+            assertThat(rows.get(ref.id()).getTaskJson()).contains("\"seal\":{\"conversation\":\"conversation-1\","
+                    + "\"door\":\"" + DOOR + "\",\"form\":\"" + form + "\",\"key\":\"" + key
+                    + "\",\"source\":\"PERSON\"}");
+            assertThat(CanonicalJson.s256(rows.get(ref.id()).getTaskJson())).isEqualTo(ref.s256());
+            assertThat(store.findInTenant("tenant-a", ref.id())).isPresent();
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "t65-1")).isPresent();
+        }
+
+        @Test
+        @DisplayName("after key rotations the seal still verifies: the request keeps its key and its words read, and "
+                + "a stop sealed with the new key verifies too")
+        void afterRotation() {
+            TaskRef ref = store.create(sealed("t65-2", DOOR, null, null), NOW);
+            String key = rows.get(ref.id()).getKeyId();
+            String rotated = crypto.keys().rotate("tenant-a", "admin", "test").newKeyId();
+
+            TaskCheck c = check(ref);
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(c.task().envelope().seal().key()).isEqualTo(key).isNotEqualTo(rotated);
+            assertThat(store.findWords(ref.id())).contains(WORDS);
+
+            assertThat(store.stop(ref.id(), TaskStore.STOP_LOOP, NOW)).isTrue();
+            assertThat(rows.get(ref.id()).getStatusKeyId()).isEqualTo(rotated);
+            assertThat(check(ref).result()).as("stopped, not edited").isEqualTo(TaskCheck.Result.STOPPED);
+
+            crypto.keys().rotate("tenant-a", "admin", "again");
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.STOPPED);
+            assertThat(store.findWords(ref.id())).contains(WORDS);
+            assertThat(store.keyIdOf(ref.id())).isEqualTo(key);
+        }
+
+        @Test
+        @DisplayName("another of the tenant's keys put beside the request is refused as an edit, and screens skip it")
+        void keySwapped() {
+            TaskRef ref = store.create(sealed("t65-3", DOOR, null, null), NOW);
+            String rotated = crypto.keys().rotate("tenant-a", "admin", "test").newKeyId();
+            rows.get(ref.id()).setKeyId(rotated);
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.EDITED);
+            assertThat(store.findInTenant("tenant-a", ref.id())).isEmpty();
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "t65-3")).isEmpty();
+        }
+
+        @Test
+        @DisplayName("a request of this format with its seal taken out, fingerprinted and status-sealed again as the "
+                + "gateway would, is refused as an edit")
+        void sealTakenOut() {
+            TaskRef ref = store.create(sealed("t65-4", DOOR, null, null), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            String noSeal = row.getTaskJson().replaceFirst("\"seal\":\\{[^}]*\\},", "");
+            assertThat(noSeal).doesNotContain("\"seal\"").contains(TaskStore.FORMAT_MARK);
+            row.setTaskJson(noSeal);
+            row.setTaskS256(CanonicalJson.s256(noSeal));
+            sealAsTheGateway(row);
+            assertThat(check(new TaskRef(ref.id(), row.getTaskS256())).result()).isEqualTo(TaskCheck.Result.EDITED);
+            assertThat(store.findInTenant("tenant-a", ref.id())).isEmpty();
+        }
+
+        @Test
+        @DisplayName("a request with no person behind it is never stored; one read from the table anyway (a later "
+                + "gateway's) is refused as no person, and shown as nobody's")
+        void noPerson() {
+            assertThatThrownBy(() -> store.create(sealed("t65-5", TaskEnvelope.Source.AUTOMATED_JOB, DOOR, null, null),
+                    NOW)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Only a person's request");
+            assertThatThrownBy(() -> store.create(sealed("t65-5", null, DOOR, null, null), NOW))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Only a person's request");
+            assertThat(rows).isEmpty();
+
+            TaskRef ref = store.create(sealed("t65-6", DOOR, null, null), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            String job = row.getTaskJson().replace("\"source\":\"PERSON\"", "\"source\":\"AUTOMATED_JOB\"");
+            row.setTaskJson(job);
+            row.setTaskS256(CanonicalJson.s256(job));
+            sealAsTheGateway(row);
+            TaskCheck c = check(new TaskRef(ref.id(), row.getTaskS256()));
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.NO_PERSON);
+            assertThat(c.task()).as("never shown as the caller's").isNull();
+            assertThat(store.findInTenant("tenant-a", ref.id())).isEmpty();
+            assertThat(store.findOwnTurn("tenant-a", "sub-1", IDP, "agent-console", "t65-6")).isEmpty();
+        }
+
+        @Test
+        @DisplayName("what the front door gives is checked: a door id written as an id, a short plain conversation id, "
+                + "a fingerprint written as one")
+        void shapes() {
+            String form = CanonicalJson.s256("f");
+            for (String door : List.of("", "not-an-id", DOOR.toUpperCase(java.util.Locale.ROOT), DOOR + " ")) {
+                assertThatThrownBy(() -> store.create(sealed("t65-7", door, null, null), NOW))
+                        .as(door).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("door id");
+            }
+            for (String conversation : List.of("", "a b", "x".repeat(129), "caf\u00e9")) {
+                assertThatThrownBy(() -> store.create(sealed("t65-7", DOOR, conversation, null), NOW))
+                        .as(conversation).isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("conversation id");
+            }
+            for (String bad : List.of("abc", form + "=", form + "0", form.substring(1) + "+", "")) {
+                assertThatThrownBy(() -> store.create(sealed("t65-7", DOOR, null, bad), NOW))
+                        .as(bad).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("fingerprint");
+            }
+            assertThat(rows).isEmpty();
+            TaskRef ref = store.create(sealed("t65-8", DOOR, "x".repeat(128), form), NOW);
+            assertThat(check(ref).result()).isEqualTo(TaskCheck.Result.VALID);
         }
     }
 }

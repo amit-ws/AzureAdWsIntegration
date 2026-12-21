@@ -100,7 +100,10 @@ class GovernedFlowCharacterizationTest {
     void setUp() {
         McpAdapter adapter = new McpAdapter(mcpClientService, mcpSessionManager);
         ActChainBuilder actChainBuilder = mock(ActChainBuilder.class);
-        when(actChainBuilder.fromTransportContext(any(), any())).thenReturn(new ActChain(List.of()));
+        // A signed-in person behind every step, as on every governed call (build order step 65 refuses a step
+        // with none before its request is read).
+        when(actChainBuilder.fromTransportContext(any(), any())).thenReturn(new ActChain(List.of(
+                com.ws.wsAgenticSecurityGateway.sts.model.Principal.human("person-1", "person", "KEYCLOAK", true))));
 
         hopOrchestrator = new HopOrchestrator(registryService, auditService, inFlight,
                 objectMapper, agentRegistryService, capabilityFilterService,

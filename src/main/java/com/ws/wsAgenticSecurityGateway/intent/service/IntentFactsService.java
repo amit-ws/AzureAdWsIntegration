@@ -598,6 +598,14 @@ public class IntentFactsService {
     private Map<String, Object> compute(Hop hop, ActChain chain, String tenant, String inputSchema,
                                         boolean executingApproval, LabelPreviews.Applied preview) {
         TaskRef ref = hop.taskRef();
+        Principal root = chain != null ? chain.root() : null;
+        if (root == null || root.type() != Principal.PrincipalType.HUMAN || !root.verified()) {
+            // Build order step 65: no signed-in person is behind this step (an agent's own sign-in, say). A request is
+            // always a person's, so there is none to run under; work with no person (automated jobs) is reserved, and
+            // the no-valid-task rule keeps refusing it, now with a plain reason rather than "someone else's request".
+            return invalid(hop, TaskCheck.Result.NO_PERSON.name(), Wording.NEUTRAL.reason(ReasonCode.NO_PERSON),
+                    ref != null ? ref.id() : null);
+        }
         if (hop.runOffSeen()) {
             // The request already ran a step while task checks were off (M0b): its task is stopped, or it has none.
             return invalid(hop, ref != null ? TaskCheck.Result.STOPPED.name() : TaskCheck.Result.NONE.name(),
@@ -606,10 +614,8 @@ public class IntentFactsService {
         if (ref == null) {
             return invalid(hop, TaskCheck.Result.NONE.name(), noTaskReason(hop), null);
         }
-        Principal root = chain != null ? chain.root() : null;
-        boolean verifiedPerson = root != null && root.type() == Principal.PrincipalType.HUMAN && root.verified();
-        TaskCheck check = taskStore.check(ref.id(), ref.s256(), verifiedPerson ? root.id() : null,
-                verifiedPerson ? root.idp() : null, tenant, Instant.now(), executingApproval);
+        TaskCheck check = taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, Instant.now(),
+                executingApproval);
         if (check == null || !check.isValid() || check.task() == null || check.task().envelope() == null) {
             TaskCheck.Result result = check != null && check.result() != null ? check.result() : TaskCheck.Result.NONE;
             if (result == TaskCheck.Result.EXPIRED && check.task() != null && check.task().envelope() != null) {
@@ -1210,6 +1216,7 @@ public class IntentFactsService {
             case WRONG_OWNER -> ReasonCode.TASK_OTHER_OWNER;
             case WRONG_TENANT -> ReasonCode.TASK_OTHER_TENANT;
             case EXPIRED -> ReasonCode.TASK_EXPIRED;
+            case NO_PERSON -> ReasonCode.NO_PERSON;
         });
     }
 

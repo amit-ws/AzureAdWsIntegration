@@ -27,7 +27,10 @@ public final class IntentFacts {
     public static final String ON = "intentOn";
     /** The step has a valid task, and every other fact was worked out. Read by the gate. */
     public static final String TASK_VALID = "intentTaskValid";
-    /** VALID, NONE, EDITED, TOKEN_MISMATCH, STOPPED, REVOKED, WRONG_OWNER, WRONG_TENANT, EXPIRED or ERROR. */
+    /**
+     * VALID, NONE, EDITED, TOKEN_MISMATCH, STOPPED, REVOKED, WRONG_OWNER, WRONG_TENANT, EXPIRED, NO_PERSON (build
+     * order step 65) or ERROR.
+     */
     public static final String TASK_STATUS = "intentTaskStatus";
     /** The task's id, when the step has one. */
     public static final String TASK_ID = "intentTaskId";

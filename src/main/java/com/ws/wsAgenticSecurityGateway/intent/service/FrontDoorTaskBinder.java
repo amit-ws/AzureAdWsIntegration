@@ -13,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
@@ -255,10 +256,13 @@ public class FrontDoorTaskBinder {
             // The trace id is only a hint for linking screens. A caller can set it on MCP; one too long for the
             // store would make it refuse the task after the capture already ran, so leave it out instead.
             String traceHint = hop.traceId() != null && hop.traceId().length() <= MAX_TRACE_HINT ? hop.traceId() : null;
+            // Sealed with it (build order step 65): a person made it, through this door, read with this form. No
+            // conversation yet: conversations are tracked from M11.
             TaskStore.Created made = taskStore.createTask(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
                     str(attrs.get(RequestAttributeKeys.USER_IDENTITY)), words.turnId(), words.words(),
                     captured.spec(), traceHint, capturedIn == IntentMode.WATCH,
-                    (int) Math.min(Integer.MAX_VALUE, captureMs), capturedIn.name()), Instant.now());
+                    (int) Math.min(Integer.MAX_VALUE, captureMs), capturedIn.name(), TaskEnvelope.Source.PERSON,
+                    doorId(tenant, azp), null, captureService.formDigest(forms, namedMost)), Instant.now());
             TaskRef ref = made.ref();
             applyPendingStop(tenant, sub, idp, azp, words.turnId());
             if (!linked(hop, ref, words.turnId())) {
@@ -435,6 +439,19 @@ public class FrontDoorTaskBinder {
                 ? azp -> azp != null && azp.equals(console)
                 : azp -> d.takesWords(tenant, azp);
         return FrontDoorTokens.whyNot(attrs, actChain, words, stsJwtDecoder::handles);
+    }
+
+    /** The id of the door record the words came through (build order step 65), or null when no door is known. */
+    private String doorId(String tenant, String azp) {
+        DoorRegistry d = doors;
+        if (d == null) {
+            return null;
+        }
+        try {
+            return d.door(tenant, azp).map(x -> x.id() == null ? null : x.id().toString()).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private static String str(Object value) {

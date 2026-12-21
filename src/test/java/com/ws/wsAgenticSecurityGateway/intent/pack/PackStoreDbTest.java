@@ -128,8 +128,11 @@ class PackStoreDbTest {
             assertThat(r.getVersion()).isEqualTo(1L);
             assertThat(r.getChangedBy()).isEqualTo("sub-1");
         });
-        assertThat(store.forms(tenant, DOOR)).as("the door has the pack, nothing in force yet")
+        assertThat(withoutDigest(store.forms(tenant, DOOR))).as("the door has the pack, nothing in force yet")
                 .isEqualTo(new PackStore.DoorForms(Set.of(), "finance"));
+        String nothingInForce = store.forms(tenant, DOOR).digest();
+        assertThat(nothingInForce).as("build order step 65: the door's forms have a fingerprint")
+                .matches("[A-Za-z0-9_-]{43}");
 
         UUID order = row(tenant, "FORM", "order").getId();
         assertThat(store.approve(tenant, DOOR, order, 1L, WHY, "sub-1", "gw-admin", "req-2"))
@@ -151,8 +154,11 @@ class PackStoreDbTest {
         assertThat(approved.getApprovedByName()).isEqualTo("gw-admin");
         assertThat(approved.getBound()).contains(PackStoreTest.ORDER_PIN);
         // Build order step 64: each part names the action of its one form in force.
-        assertThat(store.forms(tenant, DOOR)).isEqualTo(new PackStore.DoorForms(Set.of("change"), "finance",
-                java.util.Map.of("change", "order")));
+        assertThat(withoutDigest(store.forms(tenant, DOOR))).isEqualTo(new PackStore.DoorForms(Set.of("change"),
+                "finance", java.util.Map.of("change", "order")));
+        assertThat(store.forms(tenant, DOOR).digest()).as("a form coming into force changes the fingerprint")
+                .matches("[A-Za-z0-9_-]{43}").isNotEqualTo(nothingInForce)
+                .isEqualTo(store.forms(tenant, DOOR).digest());
 
         assertThat(store.remove(tenant, DOOR, WHY, "sub-1", "gw-admin", "req-3")).isInstanceOf(PackStore.Done.class);
         assertThat(items.findByDoor(tenant, DOOR)).allSatisfy(r ->
@@ -224,16 +230,20 @@ class PackStoreDbTest {
         assertThat(order.getSuspendedCause()).isEqualTo(PackStore.LABEL_CHANGED);
         assertThat(order.getSuspendedSince()).isNotNull();
         assertThat(order.getStatus()).as("still approved: it decides again on its own").isEqualTo("APPROVED");
-        assertThat(store.forms(tenant, DOOR)).isEqualTo(new PackStore.DoorForms(Set.of("read", "send"), "finance",
-                java.util.Map.of("read", "look-up", "send", "send")));
+        assertThat(withoutDigest(store.forms(tenant, DOOR))).isEqualTo(new PackStore.DoorForms(Set.of("read", "send"),
+                "finance", java.util.Map.of("read", "look-up", "send", "send")));
+        String suspended = store.forms(tenant, DOOR).digest();
         assertThat(store.upkeep(tenant)).as("nothing new").containsExactly(0, 0);
 
         deciding();
         assertThat(store.upkeep(tenant)).containsExactly(0, 3);
         assertThat(row(tenant, "FORM", "order").getSuspendedCause()).isNull();
         assertThat(kinds(order.getId())).containsExactly("RESUMED", "SUSPENDED", "APPROVED", "INSTALLED");
-        assertThat(store.forms(tenant, DOOR)).isEqualTo(new PackStore.DoorForms(Set.of("read", "change", "send"),
-                "finance", java.util.Map.of("read", "look-up", "change", "order", "send", "send")));
+        assertThat(withoutDigest(store.forms(tenant, DOOR))).isEqualTo(new PackStore.DoorForms(
+                Set.of("read", "change", "send"), "finance",
+                java.util.Map.of("read", "look-up", "change", "order", "send", "send")));
+        assertThat(store.forms(tenant, DOOR).digest()).as("a form set aside and back changes the fingerprint")
+                .matches("[A-Za-z0-9_-]{43}").isNotEqualTo(suspended);
     }
 
     @Test
@@ -317,5 +327,10 @@ class PackStoreDbTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    /** The door's forms without their fingerprint (build order step 65), which the tests check on their own. */
+    private static PackStore.DoorForms withoutDigest(PackStore.DoorForms f) {
+        return new PackStore.DoorForms(f.parts(), f.pack(), f.actions());
     }
 }

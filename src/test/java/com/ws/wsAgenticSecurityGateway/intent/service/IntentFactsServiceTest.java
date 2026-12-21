@@ -304,7 +304,10 @@ class IntentFactsServiceTest {
                 TaskCheck.Result.WRONG_OWNER, "the task belongs to someone else",
                 TaskCheck.Result.WRONG_TENANT, "the task belongs to another tenant",
                 TaskCheck.Result.EXPIRED, "the task expired",
-                TaskCheck.Result.NONE, "the task wasn't found");
+                TaskCheck.Result.NONE, "the task wasn't found",
+                // Build order step 65: a stored request no person made (a later gateway's automated job, say).
+                TaskCheck.Result.NO_PERSON, "no signed-in person is behind this step, and work without one can't run "
+                        + "yet");
         reasons.forEach((result, reason) -> {
             when(store.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenReturn(TaskCheck.of(result));
             Map<String, Object> f = facts(tool(QUOTE, args("symbol", "TSLA")));
@@ -331,24 +334,45 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("the owner is checked only against a verified person at the root of the chain")
+    @DisplayName("only a verified person at the root of the chain has a request: any other root (a person the gateway "
+            + "couldn't verify, a machine identity, none) is refused as no person, with a plain reason, before the "
+            + "request is read (build order step 65)")
     void ownerOnlyFromVerifiedPerson() {
         givenTask(research("TSLA"));
-        ArgumentCaptor<String> sub = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<String> idp = ArgumentCaptor.forClass(String.class);
-        List<ActChain> chains = List.of(
-                chain("advisor"),
+        int known = registry.size();
+        java.util.ArrayList<ActChain> notPeople = new java.util.ArrayList<>(List.of(
                 new ActChain(List.of(Principal.human(SUB, "person", IDP, false), Principal.agent("a", "advisor", "K", true))),
                 new ActChain(List.of(Principal.nhi("svc", true), Principal.agent("a", "advisor", "K", true))),
-                new ActChain(List.of()));
-        for (ActChain c : chains) {
-            service.apply(tool(QUOTE, args("symbol", "TSLA")), c, TENANT, PolicyEvaluationRequest.builder().build(),
-                    QUOTE_SCHEMA);
+                new ActChain(List.of(Principal.agent("a", "advisor", "K", true))),
+                new ActChain(List.of())));
+        notPeople.add(null);
+        for (ActChain c : notPeople) {
+            PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().build();
+            service.apply(tool(QUOTE, args("symbol", "TSLA")), c, TENANT, request, QUOTE_SCHEMA);
+            Map<String, Object> f = request.getCustomAttributes();
+            assertThat(f).as(String.valueOf(c)).containsEntry(IntentFacts.TASK_VALID, false)
+                    .containsEntry(IntentFacts.TASK_STATUS, "NO_PERSON").containsEntry(IntentFacts.REASON_CODE, "NO_PERSON")
+                    .containsEntry(IntentFacts.REASON,
+                            "no signed-in person is behind this step, and work without one can't run yet")
+                    .containsEntry(IntentFacts.TASK_ID, taskId.toString())
+                    .doesNotContainKeys(IntentFacts.OFF_TASK, IntentFacts.STEPS_USED);
+            assertThat(IntentFactContract.conformance(f, IntentFactContract.newest())).isEmpty();
         }
-        verify(store, times(4)).check(eq(taskId), eq(S256), sub.capture(), idp.capture(), eq(TENANT), any(),
-                eq(false));
-        assertThat(sub.getAllValues()).containsExactly(SUB, null, null, null);
-        assertThat(idp.getAllValues()).containsExactly(IDP, null, null, null);
+        verify(store, never()).check(any(), any(), any(), any(), any(), any(), anyBoolean());
+        assertThat(registry.size()).as("nothing reserved or counted").isEqualTo(known);
+
+        // A step with no request on it and no person behind it says the same.
+        Hop bare = new Hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"), null, RequestContext.empty());
+        bare.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.MISSING, null));
+        PolicyEvaluationRequest none = PolicyEvaluationRequest.builder().build();
+        service.apply(bare, notPeople.get(1), TENANT, none, QUOTE_SCHEMA);
+        assertThat(none.getCustomAttributes()).containsEntry(IntentFacts.REASON_CODE, "NO_PERSON")
+                .doesNotContainKey(IntentFacts.TASK_ID);
+
+        // The verified person's step reads the request, as its owner.
+        service.apply(tool(QUOTE, args("symbol", "TSLA")), chain("advisor"), TENANT,
+                PolicyEvaluationRequest.builder().build(), QUOTE_SCHEMA);
+        verify(store).check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), eq(false));
     }
 
     // ── A valid, on-task step ─────────────────────────────────────────────────────────────────────────

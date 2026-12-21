@@ -397,6 +397,40 @@ class IntentCaptureServiceTest {
     }
 
     @Test
+    @DisplayName("build order step 65: the form fingerprint covers the reader, its checks and settings, the most "
+            + "values a request may name, and the door's forms; the same setup gives the same one")
+    void formDigest() {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps("http://127.0.0.1:1"));
+        com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms forms =
+                new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms(
+                        new java.util.LinkedHashSet<>(List.of("read", "change")), "travel",
+                        Map.of("read", "look-up", "change", "rebook"), "d".repeat(43));
+        String base = svc.formDigest(forms, 0);
+        assertThat(base).matches("[A-Za-z0-9_-]{43}");
+        assertThat(new IntentCaptureService(enabledProps("http://127.0.0.1:2")).formDigest(
+                new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms(
+                        new java.util.LinkedHashSet<>(List.of("change", "read")), "travel",
+                        new java.util.TreeMap<>(Map.of("change", "rebook", "read", "look-up")), "d".repeat(43)), 0))
+                .as("the same setup, in any order, on another gateway").isEqualTo(base);
+        assertThat(svc.formDigest(forms, 3)).as("another limit on values named").isNotEqualTo(base);
+        assertThat(svc.formDigest(new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms(
+                java.util.Set.of("read", "change"), "travel", Map.of("read", "look-up", "change", "rebook"),
+                "e".repeat(43)), 0)).as("the door's forms or kinds changed").isNotEqualTo(base);
+        assertThat(svc.formDigest(new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms(
+                java.util.Set.of("read", "change"), "travel", Map.of("read", "look-up"), "d".repeat(43)), 0))
+                .as("a part's action no longer sole").isNotEqualTo(base);
+        assertThat(svc.formDigest(new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms(
+                java.util.Set.of("read"), "travel", Map.of("read", "look-up", "change", "rebook"), "d".repeat(43)),
+                0)).as("a part no longer read").isNotEqualTo(base);
+        IntentProperties dollars = enabledProps("http://127.0.0.1:1");
+        dollars.getCapture().setBaseCurrency("CAD");
+        assertThat(new IntentCaptureService(dollars).formDigest(forms, 0)).as("another base currency")
+                .isNotEqualTo(base);
+        assertThat(svc.formDigest(null, 0)).isEqualTo(svc.formDigest(
+                com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms.NONE, 0)).isNotEqualTo(base);
+    }
+
+    @Test
     @DisplayName("build order step 45: a request needing a part with no form in force at the door falls back; one "
             + "within the door's forms is read as before")
     void partsWithoutAForm() throws IOException {

@@ -260,6 +260,12 @@ class FrontDoorTaskBinderTest {
         assertThat(t.words()).isEqualTo(WORDS);
         assertThat(t.task()).isEqualTo(modelSpec());
         assertThat(t.traceIdHint()).isEqualTo("trace-1");
+        // Build order step 65: sealed as a person's, read with the reader's form for the door; no door registry here,
+        // so no door id, and no conversation yet.
+        assertThat(t.source()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.Source.PERSON);
+        assertThat(t.doorId()).isNull();
+        assertThat(t.conversation()).isNull();
+        verify(capture).formDigest(any(), anyInt());
     }
 
     @Test
@@ -743,6 +749,11 @@ class FrontDoorTaskBinderTest {
     void otherDoorTakingWords() {
         DoorRegistry doors = mock(DoorRegistry.class);
         when(doors.takesWords("amitdev.local", "support-portal")).thenReturn(true);
+        UUID doorId = UUID.randomUUID();
+        when(doors.door("amitdev.local", "support-portal")).thenReturn(Optional.of(new DoorRegistry.Door(doorId,
+                "amitdev.local", "support-portal", "Support desk", true, null, null, true, 1L, null, null, null, null,
+                true)));
+        when(capture.formDigest(any(), anyInt())).thenReturn("f".repeat(43));
         binder.setDoorRegistry(doors);
         TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
         when(store.findForTurn("amitdev.local", SUB, "support-portal", TURN, WORDS)).thenReturn(Optional.empty());
@@ -755,6 +766,9 @@ class FrontDoorTaskBinderTest {
         ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
         verify(store).createTask(task.capture(), any());
         assertThat(task.getValue().frontDoorAzp()).isEqualTo("support-portal");
+        // Build order step 65: the request names the door record it came through and the form it was read with.
+        assertThat(task.getValue().doorId()).isEqualTo(doorId.toString());
+        assertThat(task.getValue().formDigest()).isEqualTo("f".repeat(43));
         clearInvocations(store, capture);
         // the registry says the console takes no words in this tenant now
         assertWrongPlace(consoleAttrs(), humanRoot(SUB, true));

@@ -49,6 +49,28 @@ final class RunTexts {
     static final String NOT_READ = "Not read";
     static final String NOT_READ_OFF = "Not read: intent checks were off";
 
+    /** Build order step 65: what a run's report says about its request's seal. */
+    static final String SEAL_BROKEN = "This request's stored record no longer matches its seal.";
+    static final String SEAL_EARLIER = "Stored before requests were sealed with who made them, the door they came "
+            + "through and the key that sealed them.";
+    static final String CONVERSATION_NOT_TRACKED = "Not tracked yet";
+
+    /** Who made a request, in plain words; null for a source this version doesn't know. */
+    static String source(String source) {
+        if ("PERSON".equals(source)) {
+            return "A signed-in person";
+        }
+        return "AUTOMATED_JOB".equals(source) ? "An automated job" : null;
+    }
+
+    /** One line on a sealed request: who made it and the door it came through. */
+    static String sealLine(String source, String doorName) {
+        String who = source(source);
+        String line = "Made by " + (who == null ? "an unknown source" : who.substring(0, 1).toLowerCase(Locale.ROOT)
+                + who.substring(1));
+        return line + (doorName == null ? "" : " through " + doorName) + ", and sealed with its key.";
+    }
+
     /** The words a report uses for recorded values. The contract fixture's labels hold the same (contract test). */
     static final Map<String, String> STATES = Map.of("on", "On", "watch", "Watch only", "off", "Off",
             "unknown", "Not recorded");

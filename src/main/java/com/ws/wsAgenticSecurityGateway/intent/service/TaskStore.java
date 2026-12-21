@@ -65,17 +65,19 @@ import java.util.regex.Pattern;
  * <p><b>Timing.</b> Creating a task commits on its own (no surrounding transaction), so the row exists before the
  * first step that uses it is sent. Methods take {@code now} so tests control time.
  *
- * <p><b>Format.</b> Since build order step 64 a task is kept in format 2: each part of the request with its values
- * ({@link Clause}). A task an earlier version stored in another format is never read as this one: a step that names
- * it has no usable request (the person asks again), screens skip it, and it stays in the table as it was, for the
- * records. At startup the gateway says how many there are, and refuses to start without the table's one-request-per-turn
- * key.
+ * <p><b>Format.</b> Since build order step 65 a task is kept in format 3: each part of the request with its values
+ * ({@link Clause}, step 64), sealed with where it came from ({@link TaskEnvelope.Seal}): who made it (a person; automated
+ * jobs are reserved and refused), the door and conversation, the form it was read with and the key that sealed it. The
+ * seal is inside the bytes the fingerprint covers, and its key must be the one kept beside the task. A task an earlier
+ * version stored in another format is never read as this one: a step that names it has no usable request (the person
+ * asks again), screens skip it, and it stays in the table as it was, for the records. At startup the gateway says how
+ * many there are, and refuses to start without the table's one-request-per-turn key.
  */
 @Slf4j
 @Service
 public class TaskStore implements TaskKeyIds {
 
-    static final int FORMAT_VERSION = 2;
+    static final int FORMAT_VERSION = 3;
     /**
      * The canonical bytes of a task in this format always have this text: the envelope's keys are sorted and "v" is the
      * one before "wordsS256", and a quote inside a value is always escaped, so no value can contain it.
@@ -86,6 +88,10 @@ public class TaskStore implements TaskKeyIds {
     static final int MOST_VALUES = 50;
     /** The most amounts and excluded values one request may keep. */
     static final int MOST_AMOUNTS = 20;
+    /** A conversation id as a door sends one (build order step 65): short, and only visible ASCII. */
+    static final int MAX_CONVERSATION_LENGTH = 128;
+    /** A fingerprint as {@link CanonicalJson#s256} writes one: 43 characters of URL-safe base64. */
+    private static final Pattern S256 = Pattern.compile("[A-Za-z0-9_-]{43}");
     /** A config pack's action, as its forms name one ("look-up", "rebook"). */
     private static final Pattern ACTION = Pattern.compile("[a-z0-9][a-z0-9-]{0,63}");
     /** A part of a request, as a config pack names parts ("target", "new-value"). */
@@ -238,14 +244,15 @@ public class TaskStore implements TaskKeyIds {
         long iat = now.getEpochSecond();
         long exp = iat + ttl.getSeconds();
 
+        // The task names its key (build order step 55): its words, and every call's identity in it for its whole life.
+        // Since step 65 the key is also inside what the task's fingerprint covers, so it can't be swapped beside it.
+        String keyId = crypto.activeKeyId(t.tenant());
         TaskEnvelope envelope = new TaskEnvelope(FORMAT_VERSION, id.toString(), t.tenant(),
                 new TaskEnvelope.Owner(t.ownerSub(), t.ownerIdp(), t.frontDoorAzp(), t.ownerEmail()),
-                t.turnId(), wordsS256, spec, iat, exp);
+                t.turnId(), wordsS256, spec, iat, exp,
+                new TaskEnvelope.Seal(t.source(), t.doorId(), t.conversation(), t.formDigest(), keyId));
         String taskJson = new String(CanonicalJson.bytes(envelope), StandardCharsets.UTF_8);
         String taskS256 = CanonicalJson.s256(taskJson);
-
-        // The task names its key (build order step 55): its words, and every call's identity in it for its whole life.
-        String keyId = crypto.activeKeyId(t.tenant());
         IntentTaskEntity row = IntentTaskEntity.builder()
                 .id(id)
                 .wsTenantName(t.tenant())
@@ -350,6 +357,16 @@ public class TaskStore implements TaskKeyIds {
                 || env.owner() == null || env.task() == null) {
             log.warn("Task {} has stored bytes that belong to something else", taskId);
             return TaskCheck.of(TaskCheck.Result.EDITED);
+        }
+        if (!sealedWithItsKey(env, row)) {
+            // Build order step 65: the key kept beside the task isn't the one sealed inside it (or the seal is gone).
+            log.error("Task {}'s key doesn't match the key sealed inside it: refused", taskId);
+            return TaskCheck.of(TaskCheck.Result.EDITED);
+        }
+        if (env.seal().source() != TaskEnvelope.Source.PERSON) {
+            // Made with no person behind it (automated jobs are reserved): never used, and never shown as anyone's.
+            log.warn("Task {} wasn't made by a person; work with no person behind it can't run yet", taskId);
+            return TaskCheck.of(TaskCheck.Result.NO_PERSON);
         }
 
         StoredTask task = new StoredTask(taskId, env, row.getStatus(), row.getTraceIdHint(), row.getStatusReason());
@@ -538,7 +555,8 @@ public class TaskStore implements TaskKeyIds {
             return Optional.empty();
         }
         if (env.v() != FORMAT_VERSION || row.getId() == null || !row.getId().toString().equals(env.id())
-                || env.owner() == null || env.task() == null || !tenant.equals(env.tenant())) {
+                || env.owner() == null || env.task() == null || !tenant.equals(env.tenant())
+                || !sealedWithItsKey(env, row) || env.seal().source() != TaskEnvelope.Source.PERSON) {
             return Optional.empty();
         }
         return Optional.of(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint(),
@@ -560,6 +578,7 @@ public class TaskStore implements TaskKeyIds {
         }
         if (env.v() != FORMAT_VERSION || row.getId() == null || !row.getId().toString().equals(env.id())
                 || env.owner() == null || env.task() == null
+                || !sealedWithItsKey(env, row) || env.seal().source() != TaskEnvelope.Source.PERSON
                 || !tenant.equals(env.tenant()) || !turnId.equals(env.turnId())
                 || !ownerSub.equals(env.owner().sub()) || !ownerIdp.equals(env.owner().idp())
                 || !frontDoorAzp.equals(env.owner().azp())) {
@@ -567,6 +586,15 @@ public class TaskStore implements TaskKeyIds {
         }
         return Optional.of(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint(),
                 row.getStatusReason(), row.isWatchOnly()));
+    }
+
+    /**
+     * Whether a task of this format carries its seal (build order step 65), naming who made it and the key kept beside
+     * it in the table: the key its words are encrypted with, and its first status sealed with.
+     */
+    static boolean sealedWithItsKey(TaskEnvelope env, IntentTaskEntity row) {
+        TaskEnvelope.Seal seal = env.seal();
+        return seal != null && seal.source() != null && seal.key() != null && seal.key().equals(row.getKeyId());
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
@@ -604,6 +632,23 @@ public class TaskStore implements TaskKeyIds {
         optionalLength(t.ownerEmail(), "email", 320);
         optionalLength(t.ownerUsername(), "user name", 256);
         optionalLength(t.traceIdHint(), "trace id", 128);
+        // Build order step 65: a request is made by a person. Automated jobs are reserved: none is stored.
+        if (t.source() != TaskEnvelope.Source.PERSON) {
+            throw new IllegalArgumentException("Only a person's request can be stored; work with no person behind it "
+                    + "can't run yet");
+        }
+        if (t.doorId() != null && !plainUuid(t.doorId())) {
+            throw new IllegalArgumentException("The door id isn't an id");
+        }
+        String conversation = t.conversation();
+        if (conversation != null && (conversation.isEmpty() || conversation.length() > MAX_CONVERSATION_LENGTH
+                || !plainVisible(conversation))) {
+            throw new IllegalArgumentException("A conversation id must be 1 to " + MAX_CONVERSATION_LENGTH
+                    + " plain characters with no spaces");
+        }
+        if (t.formDigest() != null && !S256.matcher(t.formDigest()).matches()) {
+            throw new IllegalArgumentException("The form's fingerprint isn't a fingerprint");
+        }
 
         String turn = t.turnId();
         if (turn == null || turn.isEmpty() || turn.length() > MAX_TURN_ID_LENGTH || !plainVisible(turn)) {
@@ -800,5 +845,14 @@ public class TaskStore implements TaskKeyIds {
             }
         }
         return true;
+    }
+
+    /** An id written the one way an id is written: 36 characters, lower case, as {@link UUID#toString()} gives it. */
+    private static boolean plainUuid(String s) {
+        try {
+            return UUID.fromString(s).toString().equals(s);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 }

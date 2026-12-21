@@ -120,4 +120,21 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
     @Query("SELECT t.captureMs AS captureMs, t.captureMode AS captureMode FROM IntentTaskEntity t "
             + "WHERE t.id = :id AND t.wsTenantName = :tenant")
     Optional<CaptureView> findCapture(@Param("id") UUID id, @Param("tenant") String tenant);
+
+    /**
+     * Build order step 65: what a task was sealed with, for its run's report: its stored bytes (which never hold the
+     * person's words), their fingerprint and the key kept beside them. The report shows only the seal.
+     */
+    interface SealView {
+        String getTaskJson();
+
+        String getTaskS256();
+
+        String getKeyId();
+    }
+
+    /** Build order step 65: one tenant's task as sealed, for its run's report. */
+    @Query("SELECT t.taskJson AS taskJson, t.taskS256 AS taskS256, t.keyId AS keyId FROM IntentTaskEntity t "
+            + "WHERE t.id = :id AND t.wsTenantName = :tenant")
+    Optional<SealView> findSeal(@Param("id") UUID id, @Param("tenant") String tenant);
 }

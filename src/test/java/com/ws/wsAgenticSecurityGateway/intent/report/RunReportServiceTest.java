@@ -296,7 +296,109 @@ class RunReportServiceTest {
         verify(pdp).findTop5001ByWsTenantNameAndRunIdOrderByTimestampAsc(TENANT, RUN);
         verify(pdp).findTop5001ByWsTenantNameAndCorrelationIdInOrderByTimestampAsc(eq(TENANT), anyCollection());
         verify(tasks).findCapture(TASK, TENANT);
+        verify(tasks).findSeal(TASK, TENANT);
         verifyNoMoreInteractions(gateway, pdp, tasks);
+    }
+
+    // ── Step 65: the request's seal ──────────────────────────────────────────────────────────────────
+
+    private static final String SEAL_KEY = "dk-20261221-ABCDEFGH";
+    private static final String SEAL_DOOR = "6f1c2c0e-4b8e-4a8f-9a57-2f3a9c1d0b11";
+
+    private static String sealedJson(String seal) {
+        return "{\"exp\":2,\"iat\":1,\"id\":\"x\",\"owner\":{\"sub\":\"s\"},"
+                + (seal == null ? "" : "\"seal\":" + seal + ",")
+                + "\"task\":{\"clauses\":[{\"targets\":[{\"value\":\"AI 202\"}]}]},\"tenant\":\"t\",\"v\":3,"
+                + "\"wordsS256\":\"w\"}";
+    }
+
+    private static String personSeal(String key) {
+        return "{\"conversation\":null,\"door\":\"" + SEAL_DOOR + "\",\"form\":\"" + "a".repeat(43)
+                + "\",\"key\":\"" + key + "\",\"source\":\"PERSON\"}";
+    }
+
+    @Test
+    @DisplayName("step 65: the run shows its request's seal: who made it, the door, the conversation, the form, the "
+            + "fingerprint and the key; never the request's values")
+    void sealShown() {
+        String json = sealedJson(personSeal(SEAL_KEY));
+        String s256 = com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json);
+        Map<String, Object> seal = RunReportService.seal(json, s256, SEAL_KEY,
+                id -> id.toString().equals(SEAL_DOOR) ? "Travel desk" : null);
+        assertThat(seal).containsEntry("sealed", true).containsEntry("intact", true)
+                .containsEntry("source", "PERSON").containsEntry("sourceText", "A signed-in person")
+                .containsEntry("door", SEAL_DOOR).containsEntry("doorName", "Travel desk")
+                .containsEntry("conversation", null).containsEntry("conversationText", "Not tracked yet")
+                .containsEntry("form", "a".repeat(43)).containsEntry("fingerprint", s256)
+                .containsEntry("key", SEAL_KEY)
+                .containsEntry("text", "Made by a signed-in person through Travel desk, and sealed with its key.");
+        assertThat(seal.toString()).doesNotContain("AI 202");
+    }
+
+    @Test
+    @DisplayName("step 65: a seal whose key isn't the one kept beside it, or bytes that no longer match their "
+            + "fingerprint, read as not matching; a request from before seals says so")
+    void sealNotIntact() {
+        String json = sealedJson(personSeal(SEAL_KEY));
+        String s256 = com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json);
+        assertThat(RunReportService.seal(json, s256, "dk-20261221-OTHERKEY", id -> "Travel desk"))
+                .containsEntry("intact", false).containsEntry("sealed", true)
+                .containsEntry("text", "This request's stored record no longer matches its seal.");
+        assertThat(RunReportService.seal(json + " ", s256, SEAL_KEY, id -> "Travel desk"))
+                .containsEntry("intact", false).containsEntry("sealed", false).doesNotContainKeys("key", "door");
+        assertThat(RunReportService.seal(null, null, null, id -> null)).containsEntry("intact", false);
+
+        String earlier = sealedJson(null).replace("\"v\":3", "\"v\":2");
+        assertThat(RunReportService.seal(earlier,
+                com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(earlier), SEAL_KEY, id -> null))
+                .containsEntry("sealed", false).containsEntry("intact", true).doesNotContainKey("key")
+                .containsEntry("text", "Stored before requests were sealed with who made them, the door they came "
+                        + "through and the key that sealed them.");
+    }
+
+    @Test
+    @DisplayName("step 65: only short ids and codes leave a seal: anything else in it stays out")
+    void sealValuesAreTokens() {
+        String odd = "{\"conversation\":\"<b>hi</b>\",\"door\":\"not an id\",\"form\":\"x y\",\"key\":\""
+                + SEAL_KEY + "\",\"source\":\"SOMEONE ELSE\"}";
+        String json = sealedJson(odd);
+        Map<String, Object> seal = RunReportService.seal(json,
+                com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json), SEAL_KEY, id -> "never");
+        assertThat(seal).containsEntry("conversation", null).containsEntry("door", null)
+                .containsEntry("doorName", null).containsEntry("form", null).containsEntry("source", null)
+                .containsEntry("sourceText", null).containsEntry("intact", true)
+                .containsEntry("text", "Made by an unknown source, and sealed with its key.");
+    }
+
+    @Test
+    @DisplayName("step 65: the report carries the seal under the request, read for the run's tenant only")
+    void sealInReport() throws IOException {
+        given(run("ON"), stored("on-lookup-sent"));
+        String json = sealedJson(personSeal(SEAL_KEY));
+        IntentTaskRepository.SealView view = mock(IntentTaskRepository.SealView.class);
+        when(view.getTaskJson()).thenReturn(json);
+        when(view.getTaskS256()).thenReturn(com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json));
+        when(view.getKeyId()).thenReturn(SEAL_KEY);
+        when(tasks.findSeal(TASK, TENANT)).thenReturn(Optional.of(view));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> seal = (Map<String, Object>) ((Map<?, ?>) service.report(run("ON")).get("request"))
+                .get("seal");
+        assertThat(seal).containsEntry("intact", true).containsEntry("key", SEAL_KEY).containsEntry("doorName", null);
+
+        // The door is named by its record's id, removed or not, for the run's tenant.
+        DoorRegistry doors = mock(DoorRegistry.class);
+        when(doors.byId(TENANT, UUID.fromString(SEAL_DOOR))).thenReturn(Optional.of(new DoorRegistry.Door(
+                UUID.fromString(SEAL_DOOR), TENANT, "travel-desk", "Travel desk", true, null, null, false, 3L, null,
+                null, null, null, true)));
+        service.setDoorRegistry(doors);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> named = (Map<String, Object>) ((Map<?, ?>) service.report(run("ON")).get("request"))
+                .get("seal");
+        assertThat(named).containsEntry("doorName", "Travel desk")
+                .containsEntry("text", "Made by a signed-in person through Travel desk, and sealed with its key.");
+
+        when(tasks.findSeal(TASK, TENANT)).thenThrow(new IllegalStateException("database down"));
+        assertThat(((Map<?, ?>) service.report(run("ON")).get("request")).get("seal")).isNull();
     }
 
     @Test

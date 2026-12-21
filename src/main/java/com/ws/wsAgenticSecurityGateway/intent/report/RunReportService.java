@@ -4,10 +4,12 @@ import com.ws.wsAgenticSecurityGateway.intent.service.RequestLines;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
+import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
@@ -42,6 +44,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * Intent engine M0b step 10: run reports for a gateway admin, from the gateway's own records. Every read here is scoped
@@ -60,6 +64,9 @@ public class RunReportService {
 
     /** The saved file's format name. */
     public static final String FORMAT = "ws-run-report-v1";
+    /** A value a seal holds: a short id or code (build order step 65). */
+    private static final Pattern SEAL_TOKEN = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
+    private static final ObjectMapper SEAL_READER = new ObjectMapper();
 
     private static final int CHUNK = 500;
     /** The most runs one reference lists (build order step 22). */
@@ -372,7 +379,9 @@ public class RunReportService {
         out.put("run", runHeader(run, lastStep));
         String state = RunTexts.stateOfRun(run.getModeAtStart());
         out.put("heading", "off".equals(state) ? RunTexts.OFF_HEADING : null);
-        out.put("request", requestView(run, request));
+        Map<String, Object> requestSection = requestView(run, request);
+        requestSection.put("seal", sealOf(run, tenant));
+        out.put("request", requestSection);
         // Step 23: what stopped the request, if something did (its first stop record).
         out.put("stop", byRun.stream().filter(r -> r.getEventType() == AuditEventType.INTENT_TASK_STOPPED).findFirst()
                 .map(r -> RunTexts.stop(r.getRequestPayload())).orElse(null));
@@ -477,6 +486,102 @@ public class RunReportService {
         m.put("text", summary != null ? null
                 : "off".equals(RunTexts.stateOfRun(run.getModeAtStart())) ? RunTexts.NOT_READ_OFF : RunTexts.NOT_READ);
         return m;
+    }
+
+    /**
+     * Build order step 65: what the run's request was sealed with: who made it, the door and conversation it came
+     * through, the form it was read with, its fingerprint and the key that sealed it. Null when the run has no request
+     * or it can't be read now. Never the person's words or the request's values.
+     */
+    private Map<String, Object> sealOf(IntentRunEntity run, String tenant) {
+        if (run.getTaskId() == null || tenant == null) {
+            return null;
+        }
+        try {
+            return tasks.findSeal(run.getTaskId(), tenant).map(row -> seal(row.getTaskJson(), row.getTaskS256(),
+                    row.getKeyId(), id -> doorNameById(tenant, id))).orElse(null);
+        } catch (RuntimeException e) {
+            return null; // the report still shows the run; it says nothing about the seal
+        }
+    }
+
+    /**
+     * A request's seal as its run's report shows it: read only from stored bytes that still match their fingerprint,
+     * and called intact only while the key sealed inside them is the one kept beside them. Each value is a short id or
+     * code; anything else stays out.
+     */
+    static Map<String, Object> seal(String json, String s256, String keyId,
+                                    Function<UUID, String> doorNames) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        JsonNode seal = null;
+        boolean bytesIntact = json != null && s256 != null
+                && CanonicalJson.s256(json).equals(s256);
+        if (bytesIntact) {
+            try {
+                JsonNode envelope = SEAL_READER.readTree(json);
+                seal = envelope != null && envelope.path("seal").isObject() ? envelope.get("seal") : null;
+            } catch (Exception e) {
+                bytesIntact = false;
+            }
+        }
+        if (!bytesIntact) {
+            m.put("sealed", false);
+            m.put("intact", false);
+            m.put("text", RunTexts.SEAL_BROKEN);
+            return m;
+        }
+        m.put("sealed", seal != null);
+        if (seal == null) {
+            m.put("intact", true);
+            m.put("fingerprint", token(s256));
+            m.put("text", RunTexts.SEAL_EARLIER);
+            return m;
+        }
+        String key = token(seal.path("key").asText(null));
+        boolean intact = key != null && key.equals(keyId);
+        String source = token(seal.path("source").asText(null));
+        String door = token(seal.path("door").asText(null));
+        UUID doorId = null;
+        try {
+            doorId = door == null ? null : UUID.fromString(door);
+        } catch (IllegalArgumentException e) {
+            door = null;
+        }
+        String doorName = null;
+        if (doorId != null) {
+            try {
+                doorName = doorNames.apply(doorId);
+            } catch (RuntimeException e) {
+                doorName = null;
+            }
+        }
+        String conversation = token(seal.path("conversation").asText(null));
+        m.put("intact", intact);
+        m.put("source", source);
+        m.put("sourceText", RunTexts.source(source));
+        m.put("door", door);
+        m.put("doorName", doorName);
+        m.put("conversation", conversation);
+        m.put("conversationText", conversation == null ? RunTexts.CONVERSATION_NOT_TRACKED : null);
+        m.put("form", token(seal.path("form").asText(null)));
+        m.put("fingerprint", token(s256));
+        m.put("key", key);
+        m.put("text", intact ? RunTexts.sealLine(source, doorName) : RunTexts.SEAL_BROKEN);
+        return m;
+    }
+
+    /** A short id or code as stored (letters, digits and . _ : -), or null for anything else. */
+    private static String token(String value) {
+        return value != null && SEAL_TOKEN.matcher(value).matches() ? value : null;
+    }
+
+    /** A door's name by its record's id, removed or not; null when the gateway knows no such door. */
+    private String doorNameById(String tenant, UUID id) {
+        DoorRegistry d = doors;
+        if (d == null) {
+            return null;
+        }
+        return d.byId(tenant, id).map(DoorRegistry.Door::name).filter(n -> n != null && !n.isBlank()).orElse(null);
     }
 
     /** The words of the door a run's request came through; the neutral words if they can't be read. */

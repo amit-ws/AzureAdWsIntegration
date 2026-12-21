@@ -29,7 +29,12 @@ public record TaskCheck(Result result, StoredTask task) {
         /** The task belongs to another tenant. */
         WRONG_TENANT,
         /** The task's lifetime is over. */
-        EXPIRED
+        EXPIRED,
+        /**
+         * No signed-in person is behind the step, or the request wasn't made by one (build order step 65): work with no
+         * person behind it (automated jobs) is reserved and can't run yet.
+         */
+        NO_PERSON
     }
 
     public boolean isValid() {

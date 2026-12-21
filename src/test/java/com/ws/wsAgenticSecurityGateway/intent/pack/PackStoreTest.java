@@ -1335,4 +1335,65 @@ class PackStoreTest {
         assertThat(new PackStore.DoorForms(null, null, null)).isEqualTo(new PackStore.DoorForms(java.util.Set.of(),
                 null, Map.of()));
     }
+
+    private static PackStore.ItemView item(String section, String key, String body, PackStore.State state) {
+        IntentPackItemEntity row = IntentPackItemEntity.builder().id(UUID.randomUUID()).section(section).itemKey(key)
+                .body(body).build();
+        return new PackStore.ItemView(row, PackSection.valueOf(section), state, null, null, false, null, List.of(),
+                List.of(), null, null, null, List.of());
+    }
+
+    @Test
+    @DisplayName("Build order step 65: the fingerprint of what a door reads with covers its pack and the forms and "
+            + "kinds in force, in any order; other items and items not in force don't count")
+    void readingDigest() {
+        PackStore.ItemView form = item("FORM", "rebook", "{\"part\":\"change\",\"action\":\"rebook\"}",
+                PackStore.State.IN_FORCE);
+        PackStore.ItemView kind = item("KIND", "flight", "{\"shape\":\"AA 999\"}", PackStore.State.IN_FORCE);
+        String base = PackStore.readingDigest(new PackStore.DoorPack("desk", "travel", 2, List.of(form, kind)));
+        assertThat(base).matches("[A-Za-z0-9_-]{43}");
+        assertThat(PackStore.readingDigest(new PackStore.DoorPack("other-door", "travel", 2, List.of(kind, form))))
+                .as("the same items in another order, at another door").isEqualTo(base);
+        assertThat(PackStore.readingDigest(new PackStore.DoorPack("desk", "travel", 2, List.of(form, kind,
+                item("WORDING", "reason", "{}", PackStore.State.IN_FORCE),
+                item("ACTION", "rebook", "{}", PackStore.State.IN_FORCE),
+                item("FORM", "cancel", "{\"part\":\"change\"}", PackStore.State.DRAFT),
+                item("KIND", "seat", "{}", PackStore.State.SUSPENDED))))).as("only forms and kinds in force")
+                .isEqualTo(base);
+        assertThat(PackStore.readingDigest(new PackStore.DoorPack("desk", "travel", 2, List.of(form,
+                item("KIND", "flight", "{\"shape\":\"AA 9999\"}", PackStore.State.IN_FORCE))))).as("a kind changed")
+                .isNotEqualTo(base);
+        assertThat(PackStore.readingDigest(new PackStore.DoorPack("desk", "travel", 2, List.of(form))))
+                .as("a kind no longer in force").isNotEqualTo(base);
+        assertThat(PackStore.readingDigest(new PackStore.DoorPack("desk", "travel", 2, List.of(form, kind,
+                item("FORM", "cancel", "{\"part\":\"change\"}", PackStore.State.IN_FORCE))))).as("a form added")
+                .isNotEqualTo(base);
+        assertThat(PackStore.readingDigest(new PackStore.DoorPack("desk", "travel", 3, List.of(form, kind))))
+                .as("another version of the pack").isNotEqualTo(base);
+        assertThat(PackStore.readingDigest(new PackStore.DoorPack("desk", "support", 2, List.of(form, kind))))
+                .as("another pack").isNotEqualTo(base);
+        assertThat(PackStore.readingDigest(new PackStore.DoorPack("desk", "travel", 2, List.of(
+                item("FORM", "flight", "{\"shape\":\"AA 999\"}", PackStore.State.IN_FORCE), kind))))
+                .as("the same body under another section").isNotEqualTo(PackStore.readingDigest(new PackStore.DoorPack(
+                        "desk", "travel", 2, List.of(item("KIND", "flight", "{\"shape\":\"AA 999\"}",
+                                PackStore.State.IN_FORCE), kind))));
+    }
+
+    @Test
+    @DisplayName("Build order step 65: a door's forms carry the fingerprint of what it reads with, which moves when an "
+            + "admin approves a kind or a form there and stays put otherwise")
+    void formsCarryTheDigest() {
+        install(CONSOLE, "finance");
+        String installed = store.forms(TENANT, CONSOLE).digest();
+        assertThat(installed).matches("[A-Za-z0-9_-]{43}");
+        approveKinds(CONSOLE);
+        String kinds = store.forms(TENANT, CONSOLE).digest();
+        assertThat(kinds).isNotEqualTo(installed);
+        assertThat(approve(row(CONSOLE, "FORM", "research"))).isInstanceOf(PackStore.Done.class);
+        String research = store.forms(TENANT, CONSOLE).digest();
+        assertThat(research).isNotEqualTo(kinds).isEqualTo(store.forms(TENANT, CONSOLE).digest())
+                .isEqualTo(PackStore.readingDigest(store.door(TENANT, CONSOLE)));
+        assertThat(store.forms(TENANT, DESK).digest()).as("a door with no pack").isNull();
+        assertThat(PackStore.DoorForms.NONE.digest()).isNull();
+    }
 }
