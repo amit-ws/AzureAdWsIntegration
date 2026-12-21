@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -138,9 +139,35 @@ class TaskSpecTest {
                     .containsExactly("currency", "end", "minor", "op", "start");
             assertThat(new String(bytes, StandardCharsets.UTF_8)).doesNotContain("\"mode\"")
                     .doesNotContain("\"sendAsked\"").doesNotContain("\"asked\"").doesNotContain("\"shown\"");
-            TaskSpec back = strict.readValue(bytes, TaskSpec.class);
+            // Build order step 75: a request with no earlier values leaves them out of its bytes, and the store reads
+            // them back as none (TaskStore fills the field before its strict read), so its bytes stay as before.
+            assertThat(tree.has("earlier")).isFalse();
+            ((ObjectNode) tree).putNull("earlier");
+            TaskSpec back = strict.treeToValue(tree, TaskSpec.class);
             assertThat(back).isEqualTo(s);
             assertThat(CanonicalJson.bytes(back)).isEqualTo(bytes);
+        }
+
+        @Test
+        @DisplayName("build order step 75: a request with earlier values keeps them, each with its message, and reads "
+                + "back to the same record with nothing filled in")
+        void earlierRoundTrip() throws Exception {
+            Clause read = new Clause(null, Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(AI202),
+                    null, null, null, null, List.of(), List.of(), null, null);
+            TaskSpec s = new TaskSpec(List.of(read), List.of(), List.of(), List.of(), MODEL)
+                    .withEarlier(List.of(new EarlierValue("BA 117", "6f1c2a8e-3b7d-4c55-9a10-2e4b6d8f0a13", 1_766_300_000L)));
+            byte[] bytes = CanonicalJson.bytes(s);
+            JsonNode tree = strict.readTree(bytes);
+            assertThat(tree.fieldNames()).toIterable()
+                    .containsExactly("capture", "ceilings", "clauses", "earlier", "excluded", "offer");
+            assertThat(tree.get("earlier").get(0).fieldNames()).toIterable()
+                    .containsExactly("at", "request", "value");
+            TaskSpec back = strict.readValue(bytes, TaskSpec.class);
+            assertThat(back).isEqualTo(s);
+            assertThat(back.earlierValues()).extracting(EarlierValue::value).containsExactly("BA 117");
+            assertThat(CanonicalJson.bytes(back)).isEqualTo(bytes);
+            assertThat(s.withEarlier(List.of())).as("none again: left out again").isEqualTo(
+                    new TaskSpec(List.of(read), List.of(), List.of(), List.of(), MODEL));
         }
     }
 }

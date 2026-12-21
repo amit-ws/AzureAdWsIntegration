@@ -23,6 +23,7 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
@@ -243,6 +244,7 @@ class IntentFactsServiceTest {
             case NEWS -> NEWS_SCHEMA;
             case ORDER, CHANGE_SKILL -> ORDER_SCHEMA;
             case SEND, SEND_SKILL -> SEND_SCHEMA;
+            case SEND_QUOTE -> "{\"properties\":{\"to\":{},\"symbol\":{}}}";
             default -> null;
         };
     }
@@ -3397,6 +3399,171 @@ class IntentFactsServiceTest {
             }
         }
         return out;
+    }
+
+    // ── Earlier messages (build order step 75) ───────────────────────────────────────────────────────────────
+
+    /** A request with values the person named only in earlier messages of the chat. */
+    private static TaskSpec withEarlier(TaskSpec s, String... values) {
+        List<EarlierValue> e = new ArrayList<>();
+        for (String v : values) {
+            e.add(new EarlierValue(v, UUID.randomUUID().toString(), 1_766_300_000L));
+        }
+        return s.withEarlier(e);
+    }
+
+    /** An order for 10 AAPL, made under the current request. */
+    private Hop buyAapl() {
+        return tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 10));
+    }
+
+    /** A send whose label says which input carries a company (build order step 75). */
+    private static final String SEND_QUOTE = "outbox_send_quote";
+
+    private void labelSendQuote() {
+        fake.put(new ToolLabel(CapabilityType.TOOL, SEND_QUOTE, ToolEffect.SEND, "symbol", false, null, null, "to",
+                false, "n"));
+    }
+
+    /** Whether any of the rules that fire refuses the step, rather than asking the person. */
+    private static boolean denies(java.util.Set<String> firing) {
+        return IntentRules.ALL.stream().anyMatch(r -> firing.contains(r.id()) && r.kind() != IntentRules.Kind.ASK);
+    }
+
+    @Test
+    @DisplayName("Build order step 75: a change using a company the person named only in an earlier message of the chat "
+            + "goes on to every other check and asks, saying so; a company never named, or a request that couldn't be "
+            + "read, is refused as before")
+    void earlierValueChange() {
+        givenTask(withEarlier(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL), "AAPL"));
+        Map<String, Object> f = facts(buyAapl());
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, true)
+                .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true);
+        assertThat(blocking(f)).contains(IntentRules.CHANGE_NOT_CONFIRMED).doesNotContain(IntentRules.OFF_TASK);
+        assertThat(facts(tool(ORDER, args("symbol", "AAPL", "side", "SELL", "quantity", 10))))
+                .as("the other checks still apply").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
+        assertThat(facts(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 500))))
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
+        assertThat(facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 10))))
+                .as("never named").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
+
+        taskId = UUID.randomUUID();
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL));
+        assertThat(facts(buyAapl())).as("no earlier messages: as before").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
+
+        taskId = UUID.randomUUID();
+        givenTask(withEarlier(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "AAPL"),
+                "AAPL"));
+        assertThat(facts(buyAapl())).as("named in this message too").containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
+
+        taskId = UUID.randomUUID();
+        givenTask(withEarlier(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.FALLBACK), "AAPL"));
+        assertThat(facts(buyAapl())).as("a request that couldn't be read uses none")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
+    }
+
+    @Test
+    @DisplayName("Build order step 75: a send carrying a company the person named only in an earlier message, to the "
+            + "recipient they asked for, asks and says so; to anyone else, or with a company never named, it is refused")
+    void earlierValueSend() {
+        labelSendQuote();
+        givenTask(withEarlier(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"), "AAPL"));
+        Map<String, Object> f = facts(tool(SEND_QUOTE, args("to", "me", "symbol", "AAPL")));
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, true)
+                .containsEntry(IntentFacts.ANY_SEND, true);
+        assertThat(blocking(f)).contains(IntentRules.ANY_SEND).doesNotContain(IntentRules.OFF_TASK);
+        assertThat(facts(tool(SEND_QUOTE, args("to", "x@evil.example", "symbol", "AAPL"))))
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
+        assertThat(facts(tool(SEND_QUOTE, args("to", "me", "symbol", "MSFT"))))
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
+        assertThat(facts(tool(SEND_QUOTE, args("to", "me", "symbol", "TSLA"))))
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, false);
+    }
+
+    @Test
+    @DisplayName("Build order step 75: a read of a company the person named only in an earlier message is offered to "
+            + "add as any other, its card saying where it was named")
+    void earlierValueRead() {
+        givenTask(withEarlier(research("TSLA"), "AAPL"));
+        assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.EARLIER_VALUE, true);
+        assertThat(facts(tool(QUOTE, args("symbol", "MSFT")))).containsEntry(IntentFacts.ADD_OFFERED, true)
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.ADD_OFFERED, false)
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
+    }
+
+    @Test
+    @DisplayName("Build order step 75 (seeded property): on 400 changes and sends, values from earlier messages never "
+            + "let a step through without asking: a step that uses one asks the person, one refused without them that "
+            + "isn't refused with them uses one, and a step let through with them was let through without them")
+    void earlierNeverSilent() {
+        labelSendQuote();
+        Random random = new Random(750075);
+        String[] companies = {"TSLA", "AAPL", "MSFT", "F", "GM"};
+        int used = 0;
+        for (int i = 0; i < 400; i++) {
+            boolean readable = random.nextInt(5) > 0;
+            List<String> named = new ArrayList<>();
+            List<String> earlier = new ArrayList<>();
+            for (String c : companies) {
+                int r = random.nextInt(3);
+                if (r == 0 && readable) {
+                    named.add(c);
+                } else if (r == 1) {
+                    earlier.add(c);
+                }
+            }
+            boolean change = random.nextBoolean();
+            CaptureMethod method = readable ? CaptureMethod.MODEL : CaptureMethod.FALLBACK;
+            TaskSpec base = change
+                    ? spec(TaskMode.WRITE, false, random.nextBoolean() ? "BUY" : null,
+                            random.nextBoolean() ? "10" : null, false, null, method, named.toArray(String[]::new))
+                    : spec(TaskMode.READ, false, null, null, true, "me", method, named.toArray(String[]::new));
+            String company = companies[random.nextInt(companies.length)];
+            Map<String, Object> input = change
+                    ? args("symbol", company, "side", random.nextBoolean() ? "BUY" : "SELL", "quantity", 10)
+                    : args("to", random.nextBoolean() ? "me" : "x@evil.example", "symbol", company);
+            String name = change ? ORDER : SEND_QUOTE;
+            // Each request under a task of its own, the step made under it (its reference and seal name the task).
+            taskId = UUID.randomUUID();
+            givenTask(base);
+            java.util.Set<String> before = blocking(facts(tool(name, input)));
+            taskId = UUID.randomUUID();
+            givenTask(withEarlier(base, earlier.toArray(String[]::new)));
+            Hop step = tool(name, input);
+            Map<String, Object> now = facts(step);
+            java.util.Set<String> after = blocking(now);
+            String what = base.mode() + " " + named + " earlier " + earlier + " " + step.arguments();
+            if (Boolean.TRUE.equals(now.get(IntentFacts.EARLIER_VALUE))) {
+                used++;
+                assertThat(earlier).as(what).contains(company);
+                assertThat(after).as(what).containsAnyOf(IntentRules.CHANGE_NOT_CONFIRMED, IntentRules.ANY_SEND);
+                assertThat(denies(after)).as(what).isFalse();
+            }
+            if (denies(before) && !denies(after)) {
+                assertThat(now).as(what).containsEntry(IntentFacts.EARLIER_VALUE, true);
+            }
+            if (after.isEmpty()) {
+                assertThat(before).as(what).isEmpty();
+            }
+        }
+        assertThat(used).as("cases that used a value from an earlier message").isGreaterThan(20);
+    }
+
+    @Test
+    @DisplayName("step 75: a step on task may use values from earlier messages; one off task never does")
+    void offTaskUsesNoEarlierValue() {
+        assertThat(IntentFactsService.OffTask.EARLIER.off()).isFalse();
+        assertThat(IntentFactsService.OffTask.EARLIER.earlier()).isTrue();
+        assertThat(IntentFactsService.OffTask.ON.earlier()).isFalse();
+        assertThatThrownBy(() -> new IntentFactsService.OffTask(true, null, Map.of(), true))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(IntentFactsService.OffTask.add(Map.of("GM", "GM"), true).earlier()).isTrue();
     }
 
     @Test

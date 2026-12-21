@@ -951,7 +951,10 @@ public class ApprovalService {
         TaskEnvelope task = w != null ? requestOf(first, now) : null;
         card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
         card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
-        card.put("warnings", warnings(env, true, said)); // adding a value raises the allowance: no allowance warning
+        // adding a value raises the allowance: no allowance warning
+        List<String> warned = warnings(env, true, said);
+        earlierWarning(earlierNamed(task, shown, task != null ? kindsOf(task) : null), said, warned);
+        card.put("warnings", warned);
         card.put("answers", List.of("approve", "reject"));
         card.put("canRun", true);
         card.put("note", null);
@@ -1539,7 +1542,11 @@ public class ApprovalService {
         // can tell whether it holds. Only on their own card, never in a record or a reason.
         card.put("conditions", h.card() == HoldCard.CONDITION && task != null ? conditions(task.task(), effect(env),
                 held != null ? held.label() : null, r != null ? r.args() : null, cardKinds) : null);
-        card.put("warnings", warnings(env, question, said));
+        List<String> warned = warnings(env, question, said);
+        // Build order step 75: values the person named only in an earlier message are restated, never used silently.
+        earlierWarning(earlierNamed(task, held != null && held.label() != null && values != null
+                ? held.label().targets(values) : List.of(), cardKinds), said, warned);
+        card.put("warnings", warned);
         Map<String, Object> retype = null;
         if (needsRetype(env) && r != null && r.args() != null && r.args().get(env.retypeArg()) != null) {
             retype = new LinkedHashMap<>();
@@ -1762,6 +1769,41 @@ public class ApprovalService {
             case ADD -> w.text(WordingKey.CARD_ADD);
             case POLICY -> "An approval rule asks you to confirm this action";
         };
+    }
+
+    /**
+     * Build order step 75: the values among a card's own that its request has only from the person's earlier messages
+     * in the conversation, in the card's order, each once: what the card restates. Empty for a request with none.
+     */
+    static List<String> earlierNamed(TaskEnvelope task, List<String> cardValues, DoorKinds kinds) {
+        if (task == null || task.task() == null || cardValues == null || cardValues.isEmpty()) {
+            return List.of();
+        }
+        List<com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue> earlier = task.task().earlierValues();
+        if (earlier.isEmpty()) {
+            return List.of();
+        }
+        DoorKinds k = kinds != null ? kinds : DoorKinds.NONE;
+        List<String> out = new ArrayList<>();
+        for (String v : cardValues) {
+            if (v == null || out.contains(v)) {
+                continue;
+            }
+            for (com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue e : earlier) {
+                if (k.same(DoorKinds.TARGET, v, e.value())) {
+                    out.add(v);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Adds the earlier-message warning, first, when a card restates values from earlier messages (step 75). */
+    private static void earlierWarning(List<String> earlier, Wording w, List<String> warned) {
+        if (!earlier.isEmpty()) {
+            warned.add(0, w.text(WordingKey.CARD_EARLIER_VALUE, Map.of("values", joined(earlier))));
+        }
     }
 
     private static List<String> warnings(HoldEnvelope env, boolean question, Wording w) {

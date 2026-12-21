@@ -138,6 +138,13 @@ public final class IntentFacts {
      * a request read before typed text was marked.
      */
     public static final String PASTED_VALUE = "intentPastedValue";
+    /**
+     * The step uses a value of the door's kind for what a request is about that the person named only in an earlier
+     * message of the same conversation, at the same door, not in the request's own (build order step 75). Such a value
+     * is context, never used silently: a change or a send that uses it goes on to every other check and always asks the
+     * person, whose card restates it; a read offers it to add. False for a request with no earlier messages.
+     */
+    public static final String EARLIER_VALUE = "intentEarlierValue";
 
     private static final Set<String> NAMES = readNames();
 

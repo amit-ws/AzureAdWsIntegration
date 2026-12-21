@@ -55,14 +55,14 @@ class PackFileTest {
     void financePackLoads() throws Exception {
         PackFile p = PackFile.read(finance());
         assertThat(p.name()).isEqualTo("finance");
-        assertThat(p.packVersion()).isEqualTo(8);
-        assertThat(p.source()).isEqualTo("pack:finance/8");
+        assertThat(p.packVersion()).isEqualTo(9);
+        assertThat(p.source()).isEqualTo("pack:finance/9");
         Map<PackSection, Integer> counts = new EnumMap<>(PackSection.class);
         p.items().forEach(i -> counts.merge(i.section(), 1, Integer::sum));
         assertThat(counts).containsEntry(PackSection.KIND, 3).containsEntry(PackSection.ACTION, 3)
-                .containsEntry(PackSection.FORM, 3).containsEntry(PackSection.WORDING, 42)
+                .containsEntry(PackSection.FORM, 3).containsEntry(PackSection.WORDING, 43)
                 .containsEntry(PackSection.LIMIT, 6).containsEntry(PackSection.APPROVAL, 2)
-                .doesNotContainKey(PackSection.RELATION);
+                .containsEntry(PackSection.SUGGESTION, 4).doesNotContainKey(PackSection.RELATION);
         assertThat(p.items().stream().filter(i -> i.section() == PackSection.FORM)
                 .map(i -> i.body().path("part").asText())).containsExactlyInAnyOrder("read", "change", "send");
 
@@ -302,6 +302,49 @@ class PackFileTest {
         assertThatThrownBy(() -> PackFile.read(edit(desk, r -> body(r, "RELATION", "found-tickets")
                 .put("returns", "invoice"))))
                 .hasMessage("Item RELATION found-tickets: the kind \"invoice\" isn't a kind of this pack.");
+    }
+
+    @Test
+    @DisplayName("Build order step 75: a suggestion is one line of at most 300 characters with no space around it, "
+            + "and an optional note of at most 80; a pack has at most 6")
+    void suggestions() {
+        PackFile p = PackFile.read(finance());
+        assertThat(p.items().stream().filter(i -> i.section() == PackSection.SUGGESTION).map(PackFile.Item::key))
+                .containsExactly("research-one", "compare-two", "latest-news", "price-check");
+        assertThat(item(p, PackSection.SUGGESTION, "research-one").body().path("text").asText())
+                .isEqualTo("Research AAPL: latest price, key financials and recent news");
+
+        refusedEdit(r -> body(r, "SUGGESTION", "latest-news").put("text", " What is new on TSLA?"),
+                "Item SUGGESTION latest-news: \"text\" must not start or end with a space.");
+        refusedEdit(r -> body(r, "SUGGESTION", "latest-news").put("text", "x".repeat(301)),
+                "Item SUGGESTION latest-news: \"text\" must be 1 to 300 characters on one line.");
+        refusedEdit(r -> body(r, "SUGGESTION", "latest-news").put("text", "two\nlines"),
+                "Item SUGGESTION latest-news: \"text\" must be 1 to 300 characters on one line.");
+        refusedEdit(r -> body(r, "SUGGESTION", "latest-news").remove("text"),
+                "Item SUGGESTION latest-news needs \"text\".");
+        refusedEdit(r -> body(r, "SUGGESTION", "latest-news").put("note", "n".repeat(81)),
+                "Item SUGGESTION latest-news: \"note\" must be 1 to 80 characters on one line.");
+        assertThatThrownBy(() -> PackFile.read(edit(finance(), r -> body(r, "SUGGESTION", "latest-news")
+                .put("icon", "star")))).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("SUGGESTION latest-news");
+        assertThat(PackFile.read(edit(finance(), r -> body(r, "SUGGESTION", "latest-news").remove("note"))).items())
+                .as("the note is optional").hasSize(p.items().size());
+        assertThat(PackFile.read(edit(finance(), r -> body(r, "SUGGESTION", "latest-news").remove("place"))).items())
+                .as("the place in the list is optional").hasSize(p.items().size());
+        for (Object bad : new Object[]{0, 100, "1", 1.5}) {
+            refusedEdit(r -> body(r, "SUGGESTION", "latest-news").set("place",
+                    new ObjectMapper().valueToTree(bad)),
+                    "Item SUGGESTION latest-news: \"place\" must be a whole number from 1 to 99.");
+        }
+
+        refused(edit(finance(), r -> {
+            ArrayNode list = (ArrayNode) r.path("items");
+            for (int i = 0; i < 3; i++) {
+                ObjectNode more = list.addObject();
+                more.put("section", "SUGGESTION").put("key", "more-" + i).put("title", "More " + i);
+                more.putObject("body").put("text", "What is the latest news on MSFT " + i + "?");
+            }
+        }), "The pack has more than 6 suggestions.");
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────────────────────────────────

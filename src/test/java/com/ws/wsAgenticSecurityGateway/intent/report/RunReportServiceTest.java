@@ -657,6 +657,115 @@ class RunReportServiceTest {
         verify(tasks, org.mockito.Mockito.times(1)).findSeal(TASK, TENANT);
     }
 
+    // ── Build order step 75: earlier messages, cut messages and suggestions ─────────────────────────────────
+
+    @Test
+    @DisplayName("Build order step 75: a cut message's line says how long it was and what of it was read; a suggestion's "
+            + "says it counted as typed, never which one; a length that isn't longer than what was read is left out")
+    void cutAndSuggestionShown() {
+        assertThat(typedOf(typedJson("{\"cutFrom\":5000,\"marks\":\"MARKED\",\"pasted\":1,\"pastedParts\":1,"
+                + "\"typed\":14}"))).containsEntry("cutFrom", 5000).containsEntry("suggestion", false)
+                .containsEntry("text", "The message was too long to read whole (5,000 characters), so it was cut to the "
+                        + "parts the person typed (14 characters), which were read for the request. 1 pasted part "
+                        + "informed the assistant but decided nothing.");
+        assertThat(typedOf(typedJson("{\"cutFrom\":5000,\"marks\":\"MARKED\",\"pasted\":1,\"pastedParts\":1,"
+                + "\"typed\":0}"))).containsEntry("text", "The message was too long to read whole (5,000 characters), "
+                + "and nothing in it was typed: it informed the assistant but decided nothing.");
+        assertThat(typedOf(typedJson("{\"cutFrom\":5000,\"marks\":\"NOT_MARKED\",\"pasted\":1,\"pastedParts\":1,"
+                + "\"typed\":0}"))).containsEntry("text", "The message was too long to read whole (5,000 characters), "
+                + "and the app didn't say what the person typed, so it counted as pasted text throughout: it informed "
+                + "the assistant but decided nothing.");
+        assertThat(typedOf(typedJson("{\"cutFrom\":5000,\"marks\":\"UNREADABLE\",\"pasted\":1,\"pastedParts\":1,"
+                + "\"typed\":0}"))).extractingByKey("text").asString()
+                .startsWith("The message was too long to read whole (5,000 characters), and the app's marks");
+        Map<String, Object> chip = typedOf(typedJson("{\"marks\":\"MARKED\",\"pasted\":0,\"pastedParts\":0,"
+                + "\"suggestion\":\"research-one\",\"typed\":59}"));
+        assertThat(chip).containsEntry("suggestion", true).containsEntry("cutFrom", null)
+                .containsEntry("text", "The message was one of the app's suggestions from the door's config pack, sent "
+                        + "word for word, so it counted as typed.");
+        assertThat(chip.values()).doesNotContain("research-one");
+        assertThat(typedOf(typedJson("{\"cutFrom\":60,\"marks\":\"MARKED\",\"pasted\":40,\"pastedParts\":2,"
+                + "\"typed\":20}"))).as("not longer than what was read").containsEntry("cutFrom", null)
+                .containsEntry("text", "Only the typed part of the message (20 characters) was read for the request. "
+                        + "2 pasted parts (40 characters) informed the assistant but decided nothing.");
+    }
+
+    private static String earlierJson(String earlier) {
+        return sealedJson(null).replace("\"task\":{\"clauses\"", "\"task\":{\"earlier\":" + earlier
+                + ",\"clauses\"");
+    }
+
+    private static Map<String, Object> earlierOf(String json) {
+        return RunReportService.earlier(json, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json));
+    }
+
+    @Test
+    @DisplayName("Build order step 75: the run's request lists the values it kept from the person's earlier messages, "
+            + "with a line saying they were context only; nothing when it kept none or they can't be read")
+    void earlierShown() {
+        String from = UUID.randomUUID().toString();
+        String json = earlierJson("[{\"at\":1766300000,\"request\":\"" + from + "\",\"value\":\"AAPL\"},"
+                + "{\"at\":1766300000,\"request\":\"" + from + "\",\"value\":\"MSFT\"}]");
+        assertThat(earlierOf(json)).containsEntry("values", List.of("AAPL", "MSFT")).containsEntry("text",
+                "From the person's earlier messages in the chat: AAPL, MSFT. Kept as context only: a step that uses "
+                        + "one is restated to the person before it runs.");
+        assertThat(earlierOf(sealedJson(null))).as("none kept").isNull();
+        assertThat(earlierOf(earlierJson("[]"))).isNull();
+        assertThat(earlierOf(earlierJson("[{\"value\":5},{\"value\":\" \"}]"))).as("nothing readable").isNull();
+        assertThat(earlierOf(earlierJson("[{\"value\":5},{\"value\":\"GM\"}]"))).containsEntry("values",
+                List.of("GM"));
+        StringBuilder many = new StringBuilder("[");
+        for (int i = 0; i < 12; i++) {
+            many.append(i > 0 ? "," : "").append("{\"value\":\"V").append(i).append("\"}");
+        }
+        assertThat((List<?>) earlierOf(earlierJson(many.append("]").toString())).get("values")).hasSize(10);
+        assertThat(RunReportService.earlier(json, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(
+                json + " "))).as("bytes that no longer match their fingerprint").isNull();
+    }
+
+    @Test
+    @DisplayName("Build order step 75: a step that used a value from an earlier message is marked; its card restated "
+            + "it when the step waited for the person")
+    void earlierValueMarked() throws IOException {
+        for (boolean earlier : new boolean[]{true, false}) {
+            Stored s = stored("on-order-held");
+            for (GatewayAuditLog r : s.byCorrelation()) {
+                JsonNode attrs = r.getRequestPayload() == null ? null : r.getRequestPayload().get("customAttributes");
+                if (attrs instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.has("intentReason")) {
+                    o.put("intentEarlierValue", earlier);
+                }
+            }
+            given(run("WATCH"), s);
+            Map<String, Object> held = step(service.report(run("WATCH")), "corr-02-order");
+            assertThat(held).containsEntry("earlierValue", earlier);
+            assertThat(held.get("earlierText")).isEqualTo(earlier ? "It used a value the person named only in an "
+                    + "earlier message of the chat, so its card restated it before anything ran." : null);
+        }
+        assertThat(RunTexts.earlierValue(true, "ALLOW"))
+                .isEqualTo("It used a value the person named only in an earlier message of the chat.");
+        assertThat(RunTexts.earlierValue(false, "REQUIRE_APPROVAL")).isNull();
+    }
+
+    @Test
+    @DisplayName("Build order step 75: the report carries the earlier values under the request, from the same stored "
+            + "request as its seal")
+    void earlierInReport() throws IOException {
+        given(run("ON"), stored("on-lookup-sent"));
+        String json = earlierJson("[{\"at\":1766300000,\"request\":\"" + UUID.randomUUID() + "\",\"value\":"
+                + "\"AAPL\"}]");
+        IntentTaskRepository.SealView view = mock(IntentTaskRepository.SealView.class);
+        when(view.getTaskJson()).thenReturn(json);
+        when(view.getTaskS256()).thenReturn(com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json));
+        when(view.getKeyId()).thenReturn(SEAL_KEY);
+        when(tasks.findSeal(TASK, TENANT)).thenReturn(Optional.of(view));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> request = (Map<String, Object>) service.report(run("ON")).get("request");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> earlier = (Map<String, Object>) request.get("earlier");
+        assertThat(earlier).containsEntry("values", List.of("AAPL"));
+        verify(tasks, org.mockito.Mockito.times(1)).findSeal(TASK, TENANT);
+    }
+
     @Test
     @DisplayName("a refused step no intent rule decided gets the code the person's step list and the Audit page use "
             + "(build order step 52): an administrator's policy, no policy, a check that couldn't finish; an allowed "

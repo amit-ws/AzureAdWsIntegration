@@ -12,12 +12,18 @@ import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
+import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
+import com.ws.wsAgenticSecurityGateway.intent.model.TypedWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
@@ -38,10 +44,12 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
 
@@ -219,6 +227,75 @@ public class FrontDoorTaskBinder {
         }
     }
 
+    /** The most of the person's earlier messages a request takes values from (build order step 75). */
+    static final int MOST_EARLIER_MESSAGES = 5;
+    /** The most earlier values a request keeps (build order step 75). */
+    static final int MOST_EARLIER_VALUES = 10;
+
+    /**
+     * Build order step 75: the values the person typed in their earlier messages of this conversation at this door, made
+     * in the last day, newest first: what each earlier request asked about, read from what the person typed, from
+     * their last {@value #MOST_EARLIER_MESSAGES} such messages, at most {@value #MOST_EARLIER_VALUES} values, each once.
+     * A value this request names or leaves out isn't one (it was said again, or ruled out), nor is one the door's kind
+     * for what a request is about no longer reads, and an earlier message read before typed text was marked, or with
+     * nothing typed in it, gives none. Never throws: when the earlier requests can't be read, there are none.
+     */
+    private List<EarlierValue> earlierValues(String tenant, String sub, String idp, String azp, String conversation,
+                                             Long sentAt, String turnId, TaskSpec spec, DoorKinds kinds) {
+        try {
+            DoorKinds k = kinds != null ? kinds : DoorKinds.NONE;
+            Set<String> said = new HashSet<>();
+            for (TaskTarget t : spec.targets()) {
+                String key = t != null && t.value() != null ? k.key(DoorKinds.TARGET, t.value()) : null;
+                if (key != null) {
+                    said.add(key);
+                }
+            }
+            if (spec.excluded() != null) {
+                for (ExcludedValue x : spec.excluded()) {
+                    if (x != null && x.value() != null) {
+                        String key = k.readAsWritten(DoorKinds.TARGET, x.value()).map(r -> r.key())
+                                .orElseGet(() -> k.key(DoorKinds.TARGET, x.value()));
+                        if (key != null) {
+                            said.add(key);
+                        }
+                    }
+                }
+            }
+            Instant now = Instant.now();
+            Map<String, EarlierValue> out = new LinkedHashMap<>();
+            int messages = 0;
+            for (StoredTask t : taskStore.earlierInConversation(tenant, sub, idp, azp, conversation, sentAt, turnId,
+                    now.minus(NewerMessageService.LOOK_BACK), now)) {
+                TaskSpec before = t.envelope().task();
+                TypedWords typed = before != null && before.capture() != null ? before.capture().typed() : null;
+                if (typed == null || typed.marks() != TypedWords.Marks.MARKED || typed.typed() == 0) {
+                    continue;
+                }
+                if (++messages > MOST_EARLIER_MESSAGES) {
+                    break;
+                }
+                Long sent = t.envelope().seal() != null ? t.envelope().seal().sentAt() : null;
+                long at = sent != null ? Math.max(1L, sent / 1000L) : t.envelope().iat();
+                for (TaskTarget v : before.targets()) {
+                    String key = v != null && v.value() != null ? k.key(DoorKinds.TARGET, v.value()) : null;
+                    if (key == null || said.contains(key) || out.containsKey(key)) {
+                        continue;
+                    }
+                    out.put(key, new EarlierValue(v.value(), t.id().toString(), at));
+                    if (out.size() >= MOST_EARLIER_VALUES) {
+                        return List.copyOf(out.values());
+                    }
+                }
+            }
+            return List.copyOf(out.values());
+        } catch (RuntimeException e) {
+            log.warn("Front door: the person's earlier messages in the conversation couldn't be read ({}); the request "
+                    + "has no earlier values", e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
     /** Stops the turn's request if the person pressed Stop before it existed (M1). Never throws. */
     private void applyPendingStop(String tenant, String sub, String idp, String azp, String turnId) {
         RequestStopService s = stops;
@@ -326,8 +403,13 @@ public class FrontDoorTaskBinder {
             DoorLimits doorLimits = kf != null ? kf.limitsForDoor(tenant, azp) : null;
             int namedMost = doorLimits != null ? doorLimits.namedMost() : 0;
             // Build order step 74: only what the person typed is read; pasted parts are blanked, and a message the
-            // app didn't mark counts as pasted throughout.
-            SegmentMarks marks = SegmentMarks.read(attrs.get(RequestAttributeKeys.UTTERANCE_MARKS), words.words());
+            // app didn't mark counts as pasted throughout. Build order step 75: a message that is one of the door's
+            // suggestions in force, word for word, counts as typed (an admin approved its words).
+            Optional<PackStore.Suggestion> suggestion = p != null ? p.suggestionFor(tenant, azp, words.words())
+                    : Optional.empty();
+            SegmentMarks marks = suggestion.isPresent()
+                    ? SegmentMarks.suggestion(words.words(), suggestion.get().key())
+                    : SegmentMarks.read(attrs.get(RequestAttributeKeys.UTTERANCE_MARKS), words.words());
             IntentCaptureService.CaptureResult captured = captureService.captureTyped(marks, forms, doorKinds,
                     namedMost);
             long captureMs = Math.max(0L, (System.nanoTime() - captureStart) / 1_000_000L);
@@ -339,9 +421,16 @@ public class FrontDoorTaskBinder {
             // build order step 72 also the conversation the console turn belongs to and when its message came.
             Long sentAt = conversation != null && attrs.get(RequestAttributeKeys.MESSAGE_AT) instanceof Long at
                     && at > 0 ? at : null;
+            // Build order step 75: what the person typed in their earlier messages of the conversation, as context the
+            // request keeps; a step that would use it is restated on a card, never run silently. A request that
+            // couldn't be read keeps none: nothing it asked for can be read, so nothing earlier can stand in for it.
+            boolean read = captured.spec().capture() != null
+                    && captured.spec().capture().method() != CaptureMethod.FALLBACK;
+            TaskSpec spec = conversation != null && read ? captured.spec().withEarlier(earlierValues(tenant, sub, idp,
+                    azp, conversation, sentAt, words.turnId(), captured.spec(), doorKinds)) : captured.spec();
             TaskStore.Created made = taskStore.createTask(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
                     str(attrs.get(RequestAttributeKeys.USER_IDENTITY)), words.turnId(), words.words(),
-                    captured.spec(), traceHint, capturedIn == IntentMode.WATCH,
+                    spec, traceHint, capturedIn == IntentMode.WATCH,
                     (int) Math.min(Integer.MAX_VALUE, captureMs), capturedIn.name(), TaskEnvelope.Source.PERSON,
                     doorId(tenant, azp), conversation, sentAt, captureService.formDigest(forms, namedMost)),
                     Instant.now());

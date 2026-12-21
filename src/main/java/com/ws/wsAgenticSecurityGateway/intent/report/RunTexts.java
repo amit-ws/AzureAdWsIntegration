@@ -410,6 +410,39 @@ final class RunTexts {
      * as pasted, null when all of it was typed (or the request kept nothing about it).
      */
     static String typedLine(String marks, int typed, int pasted, int parts) {
+        return typedLine(marks, typed, pasted, parts, 0, false);
+    }
+
+    /**
+     * Build order step 75: as {@link #typedLine(String, int, int, int)}, for a message that was cut to the parts the
+     * person typed because it was too long to read whole ({@code cutFrom} characters; 0 when it wasn't), or that was one
+     * of the app's suggestions from the door's config pack, sent word for word.
+     */
+    static String typedLine(String marks, int typed, int pasted, int parts, int cutFrom, boolean suggestion) {
+        if (suggestion && "MARKED".equals(marks)) {
+            return "The message was one of the app's suggestions from the door's config pack, sent word for word, so "
+                    + "it counted as typed.";
+        }
+        if (cutFrom > 0) {
+            String whole = "The message was too long to read whole (" + count(cutFrom, "character") + ")";
+            if ("NOT_MARKED".equals(marks)) {
+                return whole + ", and the app didn't say what the person typed, so it counted as pasted text "
+                        + "throughout: it informed the assistant but decided nothing.";
+            }
+            if ("UNREADABLE".equals(marks)) {
+                return whole + ", and the app's marks of what the person typed couldn't be read, so it counted as "
+                        + "pasted text throughout: it informed the assistant but decided nothing.";
+            }
+            if ("MARKED".equals(marks)) {
+                if (typed == 0) {
+                    return whole + ", and nothing in it was typed: it informed the assistant but decided nothing.";
+                }
+                return whole + ", so it was cut to the parts the person typed (" + count(typed, "character")
+                        + "), which were read for the request. " + count(parts, "pasted part") + " informed the "
+                        + "assistant but decided nothing.";
+            }
+            return null;
+        }
         if ("NOT_MARKED".equals(marks)) {
             return "The app didn't say what the person typed, so the whole message counted as pasted text: it "
                     + "informed the assistant but decided nothing.";
@@ -430,8 +463,29 @@ final class RunTexts {
                 + "decided nothing.";
     }
 
+    /**
+     * Build order step 75: a step that used a value the person named only in an earlier message of the chat, and, when
+     * it waited for the person, that its card restated it. Null for any other step.
+     */
+    static String earlierValue(boolean earlier, String decision) {
+        if (!earlier) {
+            return null;
+        }
+        return "REQUIRE_APPROVAL".equals(decision)
+                ? "It used a value the person named only in an earlier message of the chat, so its card restated it "
+                + "before anything ran."
+                : "It used a value the person named only in an earlier message of the chat.";
+    }
+
+    /** Build order step 75: the values a request kept from the person's earlier messages, in a line. */
+    static String earlierLine(List<String> values) {
+        return "From the person's earlier messages in the chat: " + String.join(", ", values) + ". Kept as context "
+                + "only: a step that uses one is restated to the person before it runs.";
+    }
+
+    /** A count in words, grouped by thousands as the other report lines are: "1 character", "6,427 characters". */
     private static String count(int n, String one) {
-        return n + " " + one + (n == 1 ? "" : "s");
+        return String.format(Locale.ROOT, "%,d", n) + " " + one + (n == 1 ? "" : "s");
     }
 
     /** A hold, in a line. */

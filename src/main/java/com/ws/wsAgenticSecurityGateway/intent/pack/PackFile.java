@@ -47,6 +47,12 @@ public final class PackFile {
     public static final int MAX_BODY_BYTES = 8192;
     /** The most labels one item may rely on. */
     public static final int MAX_NEEDS = 10;
+    /** The most suggestions a pack may have (build order step 75): an app shows a few under its message box. */
+    public static final int MAX_SUGGESTIONS = 6;
+    /** The longest suggestion, in characters: one short message. */
+    public static final int MAX_SUGGESTION_TEXT = 300;
+    /** The highest place in the list a suggestion may name (build order step 75). */
+    public static final int MAX_SUGGESTION_PLACE = 99;
 
     /** The parts of a request today's reader writes: what it reads, a change it makes, a send. */
     public static final Set<String> PARTS = Set.of("read", "change", "send");
@@ -195,6 +201,9 @@ public final class PackFile {
                 throw new IllegalArgumentException("Item " + where(item) + " appears twice.");
             }
             items.add(item);
+        }
+        if (keys.getOrDefault(PackSection.SUGGESTION, Set.of()).size() > MAX_SUGGESTIONS) {
+            throw new IllegalArgumentException("The pack has more than " + MAX_SUGGESTIONS + " suggestions.");
         }
         checkReferences(items, keys);
         return new PackFile(name, pv.intValue(), about, items);
@@ -437,6 +446,17 @@ public final class PackFile {
                     throw new IllegalArgumentException(at + " needs the kind of value the tool returns.");
                 }
                 line(b, "field", at, 128, true);
+            }
+            case SUGGESTION -> {
+                // Build order step 75: the message it fills in, on one line, an optional short line under its title,
+                // and an optional place in the list (lowest first; those without one come after, by key).
+                onlyFields(b, at, Set.of("text", "note", "place"));
+                line(b, "text", at, MAX_SUGGESTION_TEXT, true);
+                if (!b.get("text").textValue().equals(b.get("text").textValue().strip())) {
+                    throw new IllegalArgumentException(at + ": \"text\" must not start or end with a space.");
+                }
+                line(b, "note", at, 80, false);
+                whole(b, "place", at, 1, MAX_SUGGESTION_PLACE, false);
             }
         }
     }

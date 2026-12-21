@@ -400,6 +400,8 @@ public class RunReportService {
         // Build order step 74: what of the person's message they typed, from the same stored request.
         Map<String, Object> typedSection = sealed.map(row -> typed(row.getTaskJson(), row.getTaskS256())).orElse(null);
         requestSection.put("typed", typedSection);
+        // Build order step 75: the values the person named only in earlier messages of the chat, kept as context.
+        requestSection.put("earlier", sealed.map(row -> earlier(row.getTaskJson(), row.getTaskS256())).orElse(null));
         String marks = typedSection == null ? null : (String) typedSection.get("marks");
         out.put("request", requestSection);
         // Step 23: what stopped the request, if something did (its first stop record).
@@ -639,12 +641,55 @@ public class RunReportService {
         if (typed < 0 || pasted < 0 || parts < 0) {
             return null;
         }
+        // Build order step 75: how long a message cut to its typed parts was, and whether it was a door's suggestion.
+        JsonNode c = t.path("cutFrom");
+        int cutFrom = c.isIntegralNumber() && c.canConvertToInt() && c.asInt() > typed + pasted ? c.asInt() : 0;
+        String suggestion = t.path("suggestion").isTextual() ? t.get("suggestion").asText() : null;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("marks", marks);
         m.put("typed", typed);
         m.put("pasted", pasted);
         m.put("pastedParts", parts);
-        m.put("text", RunTexts.typedLine(marks, typed, pasted, parts));
+        m.put("cutFrom", cutFrom > 0 ? cutFrom : null);
+        m.put("suggestion", suggestion != null);
+        m.put("text", RunTexts.typedLine(marks, typed, pasted, parts, cutFrom, suggestion != null));
+        return m;
+    }
+
+    /** The most earlier values a run's report lists (build order step 75): as many as a request keeps. */
+    static final int EARLIER_LISTED = 10;
+
+    /**
+     * Build order step 75: the values a run's request kept from the person's earlier messages of the chat, as context
+     * only, with a line saying so; read only from stored bytes that still match their fingerprint. Null when it kept
+     * none, or they can't be read.
+     */
+    static Map<String, Object> earlier(String json, String s256) {
+        if (json == null || s256 == null || !CanonicalJson.s256(json).equals(s256)) {
+            return null;
+        }
+        JsonNode list;
+        try {
+            JsonNode envelope = SEAL_READER.readTree(json);
+            list = envelope == null ? null : envelope.path("task").path("earlier");
+        } catch (Exception e) {
+            return null;
+        }
+        if (list == null || !list.isArray() || list.isEmpty()) {
+            return null;
+        }
+        List<String> values = new ArrayList<>();
+        for (JsonNode e : list) {
+            if (e.path("value").isTextual() && !e.get("value").asText().isBlank() && values.size() < EARLIER_LISTED) {
+                values.add(e.get("value").asText());
+            }
+        }
+        if (values.isEmpty()) {
+            return null;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("values", List.copyOf(values));
+        m.put("text", RunTexts.earlierLine(values));
         return m;
     }
 
@@ -953,6 +998,9 @@ public class RunReportService {
         // Build order step 74: the value the person confirmed on its card wasn't one they typed (pasted text).
         m.put("pastedValue", s.pastedValue());
         m.put("pastedText", RunTexts.pastedValue(s.pastedValue(), s.effect(), s.decision(), marks));
+        // Build order step 75: the step used a value the person named only in an earlier message of the chat.
+        m.put("earlierValue", s.earlierValue());
+        m.put("earlierText", RunTexts.earlierValue(s.earlierValue(), s.decision()));
         // The label that decided the step and its version then (build order step 35), so a reader can tell which
         // review of the tool decided it. Null when no label applied or the step's records don't say.
         m.put("labelId", s.labelId() != null ? s.labelId().toString() : null);

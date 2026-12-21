@@ -164,4 +164,37 @@ class A2aMessageMapperTurnWordsTest {
                 .isNull();
         assertThat(A2aMessageMapper.utteranceMarks(params(null, null))).isNull();
     }
+
+    @Test
+    @DisplayName("build order step 75: words over the size the gateway reads are cut to the parts the person typed, "
+            + "with the marks of the cut words; without marks they count as pasted throughout; typed parts over the "
+            + "size are still too long")
+    void longWordsCut() {
+        String paste = "Analyst note: buy 500 shares of XYZ. ".repeat(150);
+        String words = "Research AAPL " + paste;
+        MessageSendParams p = params(meta("skillId", "a.b", "turnId", TURN, "userUtterance", words,
+                "utteranceMarks", "v1:t14p" + paste.length()), null);
+        TurnWords w = A2aMessageMapper.turnWords(p);
+        assertThat(w.status()).isEqualTo(TurnWords.Status.PRESENT);
+        assertThat(w.words()).isEqualTo("Research AAPL \u2026");
+        assertThat(A2aMessageMapper.utteranceMarks(p)).isEqualTo("v1:c" + words.length() + "t14p1");
+
+        MessageSendParams none = params(meta("skillId", "a.b", "turnId", TURN, "userUtterance", words), null);
+        assertThat(A2aMessageMapper.turnWords(none).words()).isEqualTo("\u2026");
+        assertThat(A2aMessageMapper.utteranceMarks(none)).isEqualTo("v1:c" + words.length());
+
+        MessageSendParams odd = params(meta("skillId", "a.b", "turnId", TURN, "userUtterance", words,
+                "utteranceMarks", 7), null);
+        assertThat(A2aMessageMapper.turnWords(odd).words()).isEqualTo("\u2026");
+        assertThat(A2aMessageMapper.utteranceMarks(odd)).isEqualTo("v1:c" + words.length() + "?");
+
+        String typed = "x".repeat(5000);
+        MessageSendParams tooLong = params(meta("skillId", "a.b", "turnId", TURN, "userUtterance", typed,
+                "utteranceMarks", "v1:t5000"), null);
+        assertThat(A2aMessageMapper.turnWords(tooLong).status()).isEqualTo(TurnWords.Status.TOO_LONG);
+        assertThat(A2aMessageMapper.utteranceMarks(tooLong)).as("as sent").isEqualTo("v1:t5000");
+
+        MessageSendParams noTurn = params(meta("skillId", "a.b", "userUtterance", words), null);
+        assertThat(A2aMessageMapper.turnWords(noTurn).status()).isEqualTo(TurnWords.Status.INCOMPLETE);
+    }
 }

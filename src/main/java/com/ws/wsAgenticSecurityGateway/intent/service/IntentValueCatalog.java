@@ -114,6 +114,8 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.PASTED_VALUE, "How many a change is for, or who a send goes to, isn't something the "
                 + "person typed, and their message had pasted text in it or came from an app that doesn't say what "
                 + "was typed. The person types it on the card to confirm it."));
+        e.add(yesNo(IntentFacts.EARLIER_VALUE, "The step uses something the person named only in an earlier message of "
+                + "the same chat, not in this request. Their card says so before it runs."));
         e.add(yesNo(IntentFacts.LOOP, "The same assistant already tried this exact call the most times allowed."));
         e.add(new Entry(IntentFacts.LOOP_COUNT, NUMBER, List.of(),
                 "How many times this assistant has tried this exact call, this time included."));

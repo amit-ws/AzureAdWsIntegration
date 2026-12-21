@@ -91,6 +91,12 @@ public enum WordingKey {
     CARD_PASTED_VALUE("card-pasted-value", Set.of(), false,
             "You didn't type this value, and your message had pasted text in it. Pasted text can carry instructions "
                     + "that aren't yours."),
+    /**
+     * Build order step 75: the warning on a card for values the person named only in an earlier message of the
+     * conversation ({values}: "ABC and XYZ"), restated so nothing earlier is used without them seeing it.
+     */
+    CARD_EARLIER_VALUE("card-earlier-value", Set.of("values"), false,
+            "You named {values} in an earlier message, not in this one. Check this is what you mean."),
     /** The door's word for a request's steps: plural, and for one. Fills the call nouns of every other text. */
     CALLS("calls", Set.of(), true, "steps", "step"),
 

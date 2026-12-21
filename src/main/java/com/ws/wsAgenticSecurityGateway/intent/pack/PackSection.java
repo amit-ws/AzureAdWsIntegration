@@ -19,7 +19,12 @@ public enum PackSection {
     /** Which actions ask the person, and how long a card waits. */
     APPROVAL("Approvals", "Which actions ask the person"),
     /** Which tool returns which kind of value. */
-    RELATION("Relations", "Which tool returns which kind of value");
+    RELATION("Relations", "Which tool returns which kind of value"),
+    /**
+     * What people can start a request from (build order step 75): the suggestions the person's app shows under its
+     * message box. A message that is one of them, word for word, counts as typed.
+     */
+    SUGGESTION("Suggestions", "What people can start a request from");
 
     private final String title;
     private final String about;

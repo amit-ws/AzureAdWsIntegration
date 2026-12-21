@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 8,
-  "about": "The finance demo's config pack, version 8 (a card says when the quantity or recipient it asks the person to confirm wasn't one they typed and their message had pasted text in it; since version 7 a company the request doesn't name is offered to the person to add, on one card per request, and the request line says so; since version 6 it words the reasons and cards for an order or a send the request only asked about, or asked for only on a condition; since version 5 a company's code may also be an exchange code that starts with digits, such as 7203.T): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 9,
+  "about": "The finance demo's config pack, version 9 (it lists suggestions people can start a research request from, and a card says when a company it restates was named only in an earlier message; since version 8 a card says when the quantity or recipient to confirm wasn't typed and the message had pasted text; since version 7 a company the request doesn't name is offered to add, on one card per request; since version 6 it words the cards for an order or a send the request only asked about, or asked for only on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -446,6 +446,14 @@
     },
     {
       "section": "WORDING",
+      "key": "card-earlier-value",
+      "title": "Card: a company named only in an earlier message",
+      "body": {
+        "text": "You named {values} in an earlier message, not in this one. Check this is the company you mean."
+      }
+    },
+    {
+      "section": "WORDING",
       "key": "calls",
       "title": "What a request's steps are called",
       "body": {
@@ -689,6 +697,46 @@
           "pin": "ilN42pc1kZz2Az7TvFPhaMtVJW0TMlS9hMMmqJGkltU"
         }
       ]
+    },
+    {
+      "section": "SUGGESTION",
+      "key": "research-one",
+      "title": "Research one company",
+      "body": {
+        "text": "Research AAPL: latest price, key financials and recent news",
+        "note": "Reads data on one company",
+        "place": 1
+      }
+    },
+    {
+      "section": "SUGGESTION",
+      "key": "compare-two",
+      "title": "Compare two companies",
+      "body": {
+        "text": "Compare MSFT and GOOGL on price, key financials and recent news",
+        "note": "Reads data on two companies",
+        "place": 2
+      }
+    },
+    {
+      "section": "SUGGESTION",
+      "key": "latest-news",
+      "title": "Latest news",
+      "body": {
+        "text": "What is the latest news on TSLA?",
+        "note": "Reads recent news on one company",
+        "place": 3
+      }
+    },
+    {
+      "section": "SUGGESTION",
+      "key": "price-check",
+      "title": "Check a price",
+      "body": {
+        "text": "What is the latest share price of NVDA?",
+        "note": "Reads one price",
+        "place": 4
+      }
     }
   ]
 }

@@ -127,7 +127,7 @@ public class TaskController {
                 .body(body);
     }
 
-    private static ResponseEntity<Map<String, Object>> refusal(ApprovalGuard.Refusal r) {
+    static ResponseEntity<Map<String, Object>> refusal(ApprovalGuard.Refusal r) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", r.message());
         if (r.status() == 401) {

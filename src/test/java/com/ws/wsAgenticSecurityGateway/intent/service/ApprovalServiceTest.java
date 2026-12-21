@@ -46,6 +46,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
@@ -744,6 +745,76 @@ class ApprovalServiceTest {
         verify(orchestrator, never()).runApproved(any(), any(), any());
         assertThat(service.approve(person, id.toString(), "500", Instant.now()).status()).isEqualTo(200);
         assertThat(status(id)).isEqualTo(HoldStatus.DONE);
+    }
+
+    // ── Earlier messages (build order step 75) ─────────────────────────────────────────────────────────────
+
+    /** A change request that names no company, with ones the person named in earlier messages of the chat. */
+    private void orderRequestWithEarlier(String... earlier) {
+        List<EarlierValue> e = new ArrayList<>();
+        for (String v : earlier) {
+            e.add(new EarlierValue(v, UUID.randomUUID().toString(), 1_766_300_000L));
+        }
+        envelope = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "agent-console",
+                EMAIL), "turn-1", "w", TaskFixtures.spec(TaskMode.WRITE, false, List.of(),
+                new TaskSlot("BUY", 0, 3), new TaskSlot("10", 4, 6), false, null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")).withEarlier(e), envelope.iat(),
+                envelope.exp());
+        taskIs(TaskCheck.Result.VALID);
+    }
+
+    @Test
+    @DisplayName("Build order step 75: the values a card restates are its own that the request has only from earlier "
+            + "messages, in the card's order, each once; none for a request without earlier messages")
+    void earlierNamed() {
+        orderRequestWithEarlier("TSLA", "AAPL");
+        assertThat(ApprovalService.earlierNamed(envelope, List.of("MSFT", "AAPL", "TSLA", "AAPL"),
+                TestKinds.finance())).containsExactly("AAPL", "TSLA");
+        assertThat(ApprovalService.earlierNamed(envelope, List.of("MSFT"), TestKinds.finance())).isEmpty();
+        assertThat(ApprovalService.earlierNamed(envelope, List.of(), TestKinds.finance())).isEmpty();
+        assertThat(ApprovalService.earlierNamed(null, List.of("TSLA"), TestKinds.finance())).isEmpty();
+        orderRequest();
+        assertThat(ApprovalService.earlierNamed(envelope, List.of("MSFT"), TestKinds.finance())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 75: an order for a company the person named only in an earlier message restates it, "
+            + "first on its card (before any other warning), in the door's words")
+    void earlierValueOnTheCard() {
+        cardWords("advisor", TENANT);
+        orderRequestWithEarlier("TSLA");
+        hold(ORDER, new HashMap<>(Map.of("symbol", "TSLA", "side", "BUY", "quantity", 10)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.EARLIER_VALUE,
+                        IntentFacts.OUTSIDE_CONTENT_READ), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+        List<?> warned = (List<?>) onlyCard().get("warnings");
+        assertThat(warned).hasSize(2).first().isEqualTo("You named TSLA in an earlier message, not in this one. Check "
+                + "this is the company you mean.");
+        assertThat((String) warned.get(1)).doesNotContain("earlier message");
+    }
+
+    @Test
+    @DisplayName("Build order step 75: a card with no earlier values to restate has no such warning")
+    void noEarlierValueOnTheCard() {
+        cardWords("advisor", TENANT);
+        orderRequest();
+        hold(ORDER, new HashMap<>(Map.of("symbol", "MSFT", "side", "BUY", "quantity", 10)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+        assertThat((List<?>) onlyCard().get("warnings")).noneSatisfy(w -> assertThat((String) w)
+                .contains("earlier message"));
+    }
+
+    @Test
+    @DisplayName("Build order step 75: the Add card restates a value the person named only in an earlier message")
+    void earlierValueOnTheAddCard() {
+        cardWords("advisor", TENANT);
+        orderRequestWithEarlier("NVDA");
+        addHold(BATCH, new HashMap<>(Map.of("symbols", "NVDA,AMD")), BATCH_SCHEMA, "NVDA", "AMD");
+        Map<String, Object> card = listed().stream().filter(c -> "add".equals(c.get("kind"))).findFirst()
+                .orElseThrow();
+        assertThat((List<?>) card.get("warnings")).first().isEqualTo("You named NVDA in an earlier message, not in "
+                + "this one. Check this is the company you mean.");
     }
 
     // ── Run outcomes ───────────────────────────────────────────────────────────────────────────────────────

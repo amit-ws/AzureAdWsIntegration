@@ -46,6 +46,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -115,6 +116,11 @@ public class TaskStore implements TaskKeyIds {
     static final UUID NO_TASK = new UUID(0L, 0L);
     /** Why a request was ended by a newer message: kept in its status reason, sealed with its status (step 72). */
     public static final String END_NEWER_MESSAGE = "ended by a newer message";
+    /** The most values from the person's earlier messages a request keeps (build order step 75). */
+    static final int MOST_EARLIER = 10;
+    /** The longest value from an earlier message a request keeps, in characters (build order step 75). */
+    static final int MAX_EARLIER_VALUE = 256;
+
     /** The most earlier requests one newer message ends, or looks at for cards to replace, at once (step 72). */
     static final int MOST_IN_CONVERSATION = 20;
 
@@ -570,6 +576,34 @@ public class TaskStore implements TaskKeyIds {
         return out;
     }
 
+    /**
+     * Build order step 75: the person's requests from their earlier messages in a conversation at a door, for the
+     * context a new request of theirs there takes from them: each verified and checked against its seal as
+     * {@link #othersInConversation} checks them, made less long ago than {@code since}, newest first, from a message
+     * before the new one ({@link #earlier}: sent before {@code sentAt} when both say, else made before {@code now}), and
+     * never the new message's own turn. Empty when any part is missing.
+     */
+    public List<StoredTask> earlierInConversation(String tenant, String sub, String idp, String azp,
+                                                  String conversation, Long sentAt, String turnId, Instant since,
+                                                  Instant now) {
+        if (isBlank(tenant) || sub == null || idp == null || azp == null || conversation == null || since == null
+                || now == null) {
+            return List.of();
+        }
+        List<StoredTask> out = new ArrayList<>();
+        for (StoredTask t : inConversation(tenant, sub, idp, azp, conversation, since, null)) {
+            TaskEnvelope e = t.envelope();
+            if (turnId != null && turnId.equals(e.turnId())) {
+                continue;
+            }
+            Long at = e.seal() != null ? e.seal().sentAt() : null;
+            if (at != null && sentAt != null ? at < sentAt : e.iat() < now.getEpochSecond()) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
     /** The person's requests in a conversation at a door, other than {@code except}, as their seals put them there. */
     private List<StoredTask> inConversation(String tenant, String sub, String idp, String azp, String conversation,
                                             Instant since, UUID except) {
@@ -757,6 +791,19 @@ public class TaskStore implements TaskKeyIds {
         if (root != null && root.path("task").path("capture") instanceof ObjectNode capture && !capture.has("typed")) {
             capture.putNull("typed");
         }
+        // Build order step 75: a request with no earlier values, and a message neither cut nor a suggestion, leave them
+        // out of the stored bytes, so the bytes of every other request stay as they were.
+        if (root != null && root.path("task") instanceof ObjectNode task && !task.has("earlier")) {
+            task.putNull("earlier");
+        }
+        if (root != null && root.path("task").path("capture").path("typed") instanceof ObjectNode typed) {
+            if (!typed.has("cutFrom")) {
+                typed.put("cutFrom", 0);
+            }
+            if (!typed.has("suggestion")) {
+                typed.putNull("suggestion");
+            }
+        }
         JsonNode clauses = root == null ? null : root.path("task").path("clauses");
         if (clauses != null && clauses.isArray()) {
             for (JsonNode c : clauses) {
@@ -897,6 +944,18 @@ public class TaskStore implements TaskKeyIds {
         }
     }
 
+    /** Whether a text is a request id (build order step 75). */
+    private static boolean isId(String s) {
+        if (s == null || s.length() != 36) {
+            return false;
+        }
+        try {
+            return UUID.fromString(s).toString().equals(s);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     /** Build order step 64: every part of the request, the values it names, and what it excludes and is capped at. */
     private static void validateParts(TaskSpec spec, String words) {
         if (spec.clauses() == null || spec.excluded() == null || spec.ceilings() == null || spec.offer() == null) {
@@ -928,6 +987,19 @@ public class TaskStore implements TaskKeyIds {
         for (OfferCause cause : spec.offer()) {
             if (cause == null || !seen.add(cause)) {
                 throw new IllegalArgumentException("Every reason the request may offer to add values is named once");
+            }
+        }
+        // Build order step 75: the values from the person's earlier messages, each from an earlier request.
+        if (spec.earlierValues().size() > MOST_EARLIER) {
+            throw new IllegalArgumentException("A request keeps at most " + MOST_EARLIER + " values from earlier "
+                    + "messages");
+        }
+        Set<String> earlier = new HashSet<>();
+        for (com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue e : spec.earlierValues()) {
+            if (e == null || e.value().length() > MAX_EARLIER_VALUE || !isId(e.request())
+                    || !earlier.add(e.value())) {
+                throw new IllegalArgumentException("Every value from an earlier message is named once, with the "
+                        + "request it came from");
             }
         }
     }

@@ -77,7 +77,19 @@ final class A2aMessageMapper {
         if (elsewhere) {
             return TurnWords.wrongCarrier();
         }
-        return TurnWords.fromValues(metaValue(messageMeta, USER_UTTERANCE_KEY), metaValue(messageMeta, TURN_ID_KEY));
+        TurnWords words = TurnWords.fromValues(metaValue(messageMeta, USER_UTTERANCE_KEY),
+                metaValue(messageMeta, TURN_ID_KEY));
+        SegmentMarks.Cut cut = words.status() == TurnWords.Status.TOO_LONG ? cut(messageMeta) : null;
+        return cut != null ? TurnWords.fromValues(cut.words(), metaValue(messageMeta, TURN_ID_KEY)) : words;
+    }
+
+    /**
+     * Build order step 75: words over the size the gateway reads, cut to the parts the person typed as their marks say;
+     * null when the words aren't over it, can't be cut, or aren't valid text.
+     */
+    private static SegmentMarks.Cut cut(Map<String, Object> messageMeta) {
+        return SegmentMarks.cut(TurnWords.longValueWords(metaValue(messageMeta, USER_UTTERANCE_KEY)),
+                metaValue(messageMeta, UTTERANCE_MARKS_KEY));
     }
 
     /**
@@ -126,7 +138,11 @@ final class A2aMessageMapper {
      */
     static Object utteranceMarks(MessageSendParams params) {
         Map<String, Object> messageMeta = params.message() != null ? params.message().metadata() : null;
-        return metaValue(messageMeta, UTTERANCE_MARKS_KEY);
+        // Build order step 75: words over the size the gateway reads go on cut to their typed parts, with the marks of
+        // the cut words (the same cut as the words', worked out from the same message).
+        SegmentMarks.Cut cut = TurnWords.longValueWords(metaValue(messageMeta, USER_UTTERANCE_KEY)) != null
+                ? cut(messageMeta) : null;
+        return cut != null ? cut.marks() : metaValue(messageMeta, UTTERANCE_MARKS_KEY);
     }
 
     /** The target skill name from the message metadata (then the params metadata), or {@code null} if unnamed. */

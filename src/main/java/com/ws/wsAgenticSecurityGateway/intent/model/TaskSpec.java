@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -21,13 +22,36 @@ import java.util.Set;
  * @param ceilings the amounts of money the words name, kept as the most the request may move
  * @param offer    why the request may reach values it doesn't name, each once; empty when it may not
  * @param capture  how this request was written
+ * @param earlier  build order step 75: the values the person typed in their earlier messages of the same conversation
+ *                 at the same door, newest first, as context only: the request never asks for them, and a step that
+ *                 would use one is restated on a card ({@link EarlierValue}); left out of the stored request when there
+ *                 are none, so a request with none is stored as before
  */
 public record TaskSpec(
         List<Clause> clauses,
         List<ExcludedValue> excluded,
         List<Money> ceilings,
         List<OfferCause> offer,
-        CaptureInfo capture) {
+        CaptureInfo capture,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<EarlierValue> earlier) {
+
+    /** A request with no earlier values (every request before build order step 75). */
+    public TaskSpec(List<Clause> clauses, List<ExcludedValue> excluded, List<Money> ceilings, List<OfferCause> offer,
+                    CaptureInfo capture) {
+        this(clauses, excluded, ceilings, offer, capture, null);
+    }
+
+    /** The same request with these earlier values as its context (build order step 75). */
+    public TaskSpec withEarlier(List<EarlierValue> values) {
+        return new TaskSpec(clauses, excluded, ceilings, offer, capture,
+                values == null || values.isEmpty() ? null : List.copyOf(values));
+    }
+
+    /** The earlier values, never null (build order step 75). */
+    @JsonIgnore
+    public List<EarlierValue> earlierValues() {
+        return earlier == null ? List.of() : earlier;
+    }
 
     /**
      * Whether the request changes something: a part asks for a change to be done. One asked not to be done changes

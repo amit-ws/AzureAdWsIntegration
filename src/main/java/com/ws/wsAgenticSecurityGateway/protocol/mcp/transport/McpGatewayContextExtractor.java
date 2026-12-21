@@ -90,10 +90,19 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
         try {
             TurnWords turnWords = TurnWords.fromHeaders(
                     request.getHeader(USER_UTTERANCE_HEADER), request.getHeader(TURN_ID_HEADER));
+            // Build order step 74: what of the words was typed, as the console marked it; read with the words.
+            String marks = request.getHeader(UTTERANCE_MARKS_HEADER);
+            if (turnWords.status() == TurnWords.Status.TOO_LONG) {
+                // Build order step 75: words over the size the gateway reads are cut to the parts the person typed.
+                SegmentMarks.Cut cut = SegmentMarks.cut(
+                        TurnWords.longHeaderWords(request.getHeader(USER_UTTERANCE_HEADER)), marks);
+                if (cut != null) {
+                    turnWords = TurnWords.fromValues(cut.words(), request.getHeader(TURN_ID_HEADER));
+                    marks = cut.marks();
+                }
+            }
             if (turnWords.status() != TurnWords.Status.ABSENT) {
                 ctx.put(RequestAttributeKeys.TURN_WORDS, turnWords);
-                // Build order step 74: what of the words was typed, as the console marked it; read with the words.
-                String marks = request.getHeader(UTTERANCE_MARKS_HEADER);
                 if (marks != null) {
                     ctx.put(RequestAttributeKeys.UTTERANCE_MARKS, marks);
                 }

@@ -131,4 +131,17 @@ class PackSaysTest {
         assertThat(PackSays.lines(PackSection.FORM, "{\"part\":\"read\",\"action\":\"gone\"}", Map.of()))
                 .containsExactly("The part of a request that reads, through the action gone.");
     }
+
+    @Test
+    @DisplayName("Build order step 75: a suggestion says the message it fills in, its note, and that sent word for word "
+            + "it counts as typed")
+    void suggestions() {
+        assertThat(says(FINANCE, "SUGGESTION", "research-one")).containsExactly(
+                "Fills in: Research AAPL: latest price, key financials and recent news",
+                "Under its title: Reads data on one company",
+                "Number 1 in the list of suggestions.",
+                "Sent word for word, it counts as typed.");
+        assertThat(PackSays.lines(PackSection.SUGGESTION, "{\"text\":\"Show me T-1001\"}", Map.of()))
+                .containsExactly("Fills in: Show me T-1001", "Sent word for word, it counts as typed.");
+    }
 }

@@ -24,6 +24,7 @@
     {"section": "APPROVAL", "key": "refund", "title": "Refunds ask the person", "body": {"action": "refund", "asks": "every time", "waitMinutes": 8},
      "needs": [{"protocol": "MCP", "owner": "helpdesk", "key": "refund", "pinFormat": "mcp.tool/1", "pin": "SyntheticRefundToolPin000000000000000000001"}]},
     {"section": "RELATION", "key": "found-tickets", "title": "Tickets a search found", "body": {"tool": {"protocol": "MCP", "owner": "helpdesk", "key": "find_tickets"}, "returns": "ticket", "field": "ticket_id"},
-     "needs": [{"protocol": "MCP", "owner": "helpdesk", "key": "find_tickets", "pinFormat": "mcp.tool/1", "pin": "SyntheticFindToolPin00000000000000000000001"}]}
+     "needs": [{"protocol": "MCP", "owner": "helpdesk", "key": "find_tickets", "pinFormat": "mcp.tool/1", "pin": "SyntheticFindToolPin00000000000000000000001"}]},
+    {"section": "SUGGESTION", "key": "open-tickets", "title": "Review a ticket", "body": {"text": "Show me ticket T-1001 and what the customer asked", "note": "Reads one ticket"}}
   ]
 }

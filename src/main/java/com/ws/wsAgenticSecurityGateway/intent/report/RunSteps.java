@@ -130,6 +130,8 @@ public final class RunSteps {
         private String effect;
         /** Build order step 74: the value to confirm on its card wasn't one the person typed (pasted text). */
         private boolean pastedValue;
+        /** Build order step 75: the step used a value the person named only in an earlier message of the chat. */
+        private boolean earlierValue;
         private String holdEnd;
         /** The full reference of the card the step was held on, to find the person's answer by. */
         private String holdId;
@@ -175,6 +177,11 @@ public final class RunSteps {
          * one they typed, in a message with pasted text in it, as the step's own check recorded it.
          */
         public boolean pastedValue() { return pastedValue; }
+        /**
+         * Build order step 75: whether the step used a value the person named only in an earlier message of the same
+         * chat, as the step's own check recorded it.
+         */
+        public boolean earlierValue() { return earlierValue; }
         /** How a held step ended without an answer on its own records: "expired" or "withdrawn"; null otherwise.
          *  Shown only; not part of the compared contract. */
         public String holdEnd() { return holdEnd; }
@@ -236,6 +243,8 @@ public final class RunSteps {
                 }
                 s.pastedValue = attrs.path("intentPastedValue").isBoolean()
                         && attrs.get("intentPastedValue").booleanValue(); // build order step 74
+                s.earlierValue = attrs.path("intentEarlierValue").isBoolean()
+                        && attrs.get("intentEarlierValue").booleanValue(); // build order step 75
             }
         }
         return s;

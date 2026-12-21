@@ -74,7 +74,7 @@ public class IntentCaptureService {
         CaptureResult withTyped(TypedWords typed) {
             TaskSpec s = spec;
             TaskSpec kept = new TaskSpec(s.clauses(), s.excluded(), s.ceilings(), s.offer(),
-                    s.capture() == null ? null : s.capture().withTyped(typed));
+                    s.capture() == null ? null : s.capture().withTyped(typed), s.earlier());
             return new CaptureResult(kept, outcome, latencyMs, drops, timings);
         }
     }

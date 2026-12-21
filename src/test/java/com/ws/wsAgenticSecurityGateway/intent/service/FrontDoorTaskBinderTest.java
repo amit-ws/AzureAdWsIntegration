@@ -9,6 +9,10 @@ import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.capture.SegmentMarks;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
@@ -1412,5 +1416,189 @@ class FrontDoorTaskBinderTest {
         when(store.liveInConversation(any(), any(), any(), any(), any(), any(), any())).thenReturn(List.of());
         assertThat(bind(inChat7("2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e")).outcome())
                 .as("no live request under way").isEqualTo(WordsOutcome.Outcome.CREATED);
+    }
+
+    // ── Earlier messages and suggestions (build order step 75) ─────────────────────────────────────────────
+
+    /** The person's request from an earlier message of the conversation, with what of it they typed. */
+    private static StoredTask earlierRequest(TypedWords typed, String... values) {
+        List<TaskTarget> targets = new java.util.ArrayList<>();
+        for (String v : values) {
+            targets.add(new TaskTarget(v, 0, v.length(), TaskTarget.Provenance.MAPPED));
+        }
+        CaptureInfo info = new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v");
+        TaskSpec spec = TaskFixtures.spec(TaskMode.READ, false, targets, null, null, false, null,
+                typed != null ? info.withTyped(typed) : info);
+        UUID id = UUID.randomUUID();
+        long iat = java.time.Instant.now().getEpochSecond() - 60;
+        return new StoredTask(id, new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(1, id.toString(),
+                "amitdev.local", new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.Owner(SUB, IDP,
+                "agent-console", "person@example.com"), "turn-x", "w", spec, iat, iat + 900), "ACTIVE", "trace");
+    }
+
+    private static final TypedWords TYPED = new TypedWords(TypedWords.Marks.MARKED, 10, 0, 0);
+
+    /** The new message reads as an order naming {@code named}, leaving out {@code excluded}. */
+    private void readsAsOrder(List<String> named, List<String> excluded) {
+        List<TaskTarget> targets = new java.util.ArrayList<>();
+        for (String v : named) {
+            targets.add(new TaskTarget(v, 0, v.length(), TaskTarget.Provenance.MAPPED));
+        }
+        TaskSpec order = TaskFixtures.spec(TaskMode.WRITE, false, targets, new TaskSlot("BUY", 0, 3),
+                new TaskSlot("10", 0, 2), false, null, new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        List<com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue> out = new java.util.ArrayList<>();
+        for (String v : excluded) {
+            out.add(new com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue("target", v, 0, v.length()));
+        }
+        TaskSpec spec = new TaskSpec(order.clauses(), out, order.ceilings(), order.offer(), order.capture());
+        when(capture.capture(anyString(), any(), any(), anyInt())).thenReturn(new IntentCaptureService.CaptureResult(
+                spec, "MODEL", 10, List.of(), Map.of()));
+    }
+
+    private Map<String, Object> inChat(String conversation) {
+        Map<String, Object> a = consoleAttrs();
+        a.put(RequestAttributeKeys.CONVERSATION_ID, conversation);
+        a.put(RequestAttributeKeys.MESSAGE_AT, 1_766_300_000_000L);
+        return a;
+    }
+
+    private NewTask made() {
+        ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
+        verify(store).createTask(task.capture(), any());
+        return task.getValue();
+    }
+
+    @Test
+    @DisplayName("Build order step 75: a request in a conversation keeps the values the person typed in their earlier "
+            + "messages there as context: newest first, each once, none it names or leaves out itself, none from a "
+            + "message read before typing was marked or with nothing typed")
+    void earlierValuesSealed() {
+        binder.setIntentFactsService(financeFacts());
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+        readsAsOrder(List.of("TSLA"), List.of("NVDA"));
+        StoredTask newest = earlierRequest(TYPED, "AAPL", "TSLA");
+        StoredTask notMarked = earlierRequest(new TypedWords(TypedWords.Marks.NOT_MARKED, 0, 30, 1), "GM");
+        StoredTask nothingTyped = earlierRequest(new TypedWords(TypedWords.Marks.MARKED, 0, 30, 1), "F");
+        StoredTask older = earlierRequest(TYPED, "MSFT", "AAPL", "NVDA");
+        StoredTask beforeMarks = earlierRequest(null, "AMD");
+        when(store.earlierInConversation(eq("amitdev.local"), eq(SUB), eq(IDP), eq("agent-console"), eq("chat-7"),
+                eq(1_766_300_000_000L), eq(TURN), any(), any()))
+                .thenReturn(List.of(newest, notMarked, nothingTyped, older, beforeMarks));
+
+        assertThat(bind(inChat("chat-7")).outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+
+        List<EarlierValue> earlier = made().task().earlierValues();
+        assertThat(earlier).extracting(EarlierValue::value).containsExactly("AAPL", "MSFT");
+        assertThat(earlier.get(0).request()).isEqualTo(newest.id().toString());
+        assertThat(earlier.get(1).request()).isEqualTo(older.id().toString());
+        assertThat(earlier.get(0).at()).isEqualTo(newest.envelope().iat());
+    }
+
+    @Test
+    @DisplayName("Build order step 75: at most the last 5 earlier messages give values, and at most 10 values are kept")
+    void earlierValuesBounded() {
+        binder.setIntentFactsService(financeFacts());
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+        readsAsOrder(List.of("TSLA"), List.of());
+        List<StoredTask> six = new java.util.ArrayList<>();
+        for (String v : List.of("A", "B", "C", "D", "E", "G")) {
+            six.add(earlierRequest(TYPED, v));
+        }
+        when(store.earlierInConversation(any(), any(), any(), any(), eq("chat-7"), any(), any(), any(), any()))
+                .thenReturn(six);
+        bind(inChat("chat-7"));
+        assertThat(made().task().earlierValues()).extracting(EarlierValue::value)
+                .containsExactly("A", "B", "C", "D", "E");
+
+        clearInvocations(store);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+        when(store.earlierInConversation(any(), any(), any(), any(), eq("chat-8"), any(), any(), any(), any()))
+                .thenReturn(List.of(earlierRequest(TYPED, "A", "B", "C", "D"), earlierRequest(TYPED, "E", "G", "H", "I"),
+                        earlierRequest(TYPED, "J", "K", "L", "M")));
+        Map<String, Object> a = inChat("chat-8");
+        a.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "6d1e5f2a-3b4c-4d5e-8f6a-7b8c9d0e1f2a"));
+        bind(a);
+        assertThat(made().task().earlierValues()).hasSize(10).extracting(EarlierValue::value)
+                .containsExactly("A", "B", "C", "D", "E", "G", "H", "I", "J", "K");
+    }
+
+    @Test
+    @DisplayName("Build order step 75: a request that couldn't be read, or outside a conversation, keeps no earlier "
+            + "values and never looks; earlier requests that can't be read leave none, and the request is still made")
+    void earlierValuesNone() {
+        binder.setIntentFactsService(financeFacts());
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+        when(store.earlierInConversation(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(List.of(earlierRequest(TYPED, "AAPL")));
+
+        bind(consoleAttrs());
+        assertThat(made().task().earlierValues()).as("no conversation").isEmpty();
+
+        clearInvocations(store);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+        when(capture.capture(anyString(), any(), any(), anyInt())).thenReturn(new IntentCaptureService.CaptureResult(
+                TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null,
+                        new CaptureInfo(CaptureMethod.FALLBACK, "model-down", null, null, null, "v")),
+                "FALLBACK", 10, List.of(), Map.of()));
+        bind(inChat("chat-7"));
+        assertThat(made().task().earlierValues()).as("couldn't be read").isEmpty();
+        verify(store, never()).earlierInConversation(any(), any(), any(), any(), any(), any(), any(), any(), any());
+
+        clearInvocations(store);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+        readsAsOrder(List.of("TSLA"), List.of());
+        when(store.earlierInConversation(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("database down"));
+        Map<String, Object> a = inChat("chat-7");
+        a.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "7e2f6a3b-4c5d-4e6f-9a7b-8c9d0e1f2a3b"));
+        assertThat(bind(a).outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+        assertThat(made().task().earlierValues()).as("unreadable: none").isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 75: a message that is one of the door's suggestions in force, word for word, counts "
+            + "as typed whatever marks came with it; any other message is read by its marks")
+    void suggestionCountsAsTyped() {
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+        com.ws.wsAgenticSecurityGateway.intent.pack.PackStore packs =
+                mock(com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.class);
+        when(packs.forms(any(), any())).thenReturn(com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms.NONE);
+        when(packs.suggestionFor("amitdev.local", "agent-console", WORDS)).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.Suggestion("research-one", "Research one",
+                        WORDS, null)));
+        binder.setPackStore(packs);
+        Map<String, Object> a = consoleAttrs();
+        a.put(RequestAttributeKeys.UTTERANCE_MARKS, "v1:p" + WORDS.length()); // the app said it was pasted
+
+        binder.bind(hop(a), humanRoot(SUB, true), "amitdev.local");
+
+        verify(capture).capture(eq(WORDS), any(), any(), anyInt());
+        assertThat(made().task().capture().typed()).isEqualTo(new TypedWords(TypedWords.Marks.MARKED,
+                WORDS.length(), 0, 0, 0, "research-one"));
+
+        clearInvocations(store, capture);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+        Map<String, Object> b = consoleAttrs();
+        b.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS + "!", "8f3a7b4c-5d6e-4f7a-8b8c-9d0e1f2a3b4c"));
+        b.put(RequestAttributeKeys.UTTERANCE_MARKS, "v1:t" + WORDS.length() + "p1");
+        binder.bind(hop(b), humanRoot(SUB, true), "amitdev.local");
+        assertThat(made().task().capture().typed()).as("not word for word: read by its marks")
+                .isEqualTo(new TypedWords(TypedWords.Marks.MARKED, WORDS.length(), 1, 1));
     }
 }

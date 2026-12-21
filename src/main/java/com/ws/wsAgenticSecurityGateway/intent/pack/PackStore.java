@@ -345,6 +345,22 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private record LimitsFor(List<IntentPackItemEntity> rows, Map<String, Integer> limits) {
     }
 
+    /** A door's suggestions, worked out from one copy of the tenant's items (build order step 75). */
+    private record SuggestionsFor(List<IntentPackItemEntity> rows, List<Suggestion> suggestions) {
+    }
+
+    /**
+     * One suggestion a door's pack has in force (build order step 75): what the person's app shows under its message
+     * box, and the message it fills in. A message that is its text, word for word, counts as typed.
+     *
+     * @param key   the item's key, which names the suggestion in records
+     * @param title its title, as the app shows it
+     * @param text  the message it fills in
+     * @param note  a short line under its title; null when it has none
+     */
+    public record Suggestion(String key, String title, String text, String note) {
+    }
+
     private final IntentPackItemRepository items;
     private final IntentPackEventRepository events;
     private final PackFiles files;
@@ -359,6 +375,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private final Map<String, WordingFor> worded = new ConcurrentHashMap<>();
     private final Map<String, KindsFor> kinded = new ConcurrentHashMap<>();
     private final Map<String, LimitsFor> limited = new ConcurrentHashMap<>();
+    private final Map<String, SuggestionsFor> suggested = new ConcurrentHashMap<>();
     private final Map<String, List<PackValidator.Finding>> checkedAlone = Collections.synchronizedMap(
             new LinkedHashMap<>(16, 0.75f, true) {
                 @Override
@@ -699,6 +716,74 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             }
         }
         return Collections.unmodifiableMap(out);
+    }
+
+    /**
+     * The suggestions a door's pack has in force (build order step 75), in the pack's order: its suggestion items an admin
+     * approved. Worked out once for each copy of the tenant's items, so a step pays a map look-up. Never throws: when the
+     * items can't be read and none were read before, the door has none.
+     */
+    public List<Suggestion> suggestions(String tenant, String door) {
+        if (tenant == null || tenant.isBlank() || door == null || door.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<IntentPackItemEntity> rows = rows(tenant);
+            String at = tenant + '\u0000' + door;
+            SuggestionsFor held = suggested.get(at);
+            if (held != null && held.rows() == rows) {
+                return held.suggestions();
+            }
+            List<Suggestion> l = suggestionsOf(view(tenant, door, rows));
+            if (suggested.size() >= KEPT_WORDING) {
+                suggested.clear();
+            }
+            suggested.put(at, new SuggestionsFor(rows, l));
+            return l;
+        } catch (Exception e) {
+            warnRead(tenant, e);
+            return List.of();
+        }
+    }
+
+    /**
+     * The suggestion a door's pack has in force whose text is exactly these words (build order step 75), if any: the
+     * person sent it as it is, so it counts as typed.
+     */
+    public Optional<Suggestion> suggestionFor(String tenant, String door, String words) {
+        if (words == null || words.isEmpty()) {
+            return Optional.empty();
+        }
+        return suggestions(tenant, door).stream().filter(x -> words.equals(x.text())).findFirst();
+    }
+
+    /**
+     * A door's suggestion items in force, by their place in the list (lowest first; those without one after, by key);
+     * one whose body can't be read as one is left out.
+     */
+    static List<Suggestion> suggestionsOf(DoorPack p) {
+        List<Suggestion> out = new ArrayList<>();
+        Map<Suggestion, Integer> place = new HashMap<>();
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.SUGGESTION || i.state() != State.IN_FORCE) {
+                continue;
+            }
+            try {
+                JsonNode b = MAPPER.readTree(i.row().getBody());
+                String text = b.path("text").isTextual() ? b.path("text").textValue() : null;
+                if (text == null || text.isBlank() || text.length() > PackFile.MAX_SUGGESTION_TEXT) {
+                    continue;
+                }
+                String note = b.path("note").isTextual() ? b.path("note").textValue() : null;
+                Suggestion one = new Suggestion(i.row().getItemKey(), i.row().getTitle(), text, note);
+                out.add(one);
+                place.put(one, b.path("place").isInt() ? b.path("place").intValue() : Integer.MAX_VALUE);
+            } catch (Exception e) {
+                // Left out.
+            }
+        }
+        out.sort(Comparator.comparing((Suggestion x) -> place.get(x)).thenComparing(Suggestion::key));
+        return List.copyOf(out);
     }
 
     /**

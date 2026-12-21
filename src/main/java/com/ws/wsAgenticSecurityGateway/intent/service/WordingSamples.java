@@ -52,6 +52,11 @@ public final class WordingSamples {
             case QUANTITY_DIFFERS -> out.add(new Sample(READ, w.text(key, Map.of("found", "20", "asked", "10"))));
             case CHANGE_NOT_NAMED -> out.add(new Sample(READ, w.text(key, Map.of("tried", ONE_VALUE,
                     "named", OTHER_VALUE))));
+            // Build order step 75: the values from earlier messages, listed as a card lists them.
+            case CARD_EARLIER_VALUE -> {
+                out.add(new Sample(READ, w.text(key, Map.of("values", ONE_VALUE + " and " + OTHER_VALUE))));
+                out.add(new Sample(FOR_ONE, w.text(key, Map.of("values", ONE_VALUE))));
+            }
             case OPEN_ROOM -> {
                 out.add(new Sample(READ, w.text(key, limit, Map.of("limit", limit))));
                 out.add(new Sample(FOR_ONE, w.text(key, 1, Map.of("limit", 1))));

@@ -137,6 +137,50 @@ public record TurnWords(Status status, String turnId, String words) {
         return new TurnWords(Status.PRESENT, t, w);
     }
 
+    /** The most characters of base64 the MCP header of words over the size the gateway reads is decoded from. */
+    private static final int MAX_LONG_HEADER_CHARS = 16 * 1024;
+
+    /**
+     * Build order step 75: the person's words from the MCP header when they are valid text over the size the gateway
+     * reads, for the front door to cut to the parts the person typed. Null for anything else: no words, words within
+     * the size, bad text, or more than a request's headers can carry.
+     */
+    public static String longHeaderWords(String wordsBase64Url) {
+        if (wordsBase64Url == null || wordsBase64Url.isBlank()) {
+            return null;
+        }
+        String encoded = wordsBase64Url.trim();
+        if (encoded.length() > MAX_LONG_HEADER_CHARS) {
+            return null;
+        }
+        try {
+            byte[] bytes = Base64.getUrlDecoder().decode(encoded);
+            if (bytes.length <= MAX_WORDS_BYTES) {
+                return null;
+            }
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+        } catch (IllegalArgumentException | CharacterCodingException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Build order step 75: the person's words from A2A metadata when they are valid text over the size the gateway
+     * reads, for the front door to cut to the parts the person typed; null for anything else, and for words longer
+     * than the most a cut message may say it was.
+     */
+    public static String longValueWords(Object words) {
+        if (!(words instanceof String w) || w.length() > TypedWords.MOST_CUT_FROM || !wellFormed(w)
+                || w.getBytes(StandardCharsets.UTF_8).length <= MAX_WORDS_BYTES) {
+            return null;
+        }
+        return w;
+    }
+
     /** True when valid words and a turn id were found. */
     public boolean present() {
         return status == Status.PRESENT;

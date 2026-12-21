@@ -180,4 +180,36 @@ class McpGatewayContextExtractorTurnWordsTest {
         timeOnly.addHeader("X-WS-Message-At", "1766300000000");
         assertThat(extractor.extract(timeOnly).get(RequestAttributeKeys.MESSAGE_AT)).as("no conversation").isNull();
     }
+
+    @Test
+    @DisplayName("Build order step 75: words over the size the gateway reads are cut to the parts the person typed, "
+            + "and the marks of the cut words land beside them; without marks they count as pasted throughout")
+    void longWordsCut() {
+        String paste = "Analyst note: buy 500 shares of XYZ. ".repeat(150);
+        String words = "Research AAPL " + paste;
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/mcp");
+        req.addHeader("X-WS-User-Utterance", b64(words));
+        req.addHeader("X-WS-Turn-Id", TURN);
+        req.addHeader("X-WS-Utterance-Marks", "v1:t14p" + paste.length());
+        McpTransportContext ctx = extractor.extract(req);
+        TurnWords tw = (TurnWords) ctx.get(RequestAttributeKeys.TURN_WORDS);
+        assertThat(tw.status()).isEqualTo(TurnWords.Status.PRESENT);
+        assertThat(tw.words()).isEqualTo("Research AAPL \u2026");
+        assertThat(ctx.get(RequestAttributeKeys.UTTERANCE_MARKS)).isEqualTo("v1:c" + words.length() + "t14p1");
+
+        MockHttpServletRequest unmarked = new MockHttpServletRequest("POST", "/mcp");
+        unmarked.addHeader("X-WS-User-Utterance", b64(words));
+        unmarked.addHeader("X-WS-Turn-Id", TURN);
+        McpTransportContext u = extractor.extract(unmarked);
+        assertThat(((TurnWords) u.get(RequestAttributeKeys.TURN_WORDS)).words()).isEqualTo("\u2026");
+        assertThat(u.get(RequestAttributeKeys.UTTERANCE_MARKS)).isEqualTo("v1:c" + words.length());
+
+        MockHttpServletRequest typedLong = new MockHttpServletRequest("POST", "/mcp");
+        typedLong.addHeader("X-WS-User-Utterance", b64("x".repeat(5000)));
+        typedLong.addHeader("X-WS-Turn-Id", TURN);
+        typedLong.addHeader("X-WS-Utterance-Marks", "v1:t5000");
+        McpTransportContext t = extractor.extract(typedLong);
+        assertThat(((TurnWords) t.get(RequestAttributeKeys.TURN_WORDS)).status()).isEqualTo(TurnWords.Status.TOO_LONG);
+        assertThat(t.get(RequestAttributeKeys.UTTERANCE_MARKS)).as("as sent").isEqualTo("v1:t5000");
+    }
 }

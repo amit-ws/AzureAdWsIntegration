@@ -23,6 +23,7 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
@@ -65,6 +66,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1003,6 +1005,7 @@ public class IntentFactsService {
         facts.put(IntentFacts.BUDGET_QUESTION_PENDING, state.budgetQuestionPending());
         facts.put(IntentFacts.OUTSIDE_CONTENT_READ, state.outsideContentRead());
         facts.put(IntentFacts.PASTED_VALUE, s.pastedValue());
+        facts.put(IntentFacts.EARLIER_VALUE, !offTask && s.off().earlier()); // build order step 75
         facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.addedCount());
         facts.put(IntentFacts.ADD_OFFERED, addOffered);
         facts.put(IntentFacts.HANDOVER, s.handover());
@@ -1081,14 +1084,23 @@ public class IntentFactsService {
      * Off task and why, or the values a read reaches that the request doesn't name, which the person may add (build
      * order step 69), by their key in the door's kind with how the kind shows each.
      */
-    record OffTask(boolean off, Reason why, Map<String, String> toAdd) {
-        static final OffTask ON = new OffTask(false, null, Map.of());
+    record OffTask(boolean off, Reason why, Map<String, String> toAdd, boolean earlier) {
+        static final OffTask ON = new OffTask(false, null, Map.of(), false);
+        /**
+         * Build order step 75: on task with values the person named only in an earlier message of the conversation,
+         * which a card restates before the step runs.
+         */
+        static final OffTask EARLIER = new OffTask(false, null, Map.of(), true);
 
         /** A step off task offers nothing to add: a request is never widened for a step that is refused. */
         OffTask {
-            if (off && toAdd != null && !toAdd.isEmpty()) {
+            if (off && ((toAdd != null && !toAdd.isEmpty()) || earlier)) {
                 throw new IllegalArgumentException("A step off task offers no values to add");
             }
+        }
+
+        OffTask(boolean off, Reason why, Map<String, String> toAdd) {
+            this(off, why, toAdd, false);
         }
 
         static OffTask off(Reason why) {
@@ -1097,8 +1109,31 @@ public class IntentFactsService {
 
         /** Values to add, in the order the step names them (the person's reason lists them so). */
         static OffTask add(Map<String, String> values) {
-            return new OffTask(false, null, Collections.unmodifiableMap(new LinkedHashMap<>(values)));
+            return add(values, false);
         }
+
+        /** As {@link #add(Map)}, saying whether any of them the person named in an earlier message (step 75). */
+        static OffTask add(Map<String, String> values, boolean earlier) {
+            return new OffTask(false, null, Collections.unmodifiableMap(new LinkedHashMap<>(values)), earlier);
+        }
+    }
+
+    /**
+     * Build order step 75: the keys, in the door's kind for what a request is about, of the values the person named only
+     * in their earlier messages of the conversation; a value the kind no longer reads has none.
+     */
+    static Set<String> earlierKeys(TaskSpec spec, DoorKinds kinds) {
+        if (spec == null || spec.earlierValues().isEmpty()) {
+            return Set.of();
+        }
+        Set<String> out = new HashSet<>();
+        for (EarlierValue e : spec.earlierValues()) {
+            String key = kinds.key(DoorKinds.TARGET, e.value());
+            if (key != null) {
+                out.add(key);
+            }
+        }
+        return out;
     }
 
     private OffTask offTask(ToolEffect effect, ToolLabel label, Map<String, Object> args, Map<String, String> called,
@@ -1106,6 +1141,11 @@ public class IntentFactsService {
                             Wording words, DoorKinds kinds, AddAnswers answers, int addLimit) {
         Map<String, String> unnamed = new LinkedHashMap<>(called);
         unnamed.keySet().removeAll(named.keySet());
+        // Build order step 75: values the person named only in an earlier message of the conversation. A change or a
+        // send may use them as context, never silently: the step goes on to every other check, and a change or a send
+        // always asks the person, whose card restates them. A request that couldn't be read uses none.
+        Set<String> earlierKeys = earlierKeys(spec, kinds);
+        boolean fromEarlier = !fallback && !unnamed.isEmpty() && earlierKeys.containsAll(unnamed.keySet());
         switch (effect) {
             case READ -> {
                 if (unnamed.isEmpty()) {
@@ -1135,7 +1175,11 @@ public class IntentFactsService {
                 if (fresh > 0 && answers.askedCount() + fresh > addLimit) {
                     return OffTask.off(openLimitReason(addLimit, words));
                 }
-                return OffTask.add(toAdd);
+                boolean anyEarlier = false;
+                for (String key : toAdd.keySet()) {
+                    anyEarlier |= earlierKeys.contains(key);
+                }
+                return OffTask.add(toAdd, anyEarlier);
             }
             case WRITE -> {
                 if (fallback) {
@@ -1145,7 +1189,7 @@ public class IntentFactsService {
                 if (called.isEmpty()) {
                     return OffTask.off(words.reason(ReasonCode.CHANGE_NAMES_NOTHING));
                 }
-                if (!unnamed.isEmpty()) {
+                if (!unnamed.isEmpty() && !fromEarlier) {
                     return OffTask.off(unnamedReason(effect, unnamed, named, words));
                 }
                 if (spec.direction() != null && label.sideArg() != null) {
@@ -1170,7 +1214,7 @@ public class IntentFactsService {
                                 fills("found", quantityText(quantity, kinds), "asked", spec.quantity().value())));
                     }
                 }
-                return OffTask.ON;
+                return fromEarlier ? OffTask.EARLIER : OffTask.ON;
             }
             case SEND -> {
                 if (notOnePlainValue(args, label.recipientArg())) {
@@ -1182,7 +1226,7 @@ public class IntentFactsService {
                     return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_NAMED));
                 }
                 if (!unnamed.isEmpty()) {
-                    return OffTask.off(unnamedReason(effect, unnamed, named, words));
+                    return fromEarlier ? OffTask.EARLIER : OffTask.off(unnamedReason(effect, unnamed, named, words));
                 }
                 return OffTask.ON;
             }

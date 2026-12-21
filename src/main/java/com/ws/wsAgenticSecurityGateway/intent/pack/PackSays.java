@@ -65,6 +65,16 @@ public final class PackSays {
             }
             case APPROVAL -> approval(b, titles, out);
             case RELATION -> relation(b, titles, out);
+            case SUGGESTION -> {
+                out.add("Fills in: " + b.path("text").asText(""));
+                if (b.hasNonNull("note")) {
+                    out.add("Under its title: " + b.path("note").asText());
+                }
+                if (b.path("place").isInt()) {
+                    out.add("Number " + b.path("place").intValue() + " in the list of suggestions.");
+                }
+                out.add("Sent word for word, it counts as typed.");
+            }
         }
         return List.copyOf(out);
     }

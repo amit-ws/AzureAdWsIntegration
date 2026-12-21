@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
@@ -1638,6 +1639,112 @@ class TaskStoreTest {
             assertThat(TaskStore.earlier(b, d)).isFalse();
             assertThat(TaskStore.earlier(d, b)).isFalse();
             assertThat(TaskStore.earlier(null, b)).isFalse();
+        }
+    }
+
+    @Nested
+    @DisplayName("build order step 75: earlier messages, cut messages and suggestions")
+    class Earlier75 {
+
+        private static final String IDP = "https://idp.example/realms/r";
+        private static final String CHAT = "chat-75";
+
+        private TaskStore.Created made(String turn, String sub, String azp, String conversation, Long sentAt,
+                                       TaskSpec spec, Instant at) {
+            return store.createTask(new NewTask("tenant-a", sub, IDP, azp, "person@example.com", "person", turn,
+                    WORDS, spec, "trace-1", false, null, null, TaskEnvelope.Source.PERSON, null, conversation, sentAt,
+                    null), at);
+        }
+
+        private TaskStore.Created made(String turn, Long sentAt, Instant at) {
+            return made(turn, "sub-1", "agent-console", CHAT, sentAt, readSpec(), at);
+        }
+
+        @Test
+        @DisplayName("the person's requests from earlier messages in the chat at the door: newest first, sent before "
+                + "the new message (or made before it when either has no time), never the new turn's own, each "
+                + "checked against its seal; none when a part is missing")
+        void earlierInConversation() {
+            TaskStore.Created a = made("t75-1", 1_000L, NOW);
+            TaskStore.Created b = made("t75-2", 2_000L, NOW.plusSeconds(10));
+            TaskStore.Created later = made("t75-3", 9_000L, NOW.plusSeconds(20)); // sent after the new message
+            made("t75-4", "sub-1", "agent-console", "chat-other", 3_000L, readSpec(), NOW.plusSeconds(30));
+            made("t75-5", "sub-2", "agent-console", CHAT, 3_000L, readSpec(), NOW.plusSeconds(30));
+            made("t75-6", "sub-1", "support-portal", CHAT, 3_000L, readSpec(), NOW.plusSeconds(30));
+            TaskStore.Created own = made("t75-7", 4_000L, NOW.plusSeconds(40)); // the new turn's own request
+
+            assertThat(store.earlierInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, 5_000L, "t75-7",
+                    NOW.minusSeconds(60), NOW.plusSeconds(50))).extracting(t -> t.id())
+                    .containsExactly(b.ref().id(), a.ref().id());
+            assertThat(store.earlierInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, 5_000L, null,
+                    NOW.minusSeconds(60), NOW.plusSeconds(50))).extracting(t -> t.id())
+                    .as("another turn's request sent before is an earlier message")
+                    .containsExactly(own.ref().id(), b.ref().id(), a.ref().id());
+            assertThat(store.earlierInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, null, "t75-9",
+                    NOW.minusSeconds(60), NOW.plusSeconds(25))).extracting(t -> t.id())
+                    .as("no time on the new message: made before it").containsExactly(later.ref().id(), b.ref().id(),
+                            a.ref().id());
+            assertThat(store.earlierInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, 5_000L, "t75-7",
+                    NOW.plusSeconds(5), NOW.plusSeconds(50))).as("made before the look-back: left out")
+                    .extracting(t -> t.id()).containsExactly(b.ref().id());
+
+            rows.get(b.ref().id()).setStatusReason("planted"); // its status changed outside the gateway
+            assertThat(store.earlierInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, 5_000L, "t75-7",
+                    NOW.minusSeconds(60), NOW.plusSeconds(50))).extracting(t -> t.id()).containsExactly(a.ref().id());
+
+            assertThat(store.earlierInConversation("tenant-a", "sub-1", IDP, "agent-console", null, 5_000L, "t75-7",
+                    NOW.minusSeconds(60), NOW)).isEmpty();
+            assertThat(store.earlierInConversation(null, "sub-1", IDP, "agent-console", CHAT, 5_000L, "t75-7",
+                    NOW.minusSeconds(60), NOW)).isEmpty();
+            assertThat(store.earlierInConversation("tenant-a", "sub-1", IDP, "agent-console", CHAT, 5_000L, "t75-7",
+                    null, NOW)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("earlier values, a cut message and a suggestion are sealed with the request and read back; a "
+                + "request with none of them is stored exactly as before")
+        void sealedAndReadBack() {
+            UUID from = UUID.randomUUID();
+            TaskSpec spec = readSpec().withEarlier(List.of(new EarlierValue("MSFT", from.toString(), 1_766_300_000L)));
+            TypedWords cut = new TypedWords(TypedWords.Marks.MARKED, 3, 1, 1, 5000, null);
+            TaskSpec cutSpec = new TaskSpec(spec.clauses(), spec.excluded(), spec.ceilings(), spec.offer(),
+                    spec.capture().withTyped(cut), spec.earlier());
+            TaskStore.Created c = made("t75-20", "sub-1", "agent-console", CHAT, 1_000L, cutSpec, NOW);
+            String json = rows.get(c.ref().id()).getTaskJson();
+            assertThat(json).contains("\"earlier\":[{").contains("\"cutFrom\":5000").doesNotContain("suggestion");
+            TaskCheck t = check(c.ref());
+            assertThat(t.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(t.task().envelope().task().earlierValues())
+                    .containsExactly(new EarlierValue("MSFT", from.toString(), 1_766_300_000L));
+            assertThat(t.task().envelope().task().capture().typed().cutFrom()).isEqualTo(5000);
+
+            TypedWords chip = new TypedWords(TypedWords.Marks.MARKED, 3, 0, 0, 0, "research-one");
+            TaskSpec chipSpec = new TaskSpec(readSpec().clauses(), readSpec().excluded(), readSpec().ceilings(),
+                    readSpec().offer(), readSpec().capture().withTyped(chip));
+            TaskStore.Created s = made("t75-21", "sub-1", "agent-console", CHAT, 2_000L, chipSpec, NOW);
+            assertThat(rows.get(s.ref().id()).getTaskJson()).contains("\"suggestion\":\"research-one\"")
+                    .doesNotContain("cutFrom").doesNotContain("\"earlier\"");
+            assertThat(check(s.ref()).task().envelope().task().capture().typed().suggestion())
+                    .isEqualTo("research-one");
+
+            String other = UUID.randomUUID().toString();
+            assertThatThrownBy(() -> made("t75-23", "sub-1", "agent-console", CHAT, 1_000L, readSpec().withEarlier(
+                    List.of(new EarlierValue("MSFT", "not-an-id", 1L))), NOW))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> made("t75-24", "sub-1", "agent-console", CHAT, 1_000L, readSpec().withEarlier(
+                    List.of(new EarlierValue("MSFT", other, 1L), new EarlierValue("MSFT", other, 2L))), NOW))
+                    .as("each once").isInstanceOf(IllegalArgumentException.class);
+            List<EarlierValue> eleven = new java.util.ArrayList<>();
+            for (int i = 0; i < 11; i++) {
+                eleven.add(new EarlierValue("V" + i, other, 1L));
+            }
+            assertThatThrownBy(() -> made("t75-25", "sub-1", "agent-console", CHAT, 1_000L,
+                    readSpec().withEarlier(eleven), NOW)).isInstanceOf(IllegalArgumentException.class);
+
+            TaskStore.Created plain = made("t75-22", 3_000L, NOW);
+            assertThat(rows.get(plain.ref().id()).getTaskJson()).doesNotContain("earlier").doesNotContain("cutFrom")
+                    .doesNotContain("suggestion");
+            assertThat(check(plain.ref()).task().envelope().task().earlierValues()).isEmpty();
         }
     }
 }

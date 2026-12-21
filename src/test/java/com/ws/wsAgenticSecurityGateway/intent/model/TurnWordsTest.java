@@ -141,4 +141,25 @@ class TurnWordsTest {
             assertThat(TurnWords.messageAt(bad)).as(String.valueOf(bad)).isNull();
         }
     }
+
+    @Test
+    @DisplayName("build order step 75: words over the size are given to be cut only when they are valid text, and a "
+            + "header only up to what a request's headers can carry")
+    void longWords() {
+        String words = "y".repeat(5000);
+        assertThat(TurnWords.longHeaderWords(b64(words))).isEqualTo(words);
+        assertThat(TurnWords.longHeaderWords(b64("y".repeat(4096)))).as("within the size").isNull();
+        assertThat(TurnWords.longHeaderWords("A".repeat(20_000))).as("more than headers carry").isNull();
+        assertThat(TurnWords.longHeaderWords("%%%")).isNull();
+        assertThat(TurnWords.longHeaderWords(null)).isNull();
+        String badUtf8 = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(java.util.Arrays.copyOf(new byte[]{(byte) 0xC3, (byte) 0x28}, 5000));
+        assertThat(TurnWords.longHeaderWords(badUtf8)).isNull();
+
+        assertThat(TurnWords.longValueWords(words)).isEqualTo(words);
+        assertThat(TurnWords.longValueWords("y".repeat(4096))).isNull();
+        assertThat(TurnWords.longValueWords(7)).isNull();
+        assertThat(TurnWords.longValueWords("y".repeat(4999) + "\uD800")).isNull();
+        assertThat(TurnWords.longValueWords("y".repeat(TypedWords.MOST_CUT_FROM + 1))).as("over the most").isNull();
+    }
 }
