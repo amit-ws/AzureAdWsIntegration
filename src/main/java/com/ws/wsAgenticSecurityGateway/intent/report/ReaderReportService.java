@@ -146,6 +146,33 @@ public class ReaderReportService {
         return s;
     }
 
+    /**
+     * Build order step 76: the reader's model file, measured against the approved fingerprint. The file is named as
+     * the reader named it, with its name on its own for the card.
+     */
+    static Map<String, Object> file(ReaderHealth.FileView f) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (f == null) {
+            out.put("check", "unknown");
+            return out;
+        }
+        out.put("check", f.check().name().toLowerCase(Locale.ROOT));
+        out.put("detail", f.detail());
+        out.put("path", f.path());
+        out.put("name", f.path() == null ? null : name(f.path()));
+        out.put("approved", f.approved());
+        out.put("measured", f.measured());
+        out.put("measuredAt", iso(f.measuredAt()));
+        out.put("bytes", f.bytes());
+        return out;
+    }
+
+    /** A file's name without its folders. */
+    private static String name(String path) {
+        int cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        return cut >= 0 && cut < path.length() - 1 ? path.substring(cut + 1) : path;
+    }
+
     static Map<String, Object> reader(ReaderHealth.Snapshot s) {
         Map<String, Object> r = new LinkedHashMap<>();
         r.put("state", s.state().name().toLowerCase(Locale.ROOT).replace('_', '-'));
@@ -156,6 +183,7 @@ public class ReaderReportService {
         model.put("approved", s.approvedModel());
         model.put("running", s.runningModel());
         model.put("check", s.modelCheck().name().toLowerCase(Locale.ROOT));
+        model.put("file", file(s.file()));
         r.put("model", model);
         r.put("lastSuccessAt", iso(s.lastSuccessAt()));
         if (s.lastFallbackAt() != null) {

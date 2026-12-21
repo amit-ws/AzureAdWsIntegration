@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.CaptureModelClient;
 import com.ws.wsAgenticSecurityGateway.intent.capture.LocalModelSlot;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderHealth;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -241,6 +243,34 @@ class ModelGapFillerTest {
         JsonNode kept = saved(d, ModelGapFiller.FAILED, 1);
         assertThat(kept.get("cause").asText()).isEqualTo("model-mismatch");
         assertThat(kept.has("roles")).isFalse();
+    }
+
+    @Test
+    void whileTheReaderRunsAnotherModelFileOrOneNotCheckedNothingIsAskedAndItIsNotATry() throws Exception {
+        ReaderHealth health = mock(ReaderHealth.class);
+        filler.setReaderHealth(health);
+        IntentLabelDraftEntity d = draft("READ", WINDOW_ROLES, WINDOW);
+        for (String cause : new String[]{ReaderCauses.FILE_MISMATCH_CAUSE, ReaderCauses.FILE_UNCHECKED_CAUSE}) {
+            when(health.fileCause(false)).thenReturn(cause);
+            assertThat(filler.ask(d, props.getSetup().getModel())).isEqualTo(ModelGapFiller.Outcome.YIELDED);
+        }
+        verify(client, never()).askLater(anyString(), anyString(), anyString(), anyString());
+        verify(drafts, never()).saveModel(any(), any(), any(), anyInt(), any(), any());
+
+        when(health.fileCause(false)).thenReturn("model-down");
+        when(client.askLater(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(CompletableFuture.failedFuture(new ConnectException("refused")));
+        assertThat(filler.ask(d, props.getSetup().getModel())).as("a reader that is down: a try that failed, as before")
+                .isEqualTo(ModelGapFiller.Outcome.FAILED);
+        assertThat(saved(d, ModelGapFiller.FAILED, 1).get("cause").asText()).isEqualTo("model-down");
+
+        when(health.fileCause(false)).thenReturn(null);
+        HttpResponse<String> r = response(MODEL, "I think it reads.");
+        when(client.askLater(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(r));
+        assertThat(filler.ask(d, props.getSetup().getModel())).as("the approved file: asked as before")
+                .isEqualTo(ModelGapFiller.Outcome.FAILED);
+        verify(client, times(2)).askLater(anyString(), anyString(), anyString(), anyString());
     }
 
     @Test

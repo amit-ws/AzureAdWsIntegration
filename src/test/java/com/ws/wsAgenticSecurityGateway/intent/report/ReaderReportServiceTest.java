@@ -62,8 +62,8 @@ class ReaderReportServiceTest {
     void reader() {
         Instant at = Instant.parse("2026-12-14T10:00:00Z");
         Map<String, Object> r = ReaderReportService.reader(new ReaderHealth.Snapshot(ReaderHealth.State.WRONG_MODEL,
-                at, at, null, "approved-model", "other-model", ReaderHealth.ModelCheck.DIFFERS, at.minusSeconds(60),
-                at.minusSeconds(5), "model-mismatch", 20, 4000));
+                at, at, null, "approved-model", "other-model", ReaderHealth.ModelCheck.DIFFERS, null,
+                at.minusSeconds(60), at.minusSeconds(5), "model-mismatch", 20, 4000));
         assertThat(r).containsEntry("state", "wrong-model").containsEntry("since", "2026-12-14T10:00:00Z")
                 .containsEntry("lastSuccessAt", "2026-12-14T09:59:00Z");
         assertThat(map(r.get("model"))).containsEntry("approved", "approved-model")
@@ -74,9 +74,44 @@ class ReaderReportServiceTest {
 
         Map<String, Object> notSetUp = ReaderReportService.reader(new ReaderHealth.Snapshot(
                 ReaderHealth.State.NOT_SET_UP, at, at, "No reader address is set.", "approved-model", null,
-                ReaderHealth.ModelCheck.UNKNOWN, null, null, null, 0, 4000));
+                ReaderHealth.ModelCheck.UNKNOWN, null, null, null, null, 0, 4000));
         assertThat(notSetUp).containsEntry("state", "not-set-up").containsEntry("lastFallback", null)
                 .containsEntry("checkEverySeconds", 0L);
+        assertThat(map(map(notSetUp.get("model")).get("file"))).containsEntry("check", "unknown");
+    }
+
+    @Test
+    @DisplayName("step 76: the model file in plain words: whether it is the approved one, its name on its own, both "
+            + "fingerprints and when it was measured; a fallback for another file by its label, never the cause")
+    void modelFile() {
+        Instant at = Instant.parse("2026-12-21T10:00:00Z");
+        String approved = "a".repeat(64);
+        String other = "b".repeat(64);
+        ReaderHealth.FileView differs = new ReaderHealth.FileView(ReaderHealth.FileCheck.DIFFERS, null,
+                "/srv/models/other-model.gguf", approved, other, at.minusSeconds(30), 1234L);
+        Map<String, Object> r = ReaderReportService.reader(new ReaderHealth.Snapshot(ReaderHealth.State.WRONG_FILE,
+                at, at, null, "approved-model", "approved-model", ReaderHealth.ModelCheck.MATCHES, differs,
+                at.minusSeconds(60), at.minusSeconds(5), "model-file-mismatch", 20, 4000));
+        assertThat(r).containsEntry("state", "wrong-file");
+        assertThat(map(map(r.get("model")).get("file"))).containsEntry("check", "differs")
+                .containsEntry("name", "other-model.gguf").containsEntry("path", "/srv/models/other-model.gguf")
+                .containsEntry("approved", approved).containsEntry("measured", other)
+                .containsEntry("measuredAt", "2026-12-21T09:59:30Z").containsEntry("bytes", 1234L)
+                .containsEntry("detail", null);
+        assertThat(map(r.get("lastFallback"))).containsEntry("code", "wrong-file")
+                .containsEntry("label", "The reader ran another model file");
+        assertThat(r.toString()).doesNotContain("model-file-mismatch");
+
+        ReaderHealth.FileView unchecked = new ReaderHealth.FileView(ReaderHealth.FileCheck.UNKNOWN,
+                "It doesn't say which model file it loaded.", null, approved, null, null, null);
+        Map<String, Object> u = ReaderReportService.reader(new ReaderHealth.Snapshot(ReaderHealth.State.FILE_UNCHECKED,
+                at, at, "It doesn't say which model file it loaded.", "approved-model", "approved-model",
+                ReaderHealth.ModelCheck.MATCHES, unchecked, null, at, "model-file-unchecked", 20, 4000));
+        assertThat(u).containsEntry("state", "file-unchecked");
+        assertThat(map(map(u.get("model")).get("file"))).containsEntry("check", "unknown").containsEntry("name", null)
+                .containsEntry("detail", "It doesn't say which model file it loaded.");
+        assertThat(map(u.get("lastFallback"))).containsEntry("code", "file-unchecked")
+                .containsEntry("label", "The reader's model file couldn't be checked");
     }
 
     @Test

@@ -92,7 +92,7 @@ class ReaderReportDatabaseTest {
     private static ReaderHealth checkedJustNow(Instant at) {
         ReaderHealth health = mock(ReaderHealth.class);
         when(health.snapshot()).thenReturn(new ReaderHealth.Snapshot(ReaderHealth.State.UP, at, at, null,
-                "test-model", "test-model", ReaderHealth.ModelCheck.MATCHES, at, null, null, 20, 4000));
+                "test-model", "test-model", ReaderHealth.ModelCheck.MATCHES, null, at, null, null, 20, 4000));
         return health;
     }
 
@@ -226,8 +226,8 @@ class ReaderReportDatabaseTest {
 
         ReaderHealth stale = checkedJustNow(now.minus(Duration.ofMinutes(5)));
         when(stale.check()).thenReturn(new ReaderHealth.Snapshot(ReaderHealth.State.DOWN, now, now,
-                "It couldn't be reached.", "test-model", null, ReaderHealth.ModelCheck.UNKNOWN, null, null, null, 20,
-                4000));
+                "It couldn't be reached.", "test-model", null, ReaderHealth.ModelCheck.UNKNOWN, null, null, null, null,
+                20, 4000));
         Map<String, Object> s = map(report(stale, new IntentProperties()).report(tenant, 1).get("reader"));
         assertThat(s).containsEntry("state", "down").containsEntry("detail", "It couldn't be reached.");
         verify(stale).check();

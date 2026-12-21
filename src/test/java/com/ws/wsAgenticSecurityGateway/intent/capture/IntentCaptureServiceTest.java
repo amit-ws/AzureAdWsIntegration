@@ -21,6 +21,7 @@ import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
 import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
@@ -46,6 +49,9 @@ import static org.mockito.Mockito.when;
 /**
  * Capture end to end (intent-authZ MVP, piece 4): words → local model (a fake server here) → checked task → stored by
  * the task store. Whatever happens, capture returns a task the store accepts: the model's, checked, or the fallback.
+ *
+ * <p>The fake server names its model file, a real file whose fingerprint is the approved one (build order step 76),
+ * so reads with the reader's health wired in check it first.
  */
 class IntentCaptureServiceTest {
 
@@ -56,6 +62,12 @@ class IntentCaptureServiceTest {
     private volatile String nextContent;
     private volatile int nextStatus = 200;
     private volatile String servedModel = "qwen3.5-4b-q4km";
+    /** Build order step 76: the approved model file, and the file the fake server says it loaded (null: that one). */
+    private static Path modelFile;
+    private static String modelFileS256;
+    private volatile String propsPath;
+    private volatile int propsStatus = 200;
+    private final java.util.concurrent.atomic.AtomicInteger propsCalls = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger modelCalls = new java.util.concurrent.atomic.AtomicInteger();
     /** What the model was last asked (build order step 74: only what the person typed). */
     private volatile String lastAsked;
@@ -85,12 +97,28 @@ class IntentCaptureServiceTest {
         }
     }
 
+    @BeforeAll
+    static void approvedModelFile() throws IOException {
+        modelFile = Files.createTempFile("approved-model", ".gguf");
+        modelFile.toFile().deleteOnExit();
+        Files.writeString(modelFile, "the approved model's weights");
+        modelFileS256 = ReaderHealthTest.s256(modelFile);
+    }
+
     private static IntentProperties enabledProps(String url) {
         IntentProperties p = new IntentProperties();
         p.getCapture().setUrl(url);
         p.getCapture().setTimeout(Duration.ofSeconds(2));
         p.getCapture().setWarmUp(false);
+        p.getCapture().setModelFileS256(modelFileS256);
         return p;
+    }
+
+    /** The reader's health, its model file already measured (build order step 76). */
+    private static ReaderHealth health(IntentProperties p) {
+        ReaderHealth h = new ReaderHealth(p);
+        h.awaitFile(Duration.ofSeconds(10));
+        return h;
     }
 
     private String startModel() throws IOException {
@@ -105,6 +133,17 @@ class IntentCaptureServiceTest {
             ex.sendResponseHeaders(nextStatus, bytes.length);
             try (OutputStream os = ex.getResponseBody()) {
                 os.write(bytes);
+            }
+        });
+        server.createContext("/props", ex -> {
+            propsCalls.incrementAndGet();
+            String path = propsPath != null ? propsPath : modelFile.toString();
+            byte[] bytes = JSON.writeValueAsBytes(Map.of("model_path", path, "model_alias", servedModel));
+            ex.sendResponseHeaders(propsStatus, propsStatus == 200 ? bytes.length : -1);
+            try (OutputStream os = ex.getResponseBody()) {
+                if (propsStatus == 200) {
+                    os.write(bytes);
+                }
             }
         });
         server.start();
@@ -308,7 +347,7 @@ class IntentCaptureServiceTest {
     void readsFeedTheHealth() throws IOException {
         IntentProperties p = enabledProps(startModel());
         IntentCaptureService svc = new IntentCaptureService(p);
-        ReaderHealth health = new ReaderHealth(p);
+        ReaderHealth health = health(p);
         svc.setReaderHealth(health);
 
         nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
@@ -336,7 +375,7 @@ class IntentCaptureServiceTest {
     void sampleLeavesHealthAlone() throws IOException {
         IntentProperties p = enabledProps(startModel());
         IntentCaptureService svc = new IntentCaptureService(p);
-        ReaderHealth health = new ReaderHealth(p);
+        ReaderHealth health = health(p);
         svc.setReaderHealth(health);
         ReaderHealth.Snapshot before = health.snapshot();
 
@@ -363,12 +402,114 @@ class IntentCaptureServiceTest {
     void downReadMarksDown() {
         IntentProperties p = enabledProps("http://127.0.0.1:1");
         IntentCaptureService svc = new IntentCaptureService(p);
-        ReaderHealth health = new ReaderHealth(p);
+        ReaderHealth health = health(p);
         svc.setReaderHealth(health);
         assertFallback(svc.capture("share me tesla news", FINANCE), "model-down");
         assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.DOWN);
         assertThat(health.snapshot().lastFallbackCause()).isEqualTo("model-down");
         assertThat(health.snapshot().lastSuccessAt()).isNull();
+    }
+
+    // ── The model file (build order step 76) ───────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("step 76: a reader serving another model file under the approved name isn't asked: every read, a "
+            + "person's or an admin's sample, falls back; back on the approved file, it reads again")
+    void anotherModelFileIsNotRead() throws IOException {
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        ReaderHealth health = health(p);
+        svc.setReaderHealth(health);
+        nextContent = "{\"mode\":\"READ\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"tesla\"}],"
+                + "\"unnamedTargets\":false,\"side\":null,\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        assertThat(svc.capture("share me tesla stock news", FINANCE).outcome()).isEqualTo("MODEL");
+        assertThat(modelCalls.get()).isEqualTo(1);
+
+        Path other = Files.createTempFile("other-model", ".gguf");
+        try {
+            Files.writeString(other, "some other model's weights");
+            propsPath = other.toString();
+            health.awaitFile(Duration.ofSeconds(10));
+            IntentCaptureService.CaptureResult r = svc.capture("share me tesla stock news", FINANCE);
+            assertFallback(r, ReaderCauses.FILE_MISMATCH_CAUSE);
+            assertThat(r.spec().capture().modelFileS256()).as("the approved file is the one recorded")
+                    .isEqualTo(modelFileS256);
+            assertThat(modelCalls.get()).as("the model isn't asked").isEqualTo(1);
+            assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.WRONG_FILE);
+            assertThat(health.snapshot().lastFallbackCause()).isEqualTo(ReaderCauses.FILE_MISMATCH_CAUSE);
+            assertThat(ReaderCauses.forPerson(r.outcome())).isEqualTo(ReaderCauses.READER_UNAVAILABLE);
+            assertThat(storeAndCheck("share me tesla stock news", r).result()).isEqualTo(TaskCheck.Result.VALID);
+
+            ReaderHealth.Snapshot before = health.snapshot();
+            assertThat(svc.captureSample("share me tesla stock news", IntentCaptureService.EVERY_PART, FINANCE)
+                    .outcome()).isEqualTo(ReaderCauses.FILE_MISMATCH_CAUSE);
+            assertThat(health.snapshot()).isEqualTo(before);
+            assertThat(modelCalls.get()).isEqualTo(1);
+        } finally {
+            Files.deleteIfExists(other);
+        }
+
+        propsPath = null;
+        health.awaitFile(Duration.ofSeconds(10));
+        assertThat(svc.capture("share me tesla stock news", FINANCE).outcome()).isEqualTo("MODEL");
+        assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.UP);
+        assertThat(modelCalls.get()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("step 76: the warm-up starts only on gateways that run background jobs: test boots never call the "
+            + "reader or measure its model file")
+    void warmUpOnlyWithBackgroundJobs() throws Exception {
+        IntentProperties p = enabledProps(startModel());
+        p.getCapture().setWarmUp(true);
+        nextContent = "{\"mode\":\"READ\",\"targets\":[],\"unnamedTargets\":true,\"side\":null,"
+                + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        p.setBackgroundJobs(false);
+        IntentCaptureService off = new IntentCaptureService(p);
+        off.setReaderHealth(new ReaderHealth(p));
+        off.startWarmUp();
+        Thread.sleep(300);
+        assertThat(modelCalls.get()).isZero();
+        assertThat(propsCalls.get()).isZero();
+
+        p.setBackgroundJobs(true);
+        IntentCaptureService on = new IntentCaptureService(p);
+        on.setReaderHealth(new ReaderHealth(p));
+        on.startWarmUp();
+        long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (modelCalls.get() == 0 && System.nanoTime() < end) {
+            Thread.sleep(20);
+        }
+        assertThat(modelCalls.get()).isEqualTo(1);
+        assertThat(propsCalls.get()).as("its model file was checked first").isPositive();
+    }
+
+    @Test
+    @DisplayName("step 76: a model file that can't be checked (the reader doesn't name it, or it is still being "
+            + "measured) isn't read either; the warm-up waits for it to be measured")
+    void uncheckedModelFileIsNotRead() throws IOException {
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        ReaderHealth health = new ReaderHealth(p, java.time.Clock.systemUTC(), r -> { });
+        svc.setReaderHealth(health);
+        nextContent = "{\"mode\":\"READ\",\"targets\":[],\"unnamedTargets\":true,\"side\":null,"
+                + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
+        assertFallback(svc.capture("share me the news", FINANCE), ReaderCauses.FILE_UNCHECKED_CAUSE);
+        assertThat(health.snapshot().detail()).isEqualTo(ModelFileMeter.CHECKING);
+
+        propsStatus = 404;
+        assertFallback(svc.capture("share me the news", FINANCE), ReaderCauses.FILE_UNCHECKED_CAUSE);
+        assertThat(health.snapshot().state()).isEqualTo(ReaderHealth.State.FILE_UNCHECKED);
+        assertThat(health.snapshot().detail()).isEqualTo(ModelFileMeter.NO_PATH);
+        assertThat(modelCalls.get()).isZero();
+
+        propsStatus = 200;
+        ReaderHealth measured = new ReaderHealth(p);
+        IntentCaptureService warm = new IntentCaptureService(p);
+        warm.setReaderHealth(measured);
+        warm.warmUp();
+        assertThat(modelCalls.get()).as("the warm-up read once its file was measured").isEqualTo(1);
+        assertThat(measured.snapshot().state()).isEqualTo(ReaderHealth.State.UP);
     }
 
     @Test
@@ -377,7 +518,7 @@ class IntentCaptureServiceTest {
     void warmUpIsNotAMessage() throws IOException {
         IntentProperties p = enabledProps(startModel());
         IntentCaptureService svc = new IntentCaptureService(p);
-        ReaderHealth health = new ReaderHealth(p);
+        ReaderHealth health = health(p);
         svc.setReaderHealth(health);
         nextContent = "{\"mode\":\"READ\",\"targets\":[],\"unnamedTargets\":true,\"side\":null,"
                 + "\"quantity\":null,\"sendAsked\":false,\"recipient\":null}";
@@ -388,7 +529,7 @@ class IntentCaptureServiceTest {
 
         IntentProperties downProps = enabledProps("http://127.0.0.1:1");
         IntentCaptureService down = new IntentCaptureService(downProps);
-        ReaderHealth downHealth = new ReaderHealth(downProps);
+        ReaderHealth downHealth = health(downProps);
         down.setReaderHealth(downHealth);
         down.warmUp();
         assertThat(downHealth.snapshot().state()).isEqualTo(ReaderHealth.State.DOWN);
@@ -432,8 +573,9 @@ class IntentCaptureServiceTest {
     @Test
     @DisplayName("build order step 45: a door with no request form in force reads nothing; the model isn't asked")
     void noFormReadsNothing() throws IOException {
-        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
-        ReaderHealth health = new ReaderHealth(enabledProps("http://127.0.0.1:1"));
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        ReaderHealth health = health(p); // the same reader, as in the gateway (its model file is checked first)
         svc.setReaderHealth(health);
         nextContent = ORDER_ANSWER;
 
@@ -452,8 +594,9 @@ class IntentCaptureServiceTest {
     @DisplayName("build order step 64: each part of the request names the action of the door's form it was read "
             + "through; with no action for a part, it names none")
     void partsNameTheirAction() throws IOException {
-        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
-        svc.setReaderHealth(new ReaderHealth(enabledProps("http://127.0.0.1:1")));
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        svc.setReaderHealth(health(p)); // the same reader, as in the gateway (its model file is checked first)
         com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms all =
                 new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms(
                         java.util.Set.of("read", "change", "send"), "finance",
@@ -523,8 +666,9 @@ class IntentCaptureServiceTest {
     @DisplayName("build order step 67: the reader reads a 'don't' with the door's action words, so 'Don't sell Tesla "
             + "yet' asks for selling Tesla not to be done and still lets Tesla be looked up")
     void readsWithTheDoorsActionWords() throws IOException {
-        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
-        svc.setReaderHealth(new ReaderHealth(enabledProps("http://127.0.0.1:1")));
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        svc.setReaderHealth(health(p)); // the same reader, as in the gateway (its model file is checked first)
         List<com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.ActionCue> cues = TestCues.finance().stream()
                 .map(w -> new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.ActionCue(w.phrase(), w.effect(),
                         w.direction(), w.action()))
@@ -554,8 +698,9 @@ class IntentCaptureServiceTest {
     @DisplayName("build order step 45: a request needing a part with no form in force at the door falls back; one "
             + "within the door's forms is read as before")
     void partsWithoutAForm() throws IOException {
-        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
-        ReaderHealth health = new ReaderHealth(enabledProps("http://127.0.0.1:1"));
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        ReaderHealth health = health(p); // the same reader, as in the gateway (its model file is checked first)
         svc.setReaderHealth(health);
 
         nextContent = ORDER_ANSWER;

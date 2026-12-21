@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.CaptureModelClient;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderHealth;
 import com.ws.wsAgenticSecurityGateway.intent.capture.LocalModelSlot;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import lombok.extern.slf4j.Slf4j;
@@ -52,6 +54,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * questions, or whether it can be approved with others. An admin may use a suggestion, which is the admin's own change
  * to the draft, checked like any other: one that loosens it needs a reason (for a tool whose effect no signal named,
  * choosing any effect loosens it), so text planted in a tool's description can't loosen anything unseen.
+ *
+ * <p>Build order step 76: like a request, it isn't asked while the reader runs another model file than the approved
+ * one, or one that couldn't be checked: the draft waits (it isn't a try) until the file is the approved one.
  */
 @Slf4j
 @Component
@@ -111,6 +116,13 @@ public class ModelGapFiller {
     private final String promptVersion;
     private final Deque<Long> asked = new ArrayDeque<>();
     private final AtomicBoolean running = new AtomicBoolean();
+    private volatile ReaderHealth health;
+
+    /** Build order step 76: the reader's health, which checks its model file. Optional, so tests can leave it out. */
+    @Autowired(required = false)
+    public void setReaderHealth(ReaderHealth health) {
+        this.health = health;
+    }
 
     @Autowired
     public ModelGapFiller(IntentLabelDraftRepository drafts, IntentCapabilityDefinitionRepository definitions,
@@ -245,6 +257,11 @@ public class ModelGapFiller {
         if (!q.effectAsked() && q.inputs().isEmpty()) {
             save(d, NOTHING, tries - 1, at, json(new Checked(NOTHING, null, List.of(), List.of()), q, null));
             return Outcome.NOTHING_ASKED;
+        }
+        ReaderHealth h = health;
+        String file = h == null ? null : h.fileCause(false);
+        if (ReaderCauses.FILE_MISMATCH_CAUSE.equals(file) || ReaderCauses.FILE_UNCHECKED_CAUSE.equals(file)) {
+            return Outcome.YIELDED; // build order step 76: never asked while its model file isn't the approved one
         }
         CompletableFuture<HttpResponse<String>> call = client.askLater(systemPrompt, q.message(), schemaJson,
                 SCHEMA_NAME);

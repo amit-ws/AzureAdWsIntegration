@@ -26,7 +26,10 @@ import java.util.Map;
  */
 public final class ReaderCauses {
 
-    /** The reader isn't running, can't be reached, runs another model than approved, or failed. */
+    /**
+     * The reader isn't running, can't be reached, runs another model than approved (by its name, or since build order
+     * step 76 by its file), its model file couldn't be checked, or it failed.
+     */
     public static final String READER_UNAVAILABLE = "reader-unavailable";
     /** The reader didn't answer within the time allowed. */
     public static final String READER_SLOW = "reader-slow";
@@ -40,6 +43,18 @@ public final class ReaderCauses {
 
     /** The capture cause for a request the door's config pack has no form in force for (build order step 45). */
     public static final String NO_FORM_CAUSE = "no-request-form";
+
+    /**
+     * Build order step 76: the capture cause for a read whose reader loaded another model file than the approved one
+     * (its fingerprint differs from the pinned file's), whatever name it runs under. The model isn't asked.
+     */
+    public static final String FILE_MISMATCH_CAUSE = "model-file-mismatch";
+    /**
+     * Build order step 76: the capture cause for a read whose reader's model file couldn't be checked (the reader
+     * doesn't say which file it loaded, the gateway can't read that file, or it changed while being measured). The
+     * answer, if any, isn't used.
+     */
+    public static final String FILE_UNCHECKED_CAUSE = "model-file-unchecked";
 
     /**
      * Build order step 74: the person's message had nothing typed in it, or the app they used didn't say what was (no
@@ -89,6 +104,10 @@ public final class ReaderCauses {
 
     static final Reason UNAVAILABLE = new Reason("unavailable", "Reader unavailable");
     static final Reason WRONG_MODEL = new Reason("wrong-model", "The reader ran another model");
+    /** Build order step 76: the reader loaded another model file than the approved one. */
+    static final Reason WRONG_FILE = new Reason("wrong-file", "The reader ran another model file");
+    /** Build order step 76: the reader's model file couldn't be checked. */
+    static final Reason FILE_UNCHECKED = new Reason("file-unchecked", "The reader's model file couldn't be checked");
     static final Reason ERROR = new Reason("error", "The reader failed");
     static final Reason SLOW = new Reason("slow", "Too slow");
     static final Reason DIDNT_FIT = new Reason("didnt-fit", "Its answer didn't fit");
@@ -101,14 +120,16 @@ public final class ReaderCauses {
     static final Reason OTHER = new Reason("other", "Other");
 
     /** Every admin reason, in the order the card lists them. */
-    public static final List<Reason> REASONS = List.of(UNAVAILABLE, WRONG_MODEL, ERROR, SLOW, DIDNT_FIT,
-            COULDNT_TELL, NO_FORM, NOTHING_TYPED_REASON, NOT_MARKED, OTHER);
+    public static final List<Reason> REASONS = List.of(UNAVAILABLE, WRONG_MODEL, WRONG_FILE, FILE_UNCHECKED, ERROR,
+            SLOW, DIDNT_FIT, COULDNT_TELL, NO_FORM, NOTHING_TYPED_REASON, NOT_MARKED, OTHER);
 
     private static final Map<String, Reason> BY_CAUSE = Map.ofEntries(
             Map.entry("model-down", UNAVAILABLE),
             Map.entry("not-configured", UNAVAILABLE),
             Map.entry("interrupted", UNAVAILABLE),
             Map.entry("model-mismatch", WRONG_MODEL),
+            Map.entry(FILE_MISMATCH_CAUSE, WRONG_FILE),
+            Map.entry(FILE_UNCHECKED_CAUSE, FILE_UNCHECKED),
             Map.entry("model-error", ERROR),
             Map.entry("timeout", SLOW),
             Map.entry("invalid-output", DIDNT_FIT),
@@ -133,7 +154,7 @@ public final class ReaderCauses {
      */
     public static String forPerson(String captureCause) {
         Reason r = reason(captureCause);
-        if (r == UNAVAILABLE || r == WRONG_MODEL || r == ERROR) {
+        if (r == UNAVAILABLE || r == WRONG_MODEL || r == WRONG_FILE || r == FILE_UNCHECKED || r == ERROR) {
             return READER_UNAVAILABLE;
         }
         if (r == NO_FORM) {

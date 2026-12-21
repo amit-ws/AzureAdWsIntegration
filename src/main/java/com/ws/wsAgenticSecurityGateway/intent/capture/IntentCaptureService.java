@@ -41,6 +41,11 @@ import java.util.TreeSet;
  * <p><b>Health.</b> Every read tells {@link ReaderHealth} how it went (answered, unreachable, read or fell back), so
  * the Request reader card shows the reader as the requests found it.
  *
+ * <p><b>The model file (build order step 76).</b> Before the model is asked, every read (a person's, an admin's sample
+ * and the warm-up alike) checks that the reader runs the approved model file ({@link ReaderHealth#fileCause}). Another
+ * file, or one that couldn't be checked, is a reading failure: the model isn't asked and the read falls back, so what
+ * is recorded with a request as the model file is the file that was checked.
+ *
  * <p><b>Loading.</b> The instructions and the output form are loaded at startup in every intent state, since a step
  * may run in On whatever state the gateway started in; if either is broken the gateway refuses to start. Capture is
  * only called for steps in a state that reads the request. An unreachable model never stops startup: captures then
@@ -124,7 +129,16 @@ public class IntentCaptureService {
         this.validator = new CaptureValidator(c.getMaxTargets(), c.baseCurrencyOrNull());
         log.info("Intent capture is ready (model {} at {}, timeout {} ms, {})",
                 c.getModelId(), c.getUrl(), c.getTimeout().toMillis(), promptVersion);
-        if (c.isWarmUp()) {
+    }
+
+    /**
+     * Starts the warm-up once the reader's health is wired in (build order step 76: it first waits for the model file
+     * to be checked, so it needs the health). Like the reader's scheduled check, only on gateways that run background
+     * jobs: test boots and shared-database tests never call the reader, or measure its model file.
+     */
+    @jakarta.annotation.PostConstruct
+    void startWarmUp() {
+        if (properties.getCapture().isWarmUp() && properties.isBackgroundJobs()) {
             Thread warm = new Thread(this::warmUp, "intent-capture-warm-up");
             warm.setDaemon(true);
             warm.start();
@@ -224,6 +238,14 @@ public class IntentCaptureService {
                     Map.of());
         }
         try {
+            // Build order step 76: the reader must run the approved model file, checked before it's asked. Another
+            // file, or one that couldn't be checked, is a reading failure: the model isn't asked. Every read is
+            // checked, counted or not; only a counted one tells the card what it found.
+            ReaderHealth fh = health;
+            String unchecked = fh == null ? null : fh.fileCause(counts);
+            if (unchecked != null) {
+                return fallback(unchecked, t0, List.of(), Map.of());
+            }
             CaptureModelClient.Answer answer;
             // The model reads this request first: a background question about drafts gives way (build order step 42).
             LocalModelSlot s = slot;
@@ -359,9 +381,14 @@ public class IntentCaptureService {
     /**
      * Loads the model before the first person's message. Its answer tells the reader's health whether the reader is up
      * and which model it runs, but it isn't a person's message: it is never counted as a message read or fallen back
-     * (step 19).
+     * (step 19). It first waits for the reader's model file to be checked (build order step 76), since an unchecked
+     * file isn't read.
      */
     void warmUp() {
+        ReaderHealth h = health;
+        if (h != null) {
+            h.awaitFile(ReaderHealth.WARM_UP_WAIT);
+        }
         // The reader's own check, not a person's request: no door, so no kinds.
         CaptureResult r = read(WARM_UP_WORDS, EVERY_PART, DoorKinds.NONE, 0, true);
         if ("MODEL".equals(r.outcome())) {

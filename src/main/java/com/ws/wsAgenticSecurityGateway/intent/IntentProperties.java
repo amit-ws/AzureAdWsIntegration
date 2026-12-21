@@ -262,8 +262,20 @@ public class IntentProperties {
         /** The model id the server was started with. */
         private String modelId = IntentCaptureDefaults.MODEL_ID;
 
-        /** SHA-256 of the pinned model file, recorded with every task the model writes. */
+        /**
+         * SHA-256 of the pinned model file, recorded with every task the model writes. Since build order step 76 the
+         * gateway measures the file the reader says it loaded against it before every read: another file, or one
+         * that can't be checked, is a reading failure (the model isn't asked, and requests fall back to the safe
+         * defaults). Approving a different file means pinning its fingerprint here.
+         */
         private String modelFileS256 = IntentCaptureDefaults.MODEL_FILE_S256;
+
+        /**
+         * Build order step 76: how often a model file that hasn't changed on disk is measured again anyway, in the
+         * background (its verdict stands meanwhile). A file that changes (its size, times or identity on disk) is
+         * measured again at once, and reads fall back until it is.
+         */
+        private Duration modelFileRecheck = Duration.ofHours(24);
 
         /** At most this many named targets per request; each door's config pack may lower it (build order step 62). */
         private int maxTargets = 10;

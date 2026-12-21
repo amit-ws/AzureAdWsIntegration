@@ -73,6 +73,29 @@ class ReaderCausesTest {
     }
 
     @Test
+    @DisplayName("Build order step 76: another model file, or one that couldn't be checked, is the reader being "
+            + "unavailable for the person and its own reason for admins; it is the reader's doing, and isn't the "
+            + "reader being unreachable")
+    void modelFile() {
+        assertThat(ReaderCauses.forPerson(ReaderCauses.FILE_MISMATCH_CAUSE))
+                .isEqualTo(ReaderCauses.READER_UNAVAILABLE);
+        assertThat(ReaderCauses.forPerson(ReaderCauses.FILE_UNCHECKED_CAUSE))
+                .isEqualTo(ReaderCauses.READER_UNAVAILABLE);
+        assertThat(ReaderCauses.reason(ReaderCauses.FILE_MISMATCH_CAUSE).code()).isEqualTo("wrong-file");
+        assertThat(ReaderCauses.reason(ReaderCauses.FILE_MISMATCH_CAUSE).label())
+                .isEqualTo("The reader ran another model file");
+        assertThat(ReaderCauses.reason(ReaderCauses.FILE_UNCHECKED_CAUSE).code()).isEqualTo("file-unchecked");
+        assertThat(ReaderCauses.reason(ReaderCauses.FILE_UNCHECKED_CAUSE).label())
+                .isEqualTo("The reader's model file couldn't be checked");
+        assertThat(ReaderCauses.REASONS).contains(ReaderCauses.reason(ReaderCauses.FILE_MISMATCH_CAUSE),
+                ReaderCauses.reason(ReaderCauses.FILE_UNCHECKED_CAUSE));
+        assertThat(ReaderCauses.NOT_THE_READER).doesNotContain(ReaderCauses.FILE_MISMATCH_CAUSE,
+                ReaderCauses.FILE_UNCHECKED_CAUSE);
+        assertThat(ReaderCauses.unreachable(ReaderCauses.FILE_MISMATCH_CAUSE)).isFalse();
+        assertThat(ReaderCauses.unreachable(ReaderCauses.FILE_UNCHECKED_CAUSE)).isFalse();
+    }
+
+    @Test
     @DisplayName("only a refused connection (or no address) means the reader can't be reached")
     void unreachable() {
         assertThat(ReaderCauses.unreachable("model-down")).isTrue();
