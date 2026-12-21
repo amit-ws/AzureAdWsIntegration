@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
@@ -478,11 +479,17 @@ public class HoldService {
      * engine didn't say which rule asked).
      */
     private static List<HoldCard> asks(Map<String, Object> f, List<String> askedBy) {
-        List<HoldCard> asks = new ArrayList<>(5);
+        List<HoldCard> asks = new ArrayList<>(6);
         if (isTrue(f, IntentFacts.UNLABELLED)) {
             // A tool reviewed once that changed since (build order step 41) says so; any other unreviewed tool asks
             // as one nobody reviewed.
             asks.add(isTrue(f, IntentFacts.TOOL_CHANGED) ? HoldCard.CHANGED_TOOL : HoldCard.UNLABELLED);
+        }
+        if (isTrue(f, IntentFacts.QUESTION_OR_CONDITION)) {
+            // What the request only asked about, or asked for only on a condition (build order step 68), says so first:
+            // the person's card names the condition, which the other cards don't.
+            asks.add(Clause.Mood.CONDITION.name().equals(f.get(IntentFacts.STEP_MOOD)) ? HoldCard.CONDITION
+                    : HoldCard.QUESTION);
         }
         if (isTrue(f, IntentFacts.CHANGE_IN_RESEARCH)) {
             asks.add(HoldCard.CHANGE_IN_RESEARCH);

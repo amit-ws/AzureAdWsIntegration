@@ -13,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentHoldRepository;
+import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -155,10 +156,13 @@ class HoldStoreTest {
         assertThat(r.getCallMac()).isEqualTo(callMac(ARGS));
         assertThat(r.getKeyId()).as("sealed with the tenant's active key, which it names")
                 .isEqualTo(crypto.activeKeyId("tenant-a"));
-        assertThat(r.getArgsEnc()).startsWith("ENCv2:" + r.getKeyId() + ":").doesNotContain("7777")
-                .doesNotContain("TSLA");
+        // Sealed, so no plain text at all: the sealed part is letters only, with not one quote of the call's JSON.
+        assertThat(r.getArgsEnc()).startsWith("ENCv2:" + r.getKeyId() + ":");
+        assertThat(r.getArgsEnc().substring(("ENCv2:" + r.getKeyId() + ":").length())).doesNotContain("\"")
+                .doesNotContain("{");
         assertThat(r.getPdpRequestEnc()).startsWith("ENCv2:" + r.getKeyId() + ":").doesNotContain("toolCall");
-        assertThat(r.getHoldJson()).doesNotContain("7777").doesNotContain("BUY").doesNotContain("TSLA");
+        assertThat(TaskFixtures.readableValues(r.getHoldJson())).isNotEmpty()
+                .noneMatch(v -> v.contains("7777") || v.contains("BUY") || v.contains("TSLA"));
         assertThat(r.getHoldMac()).isEqualTo(keys.seal(r.getKeyId(), r.getHoldJson()))
                 .isNotEqualTo(CanonicalJson.s256(r.getHoldJson()));
         assertThat(r.getAskPolicies()).isEqualTo("ask-rule");

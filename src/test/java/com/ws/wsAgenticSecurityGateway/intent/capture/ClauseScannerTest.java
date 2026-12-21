@@ -30,9 +30,10 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The negation part of the clause scanner (engine plan M9b, build order step 67): what the person asked not to be done
- * and the values they left out, read with the grammar's cue words and the door's config pack action words. It only
- * ever narrows: ambiguity takes the wider "no".
+ * The clause scanner (engine plan M9b): what the person asked not to be done and the values they left out (build order
+ * step 67), and what they only asked about or asked for only on a condition (build order step 68), read with the
+ * grammar's cue words and the door's config pack action words. It only ever narrows: ambiguity takes the wider "no",
+ * and a question or a condition only ever makes a step ask first.
  */
 class ClauseScannerTest {
 
@@ -63,6 +64,17 @@ class ClauseScannerTest {
 
     private static List<String> values(ClauseScanner.NegatedAction n) {
         return n.targets().stream().map(TaskTarget::value).toList();
+    }
+
+    /** Each action asked about or on a condition: its effect, mood, way and values ("CHANGE:QUESTION:BUY[AAPL]"). */
+    private static List<String> moods(ClauseScanner.Result r) {
+        return r.moodActions().stream().map(m -> m.effect() + ":" + m.mood()
+                + (m.direction() == null ? "" : ":" + m.direction().value())
+                + m.targets().stream().map(TaskTarget::value).toList()).toList();
+    }
+
+    private static List<String> conditions(ClauseScanner.Result r) {
+        return r.conditions().stream().map(TaskSlot::value).toList();
     }
 
     // ── The plan's cases ─────────────────────────────────────────────────────────────────────────────
@@ -520,6 +532,312 @@ class ClauseScannerTest {
 
     // ── Never widens ─────────────────────────────────────────────────────────────────────────────────
 
+
+    // ── Questions and conditions (build order step 68) ───────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("questions and conditions (build order step 68)")
+    class QuestionsAndConditions {
+
+        @Test
+        @DisplayName("'Did we buy Apple?': buying is only asked about, Apple is only read, and nothing is ruled out")
+        void didWeBuy() {
+            String words = "Did we buy Apple?";
+            ClauseScanner.Result r = scan(words, v(words, "AAPL", "Apple"));
+            assertThat(r.moods()).containsExactly(Map.entry(Clause.Effect.CHANGE, Clause.Mood.QUESTION));
+            assertThat(moods(r)).containsExactly("CHANGE:QUESTION:BUY[AAPL]");
+            assertThat(r.moodActions().get(0).action()).isEqualTo("order");
+            assertThat(r.moodActions().get(0).conditions()).isEmpty();
+            assertThat(r.messageMood()).isEqualTo(Clause.Mood.QUESTION);
+            assertThat(r.questionOnly()).containsExactly("AAPL");
+            assertThat(r.conditions()).isEmpty();
+            assertThat(r.negated()).isEmpty();
+            assertThat(r.excluded()).isEmpty();
+            assertThat(r.failed()).isFalse();
+        }
+
+        @Test
+        @DisplayName("'buy Apple if it drops below 150': buying is asked on a condition, kept as written with where")
+        void buyIfItDrops() {
+            String words = "buy Apple if it drops below 150";
+            ClauseScanner.Result r = scan(words, v(words, "AAPL", "Apple"));
+            assertThat(r.moods()).containsExactly(Map.entry(Clause.Effect.CHANGE, Clause.Mood.CONDITION));
+            assertThat(moods(r)).containsExactly("CHANGE:CONDITION:BUY[AAPL]");
+            TaskSlot condition = new TaskSlot("if it drops below 150", 10, words.length());
+            assertThat(r.moodActions().get(0).conditions()).containsExactly(condition);
+            assertThat(r.conditions()).containsExactly(condition);
+            assertThat(r.conditionsOf(Clause.Effect.CHANGE)).containsExactly(condition);
+            assertThat(r.messageMood()).isEqualTo(Clause.Mood.CONDITION);
+            assertThat(r.questionOnly()).isEmpty();
+            assertThat(r.negated()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("'Don't we own Tesla?': a negator that opens a question negates nothing, so Tesla isn't left out")
+        void negativeQuestion() {
+            String words = "Don't we own Tesla?";
+            ClauseScanner.Result r = scan(words, v(words, "TSLA", "Tesla"));
+            assertThat(r.negated()).isEmpty();
+            assertThat(r.excluded()).isEmpty();
+            assertThat(r.negatedOnly()).isEmpty();
+            assertThat(r.messageMood()).isEqualTo(Clause.Mood.QUESTION);
+            assertThat(r.questionOnly()).containsExactly("TSLA");
+            for (String w : List.of("Shouldn't we sell Tesla?", "Didn't we sell Tesla", "Isn't Tesla up?")) {
+                ClauseScanner.Result q = scan(w, v(w, "TSLA", "Tesla"));
+                assertThat(q.negated()).as(w).isEmpty();
+                assertThat(q.excluded()).as(w).isEmpty();
+                assertThat(q.messageMood()).as(w).isEqualTo(Clause.Mood.QUESTION);
+            }
+        }
+
+        @Test
+        @DisplayName("'Don't sell Tesla?' and 'Do not sell Tesla?' stay a no: the negator is followed by an action word")
+        void negationWithAMark() {
+            for (String words : List.of("Don't sell Tesla?", "Do not sell Tesla?", "Never sell Tesla?")) {
+                ClauseScanner.Result r = scan(words, v(words, "TSLA", "Tesla"));
+                assertThat(r.negated()).as(words).singleElement()
+                        .satisfies(n -> assertThat(negatedWay(n)).isEqualTo("CHANGE:SELL"));
+                assertThat(r.onlyNegatedEffects()).as(words).containsExactly(Clause.Effect.CHANGE);
+                assertThat(r.moodActions()).as(words).isEmpty();
+            }
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"Can you buy Apple?", "Could you please buy Apple?", "Please buy Apple?",
+                "Hey, can you buy Apple?", "Would you buy Apple for me?", "Can't you just buy Apple?",
+                "Kindly buy Apple?", "buy Apple"})
+        @DisplayName("asking for something politely, whatever mark ends it, asks for it outright")
+        void politeRequests(String words) {
+            ClauseScanner.Result r = scan(words, v(words, "AAPL", "Apple"));
+            assertThat(r.moods()).containsExactly(Map.entry(Clause.Effect.CHANGE, Clause.Mood.PLAIN));
+            assertThat(r.moodActions()).isEmpty();
+            assertThat(r.messageMood()).isEqualTo(Clause.Mood.PLAIN);
+            assertThat(r.negated()).isEmpty();
+            assertThat(r.questionOnly()).isEmpty();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"Why did we sell Tesla", "did we sell Tesla", "Should I sell Tesla", "Do we sell Tesla",
+                "Can I sell Tesla", "So did we sell Tesla", "When did we sell Tesla?", "Was Tesla sold, or should we "
+                + "sell Tesla?", "Is it time to sell Tesla", "Hey, how do I sell Tesla?", "sell Tesla?",
+                "Could we sell Tesla?"})
+        @DisplayName("a question, by its mark or its first word, only asks about the actions in it")
+        void questions(String words) {
+            ClauseScanner.Result r = scan(words, v(words, "TSLA", "Tesla"));
+            assertThat(r.moods()).containsExactly(Map.entry(Clause.Effect.CHANGE, Clause.Mood.QUESTION));
+            assertThat(moods(r)).containsExactly("CHANGE:QUESTION:SELL[TSLA]");
+            assertThat(r.messageMood()).isEqualTo(Clause.Mood.QUESTION);
+            assertThat(r.questionOnly()).containsExactly("TSLA");
+            assertThat(r.negated()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("'when' asks only before an auxiliary: 'When Tesla drops, sell it' sets a condition")
+        void whenTwoWays() {
+            String words = "When Tesla drops, sell it";
+            ClauseScanner.Result r = scan(words, v(words, "TSLA", "Tesla"));
+            assertThat(moods(r)).containsExactly("CHANGE:CONDITION:SELL[TSLA]");
+            assertThat(conditions(r)).containsExactly("When Tesla drops");
+            String asked = "When did we sell Tesla?";
+            assertThat(moods(scan(asked, v(asked, "TSLA", "Tesla")))).containsExactly("CHANGE:QUESTION:SELL[TSLA]");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"Check whether we should sell Tesla", "I wonder whether to sell Tesla",
+                "Can you check if we should sell Tesla", "Find out if we can sell Tesla today",
+                "Let me know if I should sell Tesla"})
+        @DisplayName("an embedded question ('whether', or 'if' right after an asking word) asks about what follows")
+        void embedded(String words) {
+            ClauseScanner.Result r = scan(words, v(words, "TSLA", "Tesla"));
+            assertThat(moods(r)).as(words).containsExactly("CHANGE:QUESTION:SELL[TSLA]");
+            assertThat(r.conditions()).as("no condition: it is asked about").isEmpty();
+            assertThat(r.messageMood()).isEqualTo(Clause.Mood.QUESTION);
+        }
+
+        @Test
+        @DisplayName("'Buy Apple. Only if it drops below 150.': a condition alone in its sentence covers the message")
+        void danglingCondition() {
+            String words = "Buy Apple. Only if it drops below 150.";
+            ClauseScanner.Result r = scan(words, v(words, "AAPL", "Apple"));
+            assertThat(moods(r)).containsExactly("CHANGE:CONDITION:BUY[AAPL]");
+            assertThat(conditions(r)).containsExactly("Only if it drops below 150");
+            assertThat(r.moodActions().get(0).conditions()).extracting(TaskSlot::value)
+                    .containsExactly("Only if it drops below 150");
+            String alone = "Only if it drops below 150.";
+            ClauseScanner.Result none = scan(alone);
+            assertThat(none.moods()).isEmpty();
+            assertThat(none.messageMood()).isEqualTo(Clause.Mood.CONDITION);
+            assertThat(none.conditionsOf(Clause.Effect.CHANGE)).extracting(TaskSlot::value)
+                    .as("no action word: every condition of the message").containsExactly("Only if it drops below 150");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"buy Apple once.", "buy Apple once", "Buy Apple before.", "buy Apple, if."})
+        @DisplayName("a condition word with nothing after it sets no condition")
+        void conditionWordAlone(String words) {
+            ClauseScanner.Result r = scan(words, v(words, "AAPL", "Apple"));
+            assertThat(r.moods()).as(words).containsExactly(Map.entry(Clause.Effect.CHANGE, Clause.Mood.PLAIN));
+            assertThat(r.conditions()).as(words).isEmpty();
+        }
+
+        @Test
+        @DisplayName("a condition covers every action in its sentence, never less; each part keeps the sentence's values")
+        void sentenceScope() {
+            String words = "Buy Apple and sell Tesla if it drops";
+            ClauseScanner.Result r = scan(words, v(words, "AAPL", "Apple"), v(words, "TSLA", "Tesla"));
+            assertThat(moods(r)).containsExactly("CHANGE:CONDITION:BUY[AAPL, TSLA]",
+                    "CHANGE:CONDITION:SELL[AAPL, TSLA]");
+            assertThat(r.moods()).containsExactly(Map.entry(Clause.Effect.CHANGE, Clause.Mood.CONDITION));
+            assertThat(conditions(r)).containsExactly("if it drops");
+        }
+
+        @Test
+        @DisplayName("'Buy Apple. Did we sell Tesla?': buying stays asked outright; selling Tesla is only asked about")
+        void mixed() {
+            String words = "Buy Apple. Did we sell Tesla?";
+            ClauseScanner.Result r = scan(words, v(words, "AAPL", "Apple"), v(words, "TSLA", "Tesla"));
+            assertThat(r.moods()).containsExactly(Map.entry(Clause.Effect.CHANGE, Clause.Mood.PLAIN));
+            assertThat(moods(r)).containsExactly("CHANGE:QUESTION:SELL[TSLA]");
+            assertThat(r.questionOnly()).containsExactly("TSLA");
+            assertThat(r.messageMood()).isEqualTo(Clause.Mood.PLAIN);
+            assertThat(r.drops()).anyMatch(d -> d.startsWith("mood:"));
+        }
+
+        @Test
+        @DisplayName("'Did we buy Tesla? Sell Tesla.': a value also named outright isn't only asked about")
+        void namedOutrightToo() {
+            String words = "Did we buy Tesla? Sell Tesla.";
+            ClauseScanner.Result r = scan(words, v(words, "TSLA", "Tesla"));
+            assertThat(r.moods()).containsExactly(Map.entry(Clause.Effect.CHANGE, Clause.Mood.PLAIN));
+            assertThat(moods(r)).containsExactly("CHANGE:QUESTION:BUY[TSLA]");
+            assertThat(r.questionOnly()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("a value left out anywhere is never only asked about, and no part asked about names it")
+        void leftOutInAQuestion() {
+            String words = "Did we buy Tesla and Apple? Sell everything except Tesla.";
+            ClauseScanner.Result r = scan(words, v(words, "TSLA", "Tesla"), v(words, "AAPL", "Apple"));
+            assertThat(r.excludedKeys()).containsExactly("TSLA");
+            assertThat(moods(r)).containsExactly("CHANGE:QUESTION:BUY[AAPL]");
+            assertThat(r.questionOnly()).containsExactly("AAPL");
+            assertThat(r.failed()).isFalse();
+        }
+
+        @Test
+        @DisplayName("a condition and a question in one message: the effect is asked on the condition")
+        void conditionAndQuestion() {
+            String words = "Did we buy Tesla? Buy Apple if it drops below 150.";
+            ClauseScanner.Result r = scan(words, v(words, "TSLA", "Tesla"), v(words, "AAPL", "Apple"));
+            assertThat(r.moods()).containsExactly(Map.entry(Clause.Effect.CHANGE, Clause.Mood.CONDITION));
+            assertThat(moods(r)).containsExactly("CHANGE:QUESTION:BUY[TSLA]", "CHANGE:CONDITION:BUY[AAPL]");
+            assertThat(r.questionOnly()).containsExactly("TSLA");
+            assertThat(conditions(r)).containsExactly("if it drops below 150");
+        }
+
+        @Test
+        @DisplayName("sends read the same way: on a condition, as a question, or asked politely")
+        void sends() {
+            String cond = "Email me the Apple news if it drops";
+            ClauseScanner.Result c = scan(cond, v(cond, "AAPL", "Apple"));
+            assertThat(c.moods()).containsEntry(Clause.Effect.SEND, Clause.Mood.CONDITION);
+            assertThat(c.conditionsOf(Clause.Effect.SEND)).extracting(TaskSlot::value).containsExactly("if it drops");
+            String asked = "Did you email me the Apple news?";
+            assertThat(scan(asked, v(asked, "AAPL", "Apple")).moods())
+                    .containsEntry(Clause.Effect.SEND, Clause.Mood.QUESTION);
+            String polite = "Can you email me the Apple news?";
+            assertThat(scan(polite, v(polite, "AAPL", "Apple")).moods())
+                    .containsEntry(Clause.Effect.SEND, Clause.Mood.PLAIN);
+        }
+
+        @Test
+        @DisplayName("a condition's words end at punctuation, an end word, another condition, a list word before an "
+                + "action word, or the reach; with no comma before the action, the action's words are kept too")
+        void conditionEnds() {
+            String a = "buy Apple if it drops, then sell Tesla";
+            assertThat(conditions(scan(a, v(a, "AAPL", "Apple"), v(a, "TSLA", "Tesla")))).containsExactly("if it drops");
+            String b = "buy Apple if it drops then sell Tesla";
+            assertThat(conditions(scan(b, v(b, "AAPL", "Apple"), v(b, "TSLA", "Tesla")))).containsExactly("if it drops");
+            String c = "sell Tesla unless it rises and buy Apple";
+            assertThat(conditions(scan(c, v(c, "TSLA", "Tesla"), v(c, "AAPL", "Apple"))))
+                    .containsExactly("unless it rises");
+            String d = "buy Apple if it drops unless it rallies";
+            assertThat(conditions(scan(d, v(d, "AAPL", "Apple")))).containsExactly("if it drops", "unless it rallies");
+            String e = "If Apple drops below 150 buy it";
+            assertThat(conditions(scan(e, v(e, "AAPL", "Apple")))).containsExactly("If Apple drops below 150 buy it");
+            String f = "buy Apple if a b c d e f g h i j k l m n o p";
+            assertThat(conditions(scan(f, v(f, "AAPL", "Apple")))).singleElement()
+                    .satisfies(t -> assertThat(t.split(" ")).hasSize(1 + SCANNER.grammar().conditionReach()));
+        }
+
+        @Test
+        @DisplayName("a condition's words are cut at the most a part keeps, at a word")
+        void longCondition() {
+            String w = "buy Apple if " + "abcdefghijklmnopqrstu ".repeat(11).strip();
+            TaskSlot t = scan(w, v(w, "AAPL", "Apple")).conditions().get(0);
+            assertThat(t.value().length()).isLessThanOrEqualTo(Clause.MOST_CONDITION_CHARS);
+            assertThat(t.value()).startsWith("if abcdefghijklmnopqrstu").endsWith("\u2026");
+            assertThat(t.start()).isEqualTo(10);
+            assertThat(t.end()).isEqualTo(w.length());
+        }
+
+        @Test
+        @DisplayName("a message with no action word: a question when every sentence is one, else on a condition when "
+                + "it sets one, else outright")
+        void messageMood() {
+            assertThat(scan("Is Apple up?").messageMood()).isEqualTo(Clause.Mood.QUESTION);
+            assertThat(scan("Is Apple up?").moodOf(Clause.Effect.CHANGE)).isEqualTo(Clause.Mood.QUESTION);
+            assertThat(scan("Tell me about Apple. Is it up?").messageMood()).isEqualTo(Clause.Mood.PLAIN);
+            assertThat(scan("Look at Apple if it is up").messageMood()).isEqualTo(Clause.Mood.CONDITION);
+            assertThat(scan("Check if Apple is up").messageMood()).isEqualTo(Clause.Mood.QUESTION);
+            assertThat(scan("").messageMood()).isEqualTo(Clause.Mood.PLAIN);
+            assertThat(ClauseScanner.Result.NONE.moodOf(Clause.Effect.SEND)).isEqualTo(Clause.Mood.PLAIN);
+        }
+
+        @Test
+        @DisplayName("cue words inside a value are never cues, and a value never opens a question")
+        void insideValues() {
+            String words = "buy If Inc";
+            ClauseScanner.Result r = scan(words, v(words, "IFX", "If Inc"));
+            assertThat(r.moods()).containsExactly(Map.entry(Clause.Effect.CHANGE, Clause.Mood.PLAIN));
+            assertThat(r.conditions()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("deterministic, and never throws on any mix of question and condition words")
+        void neverThrows() {
+            String[] pieces = {"did", "we", "you", "can", "please", "?", "!", ";", ".", ",", "if", "only", "when",
+                    "whether", "check", "once", "unless", "then", "and", "buy", "sell", "email", "Apple", "don't",
+                    "not", "why", "so", "hey", "it", "drops"};
+            Random random = new Random(680068);
+            for (int i = 0; i < 2_000; i++) {
+                StringBuilder b = new StringBuilder();
+                for (int k = random.nextInt(14); k > 0; k--) {
+                    b.append(pieces[random.nextInt(pieces.length)]).append(random.nextBoolean() ? " " : "");
+                }
+                String words = b.toString();
+                List<ClauseScanner.Value> values = words.contains("Apple") ? List.of(v(words, "AAPL", "Apple"))
+                        : List.of();
+                ClauseScanner.Result r = SCANNER.scan(words, values, CUES, COMPANY, ZoneOffset.UTC);
+                assertThat(r.failed()).as(words).isFalse();
+                assertThat(SCANNER.scan(words, values, CUES, COMPANY, ZoneOffset.UTC)).as(words).isEqualTo(r);
+                for (TaskSlot c : r.conditions()) {
+                    assertThat(c.start()).as(words).isGreaterThanOrEqualTo(0);
+                    assertThat(c.end()).as(words).isLessThanOrEqualTo(words.length()).isGreaterThan(c.start());
+                    assertThat(c.value().length()).as(words).isLessThanOrEqualTo(Clause.MOST_CONDITION_CHARS);
+                }
+                for (ClauseScanner.MoodAction m : r.moodActions()) {
+                    assertThat(m.mood()).as(words).isNotEqualTo(Clause.Mood.PLAIN);
+                    assertThat(m.mood() == Clause.Mood.QUESTION).as(words).isEqualTo(m.conditions().isEmpty()
+                            || m.mood() == Clause.Mood.QUESTION);
+                    assertThat(r.moods()).as(words).containsKey(m.effect());
+                }
+            }
+        }
+    }
+
+    // ── Never widens ─────────────────────────────────────────────────────────────────────────────────
+
     @Nested
     @DisplayName("never widens (seeded property)")
     class NeverWidens {
@@ -533,7 +851,8 @@ class ClauseScannerTest {
                 "but", "but not", "other than", "everything", "all", "why not", "don't forget to", "no more than",
                 "hold off on", "buy", "sell", "selling", "email", "send", "the", "my", "some", "10", "than", "it",
                 "and", "or", ",", ".", "?", "until", "if", "Rivian", "I", "think", "look at", "news", "Tesla",
-                "Apple", "Microsoft", "NVDA", "Ford"};
+                "Apple", "Microsoft", "NVDA", "Ford", "did", "we", "can", "you", "please", "why", "whether", "check",
+                "once", "unless", "when", "only if", ";", "then", "should"};
 
         @Test
         @DisplayName("on 3,000 seeded requests, what a request asks to be done only ever shrinks: no new value, no new "
@@ -596,6 +915,23 @@ class ClauseScannerTest {
                     }
                 }
                 assertThat(after.clauses().size()).as(words).isLessThanOrEqualTo(LegacyFormMapper.MOST_PARTS);
+                // Build order step 68: a part only asked about is never asked; one asked on a condition only where
+                // the reading asked that effect, and only it carries conditions.
+                for (Clause c : after.clauses()) {
+                    if (c.mood() == Clause.Mood.QUESTION) {
+                        assertThat(c.asked()).as(words).isFalse();
+                    }
+                    if (c.mood() == Clause.Mood.CONDITION && c.effect() == Clause.Effect.CHANGE) {
+                        assertThat(before.mode()).as(words).isEqualTo(TaskMode.WRITE);
+                    }
+                    if (c.mood() == Clause.Mood.CONDITION && c.effect() == Clause.Effect.SEND) {
+                        assertThat(before.sendAsked()).as(words).isTrue();
+                    }
+                    if (c.mood() != Clause.Mood.CONDITION) {
+                        assertThat(c.conditions()).as(words).isEmpty();
+                    }
+                    assertThat(c.conditions().size()).as(words).isLessThanOrEqualTo(Clause.MOST_CONDITIONS);
+                }
             }
         }
     }

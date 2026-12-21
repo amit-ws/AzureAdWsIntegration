@@ -14,28 +14,33 @@ import java.util.Base64;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * The cue words the request reader's negation part reads in a person's words (engine plan M9b, build order step 67),
- * from {@value #ENGLISH}: what says an action is not to be done ("don't", "never"), what leaves values out ("except",
- * "without"), and the grammar around them (fillers, boundaries, limits, list words). Grammar only: the words people use
- * for each business's actions come from its config pack, never from here.
+ * The cue words the request reader's clause scanner reads in a person's words (engine plan M9b), from {@value #ENGLISH}:
+ * what says an action is not to be done ("don't", "never") and what leaves values out ("except", "without") (build
+ * order step 67); what makes a sentence a question ("did we", "why", a question mark) or asks for something politely
+ * ("can you"), and what sets a condition ("if", "once", "unless") (build order step 68); and the grammar around them
+ * (fillers, boundaries, limits, list words, lead-ins). Grammar only: the words people use for each business's actions
+ * come from its config pack, never from here.
  *
  * <p>The file is checked strictly when it is loaded, once, as the gateway starts: an unknown field, an entry that isn't
- * lower case words, a list that is empty or names an entry twice, a phrase that is both a negator and an excluder, or a
- * reach out of range refuses it with every problem listed, and the gateway doesn't start.
+ * lower case words, a list that is empty or names an entry twice, a phrase that is both a negator and an excluder, an
+ * auxiliary in both auxiliary lists, a request modal that isn't a subject auxiliary, an addressee that isn't a subject,
+ * or a reach out of range refuses it with every problem listed, and the gateway doesn't start.
  */
 public final class Grammar {
 
     /** Where the English cue words live. */
     public static final String ENGLISH = "intent/engine/grammar-en.json";
 
-    static final int FORMAT = 1;
+    static final int FORMAT = 2;
     private static final Pattern PHRASE = Pattern.compile("[a-z&][a-z'&-]{0,29}(?: [a-z&][a-z'&-]{0,29}){0,3}");
     private static final Pattern WORD = Pattern.compile("[a-z&][a-z'&-]{0,29}");
     private static final ObjectMapper MAPPER = JsonMapper.builder()
@@ -48,7 +53,11 @@ public final class Grammar {
                    List<String> quantifiedExcluders, List<String> universal, List<String> notNegations,
                    List<String> answers, List<String> neutralizers, List<String> opinionWords, List<String> fillers,
                    List<String> boundaries, List<String> limits, List<String> listWords, List<String> notNames,
-                   Integer reach, Integer quantifierReach) {
+                   List<String> questionWords, List<String> questionAuxiliaries, List<String> subjectAuxiliaries,
+                   List<String> requestModals, List<String> subjects, List<String> addressees, List<String> leadIns,
+                   List<String> politeOpeners, List<String> embeddedQuestions, List<String> askingWords,
+                   List<String> conditions, List<String> conditionEnds, Integer reach, Integer quantifierReach,
+                   Integer conditionReach) {
     }
 
     private final String source;
@@ -69,6 +78,21 @@ public final class Grammar {
     private final Set<String> grammarWords;
     private final int reach;
     private final int quantifierReach;
+    private final Set<String> questionWords;
+    private final Set<String> questionAuxiliaries;
+    private final Set<String> subjectAuxiliaries;
+    private final Set<String> requestModals;
+    private final Set<String> subjects;
+    private final Set<String> addressees;
+    private final Set<String> politeOpeners;
+    private final List<List<String>> leadIns;
+    private final List<List<String>> embeddedQuestions;
+    private final List<List<String>> askingWords;
+    private final List<List<String>> conditions;
+    private final List<List<String>> conditionEnds;
+    private final Set<String> moodWords;
+    private final int conditionReach;
+    private final RawFile file;
 
     private Grammar(String source, String digest, RawFile f) {
         this.source = source;
@@ -98,13 +122,51 @@ public final class Grammar {
         this.grammarWords = Set.copyOf(all);
         this.reach = f.reach();
         this.quantifierReach = f.quantifierReach();
+        this.questionWords = Set.copyOf(f.questionWords());
+        this.questionAuxiliaries = Set.copyOf(f.questionAuxiliaries());
+        this.subjectAuxiliaries = Set.copyOf(f.subjectAuxiliaries());
+        this.requestModals = Set.copyOf(f.requestModals());
+        this.subjects = Set.copyOf(f.subjects());
+        this.addressees = Set.copyOf(f.addressees());
+        this.politeOpeners = Set.copyOf(f.politeOpeners());
+        this.leadIns = phrases(f.leadIns());
+        this.embeddedQuestions = phrases(f.embeddedQuestions());
+        this.askingWords = phrases(f.askingWords());
+        this.conditions = phrases(f.conditions());
+        this.conditionEnds = phrases(f.conditionEnds());
+        // The question and condition words never name a value either; kept apart from the negation part's own words,
+        // so what it reads as a name stays as it was (build order step 67).
+        Set<String> mood = new HashSet<>(all);
+        for (List<String> list : List.of(f.questionWords(), f.questionAuxiliaries(), f.subjectAuxiliaries(),
+                f.requestModals(), f.subjects(), f.addressees(), f.leadIns(), f.politeOpeners(),
+                f.embeddedQuestions(), f.askingWords(), f.conditions(), f.conditionEnds())) {
+            for (String entry : list) {
+                mood.addAll(List.of(entry.split(" ")));
+            }
+        }
+        this.moodWords = Set.copyOf(mood);
+        this.conditionReach = f.conditionReach();
+        this.file = f;
     }
 
     // ── Loading and checking ─────────────────────────────────────────────────────────────────────────
 
-    /** Loads and checks the English cue words. */
+    /** The English cue words, loaded and checked once. */
+    private static volatile Grammar english;
+
+    /** Loads and checks the English cue words, once: they never change while the gateway runs. */
     public static Grammar english() {
-        return load(ENGLISH);
+        Grammar g = english;
+        if (g == null) {
+            synchronized (Grammar.class) {
+                g = english;
+                if (g == null) {
+                    g = load(ENGLISH);
+                    english = g;
+                }
+            }
+        }
+        return g;
     }
 
     /**
@@ -176,6 +238,43 @@ public final class Grammar {
         }
         if (f.quantifierReach() == null || f.quantifierReach() < 1 || f.quantifierReach() > 5) {
             problems.add("quantifierReach must be a whole number from 1 to 5");
+        }
+        // Questions and conditions (build order step 68).
+        check(f.questionWords(), "questionWords", WORD, problems);
+        check(f.questionAuxiliaries(), "questionAuxiliaries", WORD, problems);
+        check(f.subjectAuxiliaries(), "subjectAuxiliaries", WORD, problems);
+        check(f.requestModals(), "requestModals", WORD, problems);
+        check(f.subjects(), "subjects", WORD, problems);
+        check(f.addressees(), "addressees", WORD, problems);
+        check(f.politeOpeners(), "politeOpeners", WORD, problems);
+        check(f.leadIns(), "leadIns", PHRASE, problems);
+        check(f.embeddedQuestions(), "embeddedQuestions", PHRASE, problems);
+        check(f.askingWords(), "askingWords", PHRASE, problems);
+        check(f.conditions(), "conditions", PHRASE, problems);
+        check(f.conditionEnds(), "conditionEnds", PHRASE, problems);
+        if (f.questionAuxiliaries() != null && f.subjectAuxiliaries() != null) {
+            for (String a : f.questionAuxiliaries()) {
+                if (f.subjectAuxiliaries().contains(a)) {
+                    problems.add("\"" + a + "\" is both a question auxiliary and a subject auxiliary");
+                }
+            }
+        }
+        if (f.requestModals() != null && f.subjectAuxiliaries() != null) {
+            for (String m : f.requestModals()) {
+                if (!f.subjectAuxiliaries().contains(m)) {
+                    problems.add("the request modal \"" + m + "\" isn't a subject auxiliary");
+                }
+            }
+        }
+        if (f.addressees() != null && f.subjects() != null) {
+            for (String a : f.addressees()) {
+                if (!f.subjects().contains(a)) {
+                    problems.add("the addressee \"" + a + "\" isn't a subject");
+                }
+            }
+        }
+        if (f.conditionReach() == null || f.conditionReach() < 3 || f.conditionReach() > 30) {
+            problems.add("conditionReach must be a whole number from 3 to 30");
         }
         if (!problems.isEmpty()) {
             throw new IllegalStateException("The cue words " + source + " can't be used: "
@@ -296,5 +395,98 @@ public final class Grammar {
 
     int quantifierReach() {
         return quantifierReach;
+    }
+
+    // ── Questions and conditions (build order step 68) ───────────────────────────────────────────────
+
+    /** Whether a word opens a question at a sentence's start ("why", "how"). */
+    boolean questionWord(String word) {
+        return questionWords.contains(word);
+    }
+
+    /** Whether an auxiliary opens a question at a sentence's start before anything but an action word ("did"). */
+    boolean questionAuxiliary(String word) {
+        return questionAuxiliaries.contains(word);
+    }
+
+    /** Whether an auxiliary opens a question at a sentence's start only before a subject ("do we", "can I"). */
+    boolean subjectAuxiliary(String word) {
+        return subjectAuxiliaries.contains(word);
+    }
+
+    /** Whether a subject auxiliary asks for something before an addressee ("can you"). */
+    boolean requestModal(String word) {
+        return requestModals.contains(word);
+    }
+
+    boolean subject(String word) {
+        return subjects.contains(word);
+    }
+
+    /** Whether a word speaks to the assistant ("you"). */
+    boolean addressee(String word) {
+        return addressees.contains(word);
+    }
+
+    /** Whether a word that starts a sentence asks for something, whatever mark ends it ("please"). */
+    boolean politeOpener(String word) {
+        return politeOpeners.contains(word);
+    }
+
+    List<List<String>> leadIns() {
+        return leadIns;
+    }
+
+    List<List<String>> embeddedQuestions() {
+        return embeddedQuestions;
+    }
+
+    List<List<String>> askingWords() {
+        return askingWords;
+    }
+
+    List<List<String>> conditions() {
+        return conditions;
+    }
+
+    List<List<String>> conditionEnds() {
+        return conditionEnds;
+    }
+
+    /** Whether a word is any of the grammar's own words, the question and condition words too. */
+    boolean moodWord(String word) {
+        return moodWords.contains(word);
+    }
+
+    /** The most words a condition's text keeps. */
+    int conditionReach() {
+        return conditionReach;
+    }
+
+    /**
+     * The cue words as the file lists them, each list in its order, for the admin's read-only view (build order step
+     * 68): what reads as "don't", as a question and as a condition. Changing them is the setup drafter's (engine plan
+     * M13).
+     */
+    public Map<String, List<String>> lists() {
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        out.put("negators", List.copyOf(file.negators()));
+        out.put("excluders", List.copyOf(file.excluders()));
+        out.put("quantifiedExcluders", List.copyOf(file.quantifiedExcluders()));
+        out.put("notNegations", List.copyOf(file.notNegations()));
+        out.put("questionWords", List.copyOf(file.questionWords()));
+        out.put("questionAuxiliaries", List.copyOf(file.questionAuxiliaries()));
+        out.put("subjectAuxiliaries", List.copyOf(file.subjectAuxiliaries()));
+        out.put("requestModals", List.copyOf(file.requestModals()));
+        out.put("politeOpeners", List.copyOf(file.politeOpeners()));
+        out.put("embeddedQuestions", List.copyOf(file.embeddedQuestions()));
+        out.put("askingWords", List.copyOf(file.askingWords()));
+        out.put("conditions", List.copyOf(file.conditions()));
+        return out;
+    }
+
+    /** The language of the words ("en"). */
+    public String language() {
+        return file.language();
     }
 }

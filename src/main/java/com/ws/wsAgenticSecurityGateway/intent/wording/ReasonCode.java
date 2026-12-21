@@ -141,6 +141,10 @@ public enum ReasonCode {
      */
     HANDOVER_AMOUNT(Group.HANDOVER, "another assistant can't be handed an amount of money your request doesn't allow"),
 
+    /** A change or a send the request only asked about ("did we rebook?"; build order step 68). */
+    ONLY_ASKED_ABOUT(Group.ASK, WordingKey.ONLY_ASKED_ABOUT),
+    /** A change or a send the request asked for only on a condition the gateway can't check (build order step 68). */
+    ON_A_CONDITION(Group.ASK, WordingKey.ON_A_CONDITION),
     /** A change in a request that only asked to read. */
     READ_ONLY_REQUEST(Group.ASK, WordingKey.READ_ONLY_REQUEST),
     /** A change the person asked for, to confirm. */

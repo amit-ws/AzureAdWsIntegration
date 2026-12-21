@@ -228,7 +228,9 @@ class IntentActivityDbTest {
                 .containsEntry("wouldAsk", 1L);
 
         List<Map<String, Object>> fired = list(body.get("rules"));
-        assertThat(fired).hasSize(12);
+        assertThat(fired).hasSize(13);
+        assertThat(row(fired, "id", IntentRules.QUESTION_OR_CONDITION)).containsEntry("asked", 0L)
+                .containsEntry("wouldAsk", 0L);
         assertThat(row(fired, "id", IntentRules.OFF_TASK)).containsEntry("blocked", 3L).containsEntry("asked", 0L);
         assertThat(row(fired, "id", IntentRules.LOOP)).containsEntry("blocked", 1L).containsEntry("wouldBlock", 1L);
         assertThat(row(fired, "id", IntentRules.CHANGE_NOT_CONFIRMED)).containsEntry("asked", 1L);

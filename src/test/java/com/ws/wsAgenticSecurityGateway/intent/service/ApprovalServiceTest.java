@@ -76,6 +76,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1416,6 +1417,122 @@ class ApprovalServiceTest {
         assertThat(new ObjectMapper().writeValueAsString(card)).doesNotContain(AGENT_ID.toString())
                 .doesNotContain("id-advisor").doesNotContain(EMAIL).doesNotContain("intent-confirm-order")
                 .doesNotContain(taskId.toString());
+    }
+
+    // ── Questions and conditions (build order step 68) ───────────────────────────────────────────────
+
+    private static com.ws.wsAgenticSecurityGateway.intent.model.Clause onCondition(
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect effect, String way, String condition,
+            String... tickers) {
+        List<com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget> targets = new ArrayList<>();
+        for (String t : tickers) {
+            targets.add(new com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget(t, 0, t.length(),
+                    com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget.Provenance.LITERAL));
+        }
+        return new com.ws.wsAgenticSecurityGateway.intent.model.Clause(null, effect,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.CONDITION, targets,
+                way == null ? null : new TaskSlot(way, 0, 1), null, null, null, List.of(), List.of(), null, null,
+                List.of(new TaskSlot(condition, 0, condition.length())));
+    }
+
+    private static TaskSpec parts(com.ws.wsAgenticSecurityGateway.intent.model.Clause... parts) {
+        return new TaskSpec(List.of(parts), List.of(), List.of(), List.of(),
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+    }
+
+    private static final com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect CHANGE_PART =
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.CHANGE;
+
+    @Test
+    @DisplayName("step 68: an order asked for only on a condition: its card says so and names the condition that order "
+            + "is asked on, in the person's own words; a card for any other reason names none")
+    void conditionalOrderCard() throws Exception {
+        cardWords("advisor", TENANT);
+        envelope = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "agent-console",
+                EMAIL), "turn", "w", parts(onCondition(CHANGE_PART, "BUY", "if it drops below 150", "AAPL"),
+                onCondition(CHANGE_PART, "SELL", "once it rises", "TSLA")), envelope.iat(), envelope.exp());
+        taskIs(TaskCheck.Result.VALID);
+        Map<String, Object> f = facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.QUESTION_OR_CONDITION);
+        f.put(IntentFacts.STEP_MOOD, "CONDITION");
+        UUID buy = hold(ORDER, new HashMap<>(Map.of("symbol", "AAPL", "side", "BUY", "quantity", 1)), ORDER_SCHEMA, f,
+                chain("advisor", true), false, AGENT_ID, IntentRules.QUESTION_OR_CONDITION);
+        Map<String, Object> card = onlyCard();
+        assertThat(card).containsEntry("title", "Your request asked for this only on a condition")
+                .containsEntry("conditions", List.of("if it drops below 150"));
+        assertThat(new ObjectMapper().writeValueAsString(card)).doesNotContain(IntentRules.QUESTION_OR_CONDITION)
+                .doesNotContain("once it rises");
+        rows.get(buy).setStatus("REJECTED");
+
+        UUID sell = hold(ORDER, new HashMap<>(Map.of("symbol", "TSLA", "side", "SELL", "quantity", 2)), ORDER_SCHEMA,
+                f, chain("advisor", true), false, AGENT_ID, IntentRules.QUESTION_OR_CONDITION);
+        assertThat(onlyCard()).containsEntry("conditions", List.of("once it rises"));
+        rows.get(sell).setStatus("REJECTED");
+
+        Map<String, Object> asked = facts("WRITE", IntentFacts.CHANGE_IN_RESEARCH, IntentFacts.QUESTION_OR_CONDITION);
+        asked.put(IntentFacts.STEP_MOOD, "QUESTION");
+        UUID q = hold(ORDER, new HashMap<>(Map.of("symbol", "AAPL", "side", "BUY", "quantity", 3)), ORDER_SCHEMA,
+                asked, chain("advisor", true), false, AGENT_ID, IntentRules.QUESTION_OR_CONDITION);
+        assertThat(onlyCard()).containsEntry("title", "Your request only asked about this")
+                .containsEntry("conditions", null);
+        rows.get(q).setStatus("REJECTED");
+
+        hold(ORDER, new HashMap<>(Map.of("symbol", "AAPL", "side", "BUY", "quantity", 4)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+        assertThat(onlyCard()).containsEntry("conditions", null);
+    }
+
+    @Test
+    @DisplayName("step 68: with its request unverified, a conditional order's card still says so, naming no condition")
+    void conditionalOrderCardUnverified() {
+        cardWords("advisor", TENANT);
+        taskIs(TaskCheck.Result.EDITED);
+        Map<String, Object> f = facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.QUESTION_OR_CONDITION);
+        f.put(IntentFacts.STEP_MOOD, "CONDITION");
+        hold(ORDER, new HashMap<>(Map.of("symbol", "AAPL", "side", "BUY", "quantity", 1)), ORDER_SCHEMA, f,
+                chain("advisor", true), false, AGENT_ID, IntentRules.QUESTION_OR_CONDITION);
+        assertThat(onlyCard()).containsEntry("title", "Your request asked for this only on a condition")
+                .containsEntry("conditions", null).containsEntry("request", null);
+    }
+
+    @Test
+    @DisplayName("step 68: a card's conditions are those of the parts its step does, read as its decision read them; "
+            + "those of its effect when it does none or can't be read; of every part when its effect has none; each "
+            + "once, at most five")
+    void conditionsOfTheHeldStep() {
+        ToolLabel order = new ToolLabel(CapabilityType.TOOL, ORDER, ToolEffect.WRITE, "symbol", false, "side",
+                "quantity", null, false, "n");
+        DoorKinds kinds = TestKinds.finance();
+        TaskSpec spec = parts(onCondition(CHANGE_PART, "BUY", "if it drops below 150", "AAPL"),
+                onCondition(CHANGE_PART, "SELL", "once it rises", "TSLA"),
+                onCondition(com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.SEND, null,
+                        "when the market opens"),
+                onCondition(CHANGE_PART, "BUY", "if it drops below 150", "AAPL"));
+        assertThat(ApprovalService.conditions(spec, "WRITE", order, Map.of("symbol", "AAPL", "side", "BUY"), kinds))
+                .containsExactly("if it drops below 150");
+        assertThat(ApprovalService.conditions(spec, "WRITE", order, Map.of("symbol", "tsla", "side", "sell"), kinds))
+                .containsExactly("once it rises");
+        assertThat(ApprovalService.conditions(spec, "WRITE", order, Map.of("symbol", "TSLA"), kinds))
+                .as("no way given: it can't be told apart from selling").containsExactly("once it rises");
+        assertThat(ApprovalService.conditions(spec, "WRITE", order, Map.of("symbol", "MSFT", "side", "BUY"), kinds))
+                .as("it does none of them: every change's").containsExactly("if it drops below 150", "once it rises");
+        assertThat(ApprovalService.conditions(spec, "WRITE", null, Map.of("symbol", "AAPL"), kinds))
+                .as("its label can't be read now").containsExactly("if it drops below 150", "once it rises");
+        assertThat(ApprovalService.conditions(spec, "WRITE")).containsExactly("if it drops below 150",
+                "once it rises");
+        assertThat(ApprovalService.conditions(spec, "SEND")).containsExactly("when the market opens");
+        assertThat(ApprovalService.conditions(parts(onCondition(CHANGE_PART, null, "if it drops")), "SEND"))
+                .as("no send asked on a condition: every part's").containsExactly("if it drops");
+        assertThat(ApprovalService.conditions(spec, null)).hasSize(3);
+        assertThat(ApprovalService.conditions(null, "WRITE")).isEmpty();
+        List<com.ws.wsAgenticSecurityGateway.intent.model.Clause> many = new ArrayList<>();
+        for (int i = 0; i < 7; i++) {
+            many.add(onCondition(CHANGE_PART, null, "if " + i));
+        }
+        assertThat(ApprovalService.conditions(new TaskSpec(many, List.of(), List.of(), List.of(),
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")), "WRITE"))
+                .containsExactly("if 0", "if 1", "if 2", "if 3", "if 4");
     }
 
     @Test

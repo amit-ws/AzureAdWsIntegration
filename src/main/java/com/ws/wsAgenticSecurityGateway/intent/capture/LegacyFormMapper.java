@@ -32,6 +32,13 @@ import java.util.Set;
  * unless a read of it is ruled out; a change or a send whose every word in the message is ruled out is no longer asked;
  * and each action ruled out becomes a part asked not to be done. The reasons the request may reach values it doesn't
  * name stay as read: a value taken out never opens a request.
+ *
+ * <p>Since build order step 68 it also writes how each change and send was asked, again only ever narrowing: a change
+ * or a send only asked about ("did we rebook BA117?") is kept as a part asked about, never asked, and its values stay
+ * readable; one asked only on a condition ("rebook BA117 if it's late") stays asked, with the conditions as the person
+ * wrote them; and beside a part asked outright, each action asked about or on a condition is kept as a part of its own,
+ * so a step doing it asks the person first. A condition never adds a part the reader didn't ask: a change the reader
+ * read as a read stays one.
  */
 public final class LegacyFormMapper {
 
@@ -43,6 +50,8 @@ public final class LegacyFormMapper {
     public static final String TARGET = "target";
     /** The most parts a request record keeps (the store's limit). */
     static final int MOST_PARTS = 20;
+    /** The most parts kept for actions asked about or on a condition when they don't fit: one per effect and mood. */
+    static final int MOOD_ROOM = 4;
 
     /**
      * Today's reading of a request, as the reader's checks keep it.
@@ -109,29 +118,57 @@ public final class LegacyFormMapper {
                 }
                 continue;
             }
+            if (key != null && neg.questionOnly().contains(key)) {
+                // Named only where the person asked about something ("did we rebook BA117?", build order step 68):
+                // read, never changed or sent for that.
+                readable.add(t);
+                continue;
+            }
             asked.add(t);
         }
         // A change or a send whose every word in the message is ruled out was never asked ("don't cancel yet").
         boolean change = r.mode() == TaskMode.WRITE && !neg.onlyNegatedEffects().contains(Clause.Effect.CHANGE);
         boolean send = r.sendAsked() && !neg.onlyNegatedEffects().contains(Clause.Effect.SEND);
+        // How each was asked (build order step 68): a change only asked about isn't asked, so the request reads.
+        Clause.Mood changeMood = change ? neg.moodOf(Clause.Effect.CHANGE) : Clause.Mood.PLAIN;
+        Clause.Mood sendMood = send ? neg.moodOf(Clause.Effect.SEND) : Clause.Mood.PLAIN;
+        boolean changeAsked = change && changeMood != Clause.Mood.QUESTION;
+        boolean sendAsked = send && sendMood != Clause.Mood.QUESTION;
+        List<TaskTarget> every = new ArrayList<>(asked);
+        every.addAll(readable);
         List<Clause> clauses = new ArrayList<>();
-        if (change) {
-            clauses.add(new Clause(a.get(CHANGE), Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.PLAIN,
-                    asked, r.direction(), null, r.quantity(), null, List.of(), List.of(), null, null));
+        if (changeAsked) {
+            clauses.add(new Clause(a.get(CHANGE), Clause.Effect.CHANGE, Clause.Polarity.DO, changeMood,
+                    asked, r.direction(), null, r.quantity(), null, List.of(), List.of(), null, null,
+                    changeMood == Clause.Mood.CONDITION ? kept(neg.conditionsOf(Clause.Effect.CHANGE)) : List.of()));
             if (!readable.isEmpty()) {
                 clauses.add(read(a, readable));
             }
         } else {
-            List<TaskTarget> read = new ArrayList<>(asked);
-            read.addAll(readable);
-            clauses.add(read(a, read));
+            clauses.add(read(a, every));
         }
-        if (send) {
-            clauses.add(new Clause(a.get(SEND), Clause.Effect.SEND, Clause.Polarity.DO, Clause.Mood.PLAIN, asked,
+        if (sendAsked) {
+            clauses.add(new Clause(a.get(SEND), Clause.Effect.SEND, Clause.Polarity.DO, sendMood, asked,
                     null, null, null, null, List.of(),
-                    r.recipient() == null ? List.of() : List.of(r.recipient()), null, null));
+                    r.recipient() == null ? List.of() : List.of(r.recipient()), null, null,
+                    sendMood == Clause.Mood.CONDITION ? kept(neg.conditionsOf(Clause.Effect.SEND)) : List.of()));
         }
-        clauses.addAll(notToDo(neg.negated(), MOST_PARTS - clauses.size()));
+        List<Clause> moods = new ArrayList<>();
+        moods.addAll(moodParts(neg, a, Clause.Effect.CHANGE, change, changeMood));
+        moods.addAll(moodParts(neg, a, Clause.Effect.SEND, send, sendMood));
+        if (change && !changeAsked && moods.stream().noneMatch(c -> c.effect() == Clause.Effect.CHANGE)) {
+            // "did we rebook BA117?" with no action word read: the reader's change, kept as asked about, never asked.
+            moods.add(0, new Clause(a.get(CHANGE), Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.QUESTION,
+                    every, r.direction(), null, r.quantity(), null, List.of(), List.of(), null, null));
+        }
+        if (send && !sendAsked && moods.stream().noneMatch(c -> c.effect() == Clause.Effect.SEND)) {
+            moods.add(new Clause(a.get(SEND), Clause.Effect.SEND, Clause.Polarity.DO, Clause.Mood.QUESTION, every,
+                    null, null, null, null, List.of(), r.recipient() == null ? List.of() : List.of(r.recipient()),
+                    null, null));
+        }
+        List<Clause> not = notToDo(neg.negated(), MOST_PARTS - clauses.size() - Math.min(MOOD_ROOM, moods.size()));
+        clauses.addAll(fit(moods, MOST_PARTS - clauses.size() - not.size()));
+        clauses.addAll(not);
         List<ExcludedValue> left = new ArrayList<>();
         for (ClauseScanner.Excluded x : neg.excluded()) {
             left.add(new ExcludedValue(TARGET, x.value(), x.start(), x.end()));
@@ -172,6 +209,62 @@ public final class LegacyFormMapper {
                     List.of(), null, null, null, null, List.of(), List.of(), null, null));
         }
         return List.copyOf(byEffect.values());
+    }
+
+    /**
+     * The parts kept for one effect's actions asked about or asked on a condition (build order step 68), beside its
+     * own part: each action's, when the reader asked the effect outright; the ones asked about, when it asked it on a
+     * condition (its own part carries the conditions), when it is only asked about, or when the reader didn't ask it at
+     * all (only a question, never a condition, is kept for an effect the reader didn't ask: a condition would ask it).
+     */
+    static List<Clause> moodParts(ClauseScanner.Result neg, Map<String, String> a, Clause.Effect effect,
+                                  boolean asked, Clause.Mood mood) {
+        boolean conditions = asked && mood == Clause.Mood.PLAIN;
+        String action = a.get(effect == Clause.Effect.CHANGE ? CHANGE : SEND);
+        List<Clause> out = new ArrayList<>();
+        for (ClauseScanner.MoodAction m : neg.moodActions()) {
+            if (m == null || m.effect() != effect
+                    || !(m.mood() == Clause.Mood.QUESTION || conditions && m.mood() == Clause.Mood.CONDITION)) {
+                continue;
+            }
+            boolean onCondition = m.mood() == Clause.Mood.CONDITION;
+            out.add(new Clause(action, effect, Clause.Polarity.DO, m.mood(), m.targets(),
+                    effect == Clause.Effect.CHANGE ? m.direction() : null, null, null, null, List.of(), List.of(),
+                    null, null, onCondition ? kept(m.conditions()) : List.of()));
+        }
+        return out;
+    }
+
+    /**
+     * The parts asked about or on a condition, as many as there is room for; when there isn't, one per effect and mood,
+     * for any value and any way, with the conditions of all of them a part keeps: wider, never narrower.
+     */
+    static List<Clause> fit(List<Clause> moods, int room) {
+        if (moods.size() <= room) {
+            return List.copyOf(moods);
+        }
+        Map<String, Clause> merged = new LinkedHashMap<>();
+        for (Clause c : moods) {
+            String key = c.effect() + "\u0000" + c.mood();
+            Clause was = merged.get(key);
+            List<TaskSlot> on = new ArrayList<>(was == null ? List.of() : was.conditions());
+            for (TaskSlot t : c.conditions()) {
+                if (on.stream().noneMatch(x -> x.start() == t.start() && x.end() == t.end())) {
+                    on.add(t);
+                }
+            }
+            merged.put(key, new Clause(c.action(), c.effect(), Clause.Polarity.DO, c.mood(), List.of(), null, null,
+                    null, null, List.of(), List.of(), null, null, kept(on)));
+        }
+        return List.copyOf(merged.values());
+    }
+
+    /** The conditions a part keeps: the first few, as the store's limit allows. */
+    static List<TaskSlot> kept(List<TaskSlot> conditions) {
+        if (conditions == null || conditions.isEmpty()) {
+            return List.of();
+        }
+        return List.copyOf(conditions.subList(0, Math.min(conditions.size(), Clause.MOST_CONDITIONS)));
     }
 
     /** The record of a request that couldn't be read: no parts, so only the safe defaults apply. */

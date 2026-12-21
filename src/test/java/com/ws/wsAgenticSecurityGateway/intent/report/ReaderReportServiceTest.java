@@ -1,10 +1,12 @@
 package com.ws.wsAgenticSecurityGateway.intent.report;
 
+import com.ws.wsAgenticSecurityGateway.intent.capture.Grammar;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderHealth;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -75,6 +77,31 @@ class ReaderReportServiceTest {
                 ReaderHealth.ModelCheck.UNKNOWN, null, null, null, 0, 4000));
         assertThat(notSetUp).containsEntry("state", "not-set-up").containsEntry("lastFallback", null)
                 .containsEntry("checkEverySeconds", 0L);
+    }
+
+    @Test
+    @DisplayName("step 68: the cue words, read-only, by group, from the grammar the scanner reads: every list it shows in "
+            + "exactly one group, none empty, with what they do and that they can't be changed here")
+    @SuppressWarnings("unchecked")
+    void cues() {
+        Map<String, Object> c = ReaderReportService.cues(Grammar.english());
+        assertThat(c).containsEntry("language", "en").containsEntry("note", ReaderReportService.CUES_NOTE);
+        List<Map<String, Object>> groups = (List<Map<String, Object>>) c.get("groups");
+        assertThat(groups).extracting(g -> g.get("title")).containsExactly("Not to be done", "Values left out",
+                "Phrases that aren't a no", "Questions", "Questions, before who is asked about",
+                "Requests, not questions", "Asking about something", "Conditions");
+        assertThat(groups).allSatisfy(g -> assertThat((List<String>) g.get("words")).isNotEmpty()
+                .doesNotHaveDuplicates());
+        assertThat((List<String>) groups.get(0).get("words")).contains("don't", "never");
+        assertThat((List<String>) groups.get(3).get("words")).contains("what", "did");
+        assertThat((List<String>) groups.get(5).get("words")).contains("please", "can");
+        assertThat((List<String>) groups.get(7).get("words")).contains("if", "only if", "once", "unless");
+        List<String> shown = new ArrayList<>();
+        ReaderReportService.CUE_GROUPS.forEach(g -> shown.addAll(g.getValue()));
+        assertThat(shown).doesNotHaveDuplicates()
+                .containsExactlyInAnyOrderElementsOf(Grammar.english().lists().keySet());
+        assertThat(ReaderReportService.CUES_NOTE).doesNotContain("grammar").doesNotContain("scanner")
+                .doesNotContain("\u2014");
     }
 
     @Test

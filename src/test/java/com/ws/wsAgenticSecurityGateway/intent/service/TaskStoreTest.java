@@ -958,6 +958,77 @@ class TaskStoreTest {
         }
 
         @Test
+        @DisplayName("step 68: a part asked on a condition keeps the person's conditions and reads back exactly")
+        void conditionsKept() {
+            Clause onIt = new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.CONDITION,
+                    List.of(target("AI 202")), null, null, null, null, List.of(), List.of(), null, null,
+                    List.of(slot("today to 18:30", "today to 18:30"), slot("up to EUR 300", "up to EUR 300")));
+            TaskSpec spec = with(onIt);
+            TaskRef ref = store.create(newTask("t68", ALL_WORDS, spec), NOW);
+            TaskCheck c = check(ref);
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(c.task().envelope().task()).isEqualTo(spec);
+            assertThat(c.task().envelope().task().clauses().get(0).conditions()).extracting(TaskSlot::value)
+                    .containsExactly("today to 18:30", "up to EUR 300");
+            assertThat(rows.get(ref.id()).getTaskJson()).contains("\"conditions\":[{\"end\":");
+        }
+
+        @Test
+        @DisplayName("step 68: conditions only on a part asked to be done on a condition, at most five, each the "
+                + "person's own words, where they wrote them")
+        void conditionsChecked() {
+            TaskSlot today = slot("today to 18:30", "today to 18:30");
+            bad(with(new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(), null,
+                    null, null, null, List.of(), List.of(), null, null, List.of(today))),
+                    "Only a part asked on a condition has conditions");
+            bad(with(new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.QUESTION, List.of(),
+                    null, null, null, null, List.of(), List.of(), null, null, List.of(today))),
+                    "Only a part asked on a condition has conditions");
+            bad(with(new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO_NOT, Clause.Mood.CONDITION,
+                    List.of(), null, null, null, null, List.of(), List.of(), null, null, List.of(today))),
+                    "Only a part asked on a condition has conditions");
+            bad(with(new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.CONDITION, List.of(),
+                    null, null, null, null, List.of(), List.of(), null, null,
+                    java.util.Collections.nCopies(Clause.MOST_CONDITIONS + 1, today))), "at most 5 conditions");
+            bad(with(new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.CONDITION, List.of(),
+                    null, null, null, null, List.of(), List.of(), null, null, List.of(new TaskSlot(" ", 0, 1)))),
+                    "Every condition needs its words");
+            bad(with(new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.CONDITION, List.of(),
+                    null, null, null, null, List.of(), List.of(), null, null,
+                    List.of(new TaskSlot("x".repeat(Clause.MOST_CONDITION_CHARS + 1), 0, 5)))),
+                    "Every condition needs its words");
+            bad(with(new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.CONDITION, List.of(),
+                    null, null, null, null, List.of(), List.of(), null, null,
+                    List.of(new TaskSlot("if", 0, ALL_WORDS.length() + 1)))), "The condition must point at");
+        }
+
+        @Test
+        @DisplayName("step 68: a request stored before conditions existed reads as it was made, with none: it is not "
+                + "taken for an edited one; bytes with conditions set to anything but a list are still refused")
+        void storedBeforeConditions() {
+            TaskSpec spec = full();
+            TaskRef ref = store.create(newTask("t64", ALL_WORDS, spec), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            String older = row.getTaskJson().replace("\"conditions\":[],", "");
+            assertThat(older).doesNotContain("\"conditions\"");
+            row.setTaskJson(older);
+            row.setTaskS256(CanonicalJson.s256(older.getBytes(StandardCharsets.UTF_8)));
+            sealAsTheGateway(row);
+            TaskCheck c = store.check(ref.id(), row.getTaskS256(), "sub-1", "https://idp.example/realms/r",
+                    "tenant-a", NOW, false);
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(c.task().envelope().task()).isEqualTo(spec);
+            assertThat(row.getTaskJson()).as("the stored bytes are left as they were").isEqualTo(older);
+
+            String wrong = older.replace("\"direction\":", "\"conditions\":\"if\",\"direction\":");
+            row.setTaskJson(wrong);
+            row.setTaskS256(CanonicalJson.s256(wrong.getBytes(StandardCharsets.UTF_8)));
+            sealAsTheGateway(row);
+            assertThat(store.check(ref.id(), row.getTaskS256(), "sub-1", "https://idp.example/realms/r", "tenant-a",
+                    NOW, false).result()).isEqualTo(TaskCheck.Result.EDITED);
+        }
+
+        @Test
         @DisplayName("a request with every kind of part and value is kept as it is and reads back exactly")
         void everyField() {
             TaskSpec spec = full();

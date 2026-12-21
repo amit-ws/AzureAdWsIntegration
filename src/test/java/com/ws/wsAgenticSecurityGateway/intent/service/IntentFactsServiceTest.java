@@ -2825,6 +2825,275 @@ class IntentFactsServiceTest {
         assertThat(refused).as("and refuse others").isPositive();
     }
 
+    // ── Questions and conditions (build order step 68) ───────────────────────────────────────────────
+
+    private static final com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood QUESTION =
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.QUESTION;
+    private static final com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood CONDITION =
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.CONDITION;
+    private static final com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect SEND_EFFECT =
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.SEND;
+    private static final String ONLY_ASKED = "your request only asked about this, so it needs your OK first";
+    private static final String ON_CONDITION =
+            "your request asked for this only on a condition the gateway can't check, so it needs your OK";
+
+    /** A part asked about, or asked for on a condition (with its condition as written), naming these values. */
+    private static com.ws.wsAgenticSecurityGateway.intent.model.Clause asked(
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect effect,
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood mood, String way, String condition,
+            String... tickers) {
+        List<TaskTarget> targets = new ArrayList<>();
+        for (String t : tickers) {
+            targets.add(new TaskTarget(t, 0, t.length(), TaskTarget.Provenance.LITERAL));
+        }
+        return new com.ws.wsAgenticSecurityGateway.intent.model.Clause(null, effect,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO, mood, targets,
+                way == null ? null : new TaskSlot(way, 0, 1), null, null, null, List.of(), List.of(), null, null,
+                condition == null ? List.of() : List.of(new TaskSlot(condition, 0, condition.length())));
+    }
+
+    /** A request with these parts, added to one read as before (none when the base is null). */
+    private static TaskSpec withParts(TaskSpec base, com.ws.wsAgenticSecurityGateway.intent.model.Clause... parts) {
+        List<com.ws.wsAgenticSecurityGateway.intent.model.Clause> clauses = new ArrayList<>(
+                base == null ? List.of() : base.clauses());
+        clauses.addAll(List.of(parts));
+        return new TaskSpec(clauses, List.of(), List.of(), List.of(), capture(CaptureMethod.MODEL));
+    }
+
+    @Test
+    @DisplayName("Step 68: 'Did we buy Apple?' never places an order: buying Apple asks, as only asked about; looking "
+            + "it up goes as before, and selling it asks as any change in a read")
+    void didWeBuyApple() {
+        givenTask(withParts(research("AAPL"), asked(CHANGE, QUESTION, "BUY", null, "AAPL")));
+        Map<String, Object> f = facts(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 1)));
+        assertThat(f).containsEntry(IntentFacts.TASK_VALID, true).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.QUESTION_OR_CONDITION, true).containsEntry(IntentFacts.STEP_MOOD, "QUESTION")
+                .containsEntry(IntentFacts.CHANGE_IN_RESEARCH, true)
+                .containsEntry(IntentFacts.REASON_CODE, "ONLY_ASKED_ABOUT").containsEntry(IntentFacts.REASON, ONLY_ASKED);
+        assertThat(blocking(f)).contains(IntentRules.QUESTION_OR_CONDITION, IntentRules.CHANGE_IN_RESEARCH);
+
+        Map<String, Object> read = facts(tool(QUOTE, args("symbol", "AAPL")));
+        assertThat(read).containsEntry(IntentFacts.QUESTION_OR_CONDITION, false)
+                .containsEntry(IntentFacts.STEP_MOOD, "PLAIN");
+        assertThat(blocking(read)).isEmpty();
+
+        Map<String, Object> sell = facts(tool(ORDER, args("symbol", "AAPL", "side", "SELL", "quantity", 1)));
+        assertThat(sell).as("selling wasn't asked about: a change in a read request, asked as before")
+                .containsEntry(IntentFacts.STEP_MOOD, "PLAIN").containsEntry(IntentFacts.QUESTION_OR_CONDITION, false)
+                .containsEntry(IntentFacts.CHANGE_IN_RESEARCH, true)
+                .containsEntry(IntentFacts.REASON_CODE, "READ_ONLY_REQUEST");
+        assertThat(facts(tool(ORDER, args("symbol", "AAPL", "quantity", 1))))
+                .as("no way given: it can't be told apart from buying").containsEntry(IntentFacts.STEP_MOOD, "QUESTION");
+    }
+
+    @Test
+    @DisplayName("Step 68: 'Buy Apple if it drops below 150' always asks, for the condition; a step about something "
+            + "else is decided as before")
+    void buyIfItDrops() {
+        givenTask(withParts(null, asked(CHANGE, CONDITION, "BUY", "if it drops below 150", "AAPL")));
+        Map<String, Object> f = facts(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 1)));
+        assertThat(f).containsEntry(IntentFacts.TASK_VALID, true).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.QUESTION_OR_CONDITION, true).containsEntry(IntentFacts.STEP_MOOD, "CONDITION")
+                .containsEntry(IntentFacts.CHANGE_IN_RESEARCH, false)
+                .containsEntry(IntentFacts.REASON_CODE, "ON_A_CONDITION").containsEntry(IntentFacts.REASON, ON_CONDITION);
+        assertThat(blocking(f)).contains(IntentRules.QUESTION_OR_CONDITION);
+
+        assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).containsEntry(IntentFacts.STEP_MOOD, "PLAIN")
+                .containsEntry(IntentFacts.QUESTION_OR_CONDITION, false);
+        Map<String, Object> other = facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 1)));
+        assertThat(other).as("not about Apple: refused as before, not for the condition")
+                .containsEntry(IntentFacts.STEP_MOOD, "PLAIN").containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(ORDER, args("symbol", "AAPL", "side", "SELL", "quantity", 1))))
+                .as("another way than the one asked on the condition").containsEntry(IntentFacts.STEP_MOOD, "PLAIN");
+    }
+
+    @Test
+    @DisplayName("Step 68: a change asked outright beside one asked on a condition: the step doing the conditional one "
+            + "asks for the condition, the other is decided as before")
+    void outrightAndOnACondition() {
+        givenTask(withParts(spec(TaskMode.WRITE, false, "BUY", null, false, null, CaptureMethod.MODEL, "AAPL", "TSLA"),
+                asked(CHANGE, CONDITION, "SELL", "if it drops", "TSLA")));
+        Map<String, Object> buy = facts(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 1)));
+        assertThat(buy).containsEntry(IntentFacts.STEP_MOOD, "PLAIN").containsEntry(IntentFacts.QUESTION_OR_CONDITION,
+                false).containsEntry(IntentFacts.REASON_CODE, "CHANGE_TO_CONFIRM");
+        Map<String, Object> sell = facts(tool(ORDER, args("symbol", "TSLA", "side", "SELL", "quantity", 1)));
+        assertThat(sell).containsEntry(IntentFacts.STEP_MOOD, "CONDITION")
+                .containsEntry(IntentFacts.QUESTION_OR_CONDITION, true);
+        assertThat(blocking(sell)).contains(IntentRules.QUESTION_OR_CONDITION);
+        Map<String, Object> buyTesla = facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 1)));
+        assertThat(buyTesla).as("buying Tesla was asked outright").containsEntry(IntentFacts.STEP_MOOD, "PLAIN");
+    }
+
+    @Test
+    @DisplayName("Step 68: beside the same change asked outright, a question about it doesn't make it ask for that")
+    void questionBesideTheSameAskedOutright() {
+        givenTask(withParts(spec(TaskMode.WRITE, false, "BUY", null, false, null, CaptureMethod.MODEL, "AAPL"),
+                asked(CHANGE, QUESTION, "BUY", null, "AAPL")));
+        assertThat(facts(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 1))))
+                .containsEntry(IntentFacts.STEP_MOOD, "PLAIN").containsEntry(IntentFacts.QUESTION_OR_CONDITION, false)
+                .containsEntry(IntentFacts.REASON_CODE, "CHANGE_TO_CONFIRM");
+    }
+
+    @Test
+    @DisplayName("Step 68: a send only asked about is refused as a send nobody asked for; one asked on a condition "
+            + "asks, for the condition")
+    void sends() {
+        givenTask(withParts(research("AAPL"), asked(SEND_EFFECT, QUESTION, null, null, "AAPL")));
+        Map<String, Object> q = facts(tool(SEND, args("to", "me", "body", "AAPL")));
+        assertThat(q).containsEntry(IntentFacts.SEND_NOT_ASKED, true).containsEntry(IntentFacts.STEP_MOOD, "QUESTION")
+                .containsEntry(IntentFacts.QUESTION_OR_CONDITION, true)
+                .containsEntry(IntentFacts.REASON_CODE, "SEND_NOT_ASKED");
+
+        com.ws.wsAgenticSecurityGateway.intent.model.Clause toMe = asked(SEND_EFFECT, CONDITION, null,
+                "once the market opens", "AAPL");
+        givenTask(withParts(research("AAPL"), new com.ws.wsAgenticSecurityGateway.intent.model.Clause(null,
+                SEND_EFFECT, toMe.polarity(), CONDITION, toMe.targets(), null, null, null, null, List.of(),
+                List.of(new TaskSlot("me", 0, 2)), null, null, toMe.conditions())));
+        Map<String, Object> c = facts(tool(SEND, args("to", "me", "body", "AAPL")));
+        assertThat(c).containsEntry(IntentFacts.SEND_NOT_ASKED, false).containsEntry(IntentFacts.ANY_SEND, true)
+                .containsEntry(IntentFacts.STEP_MOOD, "CONDITION").containsEntry(IntentFacts.QUESTION_OR_CONDITION, true)
+                .containsEntry(IntentFacts.REASON_CODE, "ON_A_CONDITION");
+    }
+
+    @Test
+    @DisplayName("Step 68: a tool that isn't reviewed can't be told apart from what was asked on a condition: it asks, "
+            + "for not being reviewed first")
+    void unreviewed() {
+        givenTask(withParts(null, asked(CHANGE, CONDITION, "BUY", "if it drops", "AAPL")));
+        Map<String, Object> f = facts(tool("mystery_tool", args("symbol", "AAPL")), "advisor", null);
+        assertThat(f).containsEntry(IntentFacts.UNLABELLED, true).containsEntry(IntentFacts.STEP_MOOD, "CONDITION")
+                .containsEntry(IntentFacts.QUESTION_OR_CONDITION, true);
+        assertThat(f.get(IntentFacts.REASON_CODE)).isNotEqualTo("ON_A_CONDITION");
+    }
+
+    @Test
+    @DisplayName("Step 68: how a step was asked: plain for reads, for no request, and for parts asked not to be done")
+    void moodBasics() {
+        TaskSpec onIt = withParts(null, asked(CHANGE, CONDITION, null, "if it drops"));
+        assertThat(IntentFactsService.mood(false, false, false, null, Map.of(), Map.of(), onIt, TestKinds.finance()))
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.PLAIN);
+        assertThat(IntentFactsService.mood(true, true, true, null, Map.of(), Map.of(), null, TestKinds.finance()))
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.PLAIN);
+        assertThat(IntentFactsService.mood(true, false, true, null, Map.of(), Map.of(), onIt, TestKinds.finance()))
+                .isEqualTo(CONDITION);
+        assertThat(IntentFactsService.mood(false, true, true, null, Map.of(), Map.of(), onIt, TestKinds.finance()))
+                .as("a send isn't the change asked on a condition")
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.PLAIN);
+        TaskSpec both = withParts(spec(TaskMode.WRITE, false, "BUY", null, false, null, CaptureMethod.MODEL, "AAPL"),
+                asked(CHANGE, QUESTION, null, null));
+        assertThat(IntentFactsService.mood(true, true, true, null, Map.of(), Map.of(), both, TestKinds.finance()))
+                .as("a tool that isn't reviewed can't vouch for the part asked outright").isEqualTo(QUESTION);
+        TaskSpec notToDo = withParts(research("AAPL"), new com.ws.wsAgenticSecurityGateway.intent.model.Clause(null,
+                CHANGE, com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO_NOT, CONDITION, List.of(), null,
+                null, null, null, List.of(), List.of(), null, null));
+        assertThat(IntentFactsService.mood(true, true, true, null, Map.of(), Map.of(), notToDo, TestKinds.finance()))
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.PLAIN);
+    }
+
+    @Test
+    @DisplayName("Step 68 (seeded property): on 600 requests read with and without how they were asked, a step the "
+            + "gateway's rules let through after was let through before, and a change or a send matching a part asked "
+            + "about or on a condition always asks or is refused")
+    void moodNeverWidensEndToEnd() {
+        Random random = new Random(680068);
+        String[][] values = {{"TSLA", "Tesla"}, {"AAPL", "Apple"}, {"MSFT", "Microsoft"}};
+        String[] pieces = {"did", "we", "can", "you", "please", "why", "whether", "check", "if", "only if", "once",
+                "unless", "when", "then", "?", ".", ";", ",", "buy", "sell", "email", "send", "me", "the", "news",
+                "it", "drops", "and", "don't", "not", "except", "Tesla", "Apple", "Microsoft", "should", "I"};
+        com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner scanner =
+                com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner.english();
+        Map<String, String> actions = Map.of("read", "look-up", "change", "order", "send", "send");
+        CaptureInfo info = capture(CaptureMethod.MODEL);
+        int moods = 0;
+        int allowed = 0;
+        for (int i = 0; i < 600; i++) {
+            StringBuilder b = new StringBuilder();
+            for (int k = 2 + random.nextInt(12); k > 0; k--) {
+                b.append(b.length() > 0 ? " " : "").append(pieces[random.nextInt(pieces.length)]);
+            }
+            String words = b.toString();
+            List<com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner.Value> kept = new ArrayList<>();
+            Map<TaskTarget, String> keys = new HashMap<>();
+            List<TaskTarget> targets = new ArrayList<>();
+            for (String[] v : values) {
+                int at = words.indexOf(v[1]);
+                if (at >= 0) {
+                    TaskTarget t = new TaskTarget(v[0], at, at + v[1].length(), TaskTarget.Provenance.MAPPED);
+                    kept.add(new com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner.Value(v[0], t, v[1]));
+                    keys.put(t, v[0]);
+                    targets.add(t);
+                }
+            }
+            TaskMode mode = random.nextBoolean() ? TaskMode.WRITE : TaskMode.READ;
+            TaskSlot way = mode == TaskMode.WRITE && random.nextInt(3) > 0
+                    ? new TaskSlot(random.nextBoolean() ? "BUY" : "SELL", 0, 1) : null;
+            boolean send = random.nextInt(3) == 0;
+            com.ws.wsAgenticSecurityGateway.intent.capture.LegacyFormMapper.Reading reading =
+                    new com.ws.wsAgenticSecurityGateway.intent.capture.LegacyFormMapper.Reading(mode, targets, way,
+                            null, send, send ? new TaskSlot("me", 0, 1) : null, java.util.Set.of(), List.of());
+            com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner.Result read = scanner.scan(words, kept,
+                    com.ws.wsAgenticSecurityGateway.intent.capture.TestCues.finance(),
+                    TestKinds.finance().of(DoorKinds.TARGET).orElseThrow(), java.time.ZoneOffset.UTC);
+            com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner.Result negationOnly =
+                    new com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner.Result(read.negated(),
+                            read.excluded(), read.negatedOnly(), read.readNegated(), read.onlyNegatedEffects(),
+                            read.drops(), read.failed());
+            TaskSpec before = com.ws.wsAgenticSecurityGateway.intent.capture.LegacyFormMapper.map(reading, actions,
+                    info, negationOnly, keys);
+            TaskSpec after = com.ws.wsAgenticSecurityGateway.intent.capture.LegacyFormMapper.map(reading, actions,
+                    info, read, keys);
+
+            String symbol = new String[]{"TSLA", "AAPL", "MSFT", "GM"}[random.nextInt(4)];
+            String name;
+            Map<String, Object> input;
+            switch (random.nextInt(3)) {
+                case 0 -> {
+                    name = QUOTE;
+                    input = args("symbol", symbol);
+                }
+                case 1 -> {
+                    name = ORDER;
+                    input = random.nextBoolean() ? args("symbol", symbol, "quantity", "1")
+                            : args("symbol", symbol, "side", random.nextBoolean() ? "BUY" : "SELL", "quantity", "1");
+                }
+                default -> {
+                    name = SEND;
+                    input = args("to", EMAIL, "body", symbol);
+                }
+            }
+            taskId = UUID.randomUUID();
+            givenTask(before);
+            Map<String, Object> was = facts(tool(name, input));
+            taskId = UUID.randomUUID();
+            givenTask(after);
+            Hop step = tool(name, input);
+            Map<String, Object> now = facts(step);
+            if (blocking(now).isEmpty()) {
+                allowed++;
+                assertThat(blocking(was)).as("'%s' %s: let through after, so before", words, step.arguments())
+                        .isEmpty();
+            }
+            Object mood = now.get(IntentFacts.STEP_MOOD);
+            if (mood != null && !"PLAIN".equals(mood)) {
+                moods++;
+                assertThat(now).as("'%s' %s", words, step.arguments())
+                        .containsEntry(IntentFacts.QUESTION_OR_CONDITION, true);
+                assertThat(blocking(now)).as("'%s' %s", words, step.arguments())
+                        .contains(IntentRules.QUESTION_OR_CONDITION);
+                assertThat(name).as("only a change or a send has a mood").isNotEqualTo(QUOTE);
+            }
+            if (!QUOTE.equals(name) && after.clauses().stream().anyMatch(c -> c.polarity()
+                    == com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO && c.notPlain()
+                    && c.targets().isEmpty() && c.direction() == null
+                    && c.effect() == (ORDER.equals(name) ? CHANGE : SEND_EFFECT))) {
+                assertThat(blocking(now)).as("'%s' %s matches a part asked about or on a condition", words,
+                        step.arguments()).isNotEmpty();
+            }
+        }
+        assertThat(allowed).as("the samples let some steps through").isPositive();
+        assertThat(moods).as("and some steps were asked about or on a condition").isPositive();
+    }
+
     /**
      * The gateway's own rules a step's facts set off (a gate when its fact is false, any other rule when its fact is
      * true): none means its intent rules let it through.

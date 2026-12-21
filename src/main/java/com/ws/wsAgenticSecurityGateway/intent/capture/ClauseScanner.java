@@ -20,10 +20,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The negation part of the clause scanner (engine plan M9b, build order step 67). It reads the person's words beside
- * the request reader for what they asked not to be done ("don't cancel BA117 yet") and for values they left out ("book
- * Paris, not Rome", "everything except Ryanair"), with the cue words of a grammar file ({@link Grammar}) and the
- * action words of the door's config pack ({@link ActionWord}).
+ * The negation, question and condition parts of the clause scanner (engine plan M9b). It reads the person's words
+ * beside the request reader for what they asked not to be done ("don't cancel BA117 yet") and for values they left out
+ * ("book Paris, not Rome", "everything except Ryanair") (build order step 67), and for actions they only asked about
+ * ("did we rebook BA117?") or asked only on a condition ("rebook BA117 if it's late") (build order step 68), with the cue
+ * words of a grammar file ({@link Grammar}) and the action words of the door's config pack ({@link ActionWord}).
  *
  * <p>It only ever narrows a request. What it finds takes actions and values out of what the request asks; it never
  * puts any in, never names a value the reader didn't keep (or that the door's kind can't read as written), and never
@@ -52,6 +53,29 @@ import java.util.regex.Pattern;
  *   <li>A reach ends at a boundary word ("but", "if", "until"), at punctuation, at a comma or a list word not followed
  *   by a value, or after the grammar's reach in words.</li>
  * </ul>
+ *
+ * <p>How a sentence's mood reads (build order step 68). A sentence ends at a full stop, an exclamation mark, a question
+ * mark or a semicolon; a new line doesn't end one, so a condition covers more, never less.
+ * <ul>
+ *   <li>A sentence is a question when it ends with a question mark, unless it asks for something politely ("can you
+ *   rebook it?", "please rebook it?"); or when its first word, past lead-ins ("so", "hey"), is a question word ("why
+ *   did we rebook"), a question auxiliary before anything but an action word ("did we rebook", "should I cancel") or a
+ *   subject auxiliary before a subject ("do we", "can I"). A question word that is also a condition word ("when") opens
+ *   a question only before an auxiliary. A negator that opens a question or a polite request ("don't we have BA117?",
+ *   "can't you rebook it?") negates nothing.</li>
+ *   <li>An embedded question word ("whether"), or "if" or "when" right after an asking word ("check if", "not sure
+ *   when"), makes every action after it in its sentence asked about.</li>
+ *   <li>A condition word ("if", "once", "unless") puts a condition on every action in its sentence: wider than the
+ *   clause it belongs to, never narrower. A sentence that starts with one and holds nothing else ("Only if the gate
+ *   changes.") puts it on every action in the message. A condition word right before punctuation or the sentence's end
+ *   sets none ("do it once."). Its text runs from the word to punctuation, a condition end word ("then"), another
+ *   condition word, a list word before an action word, the sentence's end, or the grammar's condition reach.</li>
+ *   <li>An action in a question is asked about; else one with a condition on it is asked on that condition; else it is
+ *   asked outright. An action asked not to be done keeps only that.</li>
+ * </ul>
+ * The mood only ever narrows: an action asked about is not asked to be done, and one asked on a condition still is, but
+ * never runs without the person's OK, which names the condition. The values of an action asked about or on a condition
+ * are the request reader's values named in its sentence; it never names another.
  */
 public final class ClauseScanner {
 
@@ -90,6 +114,24 @@ public final class ClauseScanner {
     }
 
     /**
+     * An action the person only asked about, or asked only on a condition (build order step 68).
+     *
+     * @param action     the pack's action name, or null
+     * @param effect     what it would do
+     * @param mood       a question, or on a condition
+     * @param direction  which way, pointing at the word that says so; null for any way
+     * @param targets    the request reader's values named in its sentence; empty for any value
+     * @param conditions the conditions put on it, each as written; empty for a question
+     */
+    public record MoodAction(String action, Clause.Effect effect, Clause.Mood mood, TaskSlot direction,
+                             List<TaskTarget> targets, List<TaskSlot> conditions) {
+        public MoodAction {
+            targets = List.copyOf(targets);
+            conditions = List.copyOf(conditions);
+        }
+    }
+
+    /**
      * A value the person left out.
      *
      * @param key   its key in the door's kind; null when the gateway can't tell which value it is
@@ -108,10 +150,21 @@ public final class ClauseScanner {
      * @param onlyNegatedEffects the effects whose action words in the words are all asked not to be done
      * @param drops              what it read and didn't use, in plain words, for the reader's log (never the words)
      * @param failed             whether it couldn't read all of the words: what they rule out is then unknown
+     * @param moods              for each effect with an action word not asked not to be done, how it was asked:
+     *                           outright when any of its words is, else on a condition when any is, else as a question
+     *                           (build order step 68)
+     * @param moodActions        each action asked about or asked on a condition, once
+     * @param messageMood        how the message as a whole asks, for an effect none of whose words it found: a
+     *                           question when every sentence is one, else on a condition when any condition is set,
+     *                           else outright
+     * @param conditions         every condition the message sets, each as written, in order
+     * @param questionOnly       the keys of values named only in what the person asked about ("did we rebook
+     *                           BA117?"): never changed or sent for that, still read
      */
     public record Result(List<NegatedAction> negated, List<Excluded> excluded, Set<String> negatedOnly,
                          Set<String> readNegated, Set<Clause.Effect> onlyNegatedEffects, List<String> drops,
-                         boolean failed) {
+                         boolean failed, Map<Clause.Effect, Clause.Mood> moods, List<MoodAction> moodActions,
+                         Clause.Mood messageMood, List<TaskSlot> conditions, Set<String> questionOnly) {
 
         public static final Result NONE = new Result(List.of(), List.of(), Set.of(), Set.of(), Set.of(), List.of(),
                 false);
@@ -123,11 +176,54 @@ public final class ClauseScanner {
             readNegated = Set.copyOf(readNegated);
             onlyNegatedEffects = onlyNegatedEffects.isEmpty() ? Set.of() : Set.copyOf(onlyNegatedEffects);
             drops = List.copyOf(drops);
+            moods = moods == null || moods.isEmpty() ? Map.of() : Map.copyOf(moods);
+            moodActions = moodActions == null ? List.of() : List.copyOf(moodActions);
+            messageMood = messageMood == null ? Clause.Mood.PLAIN : messageMood;
+            conditions = conditions == null ? List.of() : List.copyOf(conditions);
+            questionOnly = questionOnly == null ? Set.of() : Set.copyOf(questionOnly);
         }
 
-        /** A reading that failed: nothing is known about what the words rule out. */
+        /** What the negation part found, with every action asked outright. */
+        public Result(List<NegatedAction> negated, List<Excluded> excluded, Set<String> negatedOnly,
+                      Set<String> readNegated, Set<Clause.Effect> onlyNegatedEffects, List<String> drops,
+                      boolean failed) {
+            this(negated, excluded, negatedOnly, readNegated, onlyNegatedEffects, drops, failed, Map.of(), List.of(),
+                    Clause.Mood.PLAIN, List.of(), Set.of());
+        }
+
+        /** A reading that failed: nothing is known about what the words rule out or how they ask. */
         static Result failed(String why) {
             return new Result(List.of(), List.of(), Set.of(), Set.of(), Set.of(), List.of(why), true);
+        }
+
+        /**
+         * How an effect was asked (build order step 68): as its action words were, or as the message as a whole asks
+         * when it has none.
+         */
+        public Clause.Mood moodOf(Clause.Effect effect) {
+            Clause.Mood m = moods.get(effect);
+            return m != null ? m : messageMood;
+        }
+
+        /**
+         * The conditions put on an effect asked on a condition, each once, in order: those on its action words, or
+         * every condition the message sets when its words put none on it.
+         */
+        public List<TaskSlot> conditionsOf(Clause.Effect effect) {
+            Map<String, TaskSlot> out = new LinkedHashMap<>();
+            for (MoodAction a : moodActions) {
+                if (a.effect() == effect && a.mood() == Clause.Mood.CONDITION) {
+                    for (TaskSlot c : a.conditions()) {
+                        out.putIfAbsent(c.start() + ":" + c.end(), c);
+                    }
+                }
+            }
+            if (out.isEmpty()) {
+                for (TaskSlot c : conditions) {
+                    out.putIfAbsent(c.start() + ":" + c.end(), c);
+                }
+            }
+            return List.copyOf(out.values());
         }
 
         /** Whether it found anything that narrows the request. */
@@ -195,6 +291,49 @@ public final class ClauseScanner {
     private record Piece(int from, int to, Optional<ValueKind.Read> read) {
     }
 
+    /** The marks that end a sentence (build order step 68). */
+    private static final Set<String> SENTENCE_ENDS = Set.of(".", "!", "?", ";");
+
+    /**
+     * One sentence of the words (build order step 68): the tokens it covers, whether it holds words and action words,
+     * whether it is a question, where an embedded question in it starts, and the conditions it sets.
+     */
+    private static final class Sentence {
+        final int from;
+        final int to;
+        boolean content;
+        boolean action;
+        boolean question;
+        /** The token of an embedded question's word ("whether"), or -1: every action after it is asked about. */
+        int askedFrom = -1;
+        /** Each condition's tokens, from its word to where its text ends. */
+        final List<int[]> conditions = new ArrayList<>();
+        /** Whether it starts with a condition and holds nothing else, so the condition is on the whole message. */
+        boolean dangling;
+
+        Sentence(int from, int to) {
+            this.from = from;
+            this.to = to;
+        }
+
+        void askAfter(int k) {
+            if (askedFrom < 0 || k < askedFrom) {
+                askedFrom = k;
+            }
+        }
+    }
+
+    /** Of two moods of one effect's words, the one the effect is asked with: outright, then on a condition. */
+    static Clause.Mood stronger(Clause.Mood a, Clause.Mood b) {
+        if (a == Clause.Mood.PLAIN || b == Clause.Mood.PLAIN) {
+            return Clause.Mood.PLAIN;
+        }
+        if (a == Clause.Mood.CONDITION || b == Clause.Mood.CONDITION) {
+            return Clause.Mood.CONDITION;
+        }
+        return Clause.Mood.QUESTION;
+    }
+
     private final Grammar grammar;
 
     public ClauseScanner(Grammar grammar) {
@@ -211,7 +350,8 @@ public final class ClauseScanner {
     }
 
     /**
-     * Reads the person's words for what they asked not to be done and the values they left out.
+     * Reads the person's words for what they asked not to be done, the values they left out, and how each action was
+     * asked: outright, as a question or on a condition.
      *
      * @param words      the person's exact words
      * @param values     the values the request reader kept
@@ -255,6 +395,9 @@ public final class ClauseScanner {
         private final List<String> drops = new ArrayList<>();
         private boolean unreadExcluded;
         private boolean cut;
+        private final List<Sentence> sentences = new ArrayList<>();
+        private int[] sentenceOf;
+        private boolean[] openingNegator;
 
         Scan(String words, List<Value> values, List<ActionWord> actions, ValueKind kind, ZoneId zone) {
             this.words = words == null ? "" : words;
@@ -268,6 +411,7 @@ public final class ClauseScanner {
             negatedWord = new boolean[n];
             markValues();
             markActions(actions == null ? List.of() : actions);
+            readSentences();
         }
 
         Result run() {
@@ -280,6 +424,12 @@ public final class ClauseScanner {
                 int skip = match(grammar.notNegations(), i);
                 if (skip > 0) {
                     i += skip - 1;
+                    continue;
+                }
+                if (openingNegator[i]) {
+                    // "don't we have BA117?", "can't you rebook it?": the question's or the request's own word.
+                    int opening = match(grammar.negators(), i);
+                    i += Math.max(1, opening) - 1;
                     continue;
                 }
                 int ex = match(grammar.excluders(), i);
@@ -722,6 +872,228 @@ public final class ClauseScanner {
                             : TaskTarget.Provenance.MAPPED);
         }
 
+        // ── Questions and conditions (build order step 68) ───────────────────────────────────────────────
+
+        /** Splits the tokens into sentences and reads each one's mood. */
+        private void readSentences() {
+            int n = tokens.size();
+            sentenceOf = new int[n];
+            openingNegator = new boolean[n];
+            int start = 0;
+            for (int k = 0; k < n; k++) {
+                // A run of end marks ("?!") stays with the sentence it ends.
+                if (sentenceEnd(k) && (k + 1 >= n || !sentenceEnd(k + 1))) {
+                    addSentence(start, k + 1);
+                    start = k + 1;
+                }
+            }
+            if (start < n) {
+                addSentence(start, n);
+            }
+        }
+
+        private boolean sentenceEnd(int k) {
+            Token t = tokens.get(k);
+            return t.type() == Type.PUNCT && SENTENCE_ENDS.contains(t.text());
+        }
+
+        private void addSentence(int from, int to) {
+            Sentence s = new Sentence(from, to);
+            for (int k = from; k < to; k++) {
+                sentenceOf[k] = sentences.size();
+                if (tokens.get(k).type() != Type.PUNCT) {
+                    s.content = true;
+                }
+                if (actionAt[k] != null) {
+                    s.action = true;
+                }
+            }
+            sentences.add(s);
+            if (!s.content) {
+                return;
+            }
+            boolean mark = false;
+            for (int k = to - 1; k >= from && sentenceEnd(k); k--) {
+                mark |= tokens.get(k).text().equals("?");
+            }
+            int o = opener(from, to);
+            boolean polite = false;
+            boolean opens = false;
+            if (o >= 0 && valueAt[o] == null && tokens.get(o).type() == Type.WORD) {
+                String w = tokens.get(o).text();
+                int next = o + 1 < to && tokens.get(o + 1).type() != Type.PUNCT ? o + 1 : -1;
+                if (grammar.politeOpener(w)) {
+                    polite = true;
+                } else if (grammar.requestModal(w) && next >= 0 && valueAt[next] == null
+                        && grammar.addressee(tokens.get(next).text())) {
+                    polite = true; // "can you rebook it?": asks for it
+                } else if (grammar.questionWord(w)) {
+                    // "when" is also a condition word: "when did we rebook?" asks, "when it's late, rebook" doesn't.
+                    opens = match(grammar.conditions(), o) == 0
+                            || next >= 0 && valueAt[next] == null && auxiliary(tokens.get(next).text());
+                } else if (grammar.questionAuxiliary(w)) {
+                    opens = next >= 0 && actionAt[next] == null; // "did we rebook", not "must rebook"
+                } else if (grammar.subjectAuxiliary(w)) {
+                    opens = next >= 0 && subjectAt(next); // "do we have", not "do rebook" or "don't rebook"
+                }
+                if ((opens || polite) && next >= 0 && match(grammar.negators(), o) > 0 && subjectAt(next)) {
+                    openingNegator[o] = true;
+                }
+            }
+            s.question = opens || mark && !polite;
+            for (int k = Math.max(from, o); o >= 0 && k < to; k++) {
+                if (tokens.get(k).type() != Type.WORD || valueAt[k] != null) {
+                    continue;
+                }
+                int e = match(grammar.embeddedQuestions(), k);
+                if (e > 0) {
+                    s.askAfter(k); // "check whether we rebooked": asked about
+                    k += e - 1;
+                    continue;
+                }
+                int c = match(grammar.conditions(), k);
+                if (c == 0) {
+                    continue;
+                }
+                if (k == o && opens) {
+                    k += c - 1; // "when did we rebook?": the question's own word
+                    continue;
+                }
+                if (askingBefore(k)) {
+                    s.askAfter(k); // "check if we rebooked": asked about, no condition
+                    k += c - 1;
+                    continue;
+                }
+                int after = k + c;
+                if (after >= to || tokens.get(after).type() == Type.PUNCT) {
+                    k += c - 1; // "do it once.": no condition
+                    continue;
+                }
+                int end = conditionEnd(after, to);
+                s.conditions.add(new int[]{k, end});
+                if (k == o && !s.action && end >= lastContent(from, to) + 1) {
+                    s.dangling = true; // "Only if the gate changes.": on the whole message
+                }
+                k = end - 1;
+            }
+        }
+
+        /** The first token of a sentence past lead-ins and punctuation, or -1. */
+        private int opener(int from, int to) {
+            int k = from;
+            while (k < to) {
+                if (tokens.get(k).type() == Type.PUNCT) {
+                    k++;
+                    continue;
+                }
+                int lead = valueAt[k] == null ? match(grammar.leadIns(), k) : 0;
+                if (lead > 0) {
+                    k += lead;
+                    continue;
+                }
+                return k;
+            }
+            return -1;
+        }
+
+        private int lastContent(int from, int to) {
+            for (int k = to - 1; k >= from; k--) {
+                if (tokens.get(k).type() != Type.PUNCT) {
+                    return k;
+                }
+            }
+            return from;
+        }
+
+        private boolean auxiliary(String word) {
+            return grammar.questionAuxiliary(word) || grammar.subjectAuxiliary(word);
+        }
+
+        /** Whether token k may be the subject of a question: a subject word, a value or a name. */
+        private boolean subjectAt(int k) {
+            Token t = tokens.get(k);
+            if (valueAt[k] != null) {
+                return true;
+            }
+            if (t.type() != Type.WORD || actionAt[k] != null) {
+                return false;
+            }
+            if (grammar.subject(t.text())) {
+                return true;
+            }
+            if (grammar.moodWord(t.text()) || grammar.notName(t.text())) {
+                return false;
+            }
+            String raw = t.raw();
+            return Character.isUpperCase(raw.codePointAt(0)) || raw.chars().anyMatch(Character::isDigit);
+        }
+
+        /** Whether an asking word ends right before token k ("check if", "not sure when"). */
+        private boolean askingBefore(int k) {
+            for (List<String> p : grammar.askingWords()) {
+                int from = k - p.size();
+                if (from >= 0 && matchesAt(p, from)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Where a condition's text that starts before token after ends (exclusive): at punctuation, a condition end
+         * word, another condition word, a list word before an action word, the sentence's end, or after the grammar's
+         * condition reach in words.
+         */
+        private int conditionEnd(int after, int to) {
+            int m = after;
+            int counted = 0;
+            while (m < to && counted < grammar.conditionReach()) {
+                Token t = tokens.get(m);
+                if (t.type() == Type.PUNCT) {
+                    break;
+                }
+                if (valueAt[m] != null) {
+                    counted++;
+                    m = Math.min(to, Math.max(m + 1, valueAt[m].to));
+                    continue;
+                }
+                if (t.type() == Type.WORD && (match(grammar.conditionEnds(), m) > 0
+                        || match(grammar.conditions(), m) > 0
+                        || grammar.listWord(t.text()) && actionFollows(m + 1, to))) {
+                    break;
+                }
+                counted++;
+                m++;
+            }
+            return m;
+        }
+
+        /** Whether an action word comes next, past fillers. */
+        private boolean actionFollows(int k, int to) {
+            for (int m = k; m < to; m++) {
+                Token t = tokens.get(m);
+                if (actionAt[m] != null && valueAt[m] == null) {
+                    return true;
+                }
+                if (t.type() != Type.WORD || !grammar.filler(t.text())) {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        /** A condition's text as written, cut to what a part keeps. */
+        private TaskSlot condition(int[] span) {
+            int start = tokens.get(span[0]).start();
+            int end = tokens.get(span[1] - 1).end();
+            String text = words.substring(start, end).strip();
+            if (text.length() > Clause.MOST_CONDITION_CHARS) {
+                int cut = text.lastIndexOf(' ', Clause.MOST_CONDITION_CHARS - 1);
+                text = text.substring(0, cut > 0 ? cut : Clause.MOST_CONDITION_CHARS - 1).strip() + "\u2026";
+            }
+            return new TaskSlot(text, start, end);
+        }
+
         // ── Setup ────────────────────────────────────────────────────────────────────────────────────────
 
         private void tokenize() {
@@ -893,8 +1265,113 @@ public final class ClauseScanner {
                 drops.add("negation: a value left out that the gateway can't read, so the request reaches only the "
                         + "values it names");
             }
-            return new Result(negated, List.copyOf(excluded.values()), negatedOnly, readNegated, saidNot, drops,
-                    false);
+            return moods(new Result(negated, List.copyOf(excluded.values()), negatedOnly, readNegated, saidNot, drops,
+                    false));
+        }
+
+        /** What the negation part found, with how each action was asked (build order step 68). */
+        private Result moods(Result negation) {
+            List<TaskSlot> all = new ArrayList<>();
+            List<TaskSlot> wide = new ArrayList<>();
+            boolean anyCondition = false;
+            boolean allQuestions = true;
+            boolean anyContent = false;
+            for (Sentence s : sentences) {
+                for (int[] span : s.conditions) {
+                    TaskSlot c = condition(span);
+                    all.add(c);
+                    if (s.dangling) {
+                        wide.add(c);
+                    }
+                }
+                anyCondition |= !s.conditions.isEmpty();
+                if (s.content) {
+                    anyContent = true;
+                    allQuestions &= s.question || s.askedFrom >= 0;
+                }
+            }
+            Clause.Mood message = anyContent && allQuestions ? Clause.Mood.QUESTION
+                    : anyCondition ? Clause.Mood.CONDITION : Clause.Mood.PLAIN;
+
+            Map<Clause.Effect, Clause.Mood> moods = new LinkedHashMap<>();
+            Map<String, MoodAction> actions = new LinkedHashMap<>();
+            for (int k = 0; k < tokens.size(); k++) {
+                ActionHit h = actionAt[k];
+                if (h == null || h.from() != k || negatedWord[k] || valueAt[k] != null) {
+                    continue;
+                }
+                Sentence s = sentences.get(sentenceOf[k]);
+                Clause.Mood mood = s.question || s.askedFrom >= 0 && k > s.askedFrom ? Clause.Mood.QUESTION
+                        : !s.conditions.isEmpty() || !wide.isEmpty() ? Clause.Mood.CONDITION : Clause.Mood.PLAIN;
+                Clause.Effect effect = h.word().effect();
+                moods.merge(effect, mood, ClauseScanner::stronger);
+                if (mood == Clause.Mood.PLAIN) {
+                    continue;
+                }
+                List<TaskSlot> on = new ArrayList<>();
+                if (mood == Clause.Mood.CONDITION) {
+                    Map<String, TaskSlot> each = new LinkedHashMap<>();
+                    for (int[] span : s.conditions) {
+                        TaskSlot c = condition(span);
+                        each.putIfAbsent(c.start() + ":" + c.end(), c);
+                    }
+                    for (TaskSlot c : wide) {
+                        each.putIfAbsent(c.start() + ":" + c.end(), c);
+                    }
+                    on.addAll(each.values());
+                }
+                ActionWord w = h.word();
+                TaskSlot direction = effect == Clause.Effect.CHANGE && w.direction() != null
+                        ? new TaskSlot(w.direction(), tokens.get(h.from()).start(), tokens.get(h.to() - 1).end())
+                        : null;
+                List<TaskTarget> targets = sentenceValues(s, negation.excludedKeys());
+                MoodAction a = new MoodAction(w.action(), effect, mood, direction, targets, on);
+                actions.putIfAbsent(effect + "\u0000" + mood + "\u0000" + (direction == null ? "" : direction.value())
+                        + "\u0000" + targets.stream().map(TaskTarget::value).sorted().toList() + "\u0000"
+                        + on.stream().map(c -> c.start() + ":" + c.end()).toList(), a);
+            }
+            if (!actions.isEmpty()) {
+                drops.add("mood: some actions were only asked about or asked on a condition");
+            }
+            // A value named only where the person asked about something is read, never changed or sent for that.
+            Set<String> asked = new LinkedHashSet<>();
+            Set<String> questioned = new LinkedHashSet<>();
+            for (Occurrence o : occurrences) {
+                if (o.excluded || o.negated) {
+                    continue;
+                }
+                Sentence s = sentences.get(sentenceOf[o.from]);
+                String key = values.get(o.value).key();
+                if (s.question || s.askedFrom >= 0 && o.from > s.askedFrom) {
+                    questioned.add(key);
+                } else {
+                    asked.add(key);
+                }
+            }
+            questioned.removeAll(asked);
+            questioned.removeAll(negation.excludedKeys());
+            return new Result(negation.negated(), negation.excluded(), negation.negatedOnly(),
+                    negation.readNegated(), negation.onlyNegatedEffects(), drops, false, moods,
+                    List.copyOf(actions.values()), message, all, questioned);
+        }
+
+        /**
+         * The request reader's values named in a sentence, each once, outside what is ruled out there; a value left out
+         * anywhere in the message is in no part at all.
+         */
+        private List<TaskTarget> sentenceValues(Sentence s, Set<String> left) {
+            List<TaskTarget> out = new ArrayList<>();
+            Set<String> keys = new LinkedHashSet<>();
+            for (Occurrence o : occurrences) {
+                if (o.excluded || o.negated || o.from < s.from || o.from >= s.to) {
+                    continue;
+                }
+                Value v = values.get(o.value);
+                if (!left.contains(v.key()) && keys.add(v.key())) {
+                    out.add(target(v, o));
+                }
+            }
+            return out;
         }
     }
 

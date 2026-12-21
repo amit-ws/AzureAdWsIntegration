@@ -9,6 +9,13 @@ public enum HoldCard {
     CHANGED_TOOL("Uses a tool that changed since it was reviewed"),
     /** A tool nobody has reviewed (no label, or a label that doesn't match the tool). */
     UNLABELLED("Uses a tool nobody has reviewed"),
+    /**
+     * A change or a send the request asked for only on a condition the gateway can't check (build order step 68): the
+     * person's card names the condition as they wrote it. Leads instead of {@link #QUESTION}.
+     */
+    CONDITION("Asked for only on a condition"),
+    /** A change or a send the request only asked about ("did we rebook?"; build order step 68). */
+    QUESTION("Only asked about"),
     /** An order while the request was research-only. */
     CHANGE_IN_RESEARCH("Change in a read-only request"),
     /** An order in a trade request (there is no confirm card in the MVP). */

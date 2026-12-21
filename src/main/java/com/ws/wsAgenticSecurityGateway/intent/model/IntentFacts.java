@@ -111,6 +111,17 @@ public final class IntentFacts {
      * {@link #UNLABELLED} (build order step 41). Read with it to tell the person the tool changed.
      */
     public static final String TOOL_CHANGED = "intentToolChanged";
+    /**
+     * The step changes or sends what the person's request only asked about ("did we rebook?") or asked for only on a
+     * condition the gateway can't check ("rebook it if it's late") (build order step 68): it never runs without the
+     * person's OK. A tool nobody reviewed counts as changing and sending.
+     */
+    public static final String QUESTION_OR_CONDITION = "intentQuestionOrCondition";
+    /**
+     * How the request asked for what the step does (build order step 68), a {@link Clause.Mood}: PLAIN, QUESTION when
+     * it only asked about it, or CONDITION when it asked for it only on a condition. A condition wins over a question.
+     */
+    public static final String STEP_MOOD = "intentStepMood";
 
     private static final Set<String> NAMES = readNames();
 

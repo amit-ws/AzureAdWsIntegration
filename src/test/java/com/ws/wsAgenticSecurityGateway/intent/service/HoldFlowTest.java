@@ -194,7 +194,9 @@ class HoldFlowTest {
         assertThat(back.getCustomAttributes()).containsEntry(IntentFacts.TASK_VALID, true);
 
         IntentHoldEntity row = rows.get(o.holdId());
-        assertThat(row.getHoldJson()).doesNotContain("TSLA").doesNotContain("BUY");
+        // The record keeps only digests of the call, never its values (a digest may spell anything, so not those).
+        assertThat(TaskFixtures.readableValues(row.getHoldJson())).isNotEmpty()
+                .noneMatch(v -> v.contains("TSLA") || v.contains("BUY"));
         assertThat(row.getAskPolicies()).isEqualTo("admin-orders,intent-order-in-research");
 
         assertThat(service.hold(request(hop(CapabilityType.TOOL, ORDER, Map.of("symbol", "tsla", "side", "buy",

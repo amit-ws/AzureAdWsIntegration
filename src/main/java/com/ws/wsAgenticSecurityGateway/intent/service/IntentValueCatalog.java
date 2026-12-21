@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
@@ -87,6 +88,12 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.CHANGE_NOT_CONFIRMED, "A change in a request that asked for one."));
         e.add(yesNo(IntentFacts.ANY_SEND, "The step sends something, such as an email."));
         e.add(yesNo(IntentFacts.SEND_NOT_ASKED, "A send in a request that didn't ask for one."));
+        e.add(yesNo(IntentFacts.QUESTION_OR_CONDITION, "The step changes or sends something the request only asked "
+                + "about, like \"did we pay it?\", or asked for only on a condition, like \"pay it if it's due\"."));
+        e.add(new Entry(IntentFacts.STEP_MOOD, TEXT, Arrays.stream(Clause.Mood.values()).map(Enum::name).toList(),
+                "How the request asked for what this step changes or sends: PLAIN when it asked outright, QUESTION "
+                        + "when it only asked about it, CONDITION when it asked for it only on a condition. A step "
+                        + "that only reads is always PLAIN."));
         e.add(yesNo(IntentFacts.UNLABELLED, "The step uses a tool or skill nobody has reviewed yet, or whose review is broken."));
         e.add(yesNo(IntentFacts.LABEL_BROKEN, "The tool's review names an input the tool doesn't have."));
         e.add(yesNo(IntentFacts.TOOL_CHANGED, "The tool or skill was reviewed, but it changed since, beyond its "

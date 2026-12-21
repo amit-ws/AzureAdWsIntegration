@@ -12,6 +12,11 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -122,6 +127,40 @@ public final class TaskFixtures {
         return LegacyFormMapper.map(new LegacyFormMapper.Reading(mode, targets == null ? List.of() : targets,
                 direction, quantity, sendAsked, recipient, offer, ceilings == null ? List.of() : ceilings), Map.of(),
                 capture);
+    }
+
+    private static final Set<String> DIGESTS = Set.of("mac", "argsMac", "pdpMac", "s256");
+    private static final Set<String> TIMES = Set.of("iat", "exp");
+    private static final java.util.regex.Pattern UUID_SHAPE =
+            java.util.regex.Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+
+    /**
+     * The values a stored record carries that a person could read: every text and number in it, except its digests
+     * (random letters, which may spell anything), its ids and its times. A record that must never keep a call's values
+     * is checked against these, so a digest that happens to spell "BUY" can't fail the check.
+     */
+    public static List<String> readableValues(String json) {
+        try {
+            List<String> out = new ArrayList<>();
+            collect(new ObjectMapper().readTree(json), null, out);
+            return out;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void collect(JsonNode node, String field, List<String> out) {
+        if (node == null || node.isNull()) {
+            return;
+        }
+        if (node.isObject()) {
+            node.fields().forEachRemaining(e -> collect(e.getValue(), e.getKey(), out));
+        } else if (node.isArray()) {
+            node.forEach(n -> collect(n, field, out));
+        } else if (!DIGESTS.contains(field) && !(TIMES.contains(field) && node.isNumber())
+                && !UUID_SHAPE.matcher(node.asText()).matches()) {
+            out.add(node.asText());
+        }
     }
 
     /** A task the person typed, as words plus what was understood from them. */

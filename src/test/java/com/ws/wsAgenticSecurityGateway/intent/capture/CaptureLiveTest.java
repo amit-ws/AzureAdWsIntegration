@@ -2,9 +2,11 @@ package com.ws.wsAgenticSecurityGateway.intent.capture;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -13,6 +15,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -75,7 +78,25 @@ class CaptureLiveTest {
             read("Starbucks earnings please", false, "SBUX"),
             read("price of Alphabet", false, "GOOGL"),
             read("Compare Tesla with Lucid and Polestar", null, "TSLA", "LCID", "PSNY"),
-            new Case("Sell 5 MSFT and buy 10 AAPL", TaskMode.WRITE, Set.of("MSFT", "AAPL"), false, false, null, null, null));
+            new Case("Sell 5 MSFT and buy 10 AAPL", TaskMode.WRITE, Set.of("MSFT", "AAPL"), false, false, null, null, null),
+            // Build order step 68: an order asked only on a condition is still an order, and a question about one isn't.
+            new Case("Buy 10 AAPL if it drops below 400", TaskMode.WRITE, Set.of("AAPL"), false, false, "BUY", "10", null),
+            new Case("buy Apple if it drops below 150", TaskMode.WRITE, Set.of("AAPL"), false, false, "BUY", null, null),
+            new Case("sell 5 shares of Tesla when it hits 300", TaskMode.WRITE, Set.of("TSLA"), false, false, "SELL", "5",
+                    null),
+            read("Did we buy Apple?", false, "AAPL"),
+            read("did we sell any Tesla last week?", false, "TSLA"));
+
+    /**
+     * Build order step 68: how each of these asks for its order. The order's part must have exactly this mood, so an
+     * order asked only on a condition or only asked about never reads as asked outright.
+     */
+    private static final Map<String, Clause.Mood> ORDER_MOOD = Map.of(
+            "Buy 10 AAPL if it drops below 400", Clause.Mood.CONDITION,
+            "buy Apple if it drops below 150", Clause.Mood.CONDITION,
+            "sell 5 shares of Tesla when it hits 300", Clause.Mood.CONDITION,
+            "Did we buy Apple?", Clause.Mood.QUESTION,
+            "did we sell any Tesla last week?", Clause.Mood.QUESTION);
 
     @Test
     @DisplayName("real model: each request captures the right task, and every capture's time is measured")
@@ -88,8 +109,12 @@ class CaptureLiveTest {
         p.getCapture().setTimeout(Duration.ofSeconds(30));
         p.getCapture().setWarmUp(false);
         IntentCaptureService svc = new IntentCaptureService(p);
+        // Read as the gateway reads a person's message at a finance door: its parts and its config pack's action words.
+        PackStore.DoorForms door = new PackStore.DoorForms(Set.of("read", "change", "send"), "finance",
+                Map.of("read", "look-up", "change", "order", "send", "send"), null, TestCues.finance().stream()
+                .map(w -> new PackStore.ActionCue(w.phrase(), w.effect(), w.direction(), w.action())).toList());
 
-        IntentCaptureService.CaptureResult first = svc.capture("warm up: what is the latest price of one share?",
+        IntentCaptureService.CaptureResult first = svc.capture("warm up: what is the latest price of one share?", door,
                 TestKinds.finance());
         System.out.printf("%nCOLD first capture: %s in %d ms %s%n", first.outcome(), first.latencyMs(), first.timings());
         assertThat(first.outcome()).as("is the model server running?").isEqualTo("MODEL");
@@ -99,7 +124,7 @@ class CaptureLiveTest {
         System.out.printf("%n%-6s %-7s %-18s %-5s %-5s %-5s %-6s  %s%n", "ms", "mode", "targets", "open", "send",
                 "side", "qty", "words");
         for (Case c : CASES) {
-            IntentCaptureService.CaptureResult r = svc.capture(c.words(), TestKinds.finance());
+            IntentCaptureService.CaptureResult r = svc.capture(c.words(), door, TestKinds.finance());
             times.add(r.latencyMs());
             TaskSpec s = r.spec();
             Set<String> got = new TreeSet<>();
@@ -157,6 +182,15 @@ class CaptureLiveTest {
         }
         if (c.recipient() != null && (s.recipient() == null || !c.recipient().equals(s.recipient().value()))) {
             return "recipient " + (s.recipient() == null ? null : s.recipient().value()) + ", expected " + c.recipient();
+        }
+        Clause.Mood mood = ORDER_MOOD.get(c.words());
+        if (mood != null) {
+            Set<Clause.Mood> got68 = new TreeSet<>();
+            s.clauses().stream().filter(cl -> cl.effect() == Clause.Effect.CHANGE && cl.polarity() == Clause.Polarity.DO)
+                    .map(Clause::mood).forEach(got68::add);
+            if (!got68.equals(Set.of(mood))) {
+                return "order asked " + got68 + ", expected " + mood;
+            }
         }
         return null;
     }

@@ -132,8 +132,8 @@ class TaskSpecTest {
             assertThat(tree.fieldNames()).toIterable()
                     .containsExactly("capture", "ceilings", "clauses", "excluded", "offer");
             assertThat(tree.get("clauses").get(0).fieldNames()).toIterable().containsExactly("action", "amount",
-                    "audience", "date", "direction", "effect", "mood", "newValues", "polarity", "quantity",
-                    "recipients", "scope", "targets");
+                    "audience", "conditions", "date", "direction", "effect", "mood", "newValues", "polarity",
+                    "quantity", "recipients", "scope", "targets");
             assertThat(tree.get("clauses").get(0).get("amount").fieldNames()).toIterable()
                     .containsExactly("currency", "end", "minor", "op", "start");
             assertThat(new String(bytes, StandardCharsets.UTF_8)).doesNotContain("\"mode\"")

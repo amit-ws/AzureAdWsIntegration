@@ -28,6 +28,8 @@ import java.util.List;
  * @param recipients who it goes to, for a send
  * @param audience   who is told, as the person named them ("the crew"), for a send whose server picks the people
  * @param scope      what a read with no target covers, as the person named it ("all open tickets"); null otherwise
+ * @param conditions the conditions the person put on it, each as written ("if it's late"), for a part asked on a
+ *                   condition (build order step 68); empty otherwise, and in requests read before that step
  */
 public record Clause(
         String action,
@@ -42,7 +44,25 @@ public record Clause(
         List<NewValue> newValues,
         List<TaskSlot> recipients,
         TaskSlot audience,
-        TaskSlot scope) {
+        TaskSlot scope,
+        List<TaskSlot> conditions) {
+
+    /** The most conditions one part keeps, and the most characters each keeps (the store's limits). */
+    public static final int MOST_CONDITIONS = 5;
+    public static final int MOST_CONDITION_CHARS = 200;
+
+    public Clause {
+        // A request read before build order step 68 has no conditions, and reads as if none were put on it.
+        conditions = conditions == null ? List.of() : List.copyOf(conditions);
+    }
+
+    /** A part with no condition put on it. */
+    public Clause(String action, Effect effect, Polarity polarity, Mood mood, List<TaskTarget> targets,
+                  TaskSlot direction, Money amount, TaskSlot quantity, TaskSlot date, List<NewValue> newValues,
+                  List<TaskSlot> recipients, TaskSlot audience, TaskSlot scope) {
+        this(action, effect, polarity, mood, targets, direction, amount, quantity, date, newValues, recipients,
+                audience, scope, List.of());
+    }
 
     /** What a part does, in a config pack's own words. */
     public enum Effect {
@@ -77,9 +97,21 @@ public record Clause(
     public record NewValue(String target, String value, int start, int end) {
     }
 
-    /** Whether this part is asked to be done (not asked not to be done). */
+    /**
+     * Whether this part is asked to be done: not asked not to be done, and not only asked about ("did we rebook?",
+     * build order step 68). A part asked on a condition is asked: the condition is the person's to confirm.
+     */
     @JsonIgnore
     public boolean asked() {
-        return polarity == Polarity.DO;
+        return polarity == Polarity.DO && mood != Mood.QUESTION;
+    }
+
+    /**
+     * Whether this part, asked to be done or only asked about, may act only with the person's OK first (build order
+     * step 68): it is a question or is asked on a condition the gateway can't check.
+     */
+    @JsonIgnore
+    public boolean notPlain() {
+        return polarity == Polarity.DO && (mood == Mood.QUESTION || mood == Mood.CONDITION);
     }
 }

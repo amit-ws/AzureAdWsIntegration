@@ -20,6 +20,7 @@ import com.ws.wsAgenticSecurityGateway.intent.contract.IntentFactContract;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
@@ -166,6 +167,8 @@ class FinanceGoldenNetTest {
     private static final String EMAIL_WORDS = "Email me a summary of TSLA news";
     private static final String NEWS_WORDS = "Summarize TSLA news";
     private static final String OPEN_WORDS = "Compare Tesla with its main rivals";
+    private static final String CONDITION_WORDS = "Buy 10 MSFT if it drops below 400";
+    private static final String QUESTION_WORDS = "Did we buy MSFT?";
 
     /** Reads the arguments a call carried to the tool server or an agent. */
     private static final ObjectMapper ARGS = new ObjectMapper();
@@ -350,6 +353,32 @@ class FinanceGoldenNetTest {
                 new TaskSlot("BUY", 0, 3), new TaskSlot("10", 4, 6), false, null, modelCapture());
     }
 
+    /**
+     * Build order step 68: the order asked for only on a condition, as the reader and the clause scanner write it: one
+     * change part on the condition, carrying the condition as written.
+     */
+    private static TaskSpec buyMsftOnACondition() {
+        return new TaskSpec(List.of(new Clause(null, Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.CONDITION,
+                List.of(new TaskTarget("MSFT", 7, 11, TaskTarget.Provenance.LITERAL)), new TaskSlot("BUY", 0, 3), null,
+                new TaskSlot("10", 4, 6), null, List.of(), List.of(), null, null,
+                List.of(new TaskSlot("if it drops below 400", 12, 33)))), List.of(), List.of(), List.of(),
+                modelCapture());
+    }
+
+    /**
+     * Build order step 68: a question about an order, as the reader and the clause scanner write it: a read of what it
+     * names, and the order only asked about, never asked for.
+     */
+    private static TaskSpec askedAboutMsft() {
+        TaskTarget msft = new TaskTarget("MSFT", 11, 15, TaskTarget.Provenance.LITERAL);
+        return new TaskSpec(List.of(
+                new Clause(null, Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(msft), null, null,
+                        null, null, List.of(), List.of(), null, null),
+                new Clause(null, Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.QUESTION, List.of(msft),
+                        new TaskSlot("BUY", 7, 10), null, null, null, List.of(), List.of(), null, null)),
+                List.of(), List.of(), List.of(), modelCapture());
+    }
+
     private static TaskSpec emailNews() {
         return TaskFixtures.spec(TaskMode.READ, false, List.of(new TaskTarget("TSLA", 22, 26, TaskTarget.Provenance.LITERAL)),
                 null, null, true, new TaskSlot("me", 6, 8), modelCapture());
@@ -516,6 +545,18 @@ class FinanceGoldenNetTest {
                 console(MSFT_WORDS, order("advisor", "MSFT", "BUY", 10)),
                 stopRequest(),
                 skill("advisor", "market-data.quote", "Latest price for MSFT", quote("MSFT"))));
+        // Build order step 68: questions and conditions never act alone.
+        s.add(scenario("8-order-on-a-condition", "an order the person asked for only if the price drops: the gateway "
+                        + "can't check the condition, so the person decides, and approves it", CONDITION_WORDS,
+                buyMsftOnACondition(),
+                console(CONDITION_WORDS, order("advisor", "MSFT", "BUY", 10)),
+                approve(null)));
+        s.add(scenario("8-asked-about-an-order", "the person only asks whether an order was placed; the advisor looks "
+                        + "up the price, then places one, and the person declines it", QUESTION_WORDS, askedAboutMsft(),
+                console(QUESTION_WORDS,
+                        skill("advisor", "market-data.quote", "Latest price for MSFT", quote("MSFT")),
+                        order("advisor", "MSFT", "BUY", 10)),
+                decline()));
         return s;
     }
 
@@ -1183,6 +1224,15 @@ class FinanceGoldenNetTest {
                 : "no send");
         parts.add("captured by " + spec.capture().method().name().toLowerCase(java.util.Locale.ROOT)
                 + (spec.capture().fallbackCause() != null ? " (" + spec.capture().fallbackCause() + ")" : ""));
+        // Build order step 68: a part only asked about or asked for only on a condition, with its conditions.
+        for (Clause c : spec.clauses()) {
+            if (c.polarity() == Clause.Polarity.DO && c.mood() != null && c.mood() != Clause.Mood.PLAIN) {
+                parts.add((c.mood() == Clause.Mood.QUESTION ? "only asked about: " : "only on a condition: ")
+                        + c.effect().name().toLowerCase(java.util.Locale.ROOT)
+                        + (c.conditions().isEmpty() ? "" : " " + String.join(", ", c.conditions().stream()
+                                .map(t -> "\"" + t.value() + "\"").toList())));
+            }
+        }
         return String.join("; ", parts);
     }
 

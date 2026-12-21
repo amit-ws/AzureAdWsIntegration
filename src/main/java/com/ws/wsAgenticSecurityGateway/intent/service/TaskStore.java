@@ -2,8 +2,10 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.common.crypto.KeyRing;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
@@ -32,6 +34,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -348,7 +351,7 @@ public class TaskStore implements TaskKeyIds {
         }
         TaskEnvelope env;
         try {
-            env = READER.readValue(json, TaskEnvelope.class);
+            env = readEnvelope(json);
         } catch (Exception e) {
             log.warn("Task {} has stored bytes that aren't a task", taskId);
             return TaskCheck.of(TaskCheck.Result.EDITED);
@@ -550,7 +553,7 @@ public class TaskStore implements TaskKeyIds {
         }
         TaskEnvelope env;
         try {
-            env = READER.readValue(json, TaskEnvelope.class);
+            env = readEnvelope(json);
         } catch (Exception e) {
             return Optional.empty();
         }
@@ -563,6 +566,24 @@ public class TaskStore implements TaskKeyIds {
                 row.getStatusReason(), row.isWatchOnly()));
     }
 
+    /**
+     * A stored task's envelope, read strictly: nothing unknown, nothing doubled, nothing missing. A part stored before
+     * build order step 68 has no conditions in its bytes and is read as having none, as it was made; its bytes stay as
+     * they were, so their fingerprint, the status seal and the token still hold them.
+     */
+    static TaskEnvelope readEnvelope(String json) throws IOException {
+        JsonNode root = READER.readTree(json);
+        JsonNode clauses = root == null ? null : root.path("task").path("clauses");
+        if (clauses != null && clauses.isArray()) {
+            for (JsonNode c : clauses) {
+                if (c instanceof ObjectNode part && !part.has("conditions")) {
+                    part.putArray("conditions");
+                }
+            }
+        }
+        return READER.treeToValue(root, TaskEnvelope.class);
+    }
+
     /** The row's task when its bytes are intact and it is this person's, through this door, for this turn. */
     private static Optional<StoredTask> verifiedOwn(IntentTaskEntity row, String tenant, String ownerSub,
                                                     String ownerIdp, String frontDoorAzp, String turnId) {
@@ -572,7 +593,7 @@ public class TaskStore implements TaskKeyIds {
         }
         TaskEnvelope env;
         try {
-            env = READER.readValue(json, TaskEnvelope.class);
+            env = readEnvelope(json);
         } catch (Exception e) {
             return Optional.empty();
         }
@@ -781,6 +802,22 @@ public class TaskStore implements TaskKeyIds {
             throw new IllegalArgumentException("Only a read covers what it names no target for");
         }
         requireSlot(c.scope(), words, "scope");
+        // The conditions the person put on a part (build order step 68): only on a part asked on a condition, each the
+        // person's own words, where they wrote them.
+        if (!c.conditions().isEmpty() && (c.mood() != Clause.Mood.CONDITION || c.polarity() != Clause.Polarity.DO)) {
+            throw new IllegalArgumentException("Only a part asked on a condition has conditions");
+        }
+        if (c.conditions().size() > Clause.MOST_CONDITIONS) {
+            throw new IllegalArgumentException("A part keeps at most " + Clause.MOST_CONDITIONS + " conditions");
+        }
+        for (TaskSlot condition : c.conditions()) {
+            if (condition == null || isBlank(condition.value())
+                    || condition.value().length() > Clause.MOST_CONDITION_CHARS) {
+                throw new IllegalArgumentException("Every condition needs its words, at most "
+                        + Clause.MOST_CONDITION_CHARS + " characters");
+            }
+            requireSlot(condition, words, "condition");
+        }
     }
 
     private static void requireMoney(Money m, String words) {

@@ -17,8 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * The negation part's cue words (build order step 67): one file per language, checked strictly as the gateway starts,
- * every problem listed, and fingerprinted into what a request is read with.
+ * The clause scanner's cue words (build order steps 67 and 68): one file per language, checked strictly as the gateway
+ * starts, every problem listed, and fingerprinted into what a request is read with.
  */
 class GrammarTest {
 
@@ -55,6 +55,23 @@ class GrammarTest {
         assertThat(g.answer("never")).isFalse();
         assertThat(g.grammarWord("except")).isTrue();
         assertThat(g.notName("i")).isTrue();
+        // Questions and conditions (build order step 68).
+        assertThat(g.questionWord("why")).isTrue();
+        assertThat(g.questionAuxiliary("did")).isTrue();
+        assertThat(g.subjectAuxiliary("can")).isTrue();
+        assertThat(g.requestModal("could")).isTrue();
+        assertThat(g.addressee("you")).isTrue();
+        assertThat(g.subject("we")).isTrue();
+        assertThat(g.politeOpener("please")).isTrue();
+        assertThat(g.conditions()).contains(List.of("if"), List.of("as", "soon", "as"), List.of("unless"));
+        assertThat(g.conditions().get(0)).as("longest first").hasSizeGreaterThan(1);
+        assertThat(g.askingWords()).contains(List.of("check"), List.of("find", "out"));
+        assertThat(g.conditionReach()).isBetween(3, 30);
+        assertThat(g.moodWord("assuming")).isTrue();
+        assertThat(g.grammarWord("assuming")).as("the negation part reads names as it did").isFalse();
+        assertThat(g.lists()).containsKeys("negators", "questionWords", "conditions");
+        assertThat(g.language()).isEqualTo("en");
+        assertThat(Grammar.english()).as("loaded once").isSameAs(g);
     }
 
     @Test
@@ -79,7 +96,7 @@ class GrammarTest {
     @DisplayName("every problem in a broken file is listed, and the file isn't used")
     void broken() throws IOException {
         ObjectNode tree = englishTree();
-        tree.put("format", 2);
+        tree.put("format", 1);
         tree.put("language", "fr");
         ((ArrayNode) tree.get("negators")).add("Don't");
         ((ArrayNode) tree.get("negators")).add("never");
@@ -89,7 +106,7 @@ class GrammarTest {
         tree.put("reach", 2);
         tree.put("quantifierReach", 9);
         assertThatThrownBy(() -> parse(tree)).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("format must be 1")
+                .hasMessageContaining("format must be 2")
                 .hasMessageContaining("language must be en")
                 .hasMessageContaining("negators has \"Don't\"")
                 .hasMessageContaining("negators names \"never\" twice")
@@ -98,6 +115,29 @@ class GrammarTest {
                 .hasMessageContaining("fillers is missing or empty")
                 .hasMessageContaining("reach must be a whole number from 3 to 30")
                 .hasMessageContaining("quantifierReach must be a whole number from 1 to 5");
+    }
+
+    @Test
+    @DisplayName("the question and condition words are checked as strictly: each auxiliary in one list, a request "
+            + "modal is a subject auxiliary, an addressee is a subject, the condition reach in range (build order step 68)")
+    void moodsChecked() throws IOException {
+        ObjectNode tree = englishTree();
+        ((ArrayNode) tree.get("questionAuxiliaries")).add("can");
+        ((ArrayNode) tree.get("requestModals")).add("shall");
+        ((ArrayNode) tree.get("addressees")).add("thou");
+        ((ArrayNode) tree.get("conditions")).add("If");
+        tree.putArray("leadIns");
+        tree.put("conditionReach", 2);
+        assertThatThrownBy(() -> parse(tree)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("\"can\" is both a question auxiliary and a subject auxiliary")
+                .hasMessageContaining("the request modal \"shall\" isn't a subject auxiliary")
+                .hasMessageContaining("the addressee \"thou\" isn't a subject")
+                .hasMessageContaining("conditions has \"If\"")
+                .hasMessageContaining("leadIns is missing or empty")
+                .hasMessageContaining("conditionReach must be a whole number from 3 to 30");
+        ObjectNode missing = englishTree();
+        missing.remove("conditionEnds");
+        assertThatThrownBy(() -> parse(missing)).hasMessageContaining("conditionEnds is missing or empty");
     }
 
     @Test

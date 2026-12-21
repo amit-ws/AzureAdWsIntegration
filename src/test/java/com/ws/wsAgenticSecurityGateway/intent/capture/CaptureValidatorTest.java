@@ -186,7 +186,7 @@ class CaptureValidatorTest {
             assertThat(s.direction()).isEqualTo(new TaskSlot("BUY", 0, 3));
             assertThat(s.quantity()).isEqualTo(new TaskSlot("10", 4, 6));
             assertThat(s.sendAsked()).isFalse();
-            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v2.1");
+            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v2.2");
         }
     }
 
@@ -981,6 +981,115 @@ class CaptureValidatorTest {
                     "null", false, "null"), INFO, TestKinds.finance()).spec();
             assertThat(s.targets()).isEmpty();
             assertThat(s.excluded()).extracting(ExcludedValue::value).containsExactly("TSLA");
+        }
+    }
+
+    // ── What a request only asks about, or asks for only on a condition (build order step 68) ────────────────────
+
+    @Nested
+    @DisplayName("questions and conditions (build order step 68)")
+    class QuestionsAndConditions {
+
+        private static final Map<String, String> ACTIONS = Map.of("read", "look-up", "change", "order",
+                "send", "send");
+
+        private CaptureValidator.Validated read(String words, String modelJson) {
+            return validator.validate(words, modelJson, INFO, TestKinds.finance(), 10, ACTIONS, TestCues.finance());
+        }
+
+        @Test
+        @DisplayName("'Buy 10 AAPL if it drops below 400': the condition's number isn't another quantity, so 10 is "
+                + "pinned, and the order is asked for only on the condition, kept as written")
+        void quantityBesideACondition() {
+            String words = "Buy 10 AAPL if it drops below 400";
+            CaptureValidator.Validated v = read(words, out("WRITE", t("AAPL", "AAPL"), false, side("BUY", "Buy"),
+                    q("10"), false, "null"));
+            assertThat(v.drops()).noneMatch(d -> d.startsWith("quantity:"));
+            TaskSpec s = v.spec();
+            assertThat(s.quantity()).isEqualTo(new TaskSlot("10", 4, 6));
+            assertThat(s.asked(Clause.Effect.CHANGE)).singleElement().satisfies(c -> {
+                assertThat(c.mood()).isEqualTo(Clause.Mood.CONDITION);
+                assertThat(c.conditions()).containsExactly(new TaskSlot("if it drops below 400", 12, words.length()));
+            });
+            assertThat(run(words, out("WRITE", t("AAPL", "AAPL"), false, side("BUY", "Buy"), q("10"), false,
+                    "null")).spec().quantity()).as("read the same way at a door with no action words")
+                    .isEqualTo(new TaskSlot("10", 4, 6));
+        }
+
+        @Test
+        @DisplayName("a quantity quoted from inside a condition is dropped: the order stays unpinned, so it asks")
+        void quantityInsideACondition() {
+            String words = "buy Apple if it drops below 150";
+            CaptureValidator.Validated v = read(words, out("WRITE", t("AAPL", "Apple"), false, side("BUY", "buy"),
+                    q("150"), false, "null"));
+            assertThat(v.spec().quantity()).isNull();
+            assertThat(v.drops()).contains("quantity: part of a condition");
+            assertThat(v.spec().asked(Clause.Effect.CHANGE)).singleElement()
+                    .satisfies(c -> assertThat(c.mood()).isEqualTo(Clause.Mood.CONDITION));
+        }
+
+        @Test
+        @DisplayName("the same number inside a condition and outside it: the one outside is the quantity")
+        void sameNumberInAndOut() {
+            String words = "If it drops 10 percent, buy 10 AAPL";
+            CaptureValidator.Validated v = read(words, out("WRITE", t("AAPL", "AAPL"), false, side("BUY", "buy"),
+                    q("10"), false, "null"));
+            int at = words.lastIndexOf("10");
+            assertThat(v.spec().quantity()).isEqualTo(new TaskSlot("10", at, at + 2));
+        }
+
+        @Test
+        @DisplayName("two numbers outside any condition still leave the quantity unpinned")
+        void twoQuantitiesStillUnpinned() {
+            String words = "Buy 10 AAPL and 20 MSFT if they drop";
+            CaptureValidator.Validated v = read(words, out("WRITE", t("AAPL", "AAPL") + "," + t("MSFT", "MSFT"),
+                    false, side("BUY", "Buy"), q("10"), false, "null"));
+            assertThat(v.spec().quantity()).isNull();
+            assertThat(v.drops()).contains("quantity: more than one number in the message");
+        }
+
+        @Test
+        @DisplayName("a send the model read as an order: with no word for a change in the message it is research and a "
+                + "send, never an order")
+        void sendReadAsAnOrder() {
+            String words = "send the TSLA news to ana.lee@example.com";
+            String reading = out("WRITE", t("TSLA", "TSLA"), false, side("BUY", "send"), "null", true,
+                    "{\"quote\":\"ana.lee@example.com\"}");
+            CaptureValidator.Validated v = read(words, reading);
+            assertThat(v.drops()).contains("mode: no word for a change in the message");
+            TaskSpec s = v.spec();
+            assertThat(s.mode()).isEqualTo(TaskMode.READ);
+            assertThat(s.direction()).isNull();
+            assertThat(s.clauses()).noneMatch(c -> c.effect() == Clause.Effect.CHANGE);
+            assertThat(s.sendAsked()).isTrue();
+            assertThat(run(words, reading).spec().mode()).as("a door whose pack lists no action words keeps the "
+                    + "model's reading").isEqualTo(TaskMode.WRITE);
+        }
+
+        @Test
+        @DisplayName("a word for a change counts when it is ruled out or only asked about, so the check never adds to "
+                + "what those readings do")
+        void changeWordRuledOutOrAsked() {
+            for (String words : List.of("Don't sell Tesla yet", "Did we sell Tesla?", "Sell Tesla if it drops")) {
+                CaptureValidator.Validated v = read(words, out("WRITE", t("TSLA", "Tesla"), false,
+                        side("SELL", words.contains("Sell") ? "Sell" : "sell"), "null", false, "null"));
+                assertThat(v.drops()).as(words).noneMatch(d -> d.startsWith("mode:"));
+            }
+        }
+
+        @Test
+        @DisplayName("'Did we buy Apple?' read as an order by the model is still only a question: nothing is changed, "
+                + "and Apple is only read")
+        void questionReadAsAnOrder() {
+            String words = "Did we buy Apple?";
+            TaskSpec s = read(words, out("WRITE", t("AAPL", "Apple"), false, side("BUY", "buy"), "null", false,
+                    "null")).spec();
+            assertThat(s.mode()).isEqualTo(TaskMode.READ);
+            assertThat(s.asked(Clause.Effect.CHANGE)).isEmpty();
+            assertThat(s.clauses()).anySatisfy(c -> {
+                assertThat(c.effect()).isEqualTo(Clause.Effect.CHANGE);
+                assertThat(c.mood()).isEqualTo(Clause.Mood.QUESTION);
+            });
         }
     }
 }

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "What the person's request box shows of each part of a request (build order step 66). Each example names a request; summary is the part of the gateway's summary of it that the box reads (its parts, the amounts it names and what the gateway does with each piece: checked on every step, checked on handovers, or recorded only); shown is what the box shows for it, line by line, with its tags. The gateway checks every summary; the console checks every line. The console keeps a byte-identical copy. Since build order step 67 a request may also leave values out: summary.excluded lists the ones the door's kind reads by name and counts the rest (never shown: they are the person's own words), null when none are left out, and the box shows them on one line; shown.excluded is null when nothing is left out.",
+  "about": "What the person's request box shows of each part of a request (build order step 66). Each example names a request; summary is the part of the gateway's summary of it that the box reads (its parts, the amounts it names and what the gateway does with each piece: checked on every step, checked on handovers, or recorded only); shown is what the box shows for it, line by line, with its tags. The gateway checks every summary; the console checks every line. The console keeps a byte-identical copy. Since build order step 67 a request may also leave values out: summary.excluded lists the ones the door's kind reads by name and counts the rest (never shown: they are the person's own words), null when none are left out, and the box shows them on one line; shown.excluded is null when nothing is left out. Since build order step 68 a change or a send may be only asked about (mood question) or asked for only on a condition (mood condition): a step doing it asks the person first, so summary checks.mood is checked for such a part asked to be done, and the box shows how it was asked first. The condition's own words are never in a summary: only the person's card shows them.",
   "cases": [
     {
       "name": "change-with-a-ceiling",
@@ -245,6 +245,7 @@
             "toGroup": true,
             "checks": {
               "effect": "checked",
+              "mood": "checked",
               "named": "checked",
               "to": "checked",
               "toGroup": "recorded"
@@ -298,7 +299,7 @@
             "line": "Only if a condition holds: Sends (Notify) · TSLA · to you and 1 more · tells a group you named",
             "tags": [
               {
-                "text": "Checked: what it does, the values it names, who gets it",
+                "text": "Checked: what it does, that it asks you first, the values it names, who gets it",
                 "check": "checked"
               },
               {
@@ -462,6 +463,97 @@
             }
           ]
         }
+      }
+    },
+    {
+      "name": "question-and-condition",
+      "summary": {
+        "parts": [
+          {
+            "action": "order",
+            "effect": "change",
+            "asked": true,
+            "mood": "condition",
+            "named": [
+              "AAPL"
+            ],
+            "moreNamed": 0,
+            "direction": "BUY",
+            "checks": {
+              "effect": "checked",
+              "mood": "checked",
+              "named": "checked",
+              "direction": "checked"
+            }
+          },
+          {
+            "action": "look-up",
+            "effect": "read",
+            "asked": true,
+            "mood": "plain",
+            "named": [
+              "TSLA"
+            ],
+            "moreNamed": 0,
+            "checks": {
+              "effect": "checked",
+              "named": "checked"
+            }
+          },
+          {
+            "action": "order",
+            "effect": "change",
+            "asked": true,
+            "mood": "question",
+            "named": [
+              "TSLA"
+            ],
+            "moreNamed": 0,
+            "direction": "BUY",
+            "checks": {
+              "effect": "checked",
+              "mood": "checked",
+              "named": "checked",
+              "direction": "checked"
+            }
+          }
+        ],
+        "ceilings": [],
+        "excluded": null,
+        "checks": {}
+      },
+      "shown": {
+        "parts": [
+          {
+            "line": "Only if a condition holds: Changes (Order) · AAPL · which way: buy",
+            "tags": [
+              {
+                "text": "Checked: what it does, that it asks you first, the values it names, which way",
+                "check": "checked"
+              }
+            ]
+          },
+          {
+            "line": "Looks up · TSLA",
+            "tags": [
+              {
+                "text": "Checked: what it does, the values it names",
+                "check": "checked"
+              }
+            ]
+          },
+          {
+            "line": "Only asked about: Changes (Order) · TSLA · which way: buy",
+            "tags": [
+              {
+                "text": "Checked: what it does, that it asks you first, the values it names, which way",
+                "check": "checked"
+              }
+            ]
+          }
+        ],
+        "amounts": null,
+        "excluded": null
       }
     }
   ]

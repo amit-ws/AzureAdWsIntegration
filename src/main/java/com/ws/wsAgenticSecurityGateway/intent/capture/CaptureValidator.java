@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.intent.kind.AmountReader;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
@@ -51,6 +52,9 @@ import java.util.regex.Pattern;
  * the model for what the person asked not to be done and the values they left out, with the door's config pack's
  * action words; it only ever narrows the request (see {@link LegacyFormMapper}).
  *
+ * <p>Since build order step 68 the same scanner also reads what the person only asked about ("did we pay it?") and
+ * what they asked for only on a condition ("pay it if it's due"): neither ever acts without the person.
+ *
  * <p>Drop reasons name the slot and the reason only, never the person's words, so they can be logged.
  */
 public final class CaptureValidator {
@@ -58,8 +62,10 @@ public final class CaptureValidator {
     /**
      * Version of these rules, recorded with every task. v2 (piece 12): a comparison in the words opens the task. v2.1
      * (build order step 67): what the person asked not to be done, and the values they left out, narrow the request.
+     * v2.2 (build order step 68): what the person only asked about, or asked for only on a condition, is kept as such;
+     * a number in a condition is never the quantity; and an order counts only with one of the door's words for a change.
      */
-    public static final String VERSION = "validator-v2.1";
+    public static final String VERSION = "validator-v2.2";
 
     /** The most values one request may leave out; more can't be kept, so the request is unsure (the store's limit). */
     static final int MOST_EXCLUDED = 50;
@@ -245,6 +251,26 @@ public final class CaptureValidator {
         }
         List<int[]> notQuantities = new ArrayList<>(valuePlaces);
         notQuantities.addAll(amountPlaces);
+        // The words read once before the order's slots (build order step 68), by the same scanner as below.
+        ClauseScanner.Result early = earlyRead(words, o.targets(), targetKind, k.zone(), cues);
+        // A change counts only if the message has one of the door's words for a change, said or ruled out: the model
+        // has been seen to read a send as a change. A door whose config pack lists no such words keeps the model's
+        // reading.
+        if (mode == TaskMode.WRITE && !early.failed()
+                && cues.stream().anyMatch(c -> c.effect() == Clause.Effect.CHANGE)
+                && !early.moods().containsKey(Clause.Effect.CHANGE)
+                && !early.onlyNegatedEffects().contains(Clause.Effect.CHANGE)) {
+            drops.add("mode: no word for a change in the message");
+            mode = TaskMode.READ;
+        }
+        // What an action is asked on: a number in a condition ("book 2 seats if the fare drops below 400") is the
+        // condition's, so it is never counted as another order's quantity, and a quantity quoted inside one is
+        // dropped. An order left without a pinned quantity still asks a person.
+        List<int[]> conditionPlaces = new ArrayList<>();
+        for (TaskSlot c : early.conditions()) {
+            conditionPlaces.add(new int[]{c.start(), c.end()});
+        }
+        notQuantities.addAll(conditionPlaces);
 
         TaskSlot quantity = null;
         if (o.quantity() != null) {
@@ -255,7 +281,7 @@ public final class CaptureValidator {
                 // the other orders. Leave it unpinned; every order still asks a person.
                 drops.add("quantity: more than one number in the message");
             } else {
-                quantity = quantity(words, o.quantity().quote(), drops, k, valuePlaces, amountPlaces);
+                quantity = quantity(words, o.quantity().quote(), drops, k, valuePlaces, amountPlaces, conditionPlaces);
             }
         }
 
@@ -401,10 +427,13 @@ public final class CaptureValidator {
     }
 
     private static TaskSlot quantity(String words, String quote, List<String> drops, DoorKinds kinds,
-                                     List<int[]> valuePlaces, List<int[]> amountPlaces) {
-        int[] span = findNumber(words, quote, valuePlaces);
+                                     List<int[]> valuePlaces, List<int[]> amountPlaces, List<int[]> conditionPlaces) {
+        List<int[]> skip = new ArrayList<>(valuePlaces);
+        skip.addAll(conditionPlaces);
+        int[] span = findNumber(words, quote, skip);
         if (span == null) {
-            drops.add("quantity: quote not in the words as a whole number");
+            drops.add(findNumber(words, quote, valuePlaces) != null ? "quantity: part of a condition"
+                    : "quantity: quote not in the words as a whole number");
             return null;
         }
         String text = words.substring(span[0], span[1]).trim();
@@ -437,6 +466,27 @@ public final class CaptureValidator {
             return null;
         }
         return new TaskSlot(read.get().shown(), span[0], span[1]);
+    }
+
+    /**
+     * The clause scanner's reading of the words before the order's slots are checked (build order step 68): which
+     * actions the words name and where they set conditions. Each value is placed where the model first quoted it, so a
+     * word inside a value is never read as an action or a condition.
+     */
+    private ClauseScanner.Result earlyRead(String words, List<CaptureOutput.Target> targets, ValueKind kind,
+                                           ZoneId zone, List<ClauseScanner.ActionWord> cues) {
+        List<ClauseScanner.Value> values = new ArrayList<>();
+        if (kind != null) {
+            for (CaptureOutput.Target t : targets) {
+                Optional<ValueKind.Read> read = kind.readAsWritten(t.value().trim(), zone);
+                int[] span = find(words, t.quote());
+                if (read.isPresent() && span != null) {
+                    values.add(new ClauseScanner.Value(read.get().key(), new TaskTarget(read.get().shown(), span[0],
+                            span[1], TaskTarget.Provenance.MAPPED), t.quote()));
+                }
+            }
+        }
+        return scanner.scan(words, values, cues, kind, zone);
     }
 
     private static TaskSlot recipient(String words, String quote, List<String> drops, DoorKinds kinds) {

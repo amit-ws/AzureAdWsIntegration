@@ -108,6 +108,15 @@ class RequestPartsFixtureTest {
                 part("order", Clause.Effect.CHANGE, List.of(TaskFixtures.target("AAPL")), "BUY", null, List.of()),
                 dontSell), List.of(new ExcludedValue("target", "MSFT", 0, 1),
                 new ExcludedValue("target", "Ford", 0, 1)), List.of(), List.of(), TaskFixtures.modelCapture()));
+        // Build order step 68: "Did we buy TSLA? Buy AAPL if it drops below 150."
+        Clause onCondition = new Clause("order", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.CONDITION,
+                List.of(TaskFixtures.target("AAPL")), TaskFixtures.slot("BUY"), null, null, null, List.of(), List.of(),
+                null, null, List.of(TaskFixtures.slot("if it drops below 150")));
+        Clause onlyAsked = new Clause("order", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.QUESTION,
+                List.of(tsla), TaskFixtures.slot("BUY"), null, null, null, List.of(), List.of(), null, null);
+        m.put("question-and-condition", new TaskSpec(List.of(onCondition,
+                part("look-up", Clause.Effect.READ, List.of(tsla), null, null, List.of()), onlyAsked), List.of(),
+                List.of(), List.of(), TaskFixtures.modelCapture()));
         return m;
     }
 

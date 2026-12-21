@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.contract;
 import com.ws.wsAgenticSecurityGateway.intent.contract.IntentFactContract.Change;
 import com.ws.wsAgenticSecurityGateway.intent.contract.IntentFactContract.Contract;
 import com.ws.wsAgenticSecurityGateway.intent.contract.IntentFactContract.Fact;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
@@ -57,17 +58,18 @@ class IntentFactContractTest {
      * Released versions, frozen: each file's pin (a fingerprint of its meaning; readers, constants and notes don't
      * count).
      */
-    static final Map<Integer, String> RELEASED = Map.of(
-            1, "6973ccfc093eee5a737d85626a2c04abbd7976e575b9dd844867d53052f307f5",
-            2, "a9d3c9d1df4fe7461def5bdce6c4114e008cea182529f7cb674bbe2fd2efb7ad",
-            3, "c60205a0903e7e73ae4b9d4893b3bbc094f563e46e769a3723e817680279e1c7",
-            4, "6e3550c02f23e3009df448e7f9f593ba56c1af81b9315204e297ab3de790ab79",
-            5, "94eae159ee14c6a18c527be110dd4ec948d4c78cc83a3492e5ee6ec803d4b619",
-            6, "c8a8145304378132b02ea5a247d61d655e7bf7b38377fa4cbcc2bc488adbbf4a",
-            7, "e6912d80beabe86d775ba7214fbcfc5f2dc3e29fbbadfbeeb11c75cc6430cf58",
-            8, "b22f02316bd91b021b98ad8f2ff0125b0b9ae2f39961a70d2fb90edf2a9da78f",
-            9, "1a398a55bb42337b6f51ea2699e9988cead94f87393e6fc274e0146087768f4e",
-            10, "4d95bc20de9742cff116e752c13afa6fa2f97d88c0288b3eabaee91ca7149edc");
+    static final Map<Integer, String> RELEASED = Map.ofEntries(
+            Map.entry(1, "6973ccfc093eee5a737d85626a2c04abbd7976e575b9dd844867d53052f307f5"),
+            Map.entry(2, "a9d3c9d1df4fe7461def5bdce6c4114e008cea182529f7cb674bbe2fd2efb7ad"),
+            Map.entry(3, "c60205a0903e7e73ae4b9d4893b3bbc094f563e46e769a3723e817680279e1c7"),
+            Map.entry(4, "6e3550c02f23e3009df448e7f9f593ba56c1af81b9315204e297ab3de790ab79"),
+            Map.entry(5, "94eae159ee14c6a18c527be110dd4ec948d4c78cc83a3492e5ee6ec803d4b619"),
+            Map.entry(6, "c8a8145304378132b02ea5a247d61d655e7bf7b38377fa4cbcc2bc488adbbf4a"),
+            Map.entry(7, "e6912d80beabe86d775ba7214fbcfc5f2dc3e29fbbadfbeeb11c75cc6430cf58"),
+            Map.entry(8, "b22f02316bd91b021b98ad8f2ff0125b0b9ae2f39961a70d2fb90edf2a9da78f"),
+            Map.entry(9, "1a398a55bb42337b6f51ea2699e9988cead94f87393e6fc274e0146087768f4e"),
+            Map.entry(10, "4d95bc20de9742cff116e752c13afa6fa2f97d88c0288b3eabaee91ca7149edc"),
+            Map.entry(11, "1a1446be4873d359ce042937a992975969e3dd20d80d85f67a69f10976a51b4c"));
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")
@@ -130,6 +132,7 @@ class IntentFactContractTest {
         out.put(IntentFacts.TASK_MODE, names(TaskMode.values(), IntentFacts.Values.UNKNOWN));
         out.put(IntentFacts.EFFECT, names(ToolEffect.values(), IntentFacts.Values.UNKNOWN));
         out.put(IntentFacts.REASON_CODE, ReasonCode.factCodes().stream().map(Enum::name).toList());
+        out.put(IntentFacts.STEP_MOOD, Arrays.stream(Clause.Mood.values()).map(Enum::name).toList());
         return out;
     }
 
@@ -610,10 +613,12 @@ class IntentFactContractTest {
             for (String b : List.of("intentOpenTask", "intentFallback", "intentUnlabelled", "intentLabelBroken",
                     "intentOffTask", "intentSendNotAsked", "intentChangeInResearch", "intentChangeNotConfirmed",
                     "intentAnySend", "intentLoop", "intentBudgetReached", "intentBudgetQuestionPending",
-                    "intentOutsideContentRead", "intentHandover", "intentUnlabelledValue", "intentToolChanged")) {
+                    "intentOutsideContentRead", "intentHandover", "intentUnlabelledValue", "intentToolChanged",
+                    "intentQuestionOrCondition")) {
                 f.put(b, false);
             }
             f.put("intentEffect", "READ");
+            f.put("intentStepMood", "PLAIN");
             f.put("intentLoopCount", 1L);
             f.put("intentStepsUsed", 1L);
             f.put("intentStepAllowance", 30L);

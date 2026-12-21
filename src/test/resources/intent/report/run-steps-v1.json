@@ -63,7 +63,8 @@
       "intent-change-in-research": "A change in a request for information",
       "intent-change-not-confirmed": "A change to confirm",
       "intent-any-send": "Anything sent",
-      "intent-call-budget": "The request's step allowance"
+      "intent-call-budget": "The request's step allowance",
+      "intent-question-or-condition": "A question or a condition"
     },
     "hold": {
       "new": "Held for the person's answer",

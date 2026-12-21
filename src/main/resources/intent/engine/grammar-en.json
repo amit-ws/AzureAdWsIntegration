@@ -1,12 +1,12 @@
 {
-  "format": 1,
+  "format": 2,
   "language": "en",
-  "about": "The English words the request reader's negation part reads in a person's message (engine plan M9b, step 67 of the build plan): words that say an action is not to be done ('don't cancel yet') and words that leave values out ('everything except Ryanair'). Every entry is lower case; a phrase is several words, matched whole, longest first, ignoring case, with a curly apostrophe read as a straight one. A negator says the action or the values after it are not wanted; an excluder leaves out the values right after it, or the action right after it. A quantified excluder ('but') leaves values out only after a universal word at most quantifierReach words before it ('everything but Ryanair'). Not negations contain a negator without negating anything ('why not', 'not only'). A neutralizer in the two words after a negator cancels it ('don't forget to', 'don't hesitate to'). After an opinion word ('I don't think', 'not sure') a negator only negates an action word, never values. Fillers may sit between a cue and what it negates. A cue's reach ends at a boundary word, at punctuation (a comma or a list word only where no value follows), or after reach words. A limit phrase right after a negator or a negated action word makes it a limit, not a no ('no more than 10', 'don't book more than 10'). A negator followed by a comma reads past a short aside closed by another comma ('do not, under any circumstances, cancel'), except an answer word, which followed by punctuation answers a question and negates nothing ('No, cancel it'); every answer word is a negator. List words join values, or actions right after a negated action ('don't cancel or rebook'). Words in notNames never name a value, even when written with a capital ('I'). Domain words never belong here: the words for each business's actions come from its config pack.",
+  "about": "The English words the request reader's clause scanner reads in a person's message (engine plan M9b, steps 67 and 68 of the build plan). Negation (step 67): words that say an action is not to be done ('don't cancel yet') and words that leave values out ('everything except Ryanair'). Every entry is lower case; a phrase is several words, matched whole, longest first, ignoring case, with a curly apostrophe read as a straight one. A negator says the action or the values after it are not wanted; an excluder leaves out the values right after it, or the action right after it. A quantified excluder ('but') leaves values out only after a universal word at most quantifierReach words before it ('everything but Ryanair'). Not negations contain a negator without negating anything ('why not', 'not only'). A neutralizer in the two words after a negator cancels it ('don't forget to', 'don't hesitate to'). After an opinion word ('I don't think', 'not sure') a negator only negates an action word, never values. Fillers may sit between a cue and what it negates. A cue's reach ends at a boundary word, at punctuation (a comma or a list word only where no value follows), or after reach words. A limit phrase right after a negator or a negated action word makes it a limit, not a no ('no more than 10', 'don't book more than 10'). A negator followed by a comma reads past a short aside closed by another comma ('do not, under any circumstances, cancel'), except an answer word, which followed by punctuation answers a question and negates nothing ('No, cancel it'); every answer word is a negator. List words join values, or actions right after a negated action ('don't cancel or rebook'). Words in notNames never name a value, even when written with a capital ('I'). Questions and conditions (step 68): a sentence ends at a full stop, an exclamation mark, a question mark or a semicolon. A sentence is a question when it ends with a question mark, unless it asks for something politely ('can you rebook it?', 'please rebook it?'), or when its first word, past lead-ins ('so', 'hey'), is a question word ('why did we rebook'), a question auxiliary before anything but an action word ('did we rebook', 'should I cancel'), or a subject auxiliary before a subject ('do we', 'can I'); a request modal before an addressee asks for something ('can you rebook'), and a question word that is also a condition word ('when') opens a question only before an auxiliary. A negator that opens a question ('don't we have BA117?') negates nothing. An embedded question word ('whether'), or 'if' or 'when' right after an asking word ('check if', 'not sure when'), makes every action after it in its sentence asked about. A condition word sets a condition on every action in its sentence ('cancel BA117 if it's late'); a sentence that starts with one and holds nothing else covers the whole message ('Rebook it. Only if the gate changes.'). A condition word right before punctuation or the end sets no condition ('do it once.'). A condition's text, kept so the person's card can name it, runs from its word to punctuation, a condition end word, another condition word, a list word before an action word, the sentence's end, or conditionReach words. Domain words never belong here: the words for each business's actions come from its config pack.",
   "negators": [
     "don't", "dont", "do not", "does not", "doesn't", "doesnt", "did not", "didn't", "didnt", "never", "not", "no",
-    "neither", "won't", "wont", "will not", "wouldn't", "wouldnt", "would not", "shouldn't", "shouldnt",
-    "should not", "mustn't", "mustnt", "must not", "can't", "cant", "cannot", "can not", "avoid", "avoiding",
-    "refrain from", "hold off on", "hold off", "nope", "nah"
+    "neither", "won't", "wont", "will not", "wouldn't", "wouldnt", "would not", "shouldn't", "shouldnt", "should not",
+    "mustn't", "mustnt", "must not", "can't", "cant", "cannot", "can not", "avoid", "avoiding", "refrain from",
+    "hold off on", "hold off", "nope", "nah"
   ],
   "excluders": [
     "except", "except for", "excepting", "excluding", "exclude", "other than", "apart from", "aside from", "but not",
@@ -25,8 +25,8 @@
     "reckon", "imagine", "assume", "sure", "certain", "convinced", "clear", "decided", "idea"
   ],
   "fillers": [
-    "the", "a", "an", "any", "my", "our", "your", "his", "her", "their", "its", "this", "that", "these", "those", "of",
-    "for", "on", "about", "in", "with", "at", "to", "from", "into", "some", "more", "yet", "ever", "please"
+    "the", "a", "an", "any", "my", "our", "your", "his", "her", "their", "its", "this", "that", "these", "those",
+    "of", "for", "on", "about", "in", "with", "at", "to", "from", "into", "some", "more", "yet", "ever", "please"
   ],
   "boundaries": [
     "but", "instead", "rather", "then", "however", "though", "although", "while", "whereas", "so", "because",
@@ -41,6 +41,44 @@
     "i", "i'm", "i'll", "i'd", "i've", "me", "we", "us", "you", "he", "she", "it", "they", "them", "ok", "okay",
     "please", "thanks", "hi", "hey", "hello"
   ],
+  "questionWords": [
+    "what", "what's", "whats", "which", "who", "who's", "whom", "whose", "why", "how", "how's", "where", "where's",
+    "when", "when's"
+  ],
+  "questionAuxiliaries": [
+    "did", "didn't", "didnt", "does", "doesn't", "doesnt", "is", "isn't", "isnt", "are", "aren't", "arent", "am",
+    "was", "wasn't", "wasnt", "were", "weren't", "werent", "has", "hasn't", "hasnt", "hadn't", "hadnt", "should",
+    "shouldn't", "shouldnt", "shall", "may", "might", "must", "mustn't", "mustnt"
+  ],
+  "subjectAuxiliaries": [
+    "do", "don't", "dont", "have", "haven't", "havent", "had", "can", "can't", "cant", "cannot", "could", "couldn't",
+    "couldnt", "would", "wouldn't", "wouldnt", "will", "won't", "wont"
+  ],
+  "requestModals": [
+    "can", "can't", "cant", "could", "couldn't", "couldnt", "would", "wouldn't", "wouldnt", "will", "won't", "wont"
+  ],
+  "subjects": [
+    "i", "i'm", "i've", "i'd", "we", "we're", "we've", "you", "u", "they", "he", "she", "it", "there", "this", "that",
+    "these", "those", "one", "someone", "anyone", "everyone", "somebody", "anybody", "everybody", "ya"
+  ],
+  "addressees": ["you", "u", "ya"],
+  "leadIns": [
+    "so", "ok", "okay", "and", "also", "but", "well", "now", "hey", "hi", "hello", "oh", "um", "uh", "btw",
+    "by the way", "quick question", "just checking", "one more thing"
+  ],
+  "politeOpeners": ["please", "kindly", "pls", "plz"],
+  "embeddedQuestions": ["whether"],
+  "askingWords": [
+    "check", "checking", "see", "know", "ask", "asking", "wonder", "wondering", "verify", "confirm", "find out",
+    "figure out", "sure", "unsure", "curious", "idea"
+  ],
+  "conditions": [
+    "if", "only if", "once", "when", "whenever", "as soon as", "provided", "provided that", "providing", "assuming",
+    "as long as", "so long as", "in case", "unless", "until", "till", "after", "before", "in the event",
+    "on condition", "every time", "each time", "otherwise", "or else", "else"
+  ],
+  "conditionEnds": ["then", "so", "but", "because", "however"],
   "reach": 10,
-  "quantifierReach": 3
+  "quantifierReach": 3,
+  "conditionReach": 12
 }

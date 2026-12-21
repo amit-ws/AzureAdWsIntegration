@@ -17,6 +17,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
@@ -26,6 +27,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
@@ -1124,11 +1127,16 @@ public class ApprovalService {
         // be read or verified, and the page then words the card from the rest.
         CardWords w = words;
         TaskEnvelope task = w != null ? requestOf(o, now) : null;
+        StoredLabel held = w != null ? heldLabel(env, r) : null;
+        DoorKinds cardKinds = w != null ? cardKinds(task, env.tenant(), personApp) : null;
         card.put("effect", effect(env));
-        card.put("roles", w != null ? roles(heldLabel(env, r), env, values, task, cardKinds(task, env.tenant(),
-                personApp)) : null);
+        card.put("roles", w != null ? roles(held, env, values, task, cardKinds) : null);
         card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
         card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
+        // A step asked for only on a condition (build order step 68): the condition, in the person's own words, so they
+        // can tell whether it holds. Only on their own card, never in a record or a reason.
+        card.put("conditions", h.card() == HoldCard.CONDITION && task != null ? conditions(task.task(), effect(env),
+                held != null ? held.label() : null, r != null ? r.args() : null, cardKinds) : null);
         card.put("warnings", warnings(env, question, said));
         Map<String, Object> retype = null;
         if (needsRetype(env) && r != null && r.args() != null && r.args().get(env.retypeArg()) != null) {
@@ -1165,6 +1173,61 @@ public class ApprovalService {
         } catch (RuntimeException e) {
             log.warn("Intent approval: a card's request couldn't be read ({})", e.getClass().getSimpleName());
             return null;
+        }
+    }
+
+    /**
+     * The conditions a request put on what a held step does (build order step 68), each once, as the person wrote them:
+     * its parts asked for only on a condition that change, for a step that changes, or send, for one that sends (both
+     * when the step's effect wasn't known); every such part's when none of them matches. At most the most a part keeps.
+     */
+    static List<String> conditions(TaskSpec spec, String effect) {
+        return conditions(spec, effect, null, null, null);
+    }
+
+    /**
+     * As above, for the held step itself: the conditions of the parts it does, read as its decision read them (its
+     * way and values, under the label it was held with); those of every part of its effect when it does none of them
+     * or its label or values can't be read now, and of every part when its effect asked none: more, never fewer.
+     */
+    static List<String> conditions(TaskSpec spec, String effect, ToolLabel label, Map<String, Object> args,
+                                   DoorKinds kinds) {
+        if (spec == null || spec.clauses() == null) {
+            return List.of();
+        }
+        Clause.Effect wanted = ToolEffect.WRITE.name().equals(effect) ? Clause.Effect.CHANGE
+                : ToolEffect.SEND.name().equals(effect) ? Clause.Effect.SEND : null;
+        boolean exact = label != null && args != null;
+        List<String> doing = new ArrayList<>();
+        List<String> ofEffect = new ArrayList<>();
+        List<String> all = new ArrayList<>();
+        for (Clause c : spec.clauses()) {
+            if (c == null || c.polarity() != Clause.Polarity.DO || c.mood() != Clause.Mood.CONDITION) {
+                continue;
+            }
+            boolean sameEffect = wanted == null || c.effect() == wanted;
+            boolean does = sameEffect && exact && IntentFactsService.does(c, label, args, kinds);
+            for (TaskSlot t : c.conditions()) {
+                if (t == null || t.value() == null || t.value().isBlank()) {
+                    continue;
+                }
+                String text = t.value().strip();
+                addOnce(all, text);
+                if (sameEffect) {
+                    addOnce(ofEffect, text);
+                }
+                if (does) {
+                    addOnce(doing, text);
+                }
+            }
+        }
+        List<String> out = !doing.isEmpty() ? doing : !ofEffect.isEmpty() ? ofEffect : all;
+        return List.copyOf(out.subList(0, Math.min(out.size(), Clause.MOST_CONDITIONS)));
+    }
+
+    private static void addOnce(List<String> list, String text) {
+        if (!list.contains(text)) {
+            list.add(text);
         }
     }
 
@@ -1287,6 +1350,8 @@ public class ApprovalService {
         return switch (card) {
             case CHANGED_TOOL -> "This uses a tool that changed since it was reviewed";
             case UNLABELLED -> "This uses a tool nobody has reviewed yet";
+            case CONDITION -> w.text(WordingKey.CARD_CONDITION);
+            case QUESTION -> w.text(WordingKey.CARD_QUESTION);
             case CHANGE_IN_RESEARCH -> w.text(WordingKey.CARD_CHANGE_IN_READ);
             case CHANGE_NOT_CONFIRMED -> w.text(WordingKey.CARD_CHANGE_TO_CONFIRM);
             case SEND -> w.text(WordingKey.CARD_SEND_TO_CONFIRM);

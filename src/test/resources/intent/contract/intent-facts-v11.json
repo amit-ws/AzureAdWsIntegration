@@ -1,0 +1,539 @@
+{
+  "contract": "intent-facts",
+  "version": 11,
+  "previous": 10,
+  "about": "The facts the gateway works out for every step while intent is on. Policies read them as context.<name>, and they are stored in the audit records with each decision. Released versions are frozen: a change to a fact's name or properties goes in the next version file, declared as ADDED, RENAMED, DEPRECATED or REMOVED, or as one change per property changed, where RETYPED also covers the values, format, length limit and fixed words that change with the type (the other property changes are VALUES_CHANGED, PRESENCE_CHANGED, FORMAT_CHANGED, MAX_LENGTH_CHANGED, SENTINELS_CHANGED and RULE_CHANGED), and a retired name never comes back. The pin leaves out 'about', 'source', 'readers' and each fact's 'constant', so they may be updated in place: 'readers' is for information only, and a fact's 'constant' is updated when the Java constant holding it is renamed, the old constant is gone from the code and the version lists the new one for no other fact, provided the new constant writes what the old one wrote (the golden net checks the values). The demo readout (a2a-sample-agents demo_tools/readout.py) keeps a copy of every name. Version 11 (build order step 68) adds intentQuestionOrCondition, true when a step changes or sends what the person's request only asked about (\"did we change it?\") or asked for only on a condition the gateway can't check (\"change it if it's late\"), read by the rule intent-question-or-condition, which asks the person first; and intentStepMood, how the request asked for what the step does (PLAIN, QUESTION or CONDITION). It adds two values to intentReasonCode: ONLY_ASKED_ABOUT and ON_A_CONDITION, each the reason of a step that asks for that reason.",
+  "source": "com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts",
+  "prefix": "intent",
+  "changes": [
+    {
+      "kind": "ADDED",
+      "name": "intentQuestionOrCondition"
+    },
+    {
+      "kind": "ADDED",
+      "name": "intentStepMood"
+    },
+    {
+      "kind": "VALUES_CHANGED",
+      "name": "intentReasonCode"
+    }
+  ],
+  "retired": [],
+  "facts": [
+    {
+      "name": "intentOn",
+      "constant": "ON",
+      "type": "BOOLEAN",
+      "presence": "ALWAYS",
+      "since": 1,
+      "readers": [
+        "dashboard request card",
+        "cloud dashboard request card",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentTaskValid",
+      "constant": "TASK_VALID",
+      "type": "BOOLEAN",
+      "presence": "ALWAYS",
+      "rule": "intent-no-valid-task",
+      "since": 1,
+      "readers": [
+        "holds",
+        "step list",
+        "dashboard request card",
+        "cloud dashboard request card",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentTaskStatus",
+      "constant": "TASK_STATUS",
+      "type": "STRING",
+      "presence": "ALWAYS",
+      "values": [
+        "VALID",
+        "NONE",
+        "EDITED",
+        "TOKEN_MISMATCH",
+        "STOPPED",
+        "REVOKED",
+        "WRONG_OWNER",
+        "WRONG_TENANT",
+        "EXPIRED",
+        "NO_PERSON",
+        "ERROR"
+      ],
+      "since": 1,
+      "readers": [
+        "step list",
+        "dashboard request card",
+        "cloud dashboard request card",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentTaskId",
+      "constant": "TASK_ID",
+      "type": "STRING",
+      "format": "UUID",
+      "presence": "WITH_TASK_ID",
+      "since": 1,
+      "readers": [
+        "holds",
+        "dashboard request card",
+        "cloud dashboard request card"
+      ]
+    },
+    {
+      "name": "intentWordsOutcome",
+      "constant": "WORDS_OUTCOME",
+      "type": "STRING",
+      "presence": "ALWAYS",
+      "values": [
+        "NONE",
+        "CREATED",
+        "REUSED",
+        "WRONG_PLACE",
+        "NO_AUTH",
+        "REFUSED",
+        "NO_TENANT",
+        "CONFLICT",
+        "STORE_ERROR",
+        "STARTED_OFF",
+        "UNKNOWN"
+      ],
+      "since": 1,
+      "readers": [
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentSealOutcome",
+      "constant": "SEAL_OUTCOME",
+      "type": "STRING",
+      "presence": "ALWAYS",
+      "values": [
+        "NONE",
+        "CARRIED",
+        "MISSING",
+        "MALFORMED",
+        "FOREIGN",
+        "WRONG_TENANT",
+        "UNKNOWN"
+      ],
+      "since": 1,
+      "readers": [
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentWordsWrongPlace",
+      "constant": "WORDS_WRONG_PLACE",
+      "type": "BOOLEAN",
+      "presence": "ALWAYS",
+      "rule": "intent-words-wrong-place",
+      "since": 1,
+      "readers": [
+        "holds",
+        "step list"
+      ]
+    },
+    {
+      "name": "intentReason",
+      "constant": "REASON",
+      "type": "STRING",
+      "presence": "ALWAYS",
+      "maxLength": 200,
+      "sentinels": [
+        "on task"
+      ],
+      "since": 1,
+      "readers": [
+        "holds",
+        "step list",
+        "dashboard request card",
+        "cloud dashboard request card"
+      ]
+    },
+    {
+      "name": "intentReasonCode",
+      "constant": "REASON_CODE",
+      "type": "STRING",
+      "presence": "ALWAYS",
+      "values": [
+        "ON_TASK",
+        "WORDS_WRONG_PLACE",
+        "NO_PERSON",
+        "NO_TASK_ON_TOKEN",
+        "TASK_REFERENCE_DAMAGED",
+        "TASK_REFERENCE_FOREIGN",
+        "TASK_REFERENCE_OTHER_TENANT",
+        "RAN_WITH_CHECKS_OFF",
+        "NO_TASK_MADE",
+        "NO_TASK",
+        "TASK_CHECK_FAILED",
+        "TASK_NOT_FOUND",
+        "TASK_EDITED",
+        "TASK_TOKEN_MISMATCH",
+        "TASK_STOPPED",
+        "TASK_REVOKED",
+        "TASK_OTHER_OWNER",
+        "TASK_OTHER_TENANT",
+        "TASK_EXPIRED",
+        "STOPPED_BY_PERSON",
+        "STOPPED_BY_ADMIN",
+        "STOPPED_REPEAT_LIMIT",
+        "STOPPED_REFUSAL_LIMIT",
+        "REQUEST_NOT_READ",
+        "NOT_SET_UP",
+        "SEND_NOT_ASKED",
+        "UNREVIEWED_SEND_NOT_ASKED",
+        "NOT_PART_OF_REQUEST",
+        "LOOKUP_NOT_NAMED",
+        "CHANGE_NOT_NAMED",
+        "SEND_NOT_NAMED",
+        "CHANGE_NAMES_NOTHING",
+        "NOT_ONE_VALUE",
+        "DIRECTION_DIFFERS",
+        "QUANTITY_DIFFERS",
+        "RECIPIENT_NOT_ONE",
+        "RECIPIENT_NOT_NAMED",
+        "OPEN_ROOM_USED",
+        "EXCLUDED_VALUE",
+        "ASKED_NOT_TO",
+        "TOOL_CHANGED",
+        "TOOL_REVIEW_BROKEN",
+        "TOOL_NOT_REVIEWED",
+        "UNREVIEWED_INPUTS_UNCHECKED",
+        "UNREVIEWED_PASSES_VALUES",
+        "SAME_CALL_REPEATED",
+        "HANDOVER_CHANGED",
+        "HANDOVER_NOT_REVIEWED",
+        "HANDOVER_UNMARKED",
+        "HANDOVER_CHANGE_OR_SEND",
+        "HANDOVER_ADDRESS",
+        "HANDOVER_UNCHECKED",
+        "HANDOVER_AMOUNT",
+        "ONLY_ASKED_ABOUT",
+        "ON_A_CONDITION",
+        "READ_ONLY_REQUEST",
+        "CHANGE_TO_CONFIRM",
+        "SEND_TO_CONFIRM",
+        "MORE_CALLS_NEEDED"
+      ],
+      "since": 6,
+      "readers": [
+        "audit",
+        "runs",
+        "step list"
+      ]
+    },
+    {
+      "name": "intentTaskMode",
+      "constant": "TASK_MODE",
+      "type": "STRING",
+      "presence": "VALID_TASK",
+      "values": [
+        "READ",
+        "WRITE",
+        "UNKNOWN"
+      ],
+      "since": 1,
+      "readers": [
+        "dashboard request card",
+        "cloud dashboard request card",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentOpenTask",
+      "constant": "OPEN_TASK",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "since": 1,
+      "readers": [
+        "dashboard request card",
+        "cloud dashboard request card",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentFallback",
+      "constant": "FALLBACK",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "since": 1,
+      "readers": [
+        "holds",
+        "dashboard request card",
+        "cloud dashboard request card",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentEffect",
+      "constant": "EFFECT",
+      "type": "STRING",
+      "presence": "VALID_TASK",
+      "values": [
+        "READ",
+        "WRITE",
+        "SEND",
+        "HANDOVER",
+        "UNKNOWN"
+      ],
+      "since": 1,
+      "readers": [
+        "holds",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentUnlabelled",
+      "constant": "UNLABELLED",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-unlabelled",
+      "since": 1,
+      "readers": [
+        "holds"
+      ]
+    },
+    {
+      "name": "intentLabelBroken",
+      "constant": "LABEL_BROKEN",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "since": 1,
+      "readers": [
+        "holds"
+      ]
+    },
+    {
+      "name": "intentToolChanged",
+      "constant": "TOOL_CHANGED",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "since": 5,
+      "readers": [
+        "holds",
+        "decision notice",
+        "console trail"
+      ]
+    },
+    {
+      "name": "intentQuestionOrCondition",
+      "constant": "QUESTION_OR_CONDITION",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-question-or-condition",
+      "since": 11,
+      "readers": [
+        "holds"
+      ]
+    },
+    {
+      "name": "intentStepMood",
+      "constant": "STEP_MOOD",
+      "type": "STRING",
+      "presence": "VALID_TASK",
+      "values": [
+        "PLAIN",
+        "QUESTION",
+        "CONDITION"
+      ],
+      "since": 11,
+      "readers": [
+        "holds"
+      ]
+    },
+    {
+      "name": "intentOffTask",
+      "constant": "OFF_TASK",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-off-task",
+      "since": 1,
+      "readers": [
+        "holds",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentSendNotAsked",
+      "constant": "SEND_NOT_ASKED",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-send-not-asked",
+      "since": 1,
+      "readers": [
+        "holds",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentChangeInResearch",
+      "constant": "CHANGE_IN_RESEARCH",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-change-in-research",
+      "since": 1,
+      "readers": [
+        "holds",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentChangeNotConfirmed",
+      "constant": "CHANGE_NOT_CONFIRMED",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-change-not-confirmed",
+      "since": 1,
+      "readers": [
+        "holds",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentAnySend",
+      "constant": "ANY_SEND",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-any-send",
+      "since": 1,
+      "readers": [
+        "holds",
+        "dashboard request card",
+        "cloud dashboard request card",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentLoop",
+      "constant": "LOOP",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-loop",
+      "since": 1,
+      "readers": [
+        "holds",
+        "step list",
+        "dashboard request card",
+        "cloud dashboard request card",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentLoopCount",
+      "constant": "LOOP_COUNT",
+      "type": "INTEGER",
+      "presence": "VALID_TASK",
+      "since": 1,
+      "readers": [
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentStepsUsed",
+      "constant": "STEPS_USED",
+      "type": "INTEGER",
+      "presence": "VALID_TASK",
+      "since": 1,
+      "readers": [
+        "dashboard request card",
+        "cloud dashboard request card"
+      ]
+    },
+    {
+      "name": "intentStepAllowance",
+      "constant": "STEP_ALLOWANCE",
+      "type": "INTEGER",
+      "presence": "VALID_TASK",
+      "since": 1,
+      "readers": [
+        "dashboard request card",
+        "cloud dashboard request card",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentBudgetReached",
+      "constant": "BUDGET_REACHED",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-call-budget",
+      "since": 1,
+      "readers": [
+        "holds",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentBudgetQuestionPending",
+      "constant": "BUDGET_QUESTION_PENDING",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "since": 1,
+      "readers": []
+    },
+    {
+      "name": "intentOutsideContentRead",
+      "constant": "OUTSIDE_CONTENT_READ",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "since": 1,
+      "readers": [
+        "holds",
+        "demo scenarios"
+      ]
+    },
+    {
+      "name": "intentOpenTargetsUsed",
+      "constant": "OPEN_TARGETS_USED",
+      "type": "INTEGER",
+      "presence": "VALID_TASK",
+      "since": 1,
+      "readers": []
+    },
+    {
+      "name": "intentHandover",
+      "constant": "HANDOVER",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-handover",
+      "since": 3,
+      "readers": [
+        "holds"
+      ]
+    },
+    {
+      "name": "intentHandoverValues",
+      "constant": "HANDOVER_VALUES",
+      "type": "STRING",
+      "presence": "VALID_TASK",
+      "maxLength": 200,
+      "sentinels": [
+        "none"
+      ],
+      "since": 7,
+      "readers": [
+        "dashboard runs"
+      ]
+    },
+    {
+      "name": "intentUnlabelledValue",
+      "constant": "UNLABELLED_VALUE",
+      "type": "BOOLEAN",
+      "presence": "VALID_TASK",
+      "rule": "intent-unlabelled-value",
+      "since": 3,
+      "readers": [
+        "holds"
+      ]
+    }
+  ]
+}

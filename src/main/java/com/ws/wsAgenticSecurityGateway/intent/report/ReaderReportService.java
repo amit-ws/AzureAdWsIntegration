@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.report;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.Grammar;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderHealth;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
@@ -27,6 +28,9 @@ import java.util.Map;
  *
  * <p>The reader's state is this gateway copy's (each copy has its own reader); the counts are the tenant's, from the
  * stored requests and runs, so they survive restarts and agree across copies. Nothing here reads a person's words.
+ *
+ * <p>Since build order step 68 the card also lists, read-only, the words the reader's scanner reads in every message
+ * for what is not to be done, for questions and for conditions, so an admin can see why a request was read as it was.
  */
 @Service
 public class ReaderReportService {
@@ -38,6 +42,21 @@ public class ReaderReportService {
 
     static final String NOTE = "The reader's state is this gateway's. The counts are your tenant's messages, and a "
             + "message the reader couldn't read is handled with safe defaults: reads only, no changes or sends.";
+
+    static final String CUES_NOTE = "The words read in every message for what is not to be done, for questions and "
+            + "for conditions. A change or a send that a message only asks about, or asks for only on a condition, "
+            + "always asks the person first. These words can't be changed here.";
+
+    /** The cue word lists shown, each with its title, in order (build order step 68). */
+    static final List<Map.Entry<String, List<String>>> CUE_GROUPS = List.of(
+            Map.entry("Not to be done", List.of("negators")),
+            Map.entry("Values left out", List.of("excluders", "quantifiedExcluders")),
+            Map.entry("Phrases that aren't a no", List.of("notNegations")),
+            Map.entry("Questions", List.of("questionWords", "questionAuxiliaries")),
+            Map.entry("Questions, before who is asked about", List.of("subjectAuxiliaries")),
+            Map.entry("Requests, not questions", List.of("politeOpeners", "requestModals")),
+            Map.entry("Asking about something", List.of("embeddedQuestions", "askingWords")),
+            Map.entry("Conditions", List.of("conditions")));
 
     private final ReaderHealth health;
     private final IntentTaskRepository tasks;
@@ -84,6 +103,32 @@ public class ReaderReportService {
         limit.put("hits", runs.countNoTask(tenant, from, ReaderCauses.TOO_MANY_MESSAGES));
         out.put("limit", limit);
         out.put("note", NOTE);
+        out.put("cues", cues(Grammar.english()));
+        return out;
+    }
+
+    /** The cue words, read-only, by group (build order step 68). */
+    static Map<String, Object> cues(Grammar grammar) {
+        Map<String, List<String>> lists = grammar.lists();
+        List<Map<String, Object>> groups = new ArrayList<>();
+        for (Map.Entry<String, List<String>> g : CUE_GROUPS) {
+            List<String> words = new ArrayList<>();
+            for (String list : g.getValue()) {
+                for (String w : lists.getOrDefault(list, List.of())) {
+                    if (!words.contains(w)) {
+                        words.add(w);
+                    }
+                }
+            }
+            Map<String, Object> group = new LinkedHashMap<>();
+            group.put("title", g.getKey());
+            group.put("words", words);
+            groups.add(group);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("language", grammar.language());
+        out.put("groups", groups);
+        out.put("note", CUES_NOTE);
         return out;
     }
 

@@ -60,6 +60,15 @@ public enum WordingKey {
     CARD_CHANGE_TO_CONFIRM("card-change-to-confirm", Set.of(), false, "Confirm this change"),
     /** The card for a send to confirm. */
     CARD_SEND_TO_CONFIRM("card-send-to-confirm", Set.of(), false, "Confirm this send"),
+    /** A change or a send the request only asked about (build order step 68). */
+    ONLY_ASKED_ABOUT("only-asked-about", Set.of(), false, "your request only asked about this, so it needs your OK first"),
+    /** A change or a send the request asked for only on a condition the gateway can't check (build order step 68). */
+    ON_A_CONDITION("on-a-condition", Set.of(), false,
+            "your request asked for this only on a condition the gateway can't check, so it needs your OK"),
+    /** The card for a change or a send the request only asked about (build order step 68). */
+    CARD_QUESTION("card-question", Set.of(), false, "Your request only asked about this"),
+    /** The card for a change or a send the request asked for only on a condition (build order step 68). */
+    CARD_CONDITION("card-condition", Set.of(), false, "Your request asked for this only on a condition"),
     /** The card asking whether a request may use more calls. */
     CARD_MORE_CALLS("card-more-calls", Set.of(), false, "This request needs more {calls}. Continue?"),
     /** The warning on a card asked for after the assistant read content from outside the business. */

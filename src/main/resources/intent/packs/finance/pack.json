@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 5,
-  "about": "The finance demo's config pack, version 5 (a company's code may also be an exchange code that starts with digits, such as 7203.T): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 6,
+  "about": "The finance demo's config pack, version 6 (it words the reasons and cards for an order or a send the request only asked about, or asked for only on a condition; since version 5 a company's code may also be an exchange code that starts with digits, such as 7203.T): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -367,6 +367,38 @@
       "title": "Card: a send to confirm",
       "body": {
         "text": "Confirm this send"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "only-asked-about",
+      "title": "An order or a send the request only asked about",
+      "body": {
+        "text": "your request only asked about this, so it needs your OK first"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "on-a-condition",
+      "title": "An order or a send asked for only on a condition",
+      "body": {
+        "text": "your request asked for this only on a condition the gateway can't check, so it needs your OK"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-question",
+      "title": "Card: an order or a send the request only asked about",
+      "body": {
+        "text": "Your request only asked about this"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-condition",
+      "title": "Card: an order or a send asked for only on a condition",
+      "body": {
+        "text": "Your request asked for this only on a condition"
       }
     },
     {

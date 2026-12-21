@@ -326,6 +326,37 @@ class HoldServiceTest {
     }
 
     @Test
+    @DisplayName("step 68: what the request only asked about, or asked for only on a condition, asks with its own card, "
+            + "after an unreviewed tool's and before every other")
+    void questionAndConditionCards() {
+        record Case(String mood, List<String> asks, String... facts) {
+        }
+        List<Case> cases = List.of(
+                new Case("CONDITION", List.of("CONDITION", "CHANGE_NOT_CONFIRMED", "POLICY"),
+                        IntentFacts.QUESTION_OR_CONDITION, IntentFacts.CHANGE_NOT_CONFIRMED),
+                new Case("QUESTION", List.of("QUESTION", "CHANGE_IN_RESEARCH", "POLICY"),
+                        IntentFacts.QUESTION_OR_CONDITION, IntentFacts.CHANGE_IN_RESEARCH),
+                new Case("CONDITION", List.of("UNLABELLED", "CONDITION", "POLICY"), IntentFacts.UNLABELLED,
+                        IntentFacts.QUESTION_OR_CONDITION),
+                new Case(null, List.of("QUESTION", "SEND", "POLICY"), IntentFacts.QUESTION_OR_CONDITION,
+                        IntentFacts.ANY_SEND));
+        int i = 0;
+        for (Case c : cases) {
+            newTask();
+            Map<String, Object> f = facts(c.facts());
+            if (c.mood() != null) {
+                f.put(IntentFacts.STEP_MOOD, c.mood());
+            }
+            HoldOutcome o = service.hold(request(hop(CapabilityType.TOOL, SEARCH, args("q", "x", "n", i++)), f));
+            assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+            assertThat(lastCreated().card().name()).isEqualTo(c.asks().get(0));
+            assertThat(lastCreated().asks()).containsExactlyElementsOf(c.asks());
+        }
+        assertThat(HoldCard.CONDITION.adminLabel()).isEqualTo("Asked for only on a condition");
+        assertThat(HoldCard.QUESTION.adminLabel()).isEqualTo("Only asked about");
+    }
+
+    @Test
     @DisplayName("a held call: waiting (-33020), its reference in the reply; no rule id, reason or argument value")
     void heldReply() {
         HoldOutcome o = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 7777),

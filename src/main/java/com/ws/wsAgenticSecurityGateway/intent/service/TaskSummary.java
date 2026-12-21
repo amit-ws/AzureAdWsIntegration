@@ -47,6 +47,10 @@ import java.util.regex.Pattern;
  * leaves out are listed ({@link #EXCLUDED}: the values of the door's kind by name, the rest only counted; null when it
  * leaves none out), checked on every step. A request that leaves out a value the kind can't read isn't open: any value
  * it doesn't name might be that one.
+ *
+ * <p>Since build order step 68 a change or a send may be only asked about ({@link #MOOD} "question") or asked for only
+ * on a condition ("condition"), checked on every step: a step doing it asks the person first. The condition's words are
+ * never in a summary: only the person's own card shows them.
  */
 final class TaskSummary {
 
@@ -269,6 +273,12 @@ final class TaskSummary {
     private static Map<String, Object> checks(Map<String, Object> part, TaskSpec spec) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put(EFFECT, CHECKED);
+        // A change or a send asked to be done that was only asked about, or asked for only on a condition, asks the
+        // person first (build order step 68).
+        if (Boolean.TRUE.equals(part.get(ASKED)) && (code(Clause.Mood.QUESTION).equals(part.get(MOOD))
+                || code(Clause.Mood.CONDITION).equals(part.get(MOOD)))) {
+            out.put(MOOD, CHECKED);
+        }
         if (!((List<?>) part.getOrDefault(NAMED, List.of())).isEmpty()
                 || part.get(MORE_NAMED) instanceof Integer more && more > 0) {
             out.put(NAMED, CHECKED);

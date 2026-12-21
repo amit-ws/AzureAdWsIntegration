@@ -720,7 +720,7 @@ public class IntentFactsService {
                         boolean unknownTool, boolean unmarked, boolean handover, OffTask off, boolean sendNotAsked,
                         boolean changeInResearch, boolean changeNotConfirmed, boolean anySend,
                         ValueScan.Result scan, boolean unlabelledValue, String loopKey, boolean marksOutsideContent,
-                        MessageScanner.Result carried) {
+                        MessageScanner.Result carried, Clause.Mood mood) {
     }
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
@@ -767,11 +767,63 @@ public class IntentFactsService {
 
         // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing.
         ValueScan.Result scan = unknownTool ? valueScan.scan(hop.arguments()) : ValueScan.Result.NONE;
+        Clause.Mood mood = mood(changes, sends, unlabelled, label, hop.arguments(), called, spec, kinds);
         return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
                 sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ,
                 changes && spec.mode() == TaskMode.WRITE, sends, scan, unknownTool && scan.flagged(),
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
-                readByKind || unlabelled || label.outsideContent(), carried);
+                readByKind || unlabelled || label.outsideContent(), carried, mood);
+    }
+
+    /**
+     * How the request asked for what a step changes or sends (build order step 68): on a condition when it does what a
+     * part asked for only on a condition says; else only asked about when it does what a part only asked about says and
+     * no part asked for outright says the same; else outright. What a part says is its effect, its way and its values,
+     * read as for a part asked not to be done: any way or value it names none of, and any value at all when the step's
+     * can't be told. An unreviewed tool may change or send anything, so it does what every such part says. A read is
+     * never either: reading what a question asks about is what it asks.
+     */
+    static Clause.Mood mood(boolean changes, boolean sends, boolean unlabelled, ToolLabel label,
+                            Map<String, Object> args, Map<String, String> called, TaskSpec spec, DoorKinds kinds) {
+        if ((!changes && !sends) || spec == null || spec.clauses() == null) {
+            return Clause.Mood.PLAIN;
+        }
+        boolean condition = false;
+        boolean question = false;
+        boolean plain = false;
+        for (Clause c : spec.clauses()) {
+            if (c == null || c.polarity() != Clause.Polarity.DO || c.mood() == null
+                    || !(c.effect() == Clause.Effect.CHANGE && changes || c.effect() == Clause.Effect.SEND && sends)) {
+                continue;
+            }
+            boolean does = unlabelled || label == null
+                    || sameWay(c, label, args) && aboutIt(c, c.effect(), called, kinds);
+            if (!does) {
+                continue;
+            }
+            switch (c.mood()) {
+                case CONDITION -> condition = true;
+                case QUESTION -> question = true;
+                default -> plain |= !unlabelled && label != null;
+            }
+        }
+        return condition ? Clause.Mood.CONDITION : question && !plain ? Clause.Mood.QUESTION : Clause.Mood.PLAIN;
+    }
+
+    /**
+     * Whether a step does what a part says (build order step 68): its effect's way and values, read as {@link #mood}
+     * reads them. A step whose tool has no label may do anything, so it does what every part says.
+     */
+    static boolean does(Clause c, ToolLabel label, Map<String, Object> args, DoorKinds kinds) {
+        if (c == null) {
+            return false;
+        }
+        if (label == null) {
+            return true;
+        }
+        Map<String, Object> a = args == null ? Map.of() : args;
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
+        return sameWay(c, label, a) && aboutIt(c, c.effect(), called(label.targets(a), k), k);
     }
 
     /**
@@ -826,6 +878,8 @@ public class IntentFactsService {
         facts.put(IntentFacts.CHANGE_IN_RESEARCH, s.changeInResearch());
         facts.put(IntentFacts.CHANGE_NOT_CONFIRMED, s.changeNotConfirmed());
         facts.put(IntentFacts.ANY_SEND, s.anySend());
+        facts.put(IntentFacts.QUESTION_OR_CONDITION, s.mood() != Clause.Mood.PLAIN);
+        facts.put(IntentFacts.STEP_MOOD, s.mood().name());
         facts.put(IntentFacts.LOOP, loop);
         facts.put(IntentFacts.LOOP_COUNT, (long) loopCount);
         facts.put(IntentFacts.STEPS_USED, (long) step);
@@ -840,7 +894,7 @@ public class IntentFactsService {
         Reason reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.carried(), s.unlabelledValue(), s.scan(), s.changeInResearch(), s.changeNotConfirmed(),
-                s.anySend(), budgetReached), words);
+                s.anySend(), budgetReached, s.mood()), words);
         putReason(facts, notSetUp(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
@@ -1185,7 +1239,7 @@ public class IntentFactsService {
                        boolean unlabelled, boolean broken, boolean toolChanged, boolean unknownTool,
                        boolean handover, boolean unmarked, MessageScanner.Result carried,
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInResearch,
-                       boolean changeNotConfirmed, boolean anySend, boolean budgetReached) {
+                       boolean changeNotConfirmed, boolean anySend, boolean budgetReached, Clause.Mood mood) {
     }
 
     /**
@@ -1263,6 +1317,13 @@ public class IntentFactsService {
         }
         if (w.unlabelled()) {
             return unreviewed;
+        }
+        // What the request only asked about, or asked for only on a condition (build order step 68), as its card says.
+        if (w.mood() == Clause.Mood.CONDITION) {
+            return words.reason(ReasonCode.ON_A_CONDITION);
+        }
+        if (w.mood() == Clause.Mood.QUESTION) {
+            return words.reason(ReasonCode.ONLY_ASKED_ABOUT);
         }
         if (w.changeInResearch()) {
             return words.reason(ReasonCode.READ_ONLY_REQUEST);
