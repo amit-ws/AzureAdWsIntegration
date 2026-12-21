@@ -47,12 +47,22 @@ import java.util.regex.Pattern;
  * reason the request is open is kept by name ({@link OfferCause}), and the amounts of money the words name are read by
  * code ({@link AmountReader}), never by the model.
  *
+ * <p>Since build order step 67 the negation part of the clause scanner ({@link ClauseScanner}) reads the words beside
+ * the model for what the person asked not to be done and the values they left out, with the door's config pack's
+ * action words; it only ever narrows the request (see {@link LegacyFormMapper}).
+ *
  * <p>Drop reasons name the slot and the reason only, never the person's words, so they can be logged.
  */
 public final class CaptureValidator {
 
-    /** Version of these rules, recorded with every task. v2 (piece 12): a comparison in the words opens the task. */
-    public static final String VERSION = "validator-v2";
+    /**
+     * Version of these rules, recorded with every task. v2 (piece 12): a comparison in the words opens the task. v2.1
+     * (build order step 67): what the person asked not to be done, and the values they left out, narrow the request.
+     */
+    public static final String VERSION = "validator-v2.1";
+
+    /** The most values one request may leave out; more can't be kept, so the request is unsure (the store's limit). */
+    static final int MOST_EXCLUDED = 50;
 
     /** The result: a checked task, or a fallback cause; plus what was dropped and why. */
     public record Validated(TaskSpec spec, String fallbackCause, List<String> drops) {
@@ -117,6 +127,12 @@ public final class CaptureValidator {
 
     private final int maxTargets;
     private final String baseCurrency;
+    private final ClauseScanner scanner;
+
+    /** The fingerprint of the cue words the negation part reads with (build order step 67). */
+    public String grammarDigest() {
+        return scanner.grammar().digest();
+    }
 
     public CaptureValidator(int maxTargets) {
         this(maxTargets, BASE_CURRENCY);
@@ -134,6 +150,8 @@ public final class CaptureValidator {
         }
         this.maxTargets = maxTargets;
         this.baseCurrency = baseCurrency;
+        // The cue words are checked here, as the gateway starts: a broken file stops it starting.
+        this.scanner = ClauseScanner.english();
     }
 
     /**
@@ -161,6 +179,15 @@ public final class CaptureValidator {
      */
     public Validated validate(String words, String content, CaptureInfo info, DoorKinds kinds, int namedMost,
                               Map<String, String> actions) {
+        return validate(words, content, info, kinds, namedMost, actions, List.of());
+    }
+
+    /**
+     * As above, with the words the door's config pack lists for its actions (build order step 67), which the negation
+     * part of the clause scanner reads for what the person asked not to be done.
+     */
+    public Validated validate(String words, String content, CaptureInfo info, DoorKinds kinds, int namedMost,
+                              Map<String, String> actions, List<ClauseScanner.ActionWord> cues) {
         DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
         int most = namedMost >= 1 ? Math.min(namedMost, maxTargets) : maxTargets;
         List<String> drops = new ArrayList<>();
@@ -245,6 +272,8 @@ public final class CaptureValidator {
         }
 
         Map<String, TaskTarget> targets = new LinkedHashMap<>();
+        // Every way the person wrote each value ("Paris", "PAR"), for the negation part to find each place it is named.
+        Map<String, Set<String>> quotes = new LinkedHashMap<>();
         boolean anyDropped = false;
         List<int[]> taken = new ArrayList<>();
         if (quantity != null) {
@@ -285,6 +314,7 @@ public final class CaptureValidator {
                     || (existing.prov() != TaskTarget.Provenance.LITERAL && prov == TaskTarget.Provenance.LITERAL)) {
                 targets.put(key, target);
             }
+            quotes.computeIfAbsent(key, x -> new java.util.LinkedHashSet<>()).add(t.quote());
         }
 
         // Why the request is open, each reason by name (build order step 64). A comparison in the words opens it even
@@ -316,8 +346,30 @@ public final class CaptureValidator {
         AmountReader.Found amounts = AmountReader.read(words, doorCurrency, baseCurrency, otherValues);
         drops.addAll(amounts.drops());
 
+        // What the person asked not to be done and the values they left out (build order step 67), read by code beside
+        // the model's reading: it only ever takes something out of the request.
+        List<ClauseScanner.Value> values = new ArrayList<>();
+        Map<TaskTarget, String> keys = new LinkedHashMap<>();
+        targets.forEach((key, t) -> {
+            for (String quote : quotes.getOrDefault(key, Set.of())) {
+                values.add(new ClauseScanner.Value(key, t, quote));
+            }
+            keys.put(t, key);
+        });
+        ClauseScanner.Result negation = scanner.scan(words, values, cues, targetKind, k.zone());
+        drops.addAll(negation.drops());
+        if (negation.failed()) {
+            // What the words rule out is unknown, so nothing they ask may be taken as asked.
+            return new Validated(null, "unsure", List.copyOf(drops));
+        }
+        if (negation.excluded().size() > MOST_EXCLUDED) {
+            // More values left out than a request keeps: dropping any would let it through, so the request is unsure.
+            drops.add("negation: more values left out than a request keeps");
+            return new Validated(null, "unsure", List.copyOf(drops));
+        }
+
         TaskSpec spec = LegacyFormMapper.map(new LegacyFormMapper.Reading(mode, List.copyOf(targets.values()), side,
-                quantity, sendAsked, recipient, offer, amounts.amounts()), actions, info);
+                quantity, sendAsked, recipient, offer, amounts.amounts()), actions, info, negation, keys);
         return new Validated(spec, null, List.copyOf(drops));
     }
 

@@ -107,8 +107,9 @@ public final class IntentRules {
                     "The person didn't ask for anything to be sent, so this step was not run.",
                     "A send, or an unreviewed tool, the person didn't ask for"),
             new Rule(OFF_TASK, 23, Kind.DENY, IntentFacts.OFF_TASK,
-                    "Blocks a step outside what the person asked for, such as a value they didn't name, a "
-                            + "different change or another recipient." + APPLIES,
+                    "Blocks a step outside what the person asked for, such as a value they didn't name or left "
+                            + "out, something they asked not to be done, a different change or another recipient."
+                            + APPLIES,
                     "This step is outside what the person asked for, so it was not run.",
                     "Outside the request"),
             new Rule(LOOP, 24, Kind.DENY, IntentFacts.LOOP,

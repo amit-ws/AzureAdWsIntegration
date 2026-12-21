@@ -66,7 +66,8 @@ class IntentFactContractTest {
             6, "c8a8145304378132b02ea5a247d61d655e7bf7b38377fa4cbcc2bc488adbbf4a",
             7, "e6912d80beabe86d775ba7214fbcfc5f2dc3e29fbbadfbeeb11c75cc6430cf58",
             8, "b22f02316bd91b021b98ad8f2ff0125b0b9ae2f39961a70d2fb90edf2a9da78f",
-            9, "1a398a55bb42337b6f51ea2699e9988cead94f87393e6fc274e0146087768f4e");
+            9, "1a398a55bb42337b6f51ea2699e9988cead94f87393e6fc274e0146087768f4e",
+            10, "4d95bc20de9742cff116e752c13afa6fa2f97d88c0288b3eabaee91ca7149edc");
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")

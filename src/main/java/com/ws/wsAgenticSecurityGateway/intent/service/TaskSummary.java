@@ -42,6 +42,11 @@ import java.util.regex.Pattern;
  * ({@link #CHECKS}), so the person sees what is enforced today and what is only kept: {@value #CHECKED} (every step is
  * checked against it), {@value #HANDOVERS} (checked when work is handed to another assistant, kept on the assistant's
  * own steps) or {@value #RECORDED} (kept with the request, not checked yet).
+ *
+ * <p>Since build order step 67 a part may be asked not to be done ({@link #ASKED} false), and the values a request
+ * leaves out are listed ({@link #EXCLUDED}: the values of the door's kind by name, the rest only counted; null when it
+ * leaves none out), checked on every step. A request that leaves out a value the kind can't read isn't open: any value
+ * it doesn't name might be that one.
  */
 final class TaskSummary {
 
@@ -86,6 +91,8 @@ final class TaskSummary {
     static final String CHECKED = "checked";
     static final String HANDOVERS = "handovers";
     static final String RECORDED = "recorded";
+    // Build order step 67: the values the request leaves out.
+    static final String EXCLUDED = "excluded";
 
     /** The most parts a summary lists; the store keeps at most this many. */
     static final int PARTS_MOST = 20;
@@ -111,8 +118,8 @@ final class TaskSummary {
     static Map<String, Object> of(TaskSpec spec, String ownerEmail, long iat, long exp, DoorKinds kinds,
                                   int listedMost, int openLimit) {
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
-        boolean open = spec.mayOffer() || fallback;
         DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
+        boolean open = IntentFactsService.open(spec, fallback, k);
 
         Named named = named(spec.targets(), k, listedMost);
         boolean change = spec.mode() == TaskMode.WRITE;
@@ -134,6 +141,15 @@ final class TaskSummary {
         if (spec.ceilings() != null && !spec.ceilings().isEmpty()) {
             checks.put(CEILINGS, amountCheck(spec));
         }
+        Map<String, Object> leftOut = null;
+        if (spec.excluded() != null && !spec.excluded().isEmpty()) {
+            Named left = excluded(spec, k, listedMost);
+            leftOut = new LinkedHashMap<>();
+            leftOut.put(NAMED, left.shown());
+            leftOut.put(MORE_NAMED, left.more());
+            checks.put(EXCLUDED, CHECKED);
+        }
+        out.put(EXCLUDED, leftOut);
         out.put(CHECKS, checks);
         out.put("createdAt", Instant.ofEpochSecond(iat).toString());
         out.put("expiresAt", Instant.ofEpochSecond(exp).toString());
@@ -153,6 +169,31 @@ final class TaskSummary {
                     Optional<ValueKind.Read> read = k.read(DoorKinds.TARGET, t.value());
                     all.putIfAbsent(read.map(r -> "k" + r.key()).orElse("w" + t.value().trim()), read);
                 }
+            }
+        }
+        List<String> shown = new ArrayList<>();
+        int more = 0;
+        for (Optional<ValueKind.Read> read : all.values()) {
+            if (shown.size() < listedMost && read.isPresent()) {
+                shown.add(read.get().shown());
+            } else {
+                more++;
+            }
+        }
+        return new Named(shown, more);
+    }
+
+    /**
+     * The values a request leaves out (build order step 67): by name when the door's kind reads them, else only
+     * counted, as they are the person's own words.
+     */
+    private static Named excluded(TaskSpec spec, DoorKinds k, int listedMost) {
+        // Read as written, the way the request reader read them: a name in small letters is never shown as a code.
+        Map<String, Optional<ValueKind.Read>> all = new LinkedHashMap<>();
+        for (com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue x : spec.excluded()) {
+            if (x != null && x.value() != null && !x.value().isBlank()) {
+                Optional<ValueKind.Read> read = k.readAsWritten(DoorKinds.TARGET, x.value());
+                all.putIfAbsent(read.map(r -> "k" + r.key()).orElse("w" + x.value().trim()), read);
             }
         }
         List<String> shown = new ArrayList<>();

@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
@@ -48,12 +49,79 @@ class TaskSummaryTest {
     }
 
     @Test
-    @DisplayName("always the same 15 keys, in the same order, and nothing else")
+    @DisplayName("always the same 16 keys, in the same order, and nothing else")
     void keys() {
         assertThat(summary(research("TSLA").build()).keySet()).containsExactly("kind", "named", "moreNamed",
                 "open", "openLimit", "fallback", "direction", "quantity", "send", "parts", "ceilings", "offer",
-                "checks", "createdAt", "expiresAt");
-        assertThat(summary(order("TSLA", "BUY", "10").send("me").build()).keySet()).hasSize(15);
+                "excluded", "checks", "createdAt", "expiresAt");
+        assertThat(summary(order("TSLA", "BUY", "10").send("me").build()).keySet()).hasSize(16);
+        assertThat(summary(leftOut(research("TSLA").build(), "MSFT")).keySet()).hasSize(16);
+    }
+
+    /** The same request, leaving these values out. */
+    private static TaskSpec leftOut(TaskSpec spec, String... values) {
+        return new TaskSpec(spec.clauses(), Arrays.stream(values)
+                .map(v -> new ExcludedValue("target", v, 0, Math.max(1, v.length()))).toList(), spec.ceilings(),
+                spec.offer(), spec.capture());
+    }
+
+    @Nested
+    @DisplayName("values left out (build order step 67)")
+    class LeftOut {
+
+        @Test
+        @DisplayName("none: null, and nothing to check")
+        void none() {
+            Map<String, Object> s = summary(research("TSLA").build());
+            assertThat(s).containsEntry("excluded", null);
+            assertThat(((Map<?, ?>) s.get("checks")).containsKey("excluded")).isFalse();
+        }
+
+        @Test
+        @DisplayName("values of the kind by name, each once, in its own form; the rest (words as written) only "
+                + "counted; checked on every step")
+        void listed() {
+            Map<String, Object> s = summary(leftOut(research("TSLA").build(), "MSFT", "MSFT", "Ford", "GM"));
+            assertThat(s.get("excluded")).isEqualTo(Map.of("named", List.of("MSFT", "GM"), "moreNamed", 1));
+            assertThat(((Map<?, ?>) s.get("checks")).get("excluded")).isEqualTo("checked");
+        }
+
+        @Test
+        @DisplayName("at most the listing's limit by name")
+        void capped() {
+            Map<String, Object> s = summary(leftOut(research("TSLA").build(), "MSFT", "GM", "F", "AAPL", "NVDA"));
+            assertThat(s.get("excluded")).isEqualTo(Map.of("named", List.of("MSFT", "GM", "F"), "moreNamed", 2));
+        }
+
+        @Test
+        @DisplayName("an open request that leaves out a value the kind can't read isn't open: any value it doesn't "
+                + "name might be that one")
+        void closesTheOpenRoom() {
+            TaskSpec open = research().open().build();
+            assertThat(summary(open).get("open")).isEqualTo(true);
+            assertThat(summary(leftOut(open, "F")).get("open")).isEqualTo(true);
+            Map<String, Object> s = summary(leftOut(open, "Ford"));
+            assertThat(s.get("open")).isEqualTo(false);
+            assertThat(s.get("openLimit")).isNull();
+        }
+
+        @Test
+        @DisplayName("a part asked not to be done is listed as not asked")
+        void notAsked() {
+            Clause dont = new Clause("order", Clause.Effect.CHANGE, Clause.Polarity.DO_NOT, Clause.Mood.PLAIN,
+                    List.of(TaskFixtures.target("TSLA")), TaskFixtures.slot("SELL"), null, null, null, List.of(),
+                    List.of(), null, null);
+            TaskSpec base = research("TSLA").build();
+            List<Clause> clauses = new java.util.ArrayList<>(base.clauses());
+            clauses.add(dont);
+            Map<String, Object> s = summary(new TaskSpec(clauses, List.of(), List.of(), List.of(),
+                    base.capture()));
+            Map<?, ?> part = (Map<?, ?>) ((List<?>) s.get("parts")).get(1);
+            assertThat(part.get("asked")).isEqualTo(false);
+            assertThat(part.get("direction")).isEqualTo("SELL");
+            assertThat(s.get("named")).as("a value only named in a part not to be done isn't one the request asks "
+                    + "about").isEqualTo(List.of("TSLA"));
+        }
     }
 
     @Test

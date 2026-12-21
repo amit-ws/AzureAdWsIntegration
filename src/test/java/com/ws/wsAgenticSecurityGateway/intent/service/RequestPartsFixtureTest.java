@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
@@ -100,6 +101,13 @@ class RequestPartsFixtureTest {
                 List.of(OfferCause.NOTHING_NAMED), TaskFixtures.modelCapture()));
         m.put("nothing-named", TaskFixtures.research().open().build());
         m.put("not-read", TaskFixtures.fallback("model-down"));
+        // Build order step 67: "buy AAPL, not MSFT; don't sell TSLA; skip Ford" (Ford, as written, is no code).
+        Clause dontSell = new Clause("order", Clause.Effect.CHANGE, Clause.Polarity.DO_NOT, Clause.Mood.PLAIN,
+                List.of(tsla), TaskFixtures.slot("SELL"), null, null, null, List.of(), List.of(), null, null);
+        m.put("ruled-out", new TaskSpec(List.of(
+                part("order", Clause.Effect.CHANGE, List.of(TaskFixtures.target("AAPL")), "BUY", null, List.of()),
+                dontSell), List.of(new ExcludedValue("target", "MSFT", 0, 1),
+                new ExcludedValue("target", "Ford", 0, 1)), List.of(), List.of(), TaskFixtures.modelCapture()));
         return m;
     }
 
@@ -108,7 +116,7 @@ class RequestPartsFixtureTest {
         Map<String, Object> made = TaskSummary.of(spec, TaskFixtures.EMAIL, IAT, EXP, FINANCE,
                 TaskSummary.LISTED_MOST, OPEN_LIMIT);
         Map<String, Object> m = new LinkedHashMap<>();
-        for (String key : List.of(TaskSummary.PARTS, TaskSummary.CEILINGS, TaskSummary.CHECKS)) {
+        for (String key : List.of(TaskSummary.PARTS, TaskSummary.CEILINGS, TaskSummary.EXCLUDED, TaskSummary.CHECKS)) {
             m.put(key, made.get(key));
         }
         return JSON.valueToTree(m);

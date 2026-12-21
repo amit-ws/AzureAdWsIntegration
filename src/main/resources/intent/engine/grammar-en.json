@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "language": "en",
+  "about": "The English words the request reader's negation part reads in a person's message (engine plan M9b, step 67 of the build plan): words that say an action is not to be done ('don't cancel yet') and words that leave values out ('everything except Ryanair'). Every entry is lower case; a phrase is several words, matched whole, longest first, ignoring case, with a curly apostrophe read as a straight one. A negator says the action or the values after it are not wanted; an excluder leaves out the values right after it, or the action right after it. A quantified excluder ('but') leaves values out only after a universal word at most quantifierReach words before it ('everything but Ryanair'). Not negations contain a negator without negating anything ('why not', 'not only'). A neutralizer in the two words after a negator cancels it ('don't forget to', 'don't hesitate to'). After an opinion word ('I don't think', 'not sure') a negator only negates an action word, never values. Fillers may sit between a cue and what it negates. A cue's reach ends at a boundary word, at punctuation (a comma or a list word only where no value follows), or after reach words. A limit phrase right after a negator or a negated action word makes it a limit, not a no ('no more than 10', 'don't book more than 10'). A negator followed by a comma reads past a short aside closed by another comma ('do not, under any circumstances, cancel'), except an answer word, which followed by punctuation answers a question and negates nothing ('No, cancel it'); every answer word is a negator. List words join values, or actions right after a negated action ('don't cancel or rebook'). Words in notNames never name a value, even when written with a capital ('I'). Domain words never belong here: the words for each business's actions come from its config pack.",
+  "negators": [
+    "don't", "dont", "do not", "does not", "doesn't", "doesnt", "did not", "didn't", "didnt", "never", "not", "no",
+    "neither", "won't", "wont", "will not", "wouldn't", "wouldnt", "would not", "shouldn't", "shouldnt",
+    "should not", "mustn't", "mustnt", "must not", "can't", "cant", "cannot", "can not", "avoid", "avoiding",
+    "refrain from", "hold off on", "hold off", "nope", "nah"
+  ],
+  "excluders": [
+    "except", "except for", "excepting", "excluding", "exclude", "other than", "apart from", "aside from", "but not",
+    "without", "leave out", "leaving out", "skip", "skipping", "minus", "instead of", "rather than"
+  ],
+  "quantifiedExcluders": ["but"],
+  "universal": ["all", "everything", "anything", "every", "any", "each", "everyone", "anyone", "everybody", "anybody"],
+  "notNegations": [
+    "why not", "or not", "if not", "whether or not", "not only", "not just", "never mind", "no matter", "no doubt",
+    "not to mention", "no worries", "no problem", "no rush", "no hurry", "no thanks"
+  ],
+  "answers": ["no", "nope", "nah"],
+  "neutralizers": ["forget", "hesitate", "fail", "wait", "mind"],
+  "opinionWords": [
+    "think", "believe", "expect", "know", "guess", "suppose", "feel", "mean", "say", "see", "understand", "doubt",
+    "reckon", "imagine", "assume", "sure", "certain", "convinced", "clear", "decided", "idea"
+  ],
+  "fillers": [
+    "the", "a", "an", "any", "my", "our", "your", "his", "her", "their", "its", "this", "that", "these", "those", "of",
+    "for", "on", "about", "in", "with", "at", "to", "from", "into", "some", "more", "yet", "ever", "please"
+  ],
+  "boundaries": [
+    "but", "instead", "rather", "then", "however", "though", "although", "while", "whereas", "so", "because",
+    "unless", "if", "once", "when", "after", "before", "until", "till", "otherwise", "also", "just", "only"
+  ],
+  "limits": [
+    "more than", "less than", "fewer than", "over", "under", "above", "below", "beyond", "past", "higher than",
+    "lower than", "cheaper than", "exceed", "exceeding", "at most", "at least", "up to"
+  ],
+  "listWords": ["and", "or", "nor", "&"],
+  "notNames": [
+    "i", "i'm", "i'll", "i'd", "i've", "me", "we", "us", "you", "he", "she", "it", "they", "them", "ok", "okay",
+    "please", "thanks", "hi", "hey", "hello"
+  ],
+  "reach": 10,
+  "quantifierReach": 3
+}

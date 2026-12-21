@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
@@ -1356,10 +1357,15 @@ class PackStoreTest {
                 .as("the same items in another order, at another door").isEqualTo(base);
         assertThat(PackStore.readingDigest(new PackStore.DoorPack("desk", "travel", 2, List.of(form, kind,
                 item("WORDING", "reason", "{}", PackStore.State.IN_FORCE),
-                item("ACTION", "rebook", "{}", PackStore.State.IN_FORCE),
+                item("ACTION", "rebook", "{}", PackStore.State.DRAFT),
                 item("FORM", "cancel", "{\"part\":\"change\"}", PackStore.State.DRAFT),
-                item("KIND", "seat", "{}", PackStore.State.SUSPENDED))))).as("only forms and kinds in force")
+                item("KIND", "seat", "{}", PackStore.State.SUSPENDED))))).as("only forms, kinds and actions in force")
                 .isEqualTo(base);
+        // Build order step 67: the reader reads an action's words for what the person asked not to be done, so an
+        // action in force is part of what a door reads with.
+        assertThat(PackStore.readingDigest(new PackStore.DoorPack("desk", "travel", 2, List.of(form, kind,
+                item("ACTION", "rebook", "{}", PackStore.State.IN_FORCE))))).as("an action in force")
+                .isNotEqualTo(base);
         assertThat(PackStore.readingDigest(new PackStore.DoorPack("desk", "travel", 2, List.of(form,
                 item("KIND", "flight", "{\"shape\":\"AA 9999\"}", PackStore.State.IN_FORCE))))).as("a kind changed")
                 .isNotEqualTo(base);
@@ -1377,6 +1383,44 @@ class PackStoreTest {
                 .as("the same body under another section").isNotEqualTo(PackStore.readingDigest(new PackStore.DoorPack(
                         "desk", "travel", 2, List.of(item("KIND", "flight", "{\"shape\":\"AA 999\"}",
                                 PackStore.State.IN_FORCE), kind))));
+    }
+
+    @Test
+    @DisplayName("Build order step 67: a door's action words are each direction's words and the action's own words, from "
+            + "actions in force only; an action that can't be read gives none")
+    void actionCues() {
+        PackStore.ItemView change = item("ACTION", "rebook", "{\"effect\":\"CHANGE\",\"directions\":{\"EARLIER\":"
+                + "[\"Move Up\",\" bring forward \"],\"LATER\":[\"postpone\"]},\"words\":[\"rebook\",\"\",7]}",
+                PackStore.State.IN_FORCE);
+        PackStore.ItemView send = item("ACTION", "notify", "{\"effect\":\"SEND\",\"words\":[\"email\"]}",
+                PackStore.State.IN_FORCE);
+        List<PackStore.ActionCue> cues = PackStore.actionCues(new PackStore.DoorPack("desk", "travel", 2, List.of(
+                change, send,
+                item("ACTION", "cancel", "{\"effect\":\"CHANGE\",\"words\":[\"cancel\"]}", PackStore.State.DRAFT),
+                item("ACTION", "odd", "{\"effect\":\"DELETE\",\"words\":[\"drop\"]}", PackStore.State.IN_FORCE),
+                item("ACTION", "broken", "{not json", PackStore.State.IN_FORCE),
+                item("FORM", "rebook", "{\"part\":\"change\",\"words\":[\"form\"]}", PackStore.State.IN_FORCE))));
+        assertThat(cues).containsExactly(
+                new PackStore.ActionCue("move up", Clause.Effect.CHANGE, "EARLIER", "rebook"),
+                new PackStore.ActionCue("bring forward", Clause.Effect.CHANGE, "EARLIER", "rebook"),
+                new PackStore.ActionCue("postpone", Clause.Effect.CHANGE, "LATER", "rebook"),
+                new PackStore.ActionCue("rebook", Clause.Effect.CHANGE, null, "rebook"),
+                new PackStore.ActionCue("email", Clause.Effect.SEND, null, "notify"));
+        assertThat(PackStore.actionCues(null)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 67: the finance config pack's actions give the reader their words once in force")
+    void financeActionCues() {
+        install(CONSOLE, "finance");
+        assertThat(store.forms(TENANT, CONSOLE).cues()).as("nothing in force yet").isEmpty();
+        approveFinance();
+        List<PackStore.ActionCue> cues = store.forms(TENANT, CONSOLE).cues();
+        assertThat(cues).extracting(PackStore.ActionCue::phrase).contains("sell", "buy", "purchase", "email");
+        assertThat(cues).filteredOn(c -> c.phrase().equals("sell")).singleElement()
+                .satisfies(c -> assertThat(c.effect()).isEqualTo(Clause.Effect.CHANGE))
+                .satisfies(c -> assertThat(c.direction()).isEqualTo("SELL"));
+        assertThat(store.forms(TENANT, DESK).cues()).as("a door with no pack").isEmpty();
     }
 
     @Test

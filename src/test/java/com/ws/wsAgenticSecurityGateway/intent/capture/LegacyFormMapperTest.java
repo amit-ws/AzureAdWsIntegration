@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.capture;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
@@ -110,6 +111,123 @@ class LegacyFormMapperTest {
         assertThat(s.mayOffer()).isTrue();
         assertThat(LegacyFormMapper.causes(EnumSet.allOf(OfferCause.class))).containsExactly(OfferCause.values());
         assertThat(LegacyFormMapper.causes(null)).isEmpty();
+    }
+
+    // ── What the person ruled out (build order step 67) ──────────────────────────────────────────────
+
+    private static final TaskTarget LH400 = new TaskTarget("LH 400", 30, 36, TaskTarget.Provenance.LITERAL);
+    private static final Map<TaskTarget, String> KEYS = Map.of(AI202, "AI202", BA117, "BA117", LH400, "LH400");
+
+    private static ClauseScanner.Result negation(List<ClauseScanner.NegatedAction> negated,
+                                                 List<ClauseScanner.Excluded> excluded, Set<String> negatedOnly,
+                                                 Set<String> readNegated, Set<Clause.Effect> only) {
+        return new ClauseScanner.Result(negated, excluded, negatedOnly, readNegated, only, List.of(), false);
+    }
+
+    private static TaskSpec narrowed(TaskMode mode, List<TaskTarget> targets, boolean send, Set<OfferCause> offer,
+                                     ClauseScanner.Result negation) {
+        return LegacyFormMapper.map(new LegacyFormMapper.Reading(mode, targets, mode == TaskMode.WRITE
+                ? new TaskSlot("UP", 0, 2) : null, null, send, null, offer, List.of()), ACTIONS, MODEL, negation, KEYS);
+    }
+
+    @Test
+    @DisplayName("Step 67: a value left out leaves every part and is kept as excluded; the reasons to offer stay as read")
+    void excludedValue() {
+        ClauseScanner.Result n = negation(List.of(), List.of(new ClauseScanner.Excluded("BA117", "BA 117", 18, 24)),
+                Set.of(), Set.of(), Set.of());
+        TaskSpec s = narrowed(TaskMode.WRITE, List.of(AI202, BA117), true, Set.of(OfferCause.UNNAMED), n);
+        assertThat(s.clauses()).filteredOn(Clause::asked).allSatisfy(c -> assertThat(c.targets())
+                .containsExactly(AI202));
+        assertThat(s.excluded()).containsExactly(new ExcludedValue("target", "BA 117", 18, 24));
+        assertThat(s.offer()).containsExactly(OfferCause.UNNAMED);
+        assertThat(s.targets()).containsExactly(AI202);
+    }
+
+    @Test
+    @DisplayName("Step 67: a value named only where a change is ruled out leaves the change and stays readable; a "
+            + "change whose every word is ruled out is no longer asked, and is a part asked not to be done")
+    void changeRuledOut() {
+        ClauseScanner.NegatedAction dont = new ClauseScanner.NegatedAction("change-seats", Clause.Effect.CHANGE,
+                new TaskSlot("UP", 6, 10), List.of(BA117));
+        TaskSpec s = narrowed(TaskMode.WRITE, List.of(BA117), false, Set.of(), negation(List.of(dont), List.of(),
+                Set.of("BA117"), Set.of(), Set.of(Clause.Effect.CHANGE)));
+        assertThat(s.mode()).isEqualTo(TaskMode.READ);
+        assertThat(s.asked(Clause.Effect.READ)).singleElement()
+                .satisfies(c -> assertThat(c.targets()).containsExactly(BA117));
+        assertThat(s.notToDo()).containsExactly(new Clause("change-seats", Clause.Effect.CHANGE,
+                Clause.Polarity.DO_NOT, Clause.Mood.PLAIN, List.of(BA117), new TaskSlot("UP", 6, 10), null, null,
+                null, List.of(), List.of(), null, null));
+        assertThat(s.direction()).as("a part asked not to be done goes no way").isNull();
+    }
+
+    @Test
+    @DisplayName("Step 67: a change still asked keeps the values it names; one named only where it is ruled out is "
+            + "only looked up, in a read part of its own")
+    void changeKept() {
+        ClauseScanner.NegatedAction dont = new ClauseScanner.NegatedAction("change-seats", Clause.Effect.CHANGE,
+                null, List.of(BA117));
+        TaskSpec s = narrowed(TaskMode.WRITE, List.of(AI202, BA117), false, Set.of(), negation(List.of(dont),
+                List.of(), Set.of("BA117"), Set.of(), Set.of()));
+        assertThat(s.mode()).isEqualTo(TaskMode.WRITE);
+        assertThat(s.asked(Clause.Effect.CHANGE)).singleElement().satisfies(c -> {
+            assertThat(c.targets()).containsExactly(AI202);
+            assertThat(c.direction()).isEqualTo(new TaskSlot("UP", 0, 2));
+        });
+        assertThat(s.asked(Clause.Effect.READ)).singleElement()
+                .satisfies(c -> assertThat(c.targets()).containsExactly(BA117));
+        assertThat(s.notToDo()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("Step 67: a send whose every word is ruled out is no longer asked; a read ruled out takes its values "
+            + "out of every part")
+    void sendAndReadRuledOut() {
+        ClauseScanner.NegatedAction noSend = new ClauseScanner.NegatedAction("send-itinerary", Clause.Effect.SEND,
+                null, List.of());
+        ClauseScanner.NegatedAction noRead = new ClauseScanner.NegatedAction("look-up", Clause.Effect.READ, null,
+                List.of(LH400));
+        TaskSpec s = narrowed(TaskMode.READ, List.of(AI202, LH400), true, Set.of(), negation(List.of(noSend, noRead),
+                List.of(), Set.of("LH400"), Set.of("LH400"), Set.of(Clause.Effect.SEND)));
+        assertThat(s.sendAsked()).isFalse();
+        assertThat(s.targets()).containsExactly(AI202);
+        assertThat(s.notToDo()).extracting(Clause::effect).containsExactly(Clause.Effect.SEND, Clause.Effect.READ);
+        assertThat(s.notToDo().get(0).targets()).as("any value").isEmpty();
+    }
+
+    @Test
+    @DisplayName("Step 67: parts asked not to be done are kept once each; past the record's room they become one per "
+            + "effect for every value and every way, wider, never narrower")
+    void notToDoRoom() {
+        ClauseScanner.NegatedAction a = new ClauseScanner.NegatedAction("change-seats", Clause.Effect.CHANGE, null,
+                List.of(AI202));
+        assertThat(LegacyFormMapper.notToDo(List.of(a, a), 5)).hasSize(1);
+        List<ClauseScanner.NegatedAction> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 25; i++) {
+            many.add(new ClauseScanner.NegatedAction("change-seats", Clause.Effect.CHANGE, null,
+                    List.of(new TaskTarget("AI " + (100 + i), 0, 1, TaskTarget.Provenance.LITERAL))));
+        }
+        many.add(new ClauseScanner.NegatedAction("send-itinerary", Clause.Effect.SEND, null, List.of(AI202)));
+        List<Clause> folded = LegacyFormMapper.notToDo(many, 19);
+        assertThat(folded).extracting(Clause::effect).containsExactly(Clause.Effect.CHANGE, Clause.Effect.SEND);
+        assertThat(folded).allSatisfy(c -> {
+            assertThat(c.targets()).isEmpty();
+            assertThat(c.direction()).isNull();
+            assertThat(c.asked()).isFalse();
+        });
+        TaskSpec s = narrowed(TaskMode.READ, List.of(AI202), false, Set.of(), negation(many, List.of(), Set.of(),
+                Set.of(), Set.of()));
+        assertThat(s.clauses().size()).isLessThanOrEqualTo(LegacyFormMapper.MOST_PARTS);
+    }
+
+    @Test
+    @DisplayName("Step 67: with nothing ruled out the record is exactly today's")
+    void nothingRuledOut() {
+        LegacyFormMapper.Reading r = new LegacyFormMapper.Reading(TaskMode.WRITE, List.of(AI202), null, null, true,
+                null, Set.of(), List.of());
+        assertThat(LegacyFormMapper.map(r, ACTIONS, MODEL, ClauseScanner.Result.NONE, KEYS))
+                .isEqualTo(LegacyFormMapper.map(r, ACTIONS, MODEL));
+        assertThat(LegacyFormMapper.map(r, ACTIONS, MODEL, null, null)).isEqualTo(LegacyFormMapper.map(r, ACTIONS,
+                MODEL));
     }
 
     @Test

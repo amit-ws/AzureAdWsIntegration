@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
@@ -242,13 +243,15 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
      *                them (build order step 65): the pack, and each item's section, key and body; null for a door with
      *                no pack, and when the forms weren't read from one
      */
-    public record DoorForms(Set<String> parts, String pack, Map<String, String> actions, String digest) {
+    public record DoorForms(Set<String> parts, String pack, Map<String, String> actions, String digest,
+                            List<ActionCue> cues) {
 
         public static final DoorForms NONE = new DoorForms(Set.of(), null);
 
         public DoorForms {
             parts = parts == null ? Set.of() : Set.copyOf(parts);
             actions = actions == null ? Map.of() : Map.copyOf(actions);
+            cues = cues == null ? List.of() : List.copyOf(cues);
         }
 
         /** Forms with no actions named. */
@@ -261,6 +264,11 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             this(parts, pack, actions, null);
         }
 
+        /** Forms with no action words (build order step 67). */
+        public DoorForms(Set<String> parts, String pack, Map<String, String> actions, String digest) {
+            this(parts, pack, actions, digest, List.of());
+        }
+
         public boolean has(String part) {
             return parts.contains(part);
         }
@@ -268,6 +276,19 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         public boolean any() {
             return !parts.isEmpty();
         }
+    }
+
+    /**
+     * A word or phrase a door's config pack lists for one of its actions in force (build order step 67): what the
+     * request reader's negation part reads as that action ("cancel" in "don't cancel yet"), with the action's effect and,
+     * for a change that goes one way or another, the way the word asks for.
+     *
+     * @param phrase    the words, in lower case
+     * @param effect    what the action does
+     * @param direction the way the word asks for (a pack's direction code); null for none
+     * @param action    the pack's action name
+     */
+    public record ActionCue(String phrase, Clause.Effect effect, String direction, String action) {
     }
 
     /** The outcome of an admin's change. */
@@ -449,7 +470,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     }
                 }
             }
-            return new DoorForms(parts, p.pack(), soleActions(actionsByPart), readingDigest(p));
+            return new DoorForms(parts, p.pack(), soleActions(actionsByPart), readingDigest(p), actionCues(p));
         } catch (Exception e) {
             warnRead(tenant, e);
             return DoorForms.NONE;
@@ -457,9 +478,55 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     }
 
     /**
+     * The words for each action a door's pack has in force (build order step 67), for the request reader's negation
+     * part: each direction's words with its direction, and the action's own words. An item whose body can't be read,
+     * or whose effect isn't one of read, change and send, gives none.
+     */
+    static List<ActionCue> actionCues(DoorPack p) {
+        List<ActionCue> out = new ArrayList<>();
+        if (p == null) {
+            return out;
+        }
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.ACTION || i.state() != State.IN_FORCE) {
+                continue;
+            }
+            try {
+                JsonNode body = MAPPER.readTree(i.row().getBody());
+                Clause.Effect effect = Clause.Effect.valueOf(body.path(PackCatalog.EFFECT).asText(""));
+                String action = i.row().getItemKey();
+                JsonNode directions = body.path("directions");
+                if (directions.isObject()) {
+                    directions.fields().forEachRemaining(d -> {
+                        if (d.getValue().isArray()) {
+                            d.getValue().forEach(w -> cue(out, w, effect, d.getKey(), action));
+                        }
+                    });
+                }
+                JsonNode words = body.path("words");
+                if (words.isArray()) {
+                    words.forEach(w -> cue(out, w, effect, null, action));
+                }
+            } catch (Exception e) {
+                // Left out: an action the reader can't read gives no words.
+            }
+        }
+        return out;
+    }
+
+    private static void cue(List<ActionCue> out, JsonNode word, Clause.Effect effect, String direction,
+                            String action) {
+        String w = word.isTextual() ? word.asText().strip().toLowerCase(java.util.Locale.ROOT) : "";
+        if (!w.isEmpty()) {
+            out.add(new ActionCue(w, effect, direction, action));
+        }
+    }
+
+    /**
      * The fingerprint of what a door reads requests with (build order step 65): its pack's name and version, and the
-     * section, key and body of each request form and kind of value it has in force, in a fixed order, so the same items
-     * always give the same fingerprint and a change to any of them gives another. Null for a door with no pack.
+     * section, key and body of each request form, kind of value and action it has in force (actions since build order
+     * step 67, whose words the reader reads for what the person asked not to be done), in a fixed order, so the same
+     * items always give the same fingerprint and a change to any of them gives another. Null for a door with no pack.
      */
     static String readingDigest(DoorPack p) {
         if (p == null || p.pack() == null) {
@@ -467,7 +534,8 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         }
         List<String> items = new ArrayList<>();
         for (ItemView i : p.items()) {
-            if ((i.section() == PackSection.FORM || i.section() == PackSection.KIND) && i.state() == State.IN_FORCE) {
+            if ((i.section() == PackSection.FORM || i.section() == PackSection.KIND
+                    || i.section() == PackSection.ACTION) && i.state() == State.IN_FORCE) {
                 String body = i.row().getBody();
                 items.add(i.section().name() + "\u0000" + i.row().getItemKey() + "\u0000"
                         + CanonicalJson.s256(body == null ? "" : body));

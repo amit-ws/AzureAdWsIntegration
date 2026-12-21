@@ -84,6 +84,16 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
         return k == null ? Optional.empty() : k.read(raw, zone);
     }
 
+    /**
+     * How a value the request reader left out reads (build order step 67): as written, the way the reader read it, so a
+     * name written in small letters ("Rome") is never taken for the code its capitals spell. Empty for a part with no
+     * kind, or a value its kind can't read as written.
+     */
+    public Optional<ValueKind.Read> readAsWritten(String role, String raw) {
+        ValueKind k = role == null ? null : byRole.get(role);
+        return k == null || raw == null ? Optional.empty() : k.readAsWritten(raw, zone);
+    }
+
     /** Whether a value is one of a part's kind: never, for a part with no kind. */
     public boolean valid(String role, String raw) {
         return read(role, raw).isPresent();

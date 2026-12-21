@@ -1,0 +1,120 @@
+package com.ws.wsAgenticSecurityGateway.intent.capture;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The negation part's cue words (build order step 67): one file per language, checked strictly as the gateway starts,
+ * every problem listed, and fingerprinted into what a request is read with.
+ */
+class GrammarTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    /** Words a business uses for its own actions and values: they come from its config pack, never this file. */
+    private static final Pattern DOMAIN = Pattern.compile("\\b(share|shares|price|prices|market|markets|news|symbol"
+            + "|symbols|ticker|stock|stocks|buy|sell|trade|invest|portfolio|order|refund|flight|ticket|email)\\b");
+
+    private static byte[] english() throws IOException {
+        try (InputStream in = new ClassPathResource(Grammar.ENGLISH).getInputStream()) {
+            return in.readAllBytes();
+        }
+    }
+
+    private static ObjectNode englishTree() throws IOException {
+        return (ObjectNode) MAPPER.readTree(english());
+    }
+
+    private static Grammar parse(ObjectNode tree) throws IOException {
+        return Grammar.parse(MAPPER.writeValueAsBytes(tree), "test");
+    }
+
+    @Test
+    @DisplayName("the English cue words load, with the fingerprint of the file")
+    void english_loads() throws IOException {
+        Grammar g = Grammar.english();
+        assertThat(g.source()).isEqualTo(Grammar.ENGLISH);
+        assertThat(g.digest()).matches("[A-Za-z0-9_-]{43}");
+        assertThat(Grammar.parse(english(), "again").digest()).isEqualTo(g.digest());
+        assertThat(g.reach()).isBetween(3, 30);
+        assertThat(g.negators()).contains(List.of("do", "not"), List.of("don't"), List.of("never"));
+        assertThat(g.negators().get(0)).as("longest first").hasSize(3);
+        assertThat(g.answer("no")).isTrue();
+        assertThat(g.answer("never")).isFalse();
+        assertThat(g.grammarWord("except")).isTrue();
+        assertThat(g.notName("i")).isTrue();
+    }
+
+    @Test
+    @DisplayName("a changed file has another fingerprint")
+    void fingerprint() throws IOException {
+        ObjectNode tree = englishTree();
+        String before = parse(tree).digest();
+        ((ArrayNode) tree.get("fillers")).add("thee");
+        assertThat(parse(tree).digest()).isNotEqualTo(before);
+    }
+
+    @Test
+    @DisplayName("no word for a business's own actions or values is in the cue words: those come from config packs")
+    void neutral() throws IOException {
+        String text = new String(english(), StandardCharsets.UTF_8);
+        ObjectNode tree = (ObjectNode) MAPPER.readTree(text);
+        tree.remove("about");
+        assertThat(DOMAIN.matcher(MAPPER.writeValueAsString(tree)).find()).isFalse();
+    }
+
+    @Test
+    @DisplayName("every problem in a broken file is listed, and the file isn't used")
+    void broken() throws IOException {
+        ObjectNode tree = englishTree();
+        tree.put("format", 2);
+        tree.put("language", "fr");
+        ((ArrayNode) tree.get("negators")).add("Don't");
+        ((ArrayNode) tree.get("negators")).add("never");
+        ((ArrayNode) tree.get("excluders")).add("not");
+        ((ArrayNode) tree.get("answers")).add("maybe");
+        tree.putArray("fillers");
+        tree.put("reach", 2);
+        tree.put("quantifierReach", 9);
+        assertThatThrownBy(() -> parse(tree)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("format must be 1")
+                .hasMessageContaining("language must be en")
+                .hasMessageContaining("negators has \"Don't\"")
+                .hasMessageContaining("negators names \"never\" twice")
+                .hasMessageContaining("\"not\" is both a negator and an excluder")
+                .hasMessageContaining("the answer word \"maybe\" isn't a negator")
+                .hasMessageContaining("fillers is missing or empty")
+                .hasMessageContaining("reach must be a whole number from 3 to 30")
+                .hasMessageContaining("quantifierReach must be a whole number from 1 to 5");
+    }
+
+    @Test
+    @DisplayName("an unknown field, a missing list or a file that isn't JSON is refused")
+    void strict() throws IOException {
+        ObjectNode extra = englishTree();
+        extra.put("negations", "x");
+        assertThatThrownBy(() -> parse(extra)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("not a cue word file");
+        ObjectNode missing = englishTree();
+        missing.remove("boundaries");
+        assertThatThrownBy(() -> parse(missing)).hasMessageContaining("boundaries is missing or empty");
+        assertThatThrownBy(() -> Grammar.parse("[]".getBytes(StandardCharsets.UTF_8), "x"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> Grammar.parse("null".getBytes(StandardCharsets.UTF_8), "x"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("empty");
+        assertThatThrownBy(() -> Grammar.load("intent/engine/no-such-grammar.json"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("missing");
+    }
+}

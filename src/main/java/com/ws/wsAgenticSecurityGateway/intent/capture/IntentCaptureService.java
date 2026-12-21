@@ -218,7 +218,7 @@ public class IntentCaptureService {
                 return fallback("model-mismatch", t0, List.of(), answer.timings());
             }
             CaptureValidator.Validated v = validator.validate(words, answer.content(), modelInfo(),
-                    kinds == null ? DoorKinds.NONE : kinds, namedMost, forms.actions());
+                    kinds == null ? DoorKinds.NONE : kinds, namedMost, forms.actions(), actionWords(forms));
             if (v.spec() == null) {
                 return fallback(v.fallbackCause(), t0, v.drops(), answer.timings());
             }
@@ -241,6 +241,15 @@ public class IntentCaptureService {
             log.warn("Capture failed unexpectedly: {}", e.getClass().getSimpleName());
             return fallback("model-error", t0, List.of(), Map.of());
         }
+    }
+
+    /** The words the door's config pack lists for its actions in force, as the negation part reads them (step 67). */
+    static List<ClauseScanner.ActionWord> actionWords(PackStore.DoorForms forms) {
+        if (forms == null) {
+            return List.of();
+        }
+        return forms.cues().stream()
+                .map(c -> new ClauseScanner.ActionWord(c.phrase(), c.effect(), c.direction(), c.action())).toList();
     }
 
     /**
@@ -269,18 +278,27 @@ public class IntentCaptureService {
     /**
      * The fingerprint of the form a request is read with at a door (build order step 65), sealed into the request: the
      * reader's instructions and output form, the version of its checks, the currency a bare "$" is read as, the most
-     * values one request may name there, and the door's request forms and kinds of value in force. The same setup
+     * values one request may name there, the cue words its negation part reads with (build order step 67), and the
+     * door's request forms, kinds of value and actions in force. The same setup
      * always gives the same fingerprint; a change to any part of it gives another.
      *
      * @param forms     the request forms the door's config pack has in force
      * @param namedMost the most values one request may name at the door; 0 for the gateway's own limit
      */
     public String formDigest(PackStore.DoorForms forms, int namedMost) {
+        return formDigest(promptVersion, validator.grammarDigest(), properties.getCapture().baseCurrencyOrNull(),
+                forms, namedMost);
+    }
+
+    /** The same fingerprint from its pieces: the reader's version, the cue words' fingerprint and the currency. */
+    static String formDigest(String reader, String grammar, String currency, PackStore.DoorForms forms,
+                             int namedMost) {
         PackStore.DoorForms f = forms == null ? PackStore.DoorForms.NONE : forms;
         Map<String, Object> form = new LinkedHashMap<>();
-        form.put("reader", promptVersion);
+        form.put("reader", reader);
         form.put("checks", CaptureValidator.VERSION);
-        form.put("currency", properties.getCapture().baseCurrencyOrNull());
+        form.put("grammar", grammar);
+        form.put("currency", currency);
         form.put("namedMost", namedMost);
         form.put("pack", f.pack());
         form.put("parts", new ArrayList<>(new TreeSet<>(f.parts())));

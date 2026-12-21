@@ -428,6 +428,46 @@ class IntentCaptureServiceTest {
                 .isNotEqualTo(base);
         assertThat(svc.formDigest(null, 0)).isEqualTo(svc.formDigest(
                 com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms.NONE, 0)).isNotEqualTo(base);
+
+        // Build order step 67: the cue words the negation part reads with are part of the form.
+        String grammar = Grammar.english().digest();
+        assertThat(new CaptureValidator(10).grammarDigest()).isEqualTo(grammar);
+        String currency = new IntentProperties().getCapture().baseCurrencyOrNull();
+        assertThat(IntentCaptureService.formDigest(svc.promptVersion(), grammar, currency, forms, 0))
+                .as("the same pieces give the gateway's own").isEqualTo(base);
+        assertThat(IntentCaptureService.formDigest(svc.promptVersion(), "g".repeat(43), currency, forms, 0))
+                .as("other cue words").isNotEqualTo(base);
+    }
+
+    @Test
+    @DisplayName("build order step 67: the reader reads a 'don't' with the door's action words, so 'Don't sell Tesla "
+            + "yet' asks for selling Tesla not to be done and still lets Tesla be looked up")
+    void readsWithTheDoorsActionWords() throws IOException {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps(startModel()));
+        svc.setReaderHealth(new ReaderHealth(enabledProps("http://127.0.0.1:1")));
+        List<com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.ActionCue> cues = TestCues.finance().stream()
+                .map(w -> new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.ActionCue(w.phrase(), w.effect(),
+                        w.direction(), w.action()))
+                .toList();
+        com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms door =
+                new com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.DoorForms(
+                        java.util.Set.of("read", "change", "send"), "finance",
+                        Map.of("read", "look-up", "change", "order", "send", "send"), null, cues);
+        nextContent = "{\"mode\":\"WRITE\",\"targets\":[{\"value\":\"TSLA\",\"quote\":\"Tesla\"}],"
+                + "\"unnamedTargets\":false,\"side\":{\"value\":\"SELL\",\"quote\":\"sell\"},\"quantity\":null,"
+                + "\"sendAsked\":false,\"recipient\":null}";
+
+        IntentCaptureService.CaptureResult r = svc.capture("Don't sell Tesla yet", door, FINANCE);
+        assertThat(r.outcome()).isEqualTo("MODEL");
+        TaskSpec s = r.spec();
+        assertThat(s.mode()).isEqualTo(TaskMode.READ);
+        assertThat(s.targets()).extracting(TaskTarget::value).containsExactly("TSLA");
+        assertThat(s.excluded()).as("read as an action not to be done, not as a value left out").isEmpty();
+        assertThat(s.notToDo()).singleElement().satisfies(c -> {
+            assertThat(c.effect()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.CHANGE);
+            assertThat(c.direction().value()).isEqualTo("SELL");
+            assertThat(c.targets()).extracting(TaskTarget::value).containsExactly("TSLA");
+        });
     }
 
     @Test

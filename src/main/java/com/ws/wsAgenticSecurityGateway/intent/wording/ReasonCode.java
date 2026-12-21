@@ -103,6 +103,10 @@ public enum ReasonCode {
     RECIPIENT_NOT_NAMED(Group.OUTSIDE, WordingKey.RECIPIENT_NOT_NAMED),
     /** A step past the room an open request has for values it didn't name. */
     OPEN_ROOM_USED(Group.OUTSIDE, WordingKey.OPEN_ROOM),
+    /** A step carrying a value the request left out ({tried}; build order step 67). */
+    EXCLUDED_VALUE(Group.OUTSIDE, "the assistant tried to use {tried}, which your request left out"),
+    /** A step doing what a part of the request asked not to be done (build order step 67). */
+    ASKED_NOT_TO(Group.OUTSIDE, "your request asked for this not to be done"),
 
     /** The step's tool changed beyond its wording since it was reviewed. */
     TOOL_CHANGED(Group.TOOL, "this tool changed and needs an admin's approval"),

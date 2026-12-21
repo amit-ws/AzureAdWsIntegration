@@ -19,6 +19,8 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
@@ -646,7 +648,7 @@ public class IntentFactsService {
 
         // The task
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
-        boolean open = spec.mayOffer() || fallback;
+        boolean open = open(spec, fallback, kinds);
         Map<String, String> named = named(spec, kinds);
 
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
@@ -753,8 +755,13 @@ public class IntentFactsService {
         boolean sends = effect == ToolEffect.SEND || unknownTool;
         boolean changes = effect == ToolEffect.WRITE || unknownTool;
 
-        // A broken label's value checks can't be trusted, and a handover is refused whatever its values: skip both.
-        OffTask off = label != null && effect != null && !broken && !handover
+        // What the person ruled out (build order step 67) comes first: a step carrying a value the request leaves out,
+        // or doing what a part asks not to be done, is refused whatever else holds, before an open request's room. A
+        // broken label's value checks can't be trusted, and a handover is otherwise refused whatever its values.
+        OffTask ruled = label != null && effect != null && !broken
+                ? ruledOut(effect, label, hop.arguments(), called, spec, words, kinds) : OffTask.ON;
+        OffTask off = ruled.off() ? ruled
+                : label != null && effect != null && !broken && !handover
                 ? offTask(effect, label, hop.arguments(), called, named, spec, envelope, open, fallback, words, kinds)
                 : OffTask.ON;
 
@@ -887,8 +894,8 @@ public class IntentFactsService {
         Optional<ToolLabel> label = readByKind ? Optional.empty() : labels.labelForHop(hop, tenant);
         boolean toolChanged = !readByKind && label.isEmpty() && labels.changedForHop(hop, tenant).isPresent();
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
-        boolean open = spec.mayOffer() || fallback;
         DoorKinds kinds = kindsFor(tenant, envelope);
+        boolean open = open(spec, fallback, kinds);
         // Limits as the door's config pack sets them, never above the gateway's own (build order step 62).
         DoorLimits limits = limitsFor(tenant, envelope);
         Map<String, String> named = named(spec, kinds);
@@ -944,10 +951,10 @@ public class IntentFactsService {
                     if (notOnePlainValue(args, label.sideArg())) {
                         return OffTask.off(words.reason(ReasonCode.NOT_ONE_VALUE, fills("asked", want)));
                     }
-                    Optional<String> side = label.action(args);
-                    if (side.isEmpty() || !side.get().equalsIgnoreCase(want)) {
+                    Optional<String> way = label.action(args);
+                    if (way.isEmpty() || !way.get().equalsIgnoreCase(want)) {
                         return OffTask.off(words.reason(ReasonCode.DIRECTION_DIFFERS,
-                                fills("found", sideText(side, words), "asked", want)));
+                                fills("found", sideText(way, words), "asked", want)));
                     }
                 }
                 if (spec.quantity() != null && label.quantityArg() != null) {
@@ -981,6 +988,121 @@ public class IntentFactsService {
                 return OffTask.ON;
             }
         }
+    }
+
+    /**
+     * Whether a step is one the person ruled out (build order step 67): it carries a value the request leaves out
+     * ("book Paris, not Rome"), whatever it does; or it does what a part of the request asks not to be done ("don't
+     * cancel BA117 yet"): the same effect, the part's way or one that can't be told, and one of the part's values, any
+     * value when the part names none, or no value at all for a change or a send (which can't be told apart either).
+     * Ambiguity rules the step out, never in.
+     */
+    static OffTask ruledOut(ToolEffect effect, ToolLabel label, Map<String, Object> args, Map<String, String> called,
+                            TaskSpec spec, Wording words, DoorKinds kinds) {
+        Map<String, String> left = excluded(spec, kinds);
+        if (!left.isEmpty()) {
+            List<String> tried = new ArrayList<>();
+            for (Map.Entry<String, String> e : called.entrySet()) {
+                if (left.containsKey(e.getKey())) {
+                    tried.add(e.getValue() != null ? e.getValue() : left.get(e.getKey()));
+                }
+            }
+            if (!tried.isEmpty()) {
+                return OffTask.off(words.reason(ReasonCode.EXCLUDED_VALUE,
+                        fills("tried", String.join(", ", tried))));
+            }
+        }
+        Clause.Effect does = switch (effect) {
+            case READ -> Clause.Effect.READ;
+            case WRITE -> Clause.Effect.CHANGE;
+            case SEND -> Clause.Effect.SEND;
+            default -> null;
+        };
+        if (does == null) {
+            return OffTask.ON;
+        }
+        for (Clause c : spec.notToDo()) {
+            if (c.effect() == does && sameWay(c, label, args) && aboutIt(c, does, called, kinds)) {
+                return OffTask.off(words.reason(ReasonCode.ASKED_NOT_TO));
+            }
+        }
+        return OffTask.ON;
+    }
+
+    /** Whether a step goes the way a part asked not to be done goes: any way when the part names none or the step's
+     * way can't be told (no input for it, or not one plain value). */
+    private static boolean sameWay(Clause c, ToolLabel label, Map<String, Object> args) {
+        if (c.direction() == null || c.direction().value() == null) {
+            return true;
+        }
+        String input = label.sideArg();
+        Optional<String> way = input == null || notOnePlainValue(args, input) ? Optional.empty() : label.action(args);
+        return way.isEmpty() || way.get().equalsIgnoreCase(c.direction().value().strip());
+    }
+
+    /**
+     * Whether a step is about what a part asked not to be done names: any value when it names none, or names one the
+     * door's kind no longer reads (its config pack changed since); one of its values; or, for a change or a send, no
+     * value at all, as what it would change or send can't be told.
+     */
+    private static boolean aboutIt(Clause c, Clause.Effect does, Map<String, String> called, DoorKinds kinds) {
+        if (c.targets() == null || c.targets().isEmpty()) {
+            return true;
+        }
+        List<String> keys = new ArrayList<>();
+        for (TaskTarget t : c.targets()) {
+            String key = t != null && t.value() != null ? kinds.key(DoorKinds.TARGET, t.value()) : null;
+            if (key == null) {
+                return true;
+            }
+            keys.add(key);
+        }
+        if (called.isEmpty()) {
+            return does != Clause.Effect.READ;
+        }
+        return keys.stream().anyMatch(called::containsKey);
+    }
+
+    /**
+     * The values a request leaves out (build order step 67), each once by its key in the door's kind, with how the kind
+     * shows it, read as written, the way the request reader read them. One the kind can't read that way matches no
+     * step; it closes the request instead ({@link #open}).
+     */
+    static Map<String, String> excluded(TaskSpec spec, DoorKinds kinds) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (spec == null || spec.excluded() == null) {
+            return out;
+        }
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
+        for (ExcludedValue x : spec.excluded()) {
+            if (x == null || x.value() == null || x.value().isBlank()) {
+                continue;
+            }
+            k.readAsWritten(DoorKinds.TARGET, x.value()).ifPresent(r -> out.putIfAbsent(r.key(), r.shown()));
+        }
+        return out;
+    }
+
+    /**
+     * Whether a request may reach values it doesn't name: when it may offer to add them, or couldn't be read, unless
+     * it leaves out a value the door's kind can't read (build order step 67), as any value it doesn't name might be
+     * that one. Ambiguity closes the request, never opens it.
+     */
+    static boolean open(TaskSpec spec, boolean fallback, DoorKinds kinds) {
+        if (!(spec.mayOffer() || fallback)) {
+            return false;
+        }
+        if (spec.excluded() == null) {
+            return true;
+        }
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
+        for (ExcludedValue x : spec.excluded()) {
+            if (x != null && (x.value() == null || x.value().isBlank()
+                    || k.readAsWritten(DoorKinds.TARGET, x.value()).isEmpty())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Why a step past an open request's room is refused (M1): the room is all or nothing for each call. */

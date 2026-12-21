@@ -53,18 +53,36 @@ public record TaskSpec(
         return offer != null && !offer.isEmpty();
     }
 
-    /** Every value the request names, once each, in the order its parts name them. */
+    /**
+     * Every value the request names in a part asked to be done, once each, in the order its parts name them. A value
+     * named only in a part asked not to be done ("don't cancel BA117") is not one the request asks for (build order step
+     * 67).
+     */
     @JsonIgnore
     public List<TaskTarget> targets() {
         Set<TaskTarget> all = new LinkedHashSet<>();
         if (clauses != null) {
             for (Clause c : clauses) {
-                if (c != null && c.targets() != null) {
+                if (c != null && c.asked() && c.targets() != null) {
                     all.addAll(c.targets());
                 }
             }
         }
         return List.copyOf(all);
+    }
+
+    /** The parts asked not to be done (build order step 67), in order. */
+    @JsonIgnore
+    public List<Clause> notToDo() {
+        List<Clause> out = new ArrayList<>();
+        if (clauses != null) {
+            for (Clause c : clauses) {
+                if (c != null && c.polarity() == Clause.Polarity.DO_NOT) {
+                    out.add(c);
+                }
+            }
+        }
+        return out;
     }
 
     /** Which way the request's change goes, when it says. */

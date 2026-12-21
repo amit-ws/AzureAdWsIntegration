@@ -2573,4 +2573,271 @@ class IntentFactsServiceTest {
         assertThat(service.allowanceFor(spec, null, TestKinds.finance(), null)).as("none given: the gateway's own")
                 .isEqualTo(30L);
     }
+
+    // ── What the person ruled out (build order step 67) ──────────────────────────────────────────────
+
+    private static TaskTarget literal(String value) {
+        return new TaskTarget(value, 0, value.length(), TaskTarget.Provenance.LITERAL);
+    }
+
+    /** A part asked not to be done: an effect, a way (or any way) and values (or any value). */
+    private static com.ws.wsAgenticSecurityGateway.intent.model.Clause notToDo(
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect effect, String way, String... values) {
+        List<TaskTarget> targets = new ArrayList<>();
+        for (String v : values) {
+            targets.add(literal(v));
+        }
+        return new com.ws.wsAgenticSecurityGateway.intent.model.Clause("order", effect,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO_NOT,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.PLAIN, targets,
+                way == null ? null : new TaskSlot(way, 0, 1), null, null, null, List.of(), List.of(), null, null);
+    }
+
+    /** A request with parts asked not to be done and values left out, added to one read as before. */
+    private static TaskSpec ruling(TaskSpec base, List<com.ws.wsAgenticSecurityGateway.intent.model.Clause> notToDo,
+                                   String... leftOut) {
+        List<com.ws.wsAgenticSecurityGateway.intent.model.Clause> clauses = new ArrayList<>(base.clauses());
+        clauses.addAll(notToDo);
+        List<com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue> excluded = new ArrayList<>();
+        for (String v : leftOut) {
+            excluded.add(new com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue("target", v, 0, v.length()));
+        }
+        return new TaskSpec(clauses, excluded, base.ceilings(), base.offer(), base.capture());
+    }
+
+    private static final com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect CHANGE =
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.CHANGE;
+    private static final String ASKED_NOT_TO = "your request asked for this not to be done";
+
+    @Test
+    @DisplayName("Step 67: 'Don't sell TSLA yet' never sells: selling TSLA is refused, in any way that can't be told "
+            + "apart, while looking it up and buying (a change the request didn't ask for) are decided as before")
+    void dontSellYet() {
+        givenTask(ruling(research("TSLA"), List.of(notToDo(CHANGE, "SELL", "TSLA"))));
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "SELL", "quantity", "5"))))
+                .containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "ASKED_NOT_TO")
+                .containsEntry(IntentFacts.REASON, ASKED_NOT_TO);
+        assertThat(facts(tool(ORDER, args("symbol", "tsla", "side", "sell", "quantity", "5"))))
+                .as("the same value and way, written otherwise").containsEntry(IntentFacts.REASON_CODE, "ASKED_NOT_TO");
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "quantity", "5"))))
+                .as("no way given: can't be told apart").containsEntry(IntentFacts.REASON_CODE, "ASKED_NOT_TO");
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", List.of("BUY", "SELL")))))
+                .as("not one way").containsEntry(IntentFacts.REASON_CODE, "ASKED_NOT_TO");
+        assertThat(facts(tool(ORDER, args("side", "SELL")))).as("no value: can't be told apart")
+                .containsEntry(IntentFacts.REASON_CODE, "ASKED_NOT_TO");
+        assertThat(facts(hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "TSLA", "side", "SELL",
+                "quantity", "5")))).as("a change through an agent's skill too")
+                .containsEntry(IntentFacts.REASON_CODE, "ASKED_NOT_TO");
+        Map<String, Object> buy = facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", "5")));
+        assertThat(buy.get(IntentFacts.REASON_CODE)).as("another way: decided as before").isNotEqualTo("ASKED_NOT_TO");
+        assertThat(facts(tool(ORDER, args("symbol", "F", "side", "SELL"))).get(IntentFacts.REASON_CODE))
+                .as("another value: decided as before").isNotEqualTo("ASKED_NOT_TO");
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).as("looking it up")
+                .containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("Step 67: a part not to be done naming a value the door no longer reads (its config pack changed) "
+            + "covers every value: never narrower than what the person said")
+    void dontNamesAnUnreadValue() {
+        givenTask(ruling(research("TSLA"), List.of(notToDo(CHANGE, "SELL", "Zorblax Motors"))));
+        assertThat(facts(tool(ORDER, args("symbol", "F", "side", "SELL")))).containsEntry(IntentFacts.REASON_CODE,
+                "ASKED_NOT_TO");
+        assertThat(facts(tool(ORDER, args("symbol", "F", "side", "BUY"))).get(IntentFacts.REASON_CODE))
+                .isNotEqualTo("ASKED_NOT_TO");
+    }
+
+    @Test
+    @DisplayName("Step 67: a change asked not to be done for any value covers every value and every way named so")
+    void dontChangeAnything() {
+        givenTask(ruling(research("TSLA"), List.of(notToDo(CHANGE, null))));
+        assertThat(facts(tool(ORDER, args("symbol", "F", "side", "BUY")))).containsEntry(IntentFacts.REASON_CODE,
+                "ASKED_NOT_TO");
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("Step 67: a send asked not to be done is refused, even to the person; reads still run")
+    void dontSend() {
+        givenTask(ruling(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"),
+                List.of(notToDo(com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.SEND, null))));
+        assertThat(facts(tool(SEND, args("to", EMAIL, "body", "TSLA news")))).containsEntry(IntentFacts.REASON_CODE,
+                "ASKED_NOT_TO");
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("Step 67: 'buy AAPL, not MSFT': any step carrying MSFT is refused, before anything else is checked")
+    void excludedValue() {
+        givenTask(ruling(spec(TaskMode.WRITE, false, "BUY", null, false, null, CaptureMethod.MODEL, "AAPL"),
+                List.of(), "MSFT"));
+        Map<String, Object> buy = facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", "1")));
+        assertThat(buy).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "EXCLUDED_VALUE")
+                .containsEntry(IntentFacts.REASON, "the assistant tried to use MSFT, which your request left out");
+        assertThat(facts(tool(QUOTE, args("symbol", "msft")))).containsEntry(IntentFacts.REASON_CODE,
+                "EXCLUDED_VALUE");
+        assertThat(facts(tool(NEWS, args("tickers", "AAPL,MSFT")))).containsEntry(IntentFacts.REASON_CODE,
+                "EXCLUDED_VALUE");
+        assertThat(facts(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", "1"))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("Step 67: an open request never reaches a value it left out, and one it left out that the kind can't "
+            + "read closes it: any value it doesn't name might be that one")
+    void openRequest() {
+        givenTask(ruling(research(), List.of(), "F"));
+        assertThat(facts(tool(QUOTE, args("symbol", "F")))).containsEntry(IntentFacts.REASON_CODE, "EXCLUDED_VALUE");
+        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).as("the open room as before")
+                .containsEntry(IntentFacts.OFF_TASK, false);
+
+        taskId = UUID.randomUUID();
+        givenTask(ruling(research(), List.of(), "Ford"));
+        Map<String, Object> f = facts(tool(QUOTE, args("symbol", "F")));
+        assertThat(f).as("'Ford' as written is no code the kind reads: the request is closed")
+                .containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(f.get(IntentFacts.REASON_CODE)).isNotEqualTo("EXCLUDED_VALUE");
+        assertThat(IntentFactsService.open(ruling(research(), List.of(), "Ford"), false, TestKinds.finance()))
+                .isFalse();
+        assertThat(IntentFactsService.open(ruling(research(), List.of(), "F"), false, TestKinds.finance())).isTrue();
+        assertThat(IntentFactsService.open(ruling(research("TSLA"), List.of(), "Ford"), true, TestKinds.finance()))
+                .as("a request that couldn't be read is closed by it too").isFalse();
+        assertThat(IntentFactsService.excluded(ruling(research(), List.of(), "Ford", "msft", "MSFT"),
+                TestKinds.finance())).containsExactly(Map.entry("MSFT", "MSFT"));
+    }
+
+    @Test
+    @DisplayName("Step 67: a handover carrying a value the request left out is refused for that, not for the handover")
+    void handover() {
+        givenTask(ruling(research("AAPL"), List.of(), "MSFT"));
+        Map<String, Object> f = facts(hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "MSFT", "side", "BUY",
+                "quantity", "1")));
+        assertThat(f).containsEntry(IntentFacts.HANDOVER, true)
+                .containsEntry(IntentFacts.REASON_CODE, "EXCLUDED_VALUE");
+    }
+
+    @Test
+    @DisplayName("Step 67 (seeded property): on 600 requests read with and without what their words rule out, a step "
+            + "the gateway's rules let through after was let through before, and a step carrying a value left out or "
+            + "doing what a part asks not to be done is always refused")
+    void neverWidensEndToEnd() {
+        Random random = new Random(670067);
+        String[][] values = {{"TSLA", "Tesla"}, {"AAPL", "Apple"}, {"MSFT", "Microsoft"}, {"F", "Ford"}};
+        String[] pieces = {"don't", "not", "never", "except", "without", "but not", "everything", "no more than",
+                "buy", "sell", "selling", "email", "send", "the", "my", "and", "or", ",", ".", "until", "Rivian", "it",
+                "look at", "news", "Tesla", "Apple", "Microsoft", "Ford", "me"};
+        com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner scanner =
+                com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner.english();
+        Map<String, String> actions = Map.of("read", "look-up", "change", "order", "send", "send");
+        CaptureInfo info = capture(CaptureMethod.MODEL);
+        int refused = 0;
+        int allowed = 0;
+        for (int i = 0; i < 600; i++) {
+            StringBuilder b = new StringBuilder();
+            for (int k = 2 + random.nextInt(10); k > 0; k--) {
+                b.append(b.length() > 0 ? " " : "").append(pieces[random.nextInt(pieces.length)]);
+            }
+            String words = b.toString();
+            List<com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner.Value> kept = new ArrayList<>();
+            Map<TaskTarget, String> keys = new HashMap<>();
+            List<TaskTarget> targets = new ArrayList<>();
+            for (String[] v : values) {
+                int at = words.indexOf(v[1]);
+                if (at >= 0) {
+                    TaskTarget t = new TaskTarget(v[0], at, at + v[1].length(), TaskTarget.Provenance.MAPPED);
+                    kept.add(new com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner.Value(v[0], t, v[1]));
+                    keys.put(t, v[0]);
+                    targets.add(t);
+                }
+            }
+            TaskMode mode = random.nextBoolean() ? TaskMode.WRITE : TaskMode.READ;
+            TaskSlot way = mode == TaskMode.WRITE && random.nextInt(3) > 0
+                    ? new TaskSlot(random.nextBoolean() ? "BUY" : "SELL", 0, 1) : null;
+            boolean send = random.nextInt(3) == 0;
+            java.util.Set<com.ws.wsAgenticSecurityGateway.intent.model.OfferCause> offer = random.nextBoolean()
+                    ? java.util.EnumSet.of(com.ws.wsAgenticSecurityGateway.intent.model.OfferCause.UNNAMED)
+                    : java.util.EnumSet.noneOf(com.ws.wsAgenticSecurityGateway.intent.model.OfferCause.class);
+            com.ws.wsAgenticSecurityGateway.intent.capture.LegacyFormMapper.Reading reading =
+                    new com.ws.wsAgenticSecurityGateway.intent.capture.LegacyFormMapper.Reading(mode, targets, way,
+                            null, send, send ? new TaskSlot("me", 0, 1) : null, offer, List.of());
+            TaskSpec before = com.ws.wsAgenticSecurityGateway.intent.capture.LegacyFormMapper.map(reading, actions,
+                    info);
+            com.ws.wsAgenticSecurityGateway.intent.capture.ClauseScanner.Result negation = scanner.scan(words, kept,
+                    com.ws.wsAgenticSecurityGateway.intent.capture.TestCues.finance(),
+                    TestKinds.finance().of(DoorKinds.TARGET).orElseThrow(), java.time.ZoneOffset.UTC);
+            TaskSpec after = com.ws.wsAgenticSecurityGateway.intent.capture.LegacyFormMapper.map(reading, actions,
+                    info, negation, keys);
+
+            String symbol = new String[]{"TSLA", "AAPL", "MSFT", "F", "GM"}[random.nextInt(5)];
+            String name;
+            Map<String, Object> input;
+            switch (random.nextInt(4)) {
+                case 0 -> {
+                    name = QUOTE;
+                    input = args("symbol", symbol);
+                }
+                case 1 -> {
+                    name = NEWS;
+                    input = args("tickers", symbol + ",TSLA");
+                }
+                case 2 -> {
+                    name = ORDER;
+                    input = random.nextBoolean() ? args("symbol", symbol, "quantity", "1")
+                            : args("symbol", symbol, "side", random.nextBoolean() ? "BUY" : "SELL", "quantity", "1");
+                }
+                default -> {
+                    name = SEND;
+                    input = args("to", EMAIL, "body", symbol);
+                }
+            }
+            // Each request under a task of its own, the step made under it (its reference and seal name the task).
+            taskId = UUID.randomUUID();
+            givenTask(before);
+            Map<String, Object> was = facts(tool(name, input));
+            taskId = UUID.randomUUID();
+            givenTask(after);
+            Hop step = tool(name, input);
+            Map<String, Object> now = facts(step);
+            boolean letThroughNow = blocking(now).isEmpty();
+            if (letThroughNow) {
+                allowed++;
+                assertThat(blocking(was)).as("'%s' %s: let through after, so before", words, step.arguments())
+                        .isEmpty();
+            } else {
+                refused++;
+            }
+            String code = String.valueOf(now.get(IntentFacts.REASON_CODE));
+            if (code.equals("EXCLUDED_VALUE") || code.equals("ASKED_NOT_TO")) {
+                assertThat(now).as(words).containsEntry(IntentFacts.OFF_TASK, true);
+            }
+            // A value left out, in an input the tool's label says carries values (a send's free text isn't one:
+            // what it says can only come from reads, which are refused).
+            Object carried = step.arguments().getOrDefault("symbol", step.arguments().get("tickers"));
+            if (carried != null && java.util.Arrays.stream(String.valueOf(carried).split(","))
+                    .anyMatch(negation.excludedKeys()::contains)) {
+                assertThat(now).as("'%s' %s carries a value left out", words, step.arguments())
+                        .containsEntry(IntentFacts.OFF_TASK, true);
+            }
+        }
+        assertThat(allowed).as("the samples let some steps through").isPositive();
+        assertThat(refused).as("and refuse others").isPositive();
+    }
+
+    /**
+     * The gateway's own rules a step's facts set off (a gate when its fact is false, any other rule when its fact is
+     * true): none means its intent rules let it through.
+     */
+    private static java.util.Set<String> blocking(Map<String, Object> facts) {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        for (IntentRules.Rule r : IntentRules.ALL) {
+            Object fact = r.fact() == null ? null : facts.get(r.fact());
+            boolean fires = r.kind() == IntentRules.Kind.GATE ? Boolean.FALSE.equals(fact) : Boolean.TRUE.equals(fact);
+            if (fires) {
+                out.add(r.id());
+            }
+        }
+        return out;
+    }
 }

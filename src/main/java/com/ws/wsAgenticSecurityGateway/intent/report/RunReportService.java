@@ -79,6 +79,11 @@ public class RunReportService {
      * kept with the same short single-token values, lists of them and one level of such fields, and nothing deeper.
      */
     private static final Set<String> SUMMARY_ROWS = Set.of("parts", "ceilings");
+    /**
+     * Build order step 67: the summary's one-level objects that may hold a list of short codes: the values the request
+     * leaves out, by name, and how many more. In any other object a list stays out.
+     */
+    private static final Set<String> SUMMARY_LISTED = Set.of("excluded");
     private static final LocalDateTime END_OF_TIME = LocalDateTime.of(9999, 12, 31, 0, 0);
     private static final UUID LAST_ID = new UUID(-1L, -1L);
 
@@ -594,8 +599,9 @@ public class RunReportService {
     }
 
     /** A copy of the recorded summary holding only short single-token values (numbers, true or false, codes, times),
-     *  lists of them and one level of such fields: the summary never holds the person's words, and a value shaped like
-     *  words could never reach a report even if one were recorded. The task's own id stays out. */
+     *  lists of them and one level of such fields (a list among them only for the values the request leaves out): the
+     *  summary never holds the person's words, and a value shaped like words could never reach a report even if one
+     *  were recorded. The task's own id stays out. */
     static ObjectNode safeSummary(JsonNode recorded) {
         if (recorded == null || !recorded.isObject() || recorded.size() > SUMMARY_FIELDS) {
             return null;
@@ -604,7 +610,7 @@ public class RunReportService {
         recorded.fields().forEachRemaining(f -> {
             if (!"taskId".equals(f.getKey()) && SUMMARY_KEY.matcher(f.getKey()).matches()) {
                 JsonNode v = SUMMARY_ROWS.contains(f.getKey()) ? summaryRows(f.getValue())
-                        : summaryValue(f.getValue(), true);
+                        : summaryValue(f.getValue(), true, SUMMARY_LISTED.contains(f.getKey()));
                 if (v != null) {
                     out.set(f.getKey(), v);
                 }
@@ -628,7 +634,7 @@ public class RunReportService {
             }
             ObjectNode row = JsonNodeFactory.instance.objectNode();
             item.fields().forEachRemaining(f -> {
-                JsonNode x = SUMMARY_KEY.matcher(f.getKey()).matches() ? summaryValue(f.getValue(), true) : null;
+                JsonNode x = SUMMARY_KEY.matcher(f.getKey()).matches() ? summaryValue(f.getValue(), true, false) : null;
                 if (x != null) {
                     row.set(f.getKey(), x);
                 }
@@ -638,7 +644,7 @@ public class RunReportService {
         return rows;
     }
 
-    private static JsonNode summaryValue(JsonNode v, boolean nest) {
+    private static JsonNode summaryValue(JsonNode v, boolean nest, boolean lists) {
         if (v == null || v.isNull() || v.isBoolean() || v.isIntegralNumber()) {
             return v == null ? null : v.deepCopy();
         }
@@ -657,8 +663,8 @@ public class RunReportService {
         if (nest && v.isObject() && v.size() <= SUMMARY_FIELDS) {
             ObjectNode inner = JsonNodeFactory.instance.objectNode();
             v.fields().forEachRemaining(f -> {
-                JsonNode x = SUMMARY_KEY.matcher(f.getKey()).matches() ? summaryValue(f.getValue(), false) : null;
-                if (x != null && !x.isArray()) {
+                JsonNode x = SUMMARY_KEY.matcher(f.getKey()).matches() ? summaryValue(f.getValue(), false, false) : null;
+                if (x != null && (lists || !x.isArray())) {
                     inner.set(f.getKey(), x);
                 }
             });

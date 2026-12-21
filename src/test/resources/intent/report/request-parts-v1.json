@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "What the person's request box shows of each part of a request (build order step 66). Each example names a request; summary is the part of the gateway's summary of it that the box reads (its parts, the amounts it names and what the gateway does with each piece: checked on every step, checked on handovers, or recorded only); shown is what the box shows for it, line by line, with its tags. The gateway checks every summary; the console checks every line. The console keeps a byte-identical copy.",
+  "about": "What the person's request box shows of each part of a request (build order step 66). Each example names a request; summary is the part of the gateway's summary of it that the box reads (its parts, the amounts it names and what the gateway does with each piece: checked on every step, checked on handovers, or recorded only); shown is what the box shows for it, line by line, with its tags. The gateway checks every summary; the console checks every line. The console keeps a byte-identical copy. Since build order step 67 a request may also leave values out: summary.excluded lists the ones the door's kind reads by name and counts the rest (never shown: they are the person's own words), null when none are left out, and the box shows them on one line; shown.excluded is null when nothing is left out.",
   "cases": [
     {
       "name": "change-with-a-ceiling",
@@ -38,6 +38,7 @@
             "value": "900.00"
           }
         ],
+        "excluded": null,
         "checks": {
           "ceilings": "handovers"
         }
@@ -66,7 +67,8 @@
               "check": "handovers"
             }
           ]
-        }
+        },
+        "excluded": null
       }
     },
     {
@@ -112,6 +114,7 @@
             "value": "50.00"
           }
         ],
+        "excluded": null,
         "checks": {
           "ceilings": "recorded"
         }
@@ -145,7 +148,8 @@
               "check": "recorded"
             }
           ]
-        }
+        },
+        "excluded": null
       }
     },
     {
@@ -176,6 +180,7 @@
             "value": "1500000.00"
           }
         ],
+        "excluded": null,
         "checks": {
           "ceilings": "handovers"
         }
@@ -200,7 +205,8 @@
               "check": "handovers"
             }
           ]
-        }
+        },
+        "excluded": null
       }
     },
     {
@@ -268,6 +274,7 @@
             "op": "full"
           }
         ],
+        "excluded": null,
         "checks": {
           "ceilings": "recorded"
         }
@@ -322,7 +329,8 @@
               "check": "recorded"
             }
           ]
-        }
+        },
+        "excluded": null
       }
     },
     {
@@ -342,6 +350,7 @@
           }
         ],
         "ceilings": [],
+        "excluded": null,
         "checks": {}
       },
       "shown": {
@@ -356,7 +365,8 @@
             ]
           }
         ],
-        "amounts": null
+        "amounts": null,
+        "excluded": null
       }
     },
     {
@@ -364,11 +374,94 @@
       "summary": {
         "parts": [],
         "ceilings": [],
+        "excluded": null,
         "checks": {}
       },
       "shown": {
         "parts": [],
-        "amounts": null
+        "amounts": null,
+        "excluded": null
+      }
+    },
+    {
+      "name": "ruled-out",
+      "summary": {
+        "parts": [
+          {
+            "action": "order",
+            "effect": "change",
+            "asked": true,
+            "mood": "plain",
+            "named": [
+              "AAPL"
+            ],
+            "moreNamed": 0,
+            "direction": "BUY",
+            "checks": {
+              "effect": "checked",
+              "named": "checked",
+              "direction": "checked"
+            }
+          },
+          {
+            "action": "order",
+            "effect": "change",
+            "asked": false,
+            "mood": "plain",
+            "named": [
+              "TSLA"
+            ],
+            "moreNamed": 0,
+            "direction": "SELL",
+            "checks": {
+              "effect": "checked",
+              "named": "checked",
+              "direction": "checked"
+            }
+          }
+        ],
+        "ceilings": [],
+        "excluded": {
+          "named": [
+            "MSFT"
+          ],
+          "moreNamed": 1
+        },
+        "checks": {
+          "excluded": "checked"
+        }
+      },
+      "shown": {
+        "parts": [
+          {
+            "line": "Changes (Order) · AAPL · which way: buy",
+            "tags": [
+              {
+                "text": "Checked: what it does, the values it names, which way",
+                "check": "checked"
+              }
+            ]
+          },
+          {
+            "line": "Not to be done: Changes (Order) · TSLA · which way: sell",
+            "tags": [
+              {
+                "text": "Checked: what it does, the values it names, which way",
+                "check": "checked"
+              }
+            ]
+          }
+        ],
+        "amounts": null,
+        "excluded": {
+          "line": "Left out: MSFT and 1 more",
+          "tags": [
+            {
+              "text": "Checked",
+              "check": "checked"
+            }
+          ]
+        }
       }
     }
   ]

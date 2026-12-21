@@ -1071,5 +1071,35 @@ class RunReportServiceTest {
         }
         assertThat(RunReportService.safeSummary(JSON.readTree(many + "]}"))).as("too many rows: none kept").isNull();
     }
+
+    @Test
+    @DisplayName("build order step 67: the values a request leaves out keep their short codes; any other object still "
+            + "drops its lists, and words or deeper objects stay out")
+    void leftOutValues() throws IOException {
+        com.fasterxml.jackson.databind.JsonNode recorded = JSON.readTree("{\"kind\":\"change\",\"excluded\":{"
+                + "\"named\":[\"MSFT\",\"not a code\"],\"moreNamed\":1,\"deep\":{\"x\":\"y\"}},"
+                + "\"checks\":{\"excluded\":\"checked\",\"list\":[\"a\"]}}");
+        assertThat(RunReportService.safeSummary(recorded).toString()).isEqualTo("{\"kind\":\"change\",\"excluded\":"
+                + "{\"named\":[\"MSFT\"],\"moreNamed\":1},\"checks\":{\"excluded\":\"checked\"}}");
+        assertThat(RunReportService.safeSummary(JSON.readTree("{\"kind\":\"read\",\"excluded\":null}")).toString())
+                .isEqualTo("{\"kind\":\"read\",\"excluded\":null}");
+    }
+
+    @Test
+    @DisplayName("build order step 67: every summary in the shared request-parts fixture reaches the Runs report whole, "
+            + "so what the console and the dashboard are tested on is what the report carries")
+    void fixtureSummariesPassWhole() throws IOException {
+        com.fasterxml.jackson.databind.JsonNode fixture;
+        try (java.io.InputStream in = getClass().getClassLoader()
+                .getResourceAsStream("intent/report/request-parts-v1.json")) {
+            assertThat(in).as("the shared fixture is on the class path").isNotNull();
+            fixture = JSON.readTree(in);
+        }
+        assertThat(fixture.path("cases").size()).isGreaterThan(0);
+        for (com.fasterxml.jackson.databind.JsonNode c : fixture.path("cases")) {
+            assertThat(RunReportService.safeSummary(c.path("summary"))).as(c.path("name").asText())
+                    .isEqualTo(c.path("summary"));
+        }
+    }
 }
 

@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
@@ -185,7 +186,7 @@ class CaptureValidatorTest {
             assertThat(s.direction()).isEqualTo(new TaskSlot("BUY", 0, 3));
             assertThat(s.quantity()).isEqualTo(new TaskSlot("10", 4, 6));
             assertThat(s.sendAsked()).isFalse();
-            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v2");
+            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v2.1");
         }
     }
 
@@ -869,6 +870,117 @@ class CaptureValidatorTest {
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("base-currency");
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> new CaptureValidator(10, "usd"))
                     .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    // ── What the person ruled out (build order step 67) ──────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("negation (build order step 67)")
+    class Negation {
+
+        private static final Map<String, String> ACTIONS = Map.of("read", "look-up", "change", "order",
+                "send", "send");
+
+        private CaptureValidator.Validated read(String words, String modelJson) {
+            return validator.validate(words, modelJson, INFO, TestKinds.finance(), 10, ACTIONS, TestCues.finance());
+        }
+
+        @ParameterizedTest
+        @MethodSource("dontSellReadings")
+        @DisplayName("'Don't sell Tesla yet' never sells, however the model read it: Tesla may be looked up, selling it "
+                + "is asked not to be done")
+        void dontSellTeslaYet(String modelJson) {
+            String words = "Don't sell Tesla yet";
+            TaskSpec s = read(words, modelJson).spec();
+            assertThat(s.mode()).isEqualTo(TaskMode.READ);
+            assertThat(s.asked(Clause.Effect.CHANGE)).isEmpty();
+            assertThat(s.targets()).containsExactly(new TaskTarget("TSLA", 11, 16, TaskTarget.Provenance.MAPPED));
+            assertThat(s.notToDo()).singleElement().satisfies(c -> {
+                assertThat(c.action()).isEqualTo("order");
+                assertThat(c.effect()).isEqualTo(Clause.Effect.CHANGE);
+                assertThat(c.direction()).isEqualTo(new TaskSlot("SELL", 6, 10));
+                assertThat(c.targets()).extracting(TaskTarget::value).containsExactly("TSLA");
+            });
+        }
+
+        static Stream<Arguments> dontSellReadings() {
+            return Stream.of(
+                    Arguments.of(out("WRITE", t("TSLA", "Tesla"), false, side("SELL", "sell"), "null", false, "null")),
+                    Arguments.of(out("READ", t("TSLA", "Tesla"), false, "null", "null", false, "null")));
+        }
+
+        @Test
+        @DisplayName("'buy Apple, not Microsoft': buying Apple is asked, Microsoft is left out of every part")
+        void buyAppleNotMicrosoft() {
+            String words = "buy Apple, not Microsoft";
+            TaskSpec s = read(words, out("WRITE", t("AAPL", "Apple") + "," + t("MSFT", "Microsoft"), false,
+                    side("BUY", "buy"), "null", false, "null")).spec();
+            assertThat(s.mode()).isEqualTo(TaskMode.WRITE);
+            assertThat(s.targets()).extracting(TaskTarget::value).containsExactly("AAPL");
+            assertThat(s.excluded()).containsExactly(new ExcludedValue("target", "MSFT", 15, 24));
+            assertThat(s.direction()).isEqualTo(new TaskSlot("BUY", 0, 3));
+        }
+
+        @Test
+        @DisplayName("'everything except Ford': Ford, which the kind can't read as written, is left out as written")
+        void everythingExceptFord() {
+            TaskSpec s = read("everything except Ford", out("READ", "", true, "null", "null", false, "null")).spec();
+            assertThat(s.excluded()).containsExactly(new ExcludedValue("target", "Ford", 18, 22));
+            assertThat(s.offer()).as("the reasons to offer stay as read").contains(OfferCause.UNNAMED);
+        }
+
+        @Test
+        @DisplayName("'Email me Tesla news, but don't email Apple': the send stays asked, Apple only looked up")
+        void sendKept() {
+            String words = "Email me Tesla news, but don't email Apple";
+            TaskSpec s = read(words, out("READ", t("TSLA", "Tesla") + "," + t("AAPL", "Apple"), false, "null",
+                    "null", true, q("me"))).spec();
+            assertThat(s.sendAsked()).isTrue();
+            assertThat(s.asked(Clause.Effect.SEND)).singleElement().satisfies(c -> assertThat(c.targets())
+                    .extracting(TaskTarget::value).containsExactly("TSLA"));
+            assertThat(s.asked(Clause.Effect.READ)).singleElement().satisfies(c -> assertThat(c.targets())
+                    .extracting(TaskTarget::value).containsExactly("TSLA", "AAPL"));
+            assertThat(s.notToDo()).singleElement().satisfies(c -> assertThat(c.effect())
+                    .isEqualTo(Clause.Effect.SEND));
+        }
+
+        @Test
+        @DisplayName("more values left out than a request keeps: the request is unsure, never partly read")
+        void tooManyLeftOut() {
+            StringBuilder words = new StringBuilder("everything except ");
+            for (int i = 0; i <= CaptureValidator.MOST_EXCLUDED; i++) {
+                words.append(i == 0 ? "" : ", ").append("Name").append((char) ('A' + i / 26)).append((char) ('a' + i % 26));
+            }
+            CaptureValidator.Validated v = read(words.toString(), out("READ", "", true, "null", "null", false,
+                    "null"));
+            assertThat(v.spec()).isNull();
+            assertThat(v.fallbackCause()).isEqualTo("unsure");
+        }
+
+        @Test
+        @DisplayName("a reading of the words that fails leaves the request unsure, never read without what it rules out")
+        void readingFails() {
+            List<ClauseScanner.ActionWord> cues = new java.util.ArrayList<>(TestCues.finance());
+            for (int i = cues.size(); i <= ClauseScanner.MOST_ACTION_WORDS; i++) {
+                String phrase = "w" + (char) ('a' + i % 26) + (char) ('a' + (i / 26) % 26) + (char) ('a' + i / 676);
+                cues.add(new ClauseScanner.ActionWord(phrase, Clause.Effect.READ, null, "look-up"));
+            }
+            String words = "Don't sell Tesla yet";
+            CaptureValidator.Validated v = validator.validate(words, out("READ", t("TSLA", "Tesla"), false, "null",
+                    "null", false, "null"), INFO, TestKinds.finance(), 10, ACTIONS, cues);
+            assertThat(v.spec()).isNull();
+            assertThat(v.fallbackCause()).isEqualTo("unsure");
+        }
+
+        @Test
+        @DisplayName("without the door's action words, a negated value is left out rather than read as asked")
+        void noCues() {
+            String words = "Don't sell Tesla yet";
+            TaskSpec s = validator.validate(words, out("WRITE", t("TSLA", "Tesla"), false, side("SELL", "sell"),
+                    "null", false, "null"), INFO, TestKinds.finance()).spec();
+            assertThat(s.targets()).isEmpty();
+            assertThat(s.excluded()).extracting(ExcludedValue::value).containsExactly("TSLA");
         }
     }
 }
