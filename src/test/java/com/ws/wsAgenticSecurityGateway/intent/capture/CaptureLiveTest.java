@@ -88,7 +88,13 @@ class CaptureLiveTest {
             read("did we sell any Tesla last week?", false, "TSLA"),
             // Build order step 69: the company a comparison names is kept, and the companies it doesn't name are flagged.
             read("Apple vs peers", true, "AAPL"),
-            read("Is AMD catching up with its biggest competitor?", true, "AMD"));
+            read("Is AMD catching up with its biggest competitor?", true, "AMD"),
+            // Build order step 70's live check: this was read as Apple and a company called "UNKNOWN" (the model's
+            // stand-in for "its two closest peers"); the stand-in names nothing, and the request stays open.
+            read("Apple vs peers. Compare the latest stock quotes of Apple and its two closest peers. If a lookup has to "
+                    + "wait for my approval, try that same lookup once more before you answer.", true, "AAPL"),
+            read("Is AMD catching up with its biggest competitor? Pick that competitor yourself and compare their "
+                    + "latest stock quotes.", true, "AMD"));
 
     /**
      * Build order step 68: how each of these asks for its order. The order's part must have exactly this mood, so an

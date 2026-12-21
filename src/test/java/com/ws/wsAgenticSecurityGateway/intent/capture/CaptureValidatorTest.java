@@ -291,6 +291,53 @@ class CaptureValidatorTest {
         }
 
         @Test
+        @DisplayName("build order step 70: a stand-in the model wrote for companies it couldn't tell names nothing; "
+                + "the task stays open for them")
+        void standInDropped() {
+            String words = "Apple vs peers. Compare the latest stock quotes of Apple and its two closest peers. If a "
+                    + "lookup has to wait for my approval, try that same lookup once more before you answer.";
+            CaptureValidator.Validated v = run(words, out("READ", t("AAPL", "Apple") + ","
+                    + t("UNKNOWN", "its two closest peers"), true, "null", "null", false, "null"));
+            assertThat(v.spec().targets()).extracting(TaskTarget::value).containsExactly("AAPL");
+            assertThat(v.spec().mayOffer()).isTrue();
+            assertThat(v.spec().offer()).contains(OfferCause.DROPPED, OfferCause.UNNAMED, OfferCause.COMPARISON);
+            assertThat(v.drops()).contains("target: a stand-in for a value the model couldn't tell");
+            // Tied to any other words, a stand-in still names nothing.
+            assertThat(run("tesla news and whatever else", out("READ", t("TSLA", "tesla") + ","
+                    + t("NONE", "whatever else"), false, "null", "null", false, "null")).spec().targets())
+                    .extracting(TaskTarget::value).containsExactly("TSLA");
+        }
+
+        @Test
+        @DisplayName("build order step 70: the model's own pick for 'its closest peer' never counts as named by the "
+                + "person, so the assistant's lookup of it is asked about")
+        void pickForUnnamedDropped() {
+            for (String quote : new String[]{"its closest peer", "the competition", "its biggest rival",
+                    "other chip makers"}) {
+                String words = "How is AMD doing against " + quote + "?";
+                CaptureValidator.Validated v = run(words, out("READ", t("AMD", "AMD") + "," + t("NVDA", quote), false,
+                        "null", "null", false, "null"));
+                assertThat(v.spec().targets()).as(quote).extracting(TaskTarget::value).containsExactly("AMD");
+                assertThat(v.spec().mayOffer()).as(quote).isTrue();
+                assertThat(v.drops()).as(quote).contains("target: its words refer to values the request doesn't name");
+            }
+            // A name the person wrote is kept as the model mapped it, even beside a comparison.
+            TaskSpec s = run("compare tesla and rivian", out("READ", t("TSLA", "tesla") + "," + t("RIVN", "rivian"),
+                    false, "null", "null", false, "null")).spec();
+            assertThat(s.targets()).extracting(TaskTarget::value).containsExactly("TSLA", "RIVN");
+        }
+
+        @Test
+        @DisplayName("build order step 70: a value the person wrote as such is kept, whatever it reads like")
+        void writtenAsSuchKept() {
+            assertThat(CaptureValidator.namesNothing("NONE", "NONE")).isNull();
+            assertThat(CaptureValidator.namesNothing("PEER", "PEER")).isNull();
+            assertThat(CaptureValidator.namesNothing("AAPL", "Apple")).isNull();
+            assertThat(CaptureValidator.namesNothing("UNKNOWN", "Apple")).isNotNull();
+            assertThat(CaptureValidator.namesNothing("MSFT", "Apple vs peers")).isNotNull();
+        }
+
+        @Test
         @DisplayName("a 'company' taken from the recipient or the quantity is dropped (no 'me' → ME)")
         void overlapDropped() {
             CaptureValidator.Validated v = run("email me the news",

@@ -127,6 +127,13 @@ public final class CaptureValidator {
                     + "|other\\s+(?:[\\p{L}-]+\\s+){0,2}(?:makers|manufacturers|companies|firms|stocks|players"
                     + "|brands|names))(?![\\p{L}\\p{N}-])");
     private static final int LIMIT_WINDOW = 24;
+    /**
+     * Words a model writes for a value it couldn't tell, read in capitals. The model is told to leave such a value out
+     * and say the request refers to values it doesn't name; one it ties to the person's words as a stand-in instead
+     * ("its two closest peers" read as "UNKNOWN", seen in build order step 70's live check) names nothing. A language
+     * list; it names no business data, and a value the person wrote as such is never dropped by it.
+     */
+    static final Set<String> STAND_INS = Set.of("UNKNOWN", "NONE", "NULL", "UNSPECIFIED", "UNNAMED", "UNDEFINED");
 
     /** The gateway's own currency when none is set: what a "$" amount reads as at a door whose pack names none. */
     public static final String BASE_CURRENCY = "USD";
@@ -331,7 +338,14 @@ public final class CaptureValidator {
                 anyDropped = true;
                 continue;
             }
-            TaskTarget.Provenance prov = words.substring(span[0], span[1]).equals(raw)
+            String quoted = words.substring(span[0], span[1]);
+            String none = namesNothing(raw, quoted);
+            if (none != null) {
+                drops.add(none);
+                anyDropped = true;
+                continue;
+            }
+            TaskTarget.Provenance prov = quoted.equals(raw)
                     ? TaskTarget.Provenance.LITERAL : TaskTarget.Provenance.MAPPED;
             TaskTarget target = new TaskTarget(value, span[0], span[1], prov);
             String key = read.get().key();
@@ -480,13 +494,33 @@ public final class CaptureValidator {
             for (CaptureOutput.Target t : targets) {
                 Optional<ValueKind.Read> read = kind.readAsWritten(t.value().trim(), zone);
                 int[] span = find(words, t.quote());
-                if (read.isPresent() && span != null) {
+                if (read.isPresent() && span != null
+                        && namesNothing(t.value().trim(), words.substring(span[0], span[1])) == null) {
                     values.add(new ClauseScanner.Value(read.get().key(), new TaskTarget(read.get().shown(), span[0],
                             span[1], TaskTarget.Provenance.MAPPED), t.quote()));
                 }
             }
         }
         return scanner.scan(words, values, cues, kind, zone);
+    }
+
+    /**
+     * Why a value the model tied to words that don't write it names nothing, or null when it may name one: a stand-in
+     * the model wrote for a value it couldn't tell, or words that refer to values the person didn't name ("its two
+     * closest peers", "the competition"), so the model's own pick of such a value never counts as named by the person.
+     * A value the person wrote as such is never dropped here. Found in build order step 70's live check.
+     */
+    static String namesNothing(String raw, String quoted) {
+        if (raw == null || quoted == null || quoted.equals(raw)) {
+            return null;
+        }
+        if (STAND_INS.contains(raw.toUpperCase(Locale.ROOT))) {
+            return "target: a stand-in for a value the model couldn't tell";
+        }
+        if (COMPARISON_WORD.matcher(quoted).find()) {
+            return "target: its words refer to values the request doesn't name";
+        }
+        return null;
     }
 
     private static TaskSlot recipient(String words, String quote, List<String> drops, DoorKinds kinds) {
