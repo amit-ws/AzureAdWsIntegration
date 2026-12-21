@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
+import com.ws.wsAgenticSecurityGateway.intent.model.TypedWords;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackFile;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
@@ -68,6 +69,14 @@ public class IntentCaptureService {
      */
     public record CaptureResult(TaskSpec spec, String outcome, long latencyMs, List<String> drops,
                                 Map<String, Double> timings) {
+
+        /** The same result, its request keeping what of the person's message they typed (build order step 74). */
+        CaptureResult withTyped(TypedWords typed) {
+            TaskSpec s = spec;
+            TaskSpec kept = new TaskSpec(s.clauses(), s.excluded(), s.ceilings(), s.offer(),
+                    s.capture() == null ? null : s.capture().withTyped(typed));
+            return new CaptureResult(kept, outcome, latencyMs, drops, timings);
+        }
     }
 
     private final IntentProperties properties;
@@ -151,10 +160,32 @@ public class IntentCaptureService {
     public CaptureResult capture(String words, PackStore.DoorForms forms, DoorKinds kinds, int namedMost) {
         CaptureResult r = read(words, forms == null ? PackStore.DoorForms.NONE : forms, kinds, namedMost, true);
         ReaderHealth h = health;
-        if (h != null && !ReaderCauses.NO_FORM_CAUSE.equals(r.outcome())) {
+        if (h != null && !ReaderCauses.NOT_THE_READER.contains(r.outcome())) {
             h.outcome(r.outcome()); // a door with no form for this request says nothing about the reader's health
         }
         return r;
+    }
+
+    /**
+     * Build order step 74: a person's message read from what they typed only, as the app they typed in marked it. The
+     * reader reads the message with every pasted part blanked ({@link SegmentMarks#typedView()}), at the same places,
+     * so whatever it finds points at typed words: a pasted line can't open look-ups, name a value, or ask for a send.
+     * A message with nothing typed in it, and one whose app sent no readable marks, isn't read at all: it gets the safe
+     * defaults, and a cause that says why ({@value ReaderCauses#NOTHING_TYPED_CAUSE}, {@value
+     * ReaderCauses#NOT_MARKED_CAUSE}, {@value ReaderCauses#MARKS_UNREADABLE_CAUSE}); that isn't the reader's doing, so
+     * it is never counted in the reader's health. Either way the request keeps what of the message was typed.
+     */
+    public CaptureResult captureTyped(SegmentMarks marks, PackStore.DoorForms forms, DoorKinds kinds, int namedMost) {
+        TypedWords typed = marks.summary();
+        if (!marks.anyTyped()) {
+            String cause = switch (marks.marks()) {
+                case MARKED -> ReaderCauses.NOTHING_TYPED_CAUSE;
+                case NOT_MARKED -> ReaderCauses.NOT_MARKED_CAUSE;
+                case UNREADABLE -> ReaderCauses.MARKS_UNREADABLE_CAUSE;
+            };
+            return fallback(cause, System.nanoTime(), List.of(), Map.of()).withTyped(typed);
+        }
+        return capture(marks.typedView(), forms, kinds, namedMost).withTyped(typed);
     }
 
     /**

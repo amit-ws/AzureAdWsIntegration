@@ -66,6 +66,17 @@ final class A2aRequestContextFactory {
     static RequestContext from(HttpServletRequest request, ClientAddress addresses, Message message,
                                WorkloadIdentity identity, TurnWords turnWords, String turnId, String finishesTurn,
                                String conversationId, Long messageAt) {
+        return from(request, addresses, message, identity, turnWords, turnId, finishesTurn, conversationId, messageAt,
+                null);
+    }
+
+    /**
+     * As above, with which of the person's words they typed and which they pasted (build order step 74), as sent:
+     * carried only with the words.
+     */
+    static RequestContext from(HttpServletRequest request, ClientAddress addresses, Message message,
+                               WorkloadIdentity identity, TurnWords turnWords, String turnId, String finishesTurn,
+                               String conversationId, Long messageAt, Object utteranceMarks) {
         if (request == null) {
             return RequestContext.empty();
         }
@@ -94,6 +105,9 @@ final class A2aRequestContextFactory {
         }
         if (turnWords != null && turnWords.status() != TurnWords.Status.ABSENT) {
             attrs.put(RequestAttributeKeys.TURN_WORDS, turnWords);
+            if (utteranceMarks != null) {
+                attrs.put(RequestAttributeKeys.UTTERANCE_MARKS, utteranceMarks);
+            }
         }
         if (TurnWords.validTurnId(turnId)) {
             attrs.put(RequestAttributeKeys.TURN_ID, turnId);

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
@@ -35,6 +36,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.model.TypedWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
@@ -753,10 +755,94 @@ class IntentFactsServiceTest {
         assertThat(notSetUp).hasSizeLessThanOrEqualTo(IntentFacts.Values.MAX_REASON).doesNotContain("again")
                 .isEqualTo(IntentFacts.Values.NOT_SET_UP_REASON);
         Reason readAgain = Wording.NEUTRAL.reason(ReasonCode.REQUEST_NOT_READ);
-        assertThat(IntentFactsService.notSetUp(spec(TaskMode.READ, true, null, null, false, null,
+        assertThat(IntentFactsService.notReadWhy(spec(TaskMode.READ, true, null, null, false, null,
                 CaptureMethod.FALLBACK), readAgain, Wording.NEUTRAL)).as("any other fallback keeps the read-again advice")
                 .isEqualTo(new Reason(ReasonCode.REQUEST_NOT_READ, FALLBACK_REASON));
-        assertThat(IntentFactsService.notSetUp(null, readAgain, Wording.NEUTRAL)).isEqualTo(readAgain);
+        assertThat(IntentFactsService.notReadWhy(null, readAgain, Wording.NEUTRAL)).isEqualTo(readAgain);
+    }
+
+    // ── Build order step 74: typed versus pasted ─────────────────────────────────────────────────────────────
+
+    /** Some of the message was pasted: 20 characters typed, 40 pasted in one part. */
+    private static final TypedWords SOME_PASTED = new TypedWords(TypedWords.Marks.MARKED, 20, 40, 1);
+    /** All of the message was typed. */
+    private static final TypedWords ALL_TYPED = new TypedWords(TypedWords.Marks.MARKED, 20, 0, 0);
+
+    /** A request read from what was typed, with what of the message was typed. */
+    private static TaskSpec typedSpec(TaskSpec s, TypedWords typed) {
+        return TaskFixtures.spec(s.mode(), s.mayOffer(), s.targets(), s.direction(), s.quantity(), s.sendAsked(),
+                s.recipient(), s.capture().withTyped(typed));
+    }
+
+    @Test
+    @DisplayName("Build order step 74: an order whose quantity the person didn't type, in a message with pasted text, "
+            + "is flagged so its card asks for it typed; a typed quantity, an all-typed message, a request from before "
+            + "marks, and a read aren't")
+    void pastedQuantity() {
+        TaskSpec noQuantity = spec(TaskMode.WRITE, false, "BUY", null, false, null, CaptureMethod.MODEL, "MSFT");
+        Hop order = tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 500));
+
+        givenTask(typedSpec(noQuantity, SOME_PASTED));
+        assertThat(facts(order)).containsEntry(IntentFacts.PASTED_VALUE, true).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true);
+        assertThat(facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", List.of(500)))))
+                .as("a value that isn't one plain value can't be told apart from a pasted one")
+                .containsEntry(IntentFacts.PASTED_VALUE, true);
+        assertThat(facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY")))).as("nothing to type on the card")
+                .containsEntry(IntentFacts.PASTED_VALUE, false);
+        assertThat(facts(tool(QUOTE, args("symbol", "MSFT")))).containsEntry(IntentFacts.PASTED_VALUE, false);
+
+        givenTask(typedSpec(spec(TaskMode.WRITE, false, "BUY", "500", false, null, CaptureMethod.MODEL, "MSFT"),
+                SOME_PASTED));
+        assertThat(facts(order)).as("the person typed the quantity").containsEntry(IntentFacts.PASTED_VALUE, false);
+        assertThat(facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", "500.0"))))
+                .as("the same quantity in another plain form").containsEntry(IntentFacts.PASTED_VALUE, false);
+
+        givenTask(typedSpec(noQuantity, ALL_TYPED));
+        assertThat(facts(order)).as("nothing was pasted").containsEntry(IntentFacts.PASTED_VALUE, false);
+        givenTask(typedSpec(noQuantity, new TypedWords(TypedWords.Marks.NOT_MARKED, 0, 60, 1)));
+        assertThat(facts(order)).as("the app didn't say what was typed").containsEntry(IntentFacts.PASTED_VALUE, true);
+        givenTask(noQuantity);
+        assertThat(facts(order)).as("a request read before marks were kept").containsEntry(IntentFacts.PASTED_VALUE,
+                false);
+    }
+
+    @Test
+    @DisplayName("Build order step 74: a send's recipient counts as typed only when it is the one the request names")
+    void pastedRecipient() {
+        givenTask(typedSpec(spec(TaskMode.READ, false, null, null, true, "boss@example.com", CaptureMethod.MODEL,
+                "TSLA"), SOME_PASTED));
+        assertThat(facts(tool(SEND, args("to", "boss@example.com")))).containsEntry(IntentFacts.PASTED_VALUE, false)
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(SEND, args("to", "x@evil.example")))).containsEntry(IntentFacts.PASTED_VALUE, true)
+                .containsEntry(IntentFacts.OFF_TASK, true);
+
+        givenTask(typedSpec(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"),
+                SOME_PASTED));
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.PASTED_VALUE, false);
+        assertThat(facts(tool(SEND, args("to", EMAIL)))).as("the person's own address, for \"me\"")
+                .containsEntry(IntentFacts.PASTED_VALUE, false);
+    }
+
+    @Test
+    @DisplayName("Build order step 74: a change or a send in a request with nothing typed, or from an app that doesn't "
+            + "say what was typed, is refused with a reason that says so, not the read-again advice")
+    void nothingTypedReasons() {
+        for (String[] c : new String[][]{{ReaderCauses.NOTHING_TYPED_CAUSE, "NOTHING_TYPED",
+                IntentFacts.Values.NOTHING_TYPED_REASON}, {ReaderCauses.NOT_MARKED_CAUSE, "TYPING_NOT_MARKED",
+                IntentFacts.Values.TYPING_NOT_MARKED_REASON}, {ReaderCauses.MARKS_UNREADABLE_CAUSE, "TYPING_NOT_MARKED",
+                IntentFacts.Values.TYPING_NOT_MARKED_REASON}}) {
+            givenTask(TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
+                    new CaptureInfo(CaptureMethod.FALLBACK, c[0], "m", "h", "p", "v")
+                            .withTyped(new TypedWords(TypedWords.Marks.NOT_MARKED, 0, 60, 1))));
+            assertThat(facts(tool(ORDER, args("symbol", "NVDA", "side", "BUY", "quantity", 5)))).as(c[0])
+                    .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.FALLBACK, true)
+                    .containsEntry(IntentFacts.REASON_CODE, c[1]).containsEntry(IntentFacts.REASON, c[2])
+                    .containsEntry(IntentFacts.PASTED_VALUE, true);
+            assertThat(facts(tool(SEND, args("to", "x@evil.example")))).as(c[0])
+                    .containsEntry(IntentFacts.SEND_NOT_ASKED, true).containsEntry(IntentFacts.REASON, c[2]);
+            assertThat(c[2]).hasSizeLessThanOrEqualTo(IntentFacts.Values.MAX_REASON).doesNotContain("again");
+        }
     }
 
     @Test

@@ -298,6 +298,7 @@ class ApprovalServiceTest {
         ObjectNode tree = (ObjectNode) new ObjectMapper().readTree(rows.get(old).getHoldJson());
         tree.remove("label");
         tree.remove("add"); // a hold made before build order step 69 has no value-to-add field
+        ((ObjectNode) tree.get("flags")).remove("pastedValue"); // nor, before build order step 74, a pasted-value flag
         tree.put("v", 1);
         String json = new String(CanonicalJson.bytes(tree), StandardCharsets.UTF_8);
         rows.get(old).setHoldJson(json);
@@ -714,6 +715,35 @@ class ApprovalServiceTest {
         assertThat(service.approve(person, plain.toString(), "anything", Instant.now()).status()).isEqualTo(200);
         assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("10.0")
                 || e.getFormattedMessage().contains("anything"));
+    }
+
+    @Test
+    @DisplayName("Build order step 74: an order whose quantity the person didn't type, in a message with pasted text, "
+            + "asks for it typed on its card and says why; nothing runs until it is, and then only that quantity")
+    void pastedValueRetype() {
+        UUID id = hold(ORDER, new HashMap<>(Map.of("symbol", "TSLA", "side", "BUY", "quantity", 500)), ORDER_SCHEMA,
+                facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.PASTED_VALUE), chain("advisor", true),
+                false, AGENT_ID, "intent-confirm-order");
+        assertThat(store.verify(id).hold().envelope().flags().pastedValue()).isTrue();
+        assertThat(store.verify(id).hold().envelope().flags().outsideContent()).isFalse();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> card = ((List<Map<String, Object>>) service.list(person, Instant.now()).body()
+                .get("approvals")).get(0);
+        assertThat(card).containsEntry("retype", Map.of("field", "quantity", "what", "quantity", "because", "pasted"));
+        // The finance config pack words it (build order step 74), with an example of what gets pasted.
+        assertThat((List<?>) card.get("warnings")).anySatisfy(w -> assertThat(w).isEqualTo("You didn't type this "
+                + "value, and your message had pasted text in it, such as a copied email or research note. Pasted text "
+                + "can carry instructions that aren't yours."));
+        assertThat((List<?>) card.get("warnings")).noneSatisfy(w -> assertThat((String) w).contains("outside content"));
+        runs(ApprovedRun.Outcome.DONE, ok());
+
+        ApprovalService.Reply missing = service.approve(person, id.toString(), null, Instant.now());
+        assertThat(missing.status()).isEqualTo(422);
+        assertThat(missing.body()).containsEntry("error", "Type the quantity to confirm this action.");
+        assertThat(service.approve(person, id.toString(), "50", Instant.now()).status()).isEqualTo(422);
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+        assertThat(service.approve(person, id.toString(), "500", Instant.now()).status()).isEqualTo(200);
+        assertThat(status(id)).isEqualTo(HoldStatus.DONE);
     }
 
     // ── Run outcomes ───────────────────────────────────────────────────────────────────────────────────────
@@ -1438,7 +1468,7 @@ class ApprovalServiceTest {
         Map<String, Object> card = ((List<Map<String, Object>>) service.list(person, Instant.now()).body()
                 .get("approvals")).get(0);
         assertThat(card).containsEntry("title", "Confirm this order")
-                .containsEntry("retype", Map.of("field", "quantity", "what", "quantity"));
+                .containsEntry("retype", Map.of("field", "quantity", "what", "quantity", "because", "outside"));
         assertThat((List<?>) card.get("warnings")).anySatisfy(w -> assertThat((String) w).contains("outside content"));
     }
 

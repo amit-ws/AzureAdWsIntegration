@@ -1,4 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.transport;
+import com.ws.wsAgenticSecurityGateway.intent.capture.SegmentMarks;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
@@ -27,12 +28,15 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
     static final String CONVERSATION_ID_HEADER = "X-WS-Conversation-Id";
     /** When the console received the person's message, epoch milliseconds (build order step 72). */
     static final String MESSAGE_AT_HEADER = "X-WS-Message-At";
+    /** Which of the person's words they typed and which they pasted (build order step 74). */
+    static final String UTTERANCE_MARKS_HEADER = SegmentMarks.HEADER;
 
     private static final Set<String> EXCLUDED_HEADERS = Set.of(
             "authorization", "cookie", "set-cookie",
             "proxy-authorization", "www-authenticate",
             // The person's words never go into the headers bag that policies and audit can read.
-            "x-ws-user-utterance", "x-ws-turn-id", "x-ws-finishes-turn", "x-ws-conversation-id", "x-ws-message-at"
+            "x-ws-user-utterance", "x-ws-turn-id", "x-ws-finishes-turn", "x-ws-conversation-id", "x-ws-message-at",
+            "x-ws-utterance-marks"
     );
 
     private final ClientAddress clientAddress;
@@ -88,6 +92,11 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
                     request.getHeader(USER_UTTERANCE_HEADER), request.getHeader(TURN_ID_HEADER));
             if (turnWords.status() != TurnWords.Status.ABSENT) {
                 ctx.put(RequestAttributeKeys.TURN_WORDS, turnWords);
+                // Build order step 74: what of the words was typed, as the console marked it; read with the words.
+                String marks = request.getHeader(UTTERANCE_MARKS_HEADER);
+                if (marks != null) {
+                    ctx.put(RequestAttributeKeys.UTTERANCE_MARKS, marks);
+                }
             }
         } catch (RuntimeException e) {
             log.warn("Could not read the person's-words headers: {}", e.getClass().getSimpleName());

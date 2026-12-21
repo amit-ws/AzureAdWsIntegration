@@ -11,9 +11,10 @@ import java.util.List;
  * <p>It deliberately holds no counts. When piece 9 runs an approved call it re-checks the call from scratch (fresh
  * task check, fresh facts), and that re-check reserves the step, the repeat count and any company room again.
  *
- * @param v          format version: 3 since build order step 69 (a hold may be a value to add); 2 since build order
- *                   step 35 (a hold records the label it was checked with); 1 before, readable but with no label
- *                   recorded
+ * @param v          format version: 4 since build order step 74 (its flags say whether the value to type on the card
+ *                   wasn't one the person typed); 3 since build order step 69 (a hold may be a value to add); 2 since
+ *                   build order step 35 (a hold records the label it was checked with); 1 before, readable but with no
+ *                   label recorded
  * @param id         the hold id
  * @param tenant     the task's tenant
  * @param task       the task the hold belongs to, as verified when the step was decided
@@ -88,8 +89,21 @@ public record HoldEnvelope(
     public record Call(String mac, String argsMac, String pdpMac) {
     }
 
+    /**
+     * What the approval card must show, and the step's effect.
+     *
+     * @param pastedValue build order step 74: the value the person types on the card (how many, who gets it) isn't one
+     *                    they typed, and their message had pasted text in it or its app didn't say what was typed;
+     *                    false in holds of formats 1 to 3
+     */
     public record Flags(boolean outsideContent, String outsideContentSource, boolean fallback, boolean budgetReached,
-                        boolean labelBroken, String effect) {
+                        boolean labelBroken, String effect, boolean pastedValue) {
+
+        /** Flags with no pasted value. */
+        public Flags(boolean outsideContent, String outsideContentSource, boolean fallback, boolean budgetReached,
+                     boolean labelBroken, String effect) {
+            this(outsideContent, outsideContentSource, fallback, budgetReached, labelBroken, effect, false);
+        }
     }
 
     /**

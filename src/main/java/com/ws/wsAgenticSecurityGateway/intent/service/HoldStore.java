@@ -57,8 +57,13 @@ import java.util.regex.Pattern;
 @Service
 public class HoldStore {
 
-    /** The sealed format written now: 3 since build order step 69 (a hold may be a value to add). */
-    static final int FORMAT_VERSION = 3;
+    /**
+     * The sealed format written now: 4 since build order step 74 (a hold's flags say whether the value to type on its
+     * card wasn't one the person typed, in a message with pasted text).
+     */
+    static final int FORMAT_VERSION = 4;
+    /** The format of build order step 69 (a hold may be a value to add): read as flagging no pasted value. */
+    static final int THIRD_FORMAT = 3;
     /** The format of build order step 35 (it records the label a step was checked with): read with no value to add. */
     static final int SECOND_FORMAT = 2;
     /** The first format: read the same way, with no label and no value to add. */
@@ -879,24 +884,35 @@ public class HoldStore {
     }
 
     /**
-     * The sealed record, read strictly. A format 1 hold (made before build order step 35) has no label field, and a
-     * format 1 or 2 hold (made before build order step 69) no value to add: each is read as one with none recorded,
-     * and every other field is read as strictly as ever.
+     * The sealed record, read strictly. A format 1 hold (made before build order step 35) has no label field, a format
+     * 1 or 2 hold (made before build order step 69) no value to add, and a hold of format 1 to 3 (made before build
+     * order step 74) no flag for a pasted value: each is read as one with none recorded, and every other field is read
+     * as strictly as ever.
      */
     static HoldEnvelope read(String json) throws java.io.IOException {
         com.fasterxml.jackson.databind.JsonNode tree = READER.readTree(json);
         if (tree instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.path("v").isInt()
-                && (o.get("v").intValue() == FIRST_FORMAT || o.get("v").intValue() == SECOND_FORMAT)) {
-            if (o.get("v").intValue() == FIRST_FORMAT) {
+                && (o.get("v").intValue() == FIRST_FORMAT || o.get("v").intValue() == SECOND_FORMAT
+                || o.get("v").intValue() == THIRD_FORMAT)) {
+            int v = o.get("v").intValue();
+            if (v == FIRST_FORMAT) {
                 if (o.has("label")) {
                     throw new java.io.IOException("a format 1 hold never records a label");
                 }
                 o.putNull("label");
             }
-            if (o.has("add")) {
-                throw new java.io.IOException("a format 1 or 2 hold never records a value to add");
+            if (v != THIRD_FORMAT) {
+                if (o.has("add")) {
+                    throw new java.io.IOException("a format 1 or 2 hold never records a value to add");
+                }
+                o.putNull("add");
             }
-            o.putNull("add");
+            if (o.get("flags") instanceof com.fasterxml.jackson.databind.node.ObjectNode flags) {
+                if (flags.has("pastedValue")) {
+                    throw new java.io.IOException("a hold of format 1 to 3 never flags a pasted value");
+                }
+                flags.put("pastedValue", false);
+            }
             return READER.treeToValue(o, HoldEnvelope.class);
         }
         return READER.readValue(json, HoldEnvelope.class);
@@ -909,8 +925,8 @@ public class HoldStore {
      */
     private static StoredHold sealedView(UUID id, HoldEnvelope env, HoldStatus status, String statusReason,
                                          long approvalTtlSeconds) {
-        if ((env.v() != FORMAT_VERSION && env.v() != SECOND_FORMAT && env.v() != FIRST_FORMAT)
-                || !id.toString().equals(env.id())) {
+        if ((env.v() != FORMAT_VERSION && env.v() != THIRD_FORMAT && env.v() != SECOND_FORMAT
+                && env.v() != FIRST_FORMAT) || !id.toString().equals(env.id())) {
             throw new IllegalArgumentException("not this hold");
         }
         if (env.label() != null && (env.v() == FIRST_FORMAT || !isUuid(env.label().id())

@@ -1444,7 +1444,8 @@ public class ApprovalService {
 
     /**
      * Null when no re-typing is needed or it matches; otherwise why not. A flagged order or send (outside content was
-     * read, or the request couldn't be read with confidence) needs the person to type its amount or recipient.
+     * read, the request couldn't be read with confidence, or, since build order step 74, the value isn't one the person
+     * typed in a message with pasted text in it) needs the person to type its amount or recipient.
      */
     private Reply retype(ApprovalGuard.Person p, Owned o, String answer, Prepared r, String retyped,
                          TaskEnvelope task) {
@@ -1470,8 +1471,18 @@ public class ApprovalService {
     }
 
     private static boolean needsRetype(HoldEnvelope env) {
-        return env.flags() != null && (env.flags().outsideContent() || env.flags().fallback())
+        return env.flags() != null
+                && (env.flags().outsideContent() || env.flags().fallback() || env.flags().pastedValue())
                 && env.retypeArg() != null;
+    }
+
+    /**
+     * Why the card asks the person to type its value (build order step 74), for the page to say so: {@code pasted} when
+     * the value isn't one they typed in a message with pasted text in it, else {@code outside} after outside content
+     * was read, else {@code unread} when the request couldn't be read with confidence.
+     */
+    static String retypeBecause(HoldEnvelope.Flags f) {
+        return f.pastedValue() ? "pasted" : f.outsideContent() ? "outside" : "unread";
     }
 
     private static String retypeWhat(String effect) {
@@ -1534,6 +1545,7 @@ public class ApprovalService {
             retype = new LinkedHashMap<>();
             retype.put("field", env.retypeArg());
             retype.put("what", retypeWhat(env.flags().effect()));
+            retype.put("because", retypeBecause(env.flags()));
         }
         card.put("retype", retype);
         card.put("answers", question ? List.of("continue", "stop") : List.of("approve", "reject"));
@@ -1757,6 +1769,9 @@ public class ApprovalService {
         HoldEnvelope.Flags f = env.flags();
         if (f == null) {
             return out;
+        }
+        if (f.pastedValue()) {
+            out.add(w.text(WordingKey.CARD_PASTED_VALUE)); // build order step 74
         }
         if (f.outsideContent()) {
             out.add(w.text(WordingKey.CARD_OUTSIDE_CONTENT));

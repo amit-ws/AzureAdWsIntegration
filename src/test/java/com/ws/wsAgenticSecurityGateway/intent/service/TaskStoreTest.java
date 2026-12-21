@@ -18,6 +18,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.model.TypedWords;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.BeforeEach;
@@ -1087,6 +1088,56 @@ class TaskStoreTest {
             sealAsTheGateway(row);
             assertThat(store.check(ref.id(), row.getTaskS256(), "sub-1", "https://idp.example/realms/r", "tenant-a",
                     NOW, false).result()).isEqualTo(TaskCheck.Result.EDITED);
+        }
+
+        @Test
+        @DisplayName("Build order step 74: a request keeps what of the person's message was typed, as counts, and reads "
+                + "it back; one stored before then reads with nothing about it and isn't taken for an edited one; "
+                + "counts of another shape are refused")
+        void typedKept() {
+            TaskSpec base = full();
+            TypedWords typed = new TypedWords(TypedWords.Marks.MARKED, 20, 40, 2);
+            TaskSpec spec = new TaskSpec(base.clauses(), base.excluded(), base.ceilings(), base.offer(),
+                    base.capture().withTyped(typed));
+            TaskRef ref = store.create(newTask("t74", ALL_WORDS, spec), NOW);
+            IntentTaskEntity row = rows.get(ref.id());
+            assertThat(row.getTaskJson())
+                    .contains("\"typed\":{\"marks\":\"MARKED\",\"pasted\":40,\"pastedParts\":2,\"typed\":20}")
+                    .doesNotContain("anyPasted");
+            TaskCheck c = check(ref);
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(c.task().envelope().task()).isEqualTo(spec);
+
+            TaskRef before = store.create(newTask("t74-old", ALL_WORDS, base), NOW);
+            IntentTaskEntity old = rows.get(before.id());
+            String older = old.getTaskJson().replace("\"typed\":null,", "");
+            assertThat(older).doesNotContain("\"typed\"");
+            old.setTaskJson(older);
+            old.setTaskS256(CanonicalJson.s256(older.getBytes(StandardCharsets.UTF_8)));
+            sealAsTheGateway(old);
+            TaskCheck o = store.check(before.id(), old.getTaskS256(), "sub-1", "https://idp.example/realms/r",
+                    "tenant-a", NOW, false);
+            assertThat(o.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(o.task().envelope().task().capture().typed()).isNull();
+            assertThat(old.getTaskJson()).as("the stored bytes are left as they were").isEqualTo(older);
+
+            for (String odd : List.of("\"typed\":{\"marks\":\"MARKED\",\"pasted\":40,\"pastedParts\":0,\"typed\":20}",
+                    "\"typed\":{\"marks\":\"NOT_MARKED\",\"pasted\":40,\"pastedParts\":1,\"typed\":20}",
+                    "\"typed\":{\"marks\":\"SOMETIMES\",\"pasted\":40,\"pastedParts\":1,\"typed\":20}",
+                    "\"typed\":\"all\"")) {
+                String edited = row.getTaskJson().replace(
+                        "\"typed\":{\"marks\":\"MARKED\",\"pasted\":40,\"pastedParts\":2,\"typed\":20}", odd);
+                IntentTaskEntity copy = rows.get(ref.id());
+                String kept = copy.getTaskJson();
+                copy.setTaskJson(edited);
+                copy.setTaskS256(CanonicalJson.s256(edited.getBytes(StandardCharsets.UTF_8)));
+                sealAsTheGateway(copy);
+                assertThat(store.check(ref.id(), copy.getTaskS256(), "sub-1", "https://idp.example/realms/r",
+                        "tenant-a", NOW, false).result()).as(odd).isEqualTo(TaskCheck.Result.EDITED);
+                copy.setTaskJson(kept);
+                copy.setTaskS256(CanonicalJson.s256(kept.getBytes(StandardCharsets.UTF_8)));
+                sealAsTheGateway(copy);
+            }
         }
 
         @Test

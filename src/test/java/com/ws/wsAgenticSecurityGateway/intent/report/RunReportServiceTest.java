@@ -529,6 +529,135 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("Build order step 74: a step whose value to confirm wasn't typed by the person, in a message with "
+            + "pasted text, is marked; its card asked for it when the step waited for the person")
+    void pastedValueMarked() throws IOException {
+        for (boolean pasted : new boolean[]{true, false}) {
+            Stored s = stored("on-order-held");
+            for (GatewayAuditLog r : s.byCorrelation()) {
+                JsonNode attrs = r.getRequestPayload() == null ? null : r.getRequestPayload().get("customAttributes");
+                if (attrs instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.has("intentReason")) {
+                    o.put("intentPastedValue", pasted);
+                }
+            }
+            given(run("WATCH"), s);
+            Map<String, Object> held = step(service.report(run("WATCH")), "corr-02-order");
+            assertThat(held).containsEntry("pastedValue", pasted);
+            assertThat(held.get("pastedText")).isEqualTo(pasted ? "The quantity wasn't one the person typed, and "
+                    + "their message had pasted text in it, so its card asked them to type it." : null);
+        }
+        assertThat(RunTexts.pastedValue(true, "SEND", "DENY", "MARKED"))
+                .isEqualTo("The recipient wasn't one the person typed, and their message had pasted text in it.");
+        assertThat(RunTexts.pastedValue(true, "SEND", "DENY", null)).as("a request that kept nothing about it")
+                .isEqualTo("The recipient wasn't one the person typed, and their message had pasted text in it.");
+        assertThat(RunTexts.pastedValue(false, "SEND", "DENY", "MARKED")).isNull();
+        // An app that didn't mark what was typed: the message wasn't pasted, it only counted as pasted.
+        assertThat(RunTexts.pastedValue(true, "WRITE", "DENY", "NOT_MARKED")).isEqualTo("The quantity wasn't one "
+                + "the person typed: the app didn't say what the person typed, so the whole message counted as pasted "
+                + "text.");
+        assertThat(RunTexts.pastedValue(true, "SEND", "REQUIRE_APPROVAL", "UNREADABLE")).isEqualTo("The recipient "
+                + "wasn't one the person typed: the app's marks of what the person typed couldn't be read, so the whole "
+                + "message counted as pasted text. Its card asked them to type it.");
+        assertThat(RunTexts.pastedValue(false, "WRITE", "DENY", "NOT_MARKED")).isNull();
+    }
+
+    @Test
+    @DisplayName("Build order step 74: a step's line says why its value counts as not typed, by the request's marks: "
+            + "pasted text in a marked message, or an app that didn't say what was typed")
+    void pastedLineFollowsTheMarks() throws IOException {
+        String[][] cases = {
+                {"{\"marks\":\"MARKED\",\"pasted\":40,\"pastedParts\":1,\"typed\":20}",
+                        "The quantity wasn't one the person typed, and their message had pasted text in it, so its "
+                                + "card asked them to type it."},
+                {"{\"marks\":\"NOT_MARKED\",\"pasted\":30,\"pastedParts\":1,\"typed\":0}",
+                        "The quantity wasn't one the person typed: the app didn't say what the person typed, so the "
+                                + "whole message counted as pasted text. Its card asked them to type it."}};
+        for (String[] c : cases) {
+            Stored s = stored("on-order-held");
+            for (GatewayAuditLog r : s.byCorrelation()) {
+                JsonNode attrs = r.getRequestPayload() == null ? null : r.getRequestPayload().get("customAttributes");
+                if (attrs instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.has("intentReason")) {
+                    o.put("intentPastedValue", true);
+                }
+            }
+            given(run("WATCH"), s);
+            String json = typedJson(c[0]);
+            IntentTaskRepository.SealView view = mock(IntentTaskRepository.SealView.class);
+            when(view.getTaskJson()).thenReturn(json);
+            when(view.getTaskS256()).thenReturn(com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json));
+            when(view.getKeyId()).thenReturn(SEAL_KEY);
+            when(tasks.findSeal(TASK, TENANT)).thenReturn(Optional.of(view));
+            Map<String, Object> held = step(service.report(run("WATCH")), "corr-02-order");
+            assertThat(held.get("pastedText")).as(c[0]).isEqualTo(c[1]);
+        }
+    }
+
+    private static String typedJson(String typed) {
+        return sealedJson(null).replace("\"task\":{\"clauses\"", "\"task\":{\"capture\":{\"typed\":" + typed
+                + "},\"clauses\"");
+    }
+
+    private static Map<String, Object> typedOf(String json) {
+        return RunReportService.typed(json, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json));
+    }
+
+    @Test
+    @DisplayName("Build order step 74: the run's request says what of the person's message was typed, in counts and a "
+            + "line, never words; nothing when all of it was typed or the request kept nothing about it")
+    void typedShown() {
+        assertThat(typedOf(typedJson("{\"marks\":\"MARKED\",\"pasted\":40,\"pastedParts\":2,\"typed\":20}")))
+                .containsEntry("marks", "MARKED").containsEntry("typed", 20).containsEntry("pasted", 40)
+                .containsEntry("pastedParts", 2).containsEntry("text", "Only the typed part of the message (20 "
+                        + "characters) was read for the request. 2 pasted parts (40 characters) informed the "
+                        + "assistant but decided nothing.");
+        assertThat(typedOf(typedJson("{\"marks\":\"MARKED\",\"pasted\":1,\"pastedParts\":1,\"typed\":1}")))
+                .containsEntry("text", "Only the typed part of the message (1 character) was read for the request. "
+                        + "1 pasted part (1 character) informed the assistant but decided nothing.");
+        assertThat(typedOf(typedJson("{\"marks\":\"MARKED\",\"pasted\":30,\"pastedParts\":1,\"typed\":0}")))
+                .containsEntry("text", "Nothing in the message was typed: all 30 characters were pasted, so they "
+                        + "informed the assistant but decided nothing.");
+        assertThat(typedOf(typedJson("{\"marks\":\"NOT_MARKED\",\"pasted\":30,\"pastedParts\":1,\"typed\":0}")))
+                .containsEntry("text", "The app didn't say what the person typed, so the whole message counted as "
+                        + "pasted text: it informed the assistant but decided nothing.");
+        assertThat(typedOf(typedJson("{\"marks\":\"UNREADABLE\",\"pasted\":30,\"pastedParts\":1,\"typed\":0}")))
+                .extractingByKey("text").asString().startsWith("The app's marks of what the person typed couldn't be read");
+        assertThat(typedOf(typedJson("{\"marks\":\"MARKED\",\"pasted\":0,\"pastedParts\":0,\"typed\":20}")))
+                .as("all typed").containsEntry("text", null);
+        assertThat(typedOf(sealedJson(null))).as("a request read before marks were kept").isNull();
+        assertThat(typedOf(typedJson("null"))).isNull();
+        for (String odd : List.of("{\"marks\":\"<b>X</b>\",\"pasted\":1,\"pastedParts\":1,\"typed\":1}",
+                "{\"marks\":\"MARKED\",\"pasted\":\"1\",\"pastedParts\":1,\"typed\":1}",
+                "{\"marks\":\"MARKED\",\"pasted\":-1,\"pastedParts\":1,\"typed\":1}",
+                "{\"marks\":\"MARKED\",\"pasted\":1.5,\"pastedParts\":1,\"typed\":1}",
+                "{\"marks\":\"MARKED\",\"pastedParts\":1,\"typed\":1}")) {
+            assertThat(typedOf(typedJson(odd))).as(odd).isNull();
+        }
+        String json = typedJson("{\"marks\":\"MARKED\",\"pasted\":40,\"pastedParts\":2,\"typed\":20}");
+        assertThat(RunReportService.typed(json, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json
+                + " "))).as("bytes that no longer match their fingerprint").isNull();
+    }
+
+    @Test
+    @DisplayName("Build order step 74: the report carries what was typed under the request, from the same stored "
+            + "request as its seal, read once")
+    void typedInReport() throws IOException {
+        given(run("ON"), stored("on-lookup-sent"));
+        String json = typedJson("{\"marks\":\"MARKED\",\"pasted\":40,\"pastedParts\":2,\"typed\":20}");
+        IntentTaskRepository.SealView view = mock(IntentTaskRepository.SealView.class);
+        when(view.getTaskJson()).thenReturn(json);
+        when(view.getTaskS256()).thenReturn(com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json));
+        when(view.getKeyId()).thenReturn(SEAL_KEY);
+        when(tasks.findSeal(TASK, TENANT)).thenReturn(Optional.of(view));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> request = (Map<String, Object>) service.report(run("ON")).get("request");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> typed = (Map<String, Object>) request.get("typed");
+        assertThat(typed).containsEntry("pastedParts", 2);
+        assertThat(request.get("seal")).isNotNull();
+        verify(tasks, org.mockito.Mockito.times(1)).findSeal(TASK, TENANT);
+    }
+
+    @Test
     @DisplayName("a refused step no intent rule decided gets the code the person's step list and the Audit page use "
             + "(build order step 52): an administrator's policy, no policy, a check that couldn't finish; an allowed "
             + "step and an earlier answer get none")

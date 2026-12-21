@@ -395,7 +395,12 @@ public class RunReportService {
         String state = RunTexts.stateOfRun(run.getModeAtStart());
         out.put("heading", "off".equals(state) ? RunTexts.OFF_HEADING : null);
         Map<String, Object> requestSection = requestView(run, request);
-        requestSection.put("seal", sealOf(run, tenant));
+        Optional<IntentTaskRepository.SealView> sealed = sealedRequest(run, tenant);
+        requestSection.put("seal", sealed.map(row -> sealOf(row, tenant)).orElse(null));
+        // Build order step 74: what of the person's message they typed, from the same stored request.
+        Map<String, Object> typedSection = sealed.map(row -> typed(row.getTaskJson(), row.getTaskS256())).orElse(null);
+        requestSection.put("typed", typedSection);
+        String marks = typedSection == null ? null : (String) typedSection.get("marks");
         out.put("request", requestSection);
         // Step 23: what stopped the request, if something did (its first stop record).
         out.put("stop", byRun.stream().filter(r -> r.getEventType() == AuditEventType.INTENT_TASK_STOPPED).findFirst()
@@ -437,7 +442,7 @@ public class RunReportService {
         Map<String, List<Map<String, Object>>> previewed = previewed(tenant, steps);
         List<Map<String, Object>> shownSteps = new ArrayList<>();
         for (RunSteps.Step s : steps) {
-            Map<String, Object> view = stepView(s, processed);
+            Map<String, Object> view = stepView(s, processed, marks);
             // What a label in preview would have done with the step (build order step 42); only recorded, never
             // enforced. Empty when no label in preview applied to it.
             view.put("previews", s.correlation() == null ? List.of()
@@ -588,17 +593,69 @@ public class RunReportService {
     }
 
     /**
-     * Build order step 65: what the run's request was sealed with: who made it, the door and conversation it came
-     * through, the form it was read with, its fingerprint and the key that sealed it. Null when the run has no request
-     * or it can't be read now. Never the person's words or the request's values.
+     * The run's stored request (its sealed bytes, their fingerprint and key), read once for its report; empty when the
+     * run has no request or it can't be read now, and the report then says nothing about its seal or what was typed.
      */
-    private Map<String, Object> sealOf(IntentRunEntity run, String tenant) {
+    private Optional<IntentTaskRepository.SealView> sealedRequest(IntentRunEntity run, String tenant) {
         if (run.getTaskId() == null || tenant == null) {
-            return null;
+            return Optional.empty();
         }
         try {
-            return tasks.findSeal(run.getTaskId(), tenant).map(row -> seal(row.getTaskJson(), row.getTaskS256(),
-                    row.getKeyId(), id -> doorNameById(tenant, id))).orElse(null);
+            return tasks.findSeal(run.getTaskId(), tenant);
+        } catch (RuntimeException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Build order step 74: what of a request's message was typed, as its run's report shows it: counts and a line, never
+     * words. Read only from stored bytes that still match their fingerprint, and only counts of the shape the gateway
+     * writes. Null otherwise, and for a request read before typed text was marked.
+     */
+    static Map<String, Object> typed(String json, String s256) {
+        if (json == null || s256 == null || !CanonicalJson.s256(json).equals(s256)) {
+            return null;
+        }
+        JsonNode t;
+        try {
+            JsonNode envelope = SEAL_READER.readTree(json);
+            t = envelope == null ? null : envelope.path("task").path("capture").path("typed");
+        } catch (Exception e) {
+            return null;
+        }
+        if (t == null || !t.isObject() || !t.path("marks").isTextual() || !t.path("typed").canConvertToInt()
+                || !t.path("pasted").canConvertToInt() || !t.path("pastedParts").canConvertToInt()
+                || !t.path("typed").isIntegralNumber() || !t.path("pasted").isIntegralNumber()
+                || !t.path("pastedParts").isIntegralNumber()) {
+            return null;
+        }
+        String marks = t.get("marks").asText();
+        if (!List.of("MARKED", "NOT_MARKED", "UNREADABLE").contains(marks)) {
+            return null;
+        }
+        int typed = t.get("typed").asInt();
+        int pasted = t.get("pasted").asInt();
+        int parts = t.get("pastedParts").asInt();
+        if (typed < 0 || pasted < 0 || parts < 0) {
+            return null;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("marks", marks);
+        m.put("typed", typed);
+        m.put("pasted", pasted);
+        m.put("pastedParts", parts);
+        m.put("text", RunTexts.typedLine(marks, typed, pasted, parts));
+        return m;
+    }
+
+    /**
+     * Build order step 65: what the run's request was sealed with: who made it, the door and conversation it came
+     * through, the form it was read with, its fingerprint and the key that sealed it. Never the person's words or the
+     * request's values.
+     */
+    private Map<String, Object> sealOf(IntentTaskRepository.SealView row, String tenant) {
+        try {
+            return seal(row.getTaskJson(), row.getTaskS256(), row.getKeyId(), id -> doorNameById(tenant, id));
         } catch (RuntimeException e) {
             return null; // the report still shows the run; it says nothing about the seal
         }
@@ -863,7 +920,7 @@ public class RunReportService {
         return out;
     }
 
-    private Map<String, Object> stepView(RunSteps.Step s, Set<String> processed) {
+    private Map<String, Object> stepView(RunSteps.Step s, Set<String> processed, String marks) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("at", s.at() != null ? instant(s.at()).toString() : null);
         // Build order step 22: the dashboard opens a step's own records by the correlation id in its records block;
@@ -893,6 +950,9 @@ public class RunReportService {
         m.put("excerpt", values.excerpt());
         Map<String, Object> words = shownWords(s);
         m.put("effect", words.get("effect"));
+        // Build order step 74: the value the person confirmed on its card wasn't one they typed (pasted text).
+        m.put("pastedValue", s.pastedValue());
+        m.put("pastedText", RunTexts.pastedValue(s.pastedValue(), s.effect(), s.decision(), marks));
         // The label that decided the step and its version then (build order step 35), so a reader can tell which
         // review of the tool decided it. Null when no label applied or the step's records don't say.
         m.put("labelId", s.labelId() != null ? s.labelId().toString() : null);

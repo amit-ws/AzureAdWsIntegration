@@ -380,6 +380,60 @@ final class RunTexts {
     static final String FINISHES_UNKNOWN_RUN = "This turn finished the answer of an earlier request, with the result "
             + "of an action the person approved there.";
 
+    /**
+     * Build order step 74: a step whose value to confirm (how many, who gets it) wasn't typed by the person: which value,
+     * by what the step does, why it counts as not typed (the message had pasted text in it, or the app didn't say what
+     * was typed, as the request's marks say), and, when the step waited for the person, that its card asked them to
+     * type it. Null for any other step.
+     */
+    static String pastedValue(boolean pasted, String effect, String decision, String marks) {
+        if (!pasted) {
+            return null;
+        }
+        String what = "SEND".equals(effect) ? "The recipient" : "WRITE".equals(effect) ? "The quantity" : "The value";
+        boolean card = "REQUIRE_APPROVAL".equals(decision);
+        String whole = switch (marks == null ? "" : marks) {
+            case "NOT_MARKED" -> "the app didn't say what the person typed";
+            case "UNREADABLE" -> "the app's marks of what the person typed couldn't be read";
+            default -> null;
+        };
+        if (whole != null) {
+            return what + " wasn't one the person typed: " + whole + ", so the whole message counted as pasted text."
+                    + (card ? " Its card asked them to type it." : "");
+        }
+        return what + " wasn't one the person typed, and their message had pasted text in it"
+                + (card ? ", so its card asked them to type it." : ".");
+    }
+
+    /**
+     * Build order step 74: what of the person's message was typed, for a run's request: a line when some of it counts
+     * as pasted, null when all of it was typed (or the request kept nothing about it).
+     */
+    static String typedLine(String marks, int typed, int pasted, int parts) {
+        if ("NOT_MARKED".equals(marks)) {
+            return "The app didn't say what the person typed, so the whole message counted as pasted text: it "
+                    + "informed the assistant but decided nothing.";
+        }
+        if ("UNREADABLE".equals(marks)) {
+            return "The app's marks of what the person typed couldn't be read, so the whole message counted as pasted "
+                    + "text: it informed the assistant but decided nothing.";
+        }
+        if (!"MARKED".equals(marks) || pasted <= 0) {
+            return null;
+        }
+        if (typed == 0) {
+            return "Nothing in the message was typed: all " + count(pasted, "character") + " were pasted, so they "
+                    + "informed the assistant but decided nothing.";
+        }
+        return "Only the typed part of the message (" + count(typed, "character") + ") was read for the request. "
+                + count(parts, "pasted part") + " (" + count(pasted, "character") + ") informed the assistant but "
+                + "decided nothing.";
+    }
+
+    private static String count(int n, String one) {
+        return n + " " + one + (n == 1 ? "" : "s");
+    }
+
     /** A hold, in a line. */
     static String hold(RunSteps.Hold hold) {
         if (hold == null) {

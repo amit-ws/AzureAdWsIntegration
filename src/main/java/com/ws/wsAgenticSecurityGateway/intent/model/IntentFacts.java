@@ -131,6 +131,13 @@ public final class IntentFacts {
      * looked up silently or refused. Never true for a change or a send.
      */
     public static final String ADD_OFFERED = "intentAddOffered";
+    /**
+     * The value the person confirms on the step's card (how many, for a change; who gets it, for a send) isn't one they
+     * typed, and their message had pasted text in it or came from an app that didn't say what was typed (build order
+     * step 74). Pasted text decides nothing, so such a value runs only once the person types it on the card. False for
+     * a request read before typed text was marked.
+     */
+    public static final String PASTED_VALUE = "intentPastedValue";
 
     private static final Set<String> NAMES = readNames();
 
@@ -179,6 +186,22 @@ public final class IntentFacts {
          */
         public static final String NOT_SET_UP_REASON = "this app isn't set up to read requests like yours yet, so "
                 + "nothing can be changed or sent for it until an administrator sets it up";
+
+        /**
+         * {@link IntentFacts#REASON} in place of {@link #FALLBACK_REASON} when nothing in the person's message was typed
+         * (build order step 74): pasted text informs the assistant but asks for nothing, so sending it again won't help;
+         * the person is told to type what they want done.
+         */
+        public static final String NOTHING_TYPED_REASON = "nothing in your message was typed, and pasted text can't ask "
+                + "for anything, so nothing can be changed or sent for it; type what you want done";
+
+        /**
+         * {@link IntentFacts#REASON} in place of {@link #FALLBACK_REASON} when the app the request came from doesn't say
+         * which words the person typed (build order step 74): the whole message counts as pasted, so sending it again
+         * won't help until the app does.
+         */
+        public static final String TYPING_NOT_MARKED_REASON = "the app this request came from doesn't say which words "
+                + "you typed, so nothing can be changed or sent for it until it does";
 
         private Values() {
         }

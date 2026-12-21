@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.protocol.a2a.inbound;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.ToolCallOrchestrator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.intent.capture.SegmentMarks;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.reply.A2aReply;
@@ -52,6 +53,8 @@ final class A2aMessageMapper {
     /** Message-metadata keys carrying the console's conversation and its message's time (build order step 72). */
     static final String CONVERSATION_ID_KEY = "conversationId";
     static final String MESSAGE_AT_KEY = "messageAt";
+    /** Message-metadata key carrying which of the person's words they typed and which they pasted (step 74). */
+    static final String UTTERANCE_MARKS_KEY = SegmentMarks.METADATA_KEY;
 
     /** Turns a data part's value into the plain maps, lists and values the SDK writes. */
     private static final ObjectMapper DATA_JSON = new ObjectMapper();
@@ -114,6 +117,16 @@ final class A2aMessageMapper {
     static Long messageAt(MessageSendParams params) {
         Map<String, Object> messageMeta = params.message() != null ? params.message().metadata() : null;
         return TurnWords.messageAt(metaValue(messageMeta, MESSAGE_AT_KEY));
+    }
+
+    /**
+     * Build order step 74: which of the person's words they typed and which they pasted, from the message metadata, as
+     * sent (read with the words by the front door, which counts anything unreadable as pasted). Null when absent.
+     * Never added to the skill arguments.
+     */
+    static Object utteranceMarks(MessageSendParams params) {
+        Map<String, Object> messageMeta = params.message() != null ? params.message().metadata() : null;
+        return metaValue(messageMeta, UTTERANCE_MARKS_KEY);
     }
 
     /** The target skill name from the message metadata (then the params metadata), or {@code null} if unnamed. */

@@ -102,6 +102,12 @@ public final class RequestAttributeKeys {
     public static final String MESSAGE_AT = "intentMessageAt";
 
     /**
+     * Build order step 74: which of the person's words they typed and which they pasted, as the app sent the marks (a
+     * {@code String}, unread). Read only by the front-door binder; never put into policy context, arguments or audit.
+     */
+    public static final String UTTERANCE_MARKS = "intentUtteranceMarks";
+
+    /**
      * The tenant the door decided for this request from its verified sign-in (M0b, step 4; TenantResolver). The
      * step reads it first, so every record of the step is filed under the tenant the sign-in belongs to.
      */

@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.protocol.a2a.inbound;
 
+import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.security.ClientAddress;
@@ -33,5 +34,26 @@ class A2aRequestContextFactoryTenantTest {
         req.addHeader("X-WS-Tenant", "named.by.header");
         RequestContext rc = A2aRequestContextFactory.from(req, ClientAddress.loopbackOnly(), null, WorkloadIdentity.ANONYMOUS);
         assertThat(rc.attributes().get(RequestAttributeKeys.TENANT)).isNull();
+    }
+
+    @Test
+    @DisplayName("build order step 74: the marks of what the person typed ride beside their words, as sent; without "
+            + "words they aren't kept")
+    void marksWithWords() {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/a2a");
+        String turn = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
+        TurnWords words = TurnWords.fromValues("share me tesla news", turn);
+        RequestContext rc = A2aRequestContextFactory.from(req, ClientAddress.loopbackOnly(), null,
+                WorkloadIdentity.ANONYMOUS, words, turn, null, null, null, "v1:t19");
+        assertThat(rc.attributes().get(RequestAttributeKeys.UTTERANCE_MARKS)).isEqualTo("v1:t19");
+        assertThat(rc.attributes().get(RequestAttributeKeys.TURN_WORDS)).isEqualTo(words);
+
+        RequestContext unmarked = A2aRequestContextFactory.from(req, ClientAddress.loopbackOnly(), null,
+                WorkloadIdentity.ANONYMOUS, words, turn, null, null, null, null);
+        assertThat(unmarked.attributes().get(RequestAttributeKeys.UTTERANCE_MARKS)).isNull();
+
+        RequestContext noWords = A2aRequestContextFactory.from(req, ClientAddress.loopbackOnly(), null,
+                WorkloadIdentity.ANONYMOUS, null, turn, null, null, null, "v1:t19");
+        assertThat(noWords.attributes().get(RequestAttributeKeys.UTTERANCE_MARKS)).isNull();
     }
 }

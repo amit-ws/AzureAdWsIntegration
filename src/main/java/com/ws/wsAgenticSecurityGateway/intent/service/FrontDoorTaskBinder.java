@@ -3,23 +3,24 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
+import com.ws.wsAgenticSecurityGateway.intent.capture.SegmentMarks;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.door.NewerMessage;
-import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
-import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
-import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
-import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
-import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
+import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
 import com.ws.wsAgenticSecurityGateway.intent.run.FrontDoorTokens;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunService;
 import com.ws.wsAgenticSecurityGateway.orchestration.InFlightRequestRegistry;
@@ -324,7 +325,10 @@ public class FrontDoorTaskBinder {
             // As many values as the door's config pack lets one request name (build order step 62).
             DoorLimits doorLimits = kf != null ? kf.limitsForDoor(tenant, azp) : null;
             int namedMost = doorLimits != null ? doorLimits.namedMost() : 0;
-            IntentCaptureService.CaptureResult captured = captureService.capture(words.words(), forms, doorKinds,
+            // Build order step 74: only what the person typed is read; pasted parts are blanked, and a message the
+            // app didn't mark counts as pasted throughout.
+            SegmentMarks marks = SegmentMarks.read(attrs.get(RequestAttributeKeys.UTTERANCE_MARKS), words.words());
+            IntentCaptureService.CaptureResult captured = captureService.captureTyped(marks, forms, doorKinds,
                     namedMost);
             long captureMs = Math.max(0L, (System.nanoTime() - captureStart) / 1_000_000L);
             IntentMode capturedIn = hop.stepMode().mode();

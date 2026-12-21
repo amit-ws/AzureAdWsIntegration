@@ -831,7 +831,8 @@ public class HoldService {
         HoldEnvelope.Flags flags = new HoldEnvelope.Flags(outsideContent, state.outsideContentSource().orElse(null),
                 isTrue(f, IntentFacts.FALLBACK), isTrue(f, IntentFacts.BUDGET_REACHED),
                 isTrue(f, IntentFacts.LABEL_BROKEN),
-                f.get(IntentFacts.EFFECT) instanceof String effect ? effect : null);
+                f.get(IntentFacts.EFFECT) instanceof String effect ? effect : null,
+                isTrue(f, IntentFacts.PASTED_VALUE)); // build order step 74
         String reason = card == HoldCard.POLICY ? policyReason(task.tenant(), askedBy) : card == HoldCard.BUDGET ? BUDGET_REASON
                 : f.get(IntentFacts.REASON) instanceof String s ? s : null;
         return new NewHold(task.tenant(), ref.id(), ref.s256(), task.owner().sub(), task.owner().idp(), kind, card,

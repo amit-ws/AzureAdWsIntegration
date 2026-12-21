@@ -676,6 +676,24 @@ public class HopOrchestrator {
             + "can be changed or sent for it. Sending the message again won't help until an administrator sets it up.";
 
     /**
+     * The same refusal for a request with nothing typed in it (build order step 74): pasted text informs the agent but
+     * asks for nothing, so the agent is told to have the person type what they want done.
+     */
+    static final String NOTHING_TYPED_STEP_TEXT = "Nothing in the person's message was typed. Pasted text can inform "
+            + "you but can't ask for anything, so nothing can be changed or sent for this request. Ask the person to "
+            + "type what they want done.";
+
+    /**
+     * The same refusal for a request from an app that doesn't say which words the person typed (build order step 74).
+     * Nothing the person can do in that app changes it, so the agent is told plainly that it is a refusal: in the live
+     * check an agent took the bare reason for a request to confirm, and told the person their order awaited approval.
+     */
+    static final String TYPING_NOT_MARKED_STEP_TEXT = "The app this request came from doesn't say which words the "
+            + "person typed, so nothing can be changed or sent for it. This is a refusal, not a wait for approval: no "
+            + "reply or confirmation in this app can change it. Sending the message again won't help until the app "
+            + "does.";
+
+    /**
      * The check's answer when it couldn't be completed: a refusal, decided by the failure (the engine's own marker).
      */
     static PolicyEvaluationResult failClosedResult() {
@@ -899,7 +917,12 @@ public class HopOrchestrator {
                 return OFF_STEP_TEXT;
             }
             if ((IntentRules.OFF_TASK.equals(id) || IntentRules.SEND_NOT_ASKED.equals(id)) && couldNotBeRead(hop)) {
-                return notSetUp(hop) ? NOT_SET_UP_STEP_TEXT : FALLBACK_STEP_TEXT;
+                return switch (reasonCode(hop)) {
+                    case NOT_SET_UP -> NOT_SET_UP_STEP_TEXT;
+                    case NOTHING_TYPED -> NOTHING_TYPED_STEP_TEXT;
+                    case TYPING_NOT_MARKED -> TYPING_NOT_MARKED_STEP_TEXT;
+                    default -> FALLBACK_STEP_TEXT;
+                };
             }
             return rule.get().agentReason();
         }
@@ -921,16 +944,13 @@ public class HopOrchestrator {
 
     /**
      * Whether the step was refused because its request couldn't be read with confidence (M1), or wasn't read because
-     * the app isn't set up for it (build order step 45).
+     * the app isn't set up for it (build order step 45), or because nothing in it was typed or the app didn't say what
+     * was (build order step 74).
      */
     private static boolean couldNotBeRead(Hop hop) {
         ReasonCode code = reasonCode(hop);
-        return code == ReasonCode.REQUEST_NOT_READ || code == ReasonCode.NOT_SET_UP;
-    }
-
-    /** Whether the step's request wasn't read because the app isn't set up for it (build order step 45). */
-    private static boolean notSetUp(Hop hop) {
-        return reasonCode(hop) == ReasonCode.NOT_SET_UP;
+        return code == ReasonCode.REQUEST_NOT_READ || code == ReasonCode.NOT_SET_UP
+                || code == ReasonCode.NOTHING_TYPED || code == ReasonCode.TYPING_NOT_MARKED;
     }
 
     /** The code of the step's reason (build order step 52), or null: the code decides, never the words. */

@@ -84,6 +84,13 @@ public enum WordingKey {
     CARD_OUTSIDE_CONTENT("card-outside-content", Set.of(), false,
             "This was asked for after the assistant read outside content. Outside content can carry instructions "
                     + "that aren't yours."),
+    /**
+     * Build order step 74: the warning on a card whose value to confirm isn't one the person typed, in a message with
+     * pasted text in it (or from an app that doesn't say what was typed).
+     */
+    CARD_PASTED_VALUE("card-pasted-value", Set.of(), false,
+            "You didn't type this value, and your message had pasted text in it. Pasted text can carry instructions "
+                    + "that aren't yours."),
     /** The door's word for a request's steps: plural, and for one. Fills the call nouns of every other text. */
     CALLS("calls", Set.of(), true, "steps", "step"),
 

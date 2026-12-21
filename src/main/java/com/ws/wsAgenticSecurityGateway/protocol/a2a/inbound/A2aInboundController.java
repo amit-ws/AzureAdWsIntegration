@@ -196,7 +196,7 @@ public class A2aInboundController {
             RequestContext ctx = A2aRequestContextFactory.from(request, clientAddress, params.message(), identity,
                     A2aMessageMapper.turnWords(params), A2aMessageMapper.turnId(params),
                     A2aMessageMapper.finishesTurn(params), A2aMessageMapper.conversationId(params),
-                    A2aMessageMapper.messageAt(params));
+                    A2aMessageMapper.messageAt(params), A2aMessageMapper.utteranceMarks(params));
             Hop hop = new Hop(CapabilityType.SKILL, skillName, arguments, null, ctx);
 
             CapabilityResult result = hopOrchestrator.handle(hop);

@@ -41,6 +41,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
+import com.ws.wsAgenticSecurityGateway.intent.model.TypedWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TrustMarks;
@@ -788,7 +789,7 @@ public class IntentFactsService {
                         boolean unknownTool, boolean unmarked, boolean handover, OffTask off, boolean sendNotAsked,
                         boolean changeInResearch, boolean changeNotConfirmed, boolean anySend,
                         ValueScan.Result scan, boolean unlabelledValue, String loopKey, boolean marksOutsideContent,
-                        MessageScanner.Result carried, Clause.Mood mood) {
+                        MessageScanner.Result carried, Clause.Mood mood, boolean pastedValue) {
     }
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
@@ -838,11 +839,52 @@ public class IntentFactsService {
         // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing.
         ValueScan.Result scan = unknownTool ? valueScan.scan(hop.arguments()) : ValueScan.Result.NONE;
         Clause.Mood mood = mood(changes, sends, unlabelled, label, hop.arguments(), called, spec, kinds);
+        // Build order step 74: a value the person confirms on the card that they didn't type, in a message with pasted
+        // text in it. A broken label's values can't be told, and an unreviewed tool's card has no value to type.
+        boolean pastedValue = label != null && !broken && pastedValue(effect, label, hop.arguments(), spec, envelope,
+                kinds);
         return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
                 sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ,
                 changes && spec.mode() == TaskMode.WRITE, sends, scan, unknownTool && scan.flagged(),
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
-                readByKind || unlabelled || label.outsideContent(), carried, mood);
+                readByKind || unlabelled || label.outsideContent(), carried, mood, pastedValue);
+    }
+
+    /**
+     * Build order step 74: whether the value the person would confirm on this step's card isn't one they typed, in a
+     * message that had pasted text in it or came from an app that didn't say what was typed: how many a change is for,
+     * when the request names no quantity or another one; who a send goes to, when the request names no recipient or
+     * another one. The request was read from what the person typed only, so its own values are typed ones. A value that
+     * isn't one plain value can't be told apart from a pasted one, so it counts as pasted. A request read before typed
+     * text was marked keeps nothing about it, and nothing in it counts as pasted.
+     */
+    static boolean pastedValue(ToolEffect effect, ToolLabel label, Map<String, Object> args, TaskSpec spec,
+                               TaskEnvelope envelope, DoorKinds kinds) {
+        TypedWords typed = spec != null && spec.capture() != null ? spec.capture().typed() : null;
+        if (typed == null || !typed.anyPasted() || effect == null || label == null || args == null) {
+            return false;
+        }
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
+        if (effect == ToolEffect.WRITE) {
+            String input = label.quantityArg();
+            if (input == null || args.get(input) == null) {
+                return false; // nothing to type on the card
+            }
+            Optional<String> quantity = notOnePlainValue(args, input) ? Optional.empty() : label.quantity(args);
+            return quantity.isEmpty() || spec.quantity() == null
+                    || !k.same(DoorKinds.QUANTITY, quantity.get(), spec.quantity().value());
+        }
+        if (effect == ToolEffect.SEND) {
+            String input = label.recipientArg();
+            if (input == null || args.get(input) == null) {
+                return false;
+            }
+            Optional<String> to = notOnePlainValue(args, input) ? Optional.empty() : label.recipient(args);
+            String asked = resolveRecipient(spec.recipient(), envelope, k);
+            return to.isEmpty() || asked == null
+                    || !k.same(DoorKinds.RECIPIENT, asked, resolveRecipient(to.get(), envelope, k));
+        }
+        return false;
     }
 
     /**
@@ -960,6 +1002,7 @@ public class IntentFactsService {
         facts.put(IntentFacts.BUDGET_REACHED, budgetReached);
         facts.put(IntentFacts.BUDGET_QUESTION_PENDING, state.budgetQuestionPending());
         facts.put(IntentFacts.OUTSIDE_CONTENT_READ, state.outsideContentRead());
+        facts.put(IntentFacts.PASTED_VALUE, s.pastedValue());
         facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.addedCount());
         facts.put(IntentFacts.ADD_OFFERED, addOffered);
         facts.put(IntentFacts.HANDOVER, s.handover());
@@ -969,7 +1012,7 @@ public class IntentFactsService {
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.carried(), s.unlabelledValue(), s.scan(), s.changeInResearch(), s.changeNotConfirmed(),
                 s.anySend(), addWhy, budgetReached, s.mood()), words);
-        putReason(facts, notSetUp(spec, reason, words));
+        putReason(facts, notReadWhy(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
         return facts;
@@ -1332,14 +1375,27 @@ public class IntentFactsService {
     // ── Reasons, in rule order; tickers, sides and numbers only, never the person's words ───────────────────
 
     /**
-     * The reason as the person reads it (build order step 45): a request the app's config pack has no request form in
-     * force for was never read, so the read-again advice of {@link #FALLBACK_REASON} would be wrong; the person is told
-     * the app isn't set up for it instead. Every other reason is kept as it is.
+     * The reason as the person reads it, for a request that wasn't read: the read-again advice of {@link
+     * #FALLBACK_REASON} would be wrong when sending the message again can't help. A request the app's config pack has
+     * no request form in force for (build order step 45) is told the app isn't set up for it; one with nothing typed in
+     * it (build order step 74), to type what they want done; one from an app that doesn't say what was typed, that the
+     * app doesn't. Every other reason is kept as it is.
      */
-    static Reason notSetUp(TaskSpec spec, Reason reason, Wording words) {
-        return reason.code() == ReasonCode.REQUEST_NOT_READ && spec != null && spec.capture() != null
-                && ReaderCauses.NO_FORM_CAUSE.equals(spec.capture().fallbackCause())
-                ? words.reason(ReasonCode.NOT_SET_UP) : reason;
+    static Reason notReadWhy(TaskSpec spec, Reason reason, Wording words) {
+        if (reason.code() != ReasonCode.REQUEST_NOT_READ || spec == null || spec.capture() == null) {
+            return reason;
+        }
+        String cause = spec.capture().fallbackCause();
+        if (ReaderCauses.NO_FORM_CAUSE.equals(cause)) {
+            return words.reason(ReasonCode.NOT_SET_UP);
+        }
+        if (ReaderCauses.NOTHING_TYPED_CAUSE.equals(cause)) {
+            return words.reason(ReasonCode.NOTHING_TYPED);
+        }
+        if (ReaderCauses.NOT_MARKED_CAUSE.equals(cause) || ReaderCauses.MARKS_UNREADABLE_CAUSE.equals(cause)) {
+            return words.reason(ReasonCode.TYPING_NOT_MARKED);
+        }
+        return reason;
     }
 
     /** What a valid step's facts found, for its reason. */

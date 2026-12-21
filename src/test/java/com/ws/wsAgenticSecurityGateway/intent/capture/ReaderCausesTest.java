@@ -54,6 +54,25 @@ class ReaderCausesTest {
     }
 
     @Test
+    @org.junit.jupiter.api.DisplayName("Build order step 74: a message with nothing typed in it, or from an app that "
+            + "didn't say what was typed, isn't the reader's doing: its own reasons, kept out of the reader's health")
+    void nothingTyped() {
+        assertThat(ReaderCauses.forPerson(ReaderCauses.NOTHING_TYPED_CAUSE)).isEqualTo(ReaderCauses.NOTHING_TYPED);
+        assertThat(ReaderCauses.forPerson(ReaderCauses.NOT_MARKED_CAUSE)).isEqualTo(ReaderCauses.NOTHING_TYPED);
+        assertThat(ReaderCauses.forPerson(ReaderCauses.MARKS_UNREADABLE_CAUSE)).isEqualTo(ReaderCauses.NOTHING_TYPED);
+        assertThat(ReaderCauses.reason(ReaderCauses.NOTHING_TYPED_CAUSE).label())
+                .isEqualTo("Nothing in the message was typed");
+        assertThat(ReaderCauses.reason(ReaderCauses.NOT_MARKED_CAUSE).label())
+                .isEqualTo("The app didn't say what was typed");
+        assertThat(ReaderCauses.reason(ReaderCauses.MARKS_UNREADABLE_CAUSE))
+                .isEqualTo(ReaderCauses.reason(ReaderCauses.NOT_MARKED_CAUSE));
+        assertThat(ReaderCauses.NOT_THE_READER).contains(ReaderCauses.NOTHING_TYPED_CAUSE,
+                ReaderCauses.NOT_MARKED_CAUSE, ReaderCauses.MARKS_UNREADABLE_CAUSE, ReaderCauses.NO_FORM_CAUSE);
+        assertThat(ReaderCauses.unreachable(ReaderCauses.NOT_MARKED_CAUSE)).isFalse();
+        assertThat(ReaderCauses.REASONS.get(ReaderCauses.REASONS.size() - 1)).isEqualTo(ReaderCauses.OTHER);
+    }
+
+    @Test
     @DisplayName("only a refused connection (or no address) means the reader can't be reached")
     void unreachable() {
         assertThat(ReaderCauses.unreachable("model-down")).isTrue();

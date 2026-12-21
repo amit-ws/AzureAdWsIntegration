@@ -49,6 +49,36 @@ class McpGatewayContextExtractorTurnWordsTest {
     }
 
     @Test
+    @DisplayName("Build order step 74: the marks of what was typed land beside the words, as sent, and never in the "
+            + "headers bag; without words they aren't kept")
+    void marksRead() {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/mcp");
+        req.addHeader("X-WS-User-Utterance", b64("share me tesla news"));
+        req.addHeader("X-WS-Turn-Id", TURN);
+        req.addHeader("X-WS-Utterance-Marks", "v1:t19");
+        req.addHeader("X-Other", "kept");
+        McpTransportContext ctx = extractor.extract(req);
+        assertThat(ctx.get(RequestAttributeKeys.UTTERANCE_MARKS)).isEqualTo("v1:t19");
+        @SuppressWarnings("unchecked")
+        Map<String, String> bag = (Map<String, String>) ctx.get(RequestAttributeKeys.HTTP_HEADERS);
+        assertThat(bag).containsKey("X-Other");
+        assertThat(bag.keySet()).noneMatch(k -> k.equalsIgnoreCase("X-WS-Utterance-Marks"));
+
+        MockHttpServletRequest unmarked = new MockHttpServletRequest("POST", "/mcp");
+        unmarked.addHeader("X-WS-User-Utterance", b64("share me tesla news"));
+        unmarked.addHeader("X-WS-Turn-Id", TURN);
+        assertThat(extractor.extract(unmarked).get(RequestAttributeKeys.UTTERANCE_MARKS)).isNull();
+
+        MockHttpServletRequest marksOnly = new MockHttpServletRequest("POST", "/mcp");
+        marksOnly.addHeader("X-WS-Utterance-Marks", "v1:t19");
+        McpTransportContext alone = extractor.extract(marksOnly);
+        assertThat(alone.get(RequestAttributeKeys.UTTERANCE_MARKS)).isNull();
+        @SuppressWarnings("unchecked")
+        Map<String, String> aloneBag = (Map<String, String>) alone.get(RequestAttributeKeys.HTTP_HEADERS);
+        assertThat(aloneBag == null ? Map.of() : aloneBag).doesNotContainKey("X-WS-Utterance-Marks");
+    }
+
+    @Test
     @DisplayName("no headers → nothing about words in the context")
     void noHeaders() {
         McpTransportContext ctx = extractor.extract(new MockHttpServletRequest("POST", "/mcp"));

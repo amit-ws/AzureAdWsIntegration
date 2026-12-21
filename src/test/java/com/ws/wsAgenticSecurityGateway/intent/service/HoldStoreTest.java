@@ -300,6 +300,22 @@ class HoldStoreTest {
                 new com.fasterxml.jackson.databind.ObjectMapper().readTree(row(a).getHoldJson());
         assertThat(tree.get("v").intValue()).isEqualTo(HoldStore.FORMAT_VERSION);
         assertThat(tree.has("label")).as("a hold now records the label it was checked with").isTrue();
+        // Build order step 74: a hold made before then never flagged a pasted value. It reads as flagging none.
+        com.fasterxml.jackson.databind.node.ObjectNode third = tree.deepCopy();
+        third.put("v", HoldStore.THIRD_FORMAT);
+        reseal(a, new String(CanonicalJson.bytes(third), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).as("a format 3 hold never flags a pasted value")
+                .isEqualTo(HoldCheck.Result.EDITED);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) third.get("flags")).remove("pastedValue");
+        reseal(a, new String(CanonicalJson.bytes(third), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).as("a hold made before step 74 still reads")
+                .isEqualTo(HoldCheck.Result.VALID);
+        assertThat(store.verify(a).hold().envelope().flags().pastedValue()).isFalse();
+        third.put("v", HoldStore.FORMAT_VERSION);
+        reseal(a, new String(CanonicalJson.bytes(third), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).as("a format 4 hold always says whether a value was pasted")
+                .isEqualTo(HoldCheck.Result.EDITED);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) tree.get("flags")).remove("pastedValue");
         // Build order step 69: a hold made before then never had the value-to-add field at all.
         com.fasterxml.jackson.databind.node.ObjectNode second = tree.deepCopy();
         second.remove("add");
@@ -319,9 +335,10 @@ class HoldStoreTest {
         assertThat(check.result()).as("a hold made before step 35 still reads").isEqualTo(HoldCheck.Result.VALID);
         assertThat(check.hold().envelope().v()).isEqualTo(HoldStore.FIRST_FORMAT);
         assertThat(check.hold().envelope().label()).isNull();
-        // A format 2 or 3 hold may name a label only as an id and a version of 1 or more.
+        // A hold of format 2 or later may name a label only as an id and a version of 1 or more.
         tree.put("v", HoldStore.FORMAT_VERSION);
         tree.putNull("add");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) tree.get("flags")).put("pastedValue", false);
         tree.putObject("label").put("id", "not-an-id").put("version", 1);
         reseal(a, new String(CanonicalJson.bytes(tree), java.nio.charset.StandardCharsets.UTF_8));
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
@@ -350,12 +367,16 @@ class HoldStoreTest {
 
         reseal(a, "{\"v\":1}");
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
-        reseal(a, json.replace("\"v\":3", "\"v\":4"));
+        assertThat(json).contains("\"v\":4");
+        reseal(a, json.replace("\"v\":4", "\"v\":5"));
         assertThat(store.verify(a).result()).as("a format the gateway never wrote").isEqualTo(HoldCheck.Result.EDITED);
-        reseal(a, json.replace("\"v\":3", "\"v\":2"));
+        reseal(a, json.replace("\"v\":4", "\"v\":3"));
+        assertThat(store.verify(a).result()).as("a format 3 hold never flags a pasted value")
+                .isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"v\":4", "\"v\":2"));
         assertThat(store.verify(a).result()).as("a format 2 hold never names a value to add")
                 .isEqualTo(HoldCheck.Result.EDITED);
-        reseal(a, json.replace("\"v\":3", "\"v\":1"));
+        reseal(a, json.replace("\"v\":4", "\"v\":1"));
         assertThat(store.verify(a).result()).as("a format 1 hold never records a label")
                 .isEqualTo(HoldCheck.Result.EDITED);
         reseal(a, json.replaceFirst("\\{", "{\"tenant\":\"tenant-b\","));

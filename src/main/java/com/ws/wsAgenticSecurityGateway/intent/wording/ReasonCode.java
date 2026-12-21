@@ -87,6 +87,10 @@ public enum ReasonCode {
     REQUEST_NOT_READ(Group.REQUEST, IntentFacts.Values.FALLBACK_REASON),
     /** The door isn't set up to read requests like this one. */
     NOT_SET_UP(Group.REQUEST, IntentFacts.Values.NOT_SET_UP_REASON),
+    /** Nothing in the person's message was typed, so nothing is changed or sent for it (build order step 74). */
+    NOTHING_TYPED(Group.REQUEST, IntentFacts.Values.NOTHING_TYPED_REASON),
+    /** The app the request came from doesn't say what the person typed, so the whole message counts as pasted (74). */
+    TYPING_NOT_MARKED(Group.REQUEST, IntentFacts.Values.TYPING_NOT_MARKED_REASON),
 
     /** A send in a request that didn't ask for one. */
     SEND_NOT_ASKED(Group.OUTSIDE, "your request didn't ask to send anything"),

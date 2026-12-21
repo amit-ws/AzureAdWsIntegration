@@ -753,6 +753,10 @@ public class TaskStore implements TaskKeyIds {
         if (root != null && root.path("seal") instanceof ObjectNode seal && !seal.has("sentAt")) {
             seal.putNull("sentAt");
         }
+        // Build order step 74: a request read before then kept nothing about what of its message was typed.
+        if (root != null && root.path("task").path("capture") instanceof ObjectNode capture && !capture.has("typed")) {
+            capture.putNull("typed");
+        }
         JsonNode clauses = root == null ? null : root.path("task").path("clauses");
         if (clauses != null && clauses.isArray()) {
             for (JsonNode c : clauses) {

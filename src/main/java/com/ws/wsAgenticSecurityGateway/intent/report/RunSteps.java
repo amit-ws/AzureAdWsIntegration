@@ -128,6 +128,8 @@ public final class RunSteps {
         private String reasonFact;
         private String reasonCode;
         private String effect;
+        /** Build order step 74: the value to confirm on its card wasn't one the person typed (pasted text). */
+        private boolean pastedValue;
         private String holdEnd;
         /** The full reference of the card the step was held on, to find the person's answer by. */
         private String holdId;
@@ -168,6 +170,11 @@ public final class RunSteps {
          * say.
          */
         public String effect() { return effect; }
+        /**
+         * Build order step 74: whether the value the person confirms on the step's card (how many, who gets it) wasn't
+         * one they typed, in a message with pasted text in it, as the step's own check recorded it.
+         */
+        public boolean pastedValue() { return pastedValue; }
         /** How a held step ended without an answer on its own records: "expired" or "withdrawn"; null otherwise.
          *  Shown only; not part of the compared contract. */
         public String holdEnd() { return holdEnd; }
@@ -227,6 +234,8 @@ public final class RunSteps {
                 if (s.effect == null) {
                     s.effect = effect(textOf(attrs.get("intentEffect"))); // On's fact, on records from before the column
                 }
+                s.pastedValue = attrs.path("intentPastedValue").isBoolean()
+                        && attrs.get("intentPastedValue").booleanValue(); // build order step 74
             }
         }
         return s;

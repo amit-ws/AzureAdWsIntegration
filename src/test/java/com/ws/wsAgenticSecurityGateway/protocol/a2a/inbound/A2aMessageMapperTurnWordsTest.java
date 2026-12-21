@@ -149,4 +149,19 @@ class A2aMessageMapperTurnWordsTest {
         assertThat(A2aMessageMapper.conversationId(params(null, null))).isNull();
         assertThat(A2aMessageMapper.messageAt(params(null, null))).isNull();
     }
+
+    @Test
+    @DisplayName("build order step 74: the marks of what the person typed are read from the message metadata as sent; "
+            + "never from elsewhere, and never a skill argument")
+    void utteranceMarks() {
+        MessageSendParams p = params(meta("skillId", "a.b", "turnId", TURN, "userUtterance", "share me tesla news",
+                "utteranceMarks", "v1:t19"), null);
+        assertThat(A2aMessageMapper.utteranceMarks(p)).isEqualTo("v1:t19");
+        assertThat(A2aMessageMapper.toArguments(p)).doesNotContainKey("utteranceMarks");
+        assertThat(A2aMessageMapper.utteranceMarks(params(meta("skillId", "a.b", "utteranceMarks", 7), null)))
+                .as("as sent: the front door counts anything unreadable as pasted").isEqualTo(7);
+        assertThat(A2aMessageMapper.utteranceMarks(params(meta("skillId", "a.b"), meta("utteranceMarks", "v1:t19"))))
+                .isNull();
+        assertThat(A2aMessageMapper.utteranceMarks(params(null, null))).isNull();
+    }
 }

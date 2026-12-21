@@ -866,6 +866,28 @@ class IntentRulesOrchestrationTest {
                 other)).as("only the two rules that refuse it").isNotEqualTo(HopOrchestrator.NOT_SET_UP_STEP_TEXT);
     }
 
+    @Test
+    @DisplayName("agentDenyReason: a change or a send refused because nothing in the message was typed, or the app "
+            + "didn't say what was (build order step 74), tells the agent so: pasted text informs it but asks for "
+            + "nothing")
+    void agentDenyReasonWhenNothingWasTyped() {
+        Object[][] cases = {{"NOTHING_TYPED", IntentFacts.Values.NOTHING_TYPED_REASON,
+                HopOrchestrator.NOTHING_TYPED_STEP_TEXT}, {"TYPING_NOT_MARKED",
+                IntentFacts.Values.TYPING_NOT_MARKED_REASON, HopOrchestrator.TYPING_NOT_MARKED_STEP_TEXT}};
+        for (Object[] c : cases) {
+            for (String rule : List.of(IntentRules.OFF_TASK, IntentRules.SEND_NOT_ASKED)) {
+                Hop step = new Hop(CapabilityType.TOOL, "broker_place_order", Map.of(), null, RequestContext.empty());
+                step.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, c[1], IntentFacts.REASON_CODE,
+                        c[0]), Instant.now());
+                assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(rule), 1L), step))
+                        .as(c[0] + " " + rule).isEqualTo(c[2]);
+            }
+        }
+        assertThat(HopOrchestrator.NOTHING_TYPED_STEP_TEXT).contains("Ask the person to type what they want done");
+        assertThat(HopOrchestrator.TYPING_NOT_MARKED_STEP_TEXT).contains("won't help until the app does")
+                .contains("This is a refusal, not a wait for approval");
+    }
+
     // ── Refused tries, the refusal limit and outside content whatever came back (engine plan M1) ────────────
 
     private static final String NEWS_TOOL = "broker_news";

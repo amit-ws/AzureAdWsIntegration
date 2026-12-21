@@ -10,6 +10,8 @@ package com.ws.wsAgenticSecurityGateway.intent.model;
  * @param modelFileS256    fingerprint of the exact model file, when known
  * @param promptVersion    version of the capture instructions given to the model
  * @param validatorVersion version of the code that checked the model's output
+ * @param typed            what of the person's message they typed (build order step 74): only that part was read; null
+ *                         for a request read before marks were kept, and for a request no person's message made
  */
 public record CaptureInfo(
         CaptureMethod method,
@@ -17,5 +19,17 @@ public record CaptureInfo(
         String modelId,
         String modelFileS256,
         String promptVersion,
-        String validatorVersion) {
+        String validatorVersion,
+        TypedWords typed) {
+
+    /** How a request was read, with nothing kept about what of the message was typed. */
+    public CaptureInfo(CaptureMethod method, String fallbackCause, String modelId, String modelFileS256,
+                       String promptVersion, String validatorVersion) {
+        this(method, fallbackCause, modelId, modelFileS256, promptVersion, validatorVersion, null);
+    }
+
+    /** The same, with what of the person's message they typed. */
+    public CaptureInfo withTyped(TypedWords t) {
+        return new CaptureInfo(method, fallbackCause, modelId, modelFileS256, promptVersion, validatorVersion, t);
+    }
 }

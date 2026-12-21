@@ -8,7 +8,7 @@ import java.util.Map;
  * a message got no request at all (build order step 19). The capture causes stay as the gateway records them; screens
  * only ever get these names.
  *
- * <p><b>For the person</b> (their own chat), three reasons a request fell back to the safe defaults, each with
+ * <p><b>For the person</b> (their own chat), the reasons a request fell back to the safe defaults, each with
  * different advice:
  * <ul>
  *   <li>{@value #READER_UNAVAILABLE}: the reader isn't there or failed. Sending the message again won't help until it
@@ -16,6 +16,8 @@ import java.util.Map;
  *   <li>{@value #READER_SLOW}: it didn't answer in time. Sending again may work.</li>
  *   <li>{@value #UNSURE}: it answered but couldn't tell what was asked. The same words read the same way again, so
  *       only rewording helps.</li>
+ *   <li>{@value #NOTHING_TYPED} (build order step 74): nothing in the message was typed, or the app didn't say what
+ *       was. Pasted text is read as information only, so only typing what they want done helps.</li>
  * </ul>
  * and the reasons a message got no request: {@value #TOO_MANY_MESSAGES}, {@value #CHECKS_OFF}, {@value #NOT_SAVED},
  * {@value #NOTHING_TO_FINISH} and {@value #EARLIER_RUNNING}.
@@ -38,6 +40,26 @@ public final class ReaderCauses {
 
     /** The capture cause for a request the door's config pack has no form in force for (build order step 45). */
     public static final String NO_FORM_CAUSE = "no-request-form";
+
+    /**
+     * Build order step 74: the person's message had nothing typed in it, or the app they used didn't say what was (no
+     * marks, or marks that couldn't be read). Pasted text is read as information only, so nothing in the message could
+     * be taken as asked; typing what they want done helps.
+     */
+    public static final String NOTHING_TYPED = "nothing-typed";
+    /** The capture cause for a message the app marked as having nothing typed in it (build order step 74). */
+    public static final String NOTHING_TYPED_CAUSE = "nothing-typed";
+    /** The capture cause for a message the app sent without marks of what was typed (build order step 74). */
+    public static final String NOT_MARKED_CAUSE = "not-marked";
+    /** The capture cause for a message whose marks of what was typed couldn't be read (build order step 74). */
+    public static final String MARKS_UNREADABLE_CAUSE = "marks-unreadable";
+
+    /**
+     * The capture causes that say nothing about the reader's health: the reader wasn't asked, because the door had no
+     * form for the request or because nothing in the message was typed.
+     */
+    public static final java.util.Set<String> NOT_THE_READER = java.util.Set.of(NO_FORM_CAUSE, NOTHING_TYPED_CAUSE,
+            NOT_MARKED_CAUSE, MARKS_UNREADABLE_CAUSE);
 
     /** The person sent more new messages in a minute than the limit allows. */
     public static final String TOO_MANY_MESSAGES = "too-many-messages";
@@ -72,22 +94,29 @@ public final class ReaderCauses {
     static final Reason DIDNT_FIT = new Reason("didnt-fit", "Its answer didn't fit");
     static final Reason COULDNT_TELL = new Reason("unsure", "Couldn't tell what was asked");
     static final Reason NO_FORM = new Reason("no-form", "No request form in force at the door");
+    /** Build order step 74: nothing in the message was typed. */
+    static final Reason NOTHING_TYPED_REASON = new Reason("nothing-typed", "Nothing in the message was typed");
+    /** Build order step 74: the app sent no marks of what was typed, or marks that couldn't be read. */
+    static final Reason NOT_MARKED = new Reason("not-marked", "The app didn't say what was typed");
     static final Reason OTHER = new Reason("other", "Other");
 
     /** Every admin reason, in the order the card lists them. */
     public static final List<Reason> REASONS = List.of(UNAVAILABLE, WRONG_MODEL, ERROR, SLOW, DIDNT_FIT,
-            COULDNT_TELL, NO_FORM, OTHER);
+            COULDNT_TELL, NO_FORM, NOTHING_TYPED_REASON, NOT_MARKED, OTHER);
 
-    private static final Map<String, Reason> BY_CAUSE = Map.of(
-            "model-down", UNAVAILABLE,
-            "not-configured", UNAVAILABLE,
-            "interrupted", UNAVAILABLE,
-            "model-mismatch", WRONG_MODEL,
-            "model-error", ERROR,
-            "timeout", SLOW,
-            "invalid-output", DIDNT_FIT,
-            "unsure", COULDNT_TELL,
-            NO_FORM_CAUSE, NO_FORM);
+    private static final Map<String, Reason> BY_CAUSE = Map.ofEntries(
+            Map.entry("model-down", UNAVAILABLE),
+            Map.entry("not-configured", UNAVAILABLE),
+            Map.entry("interrupted", UNAVAILABLE),
+            Map.entry("model-mismatch", WRONG_MODEL),
+            Map.entry("model-error", ERROR),
+            Map.entry("timeout", SLOW),
+            Map.entry("invalid-output", DIDNT_FIT),
+            Map.entry("unsure", COULDNT_TELL),
+            Map.entry(NO_FORM_CAUSE, NO_FORM),
+            Map.entry(NOTHING_TYPED_CAUSE, NOTHING_TYPED_REASON),
+            Map.entry(NOT_MARKED_CAUSE, NOT_MARKED),
+            Map.entry(MARKS_UNREADABLE_CAUSE, NOT_MARKED));
 
     private ReaderCauses() {
     }
@@ -109,6 +138,9 @@ public final class ReaderCauses {
         }
         if (r == NO_FORM) {
             return NOT_SET_UP;
+        }
+        if (r == NOTHING_TYPED_REASON || r == NOT_MARKED) {
+            return NOTHING_TYPED;
         }
         return r == SLOW ? READER_SLOW : UNSURE;
     }
