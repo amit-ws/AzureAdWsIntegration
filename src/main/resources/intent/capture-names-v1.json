@@ -1,0 +1,17 @@
+{
+  "about": "How the legacy request form (capture-prompt-v1.txt, capture-schema-v1.json) names the parts of a reading: each part's field in its output form, and its word for each mode. Removed with that form once the generated forms have passed their gate.",
+  "fields": {
+    "mode": "mode",
+    "targets": "targets",
+    "unnamed": "unnamedTargets",
+    "direction": "side",
+    "quantity": "quantity",
+    "send": "sendAsked",
+    "recipient": "recipient"
+  },
+  "modes": {
+    "READ": "READ",
+    "CHANGE": "WRITE",
+    "UNCLEAR": "UNCLEAR"
+  }
+}

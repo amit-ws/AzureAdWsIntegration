@@ -12,6 +12,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -150,6 +151,57 @@ class CaptureModelClientTest {
     @DisplayName("no address configured → not-configured, without any network call")
     void notConfigured() {
         assertThat(ask(client(" ", Duration.ofSeconds(2))).cause()).isEqualTo("not-configured");
+    }
+
+    @Test
+    @DisplayName("build order step 77: a form's budget is sent and waited for: its tokens and its time, never more than "
+            + "the gateway's own; its output form goes by its name")
+    void formBudget() throws IOException {
+        String url = start(200, reply("{}", "stop"), 700);
+        CaptureModelClient c = client(url, Duration.ofSeconds(2));
+        CaptureModelClient.Answer a = c.ask("SYSTEM PROMPT", "share me the news", "{\"type\":\"object\"}",
+                "capture_form", Duration.ofMillis(300), 100);
+        assertThat(a.cause()).as("the form's own time").isEqualTo("timeout");
+        JsonNode body = JSON.readTree(lastBody.get());
+        assertThat(body.path("max_tokens").asInt()).isEqualTo(100);
+        assertThat(body.path("response_format").path("json_schema").path("name").asText()).isEqualTo("capture_form");
+
+        assertThat(c.ask("SYSTEM PROMPT", "share me the news", "{\"type\":\"object\"}", "capture_form",
+                Duration.ofSeconds(9), 999).ok()).as("held to the gateway's 2 s, which is long enough").isTrue();
+        assertThat(JSON.readTree(lastBody.get()).path("max_tokens").asInt()).as("held to the gateway's 256")
+                .isEqualTo(256);
+        c.ask("SYSTEM PROMPT", "share me the news", "{\"type\":\"object\"}", "capture_form", null, 0);
+        assertThat(JSON.readTree(lastBody.get()).path("max_tokens").asInt()).isEqualTo(256);
+    }
+
+    @Test
+    @DisplayName("build order step 77: a person's read never waits longer than the gateway's time, whatever the form "
+            + "asks; a background read waits up to three times it")
+    void timesWaited() throws Exception {
+        String url = start(200, reply("{}", "stop"), 700);
+        CaptureModelClient c = client(url, Duration.ofMillis(400));
+        // The fake server answers one call at a time, so the background read goes first.
+        java.net.http.HttpResponse<String> later = c.askLater("SYSTEM PROMPT", "share me the news",
+                "{\"type\":\"object\"}", "capture_form", Duration.ofMillis(1200), 100).get(5, TimeUnit.SECONDS);
+        assertThat(later.statusCode()).as("a background read waits past the gateway's time").isEqualTo(200);
+
+        long t0 = System.nanoTime();
+        CaptureModelClient.Answer a = c.ask("SYSTEM PROMPT", "share me the news", "{\"type\":\"object\"}",
+                "capture_form", Duration.ofSeconds(5), 100);
+        assertThat(a.cause()).as("held to the gateway's 400 ms").isEqualTo("timeout");
+        assertThat(Duration.ofNanos(System.nanoTime() - t0)).isLessThan(Duration.ofSeconds(3));
+    }
+
+    @Test
+    @DisplayName("build order step 77: a background read may wait up to three times the gateway's time, to load a form")
+    void backgroundTime() {
+        CaptureModelClient c = client("http://127.0.0.1:1", Duration.ofSeconds(4));
+        assertThat(c.backgroundTime(Duration.ofSeconds(12))).isEqualTo(Duration.ofSeconds(12));
+        assertThat(c.backgroundTime(Duration.ofSeconds(13))).isEqualTo(Duration.ofSeconds(12));
+        assertThat(c.backgroundTime(Duration.ofSeconds(1))).isEqualTo(Duration.ofSeconds(1));
+        assertThat(c.backgroundTime(null)).isEqualTo(Duration.ofSeconds(4));
+        assertThat(c.backgroundTime(Duration.ZERO)).isEqualTo(Duration.ofSeconds(4));
+        assertThat(c.backgroundTime(Duration.ofSeconds(-1))).isEqualTo(Duration.ofSeconds(4));
     }
 
     @Test

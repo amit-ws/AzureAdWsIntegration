@@ -34,6 +34,7 @@ class PackSaysTest {
                 "Written to match the pattern ^(?:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,4}){0,2}|[0-9]{1,6}\\.[A-Z]{1,4})$.",
                 "Read in capitals.",
                 "A name the person writes may be read as its code.",
+                "The request reader writes a value of it as its stock ticker symbol.",
                 "Called companies when there are several.");
         assertThat(says(FINANCE, "KIND", "shares")).containsExactly(
                 "A whole or decimal number, with at most 9 digits before the point.",

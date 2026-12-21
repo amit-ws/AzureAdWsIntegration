@@ -24,7 +24,12 @@ public enum PackSection {
      * What people can start a request from (build order step 75): the suggestions the person's app shows under its
      * message box. A message that is one of them, word for word, counts as typed.
      */
-    SUGGESTION("Suggestions", "What people can start a request from");
+    SUGGESTION("Suggestions", "What people can start a request from"),
+    /**
+     * Example requests and how each reads (build order step 77): the request reader is shown them with the door's
+     * request form, so it reads requests like them the same way, and the form's quality is measured on them.
+     */
+    EXAMPLE("Examples", "Example requests and how each reads");
 
     private final String title;
     private final String about;

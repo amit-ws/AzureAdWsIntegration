@@ -396,6 +396,13 @@ class AdminChainMvcTest {
             return seen(request);
         }
 
+        // Measuring a door's request form (step 77): reads its examples with the reader, changes nothing.
+
+        @PostMapping("/api/admin/intent/doors/{doorId}/capture-form/measure")
+        Map<String, Object> formMeasure(@PathVariable String doorId, HttpServletRequest request) {
+            return seen(request);
+        }
+
         @GetMapping("/api/admin/nhis")
         Map<String, Object> identities(HttpServletRequest request) {
             return seen(request);
@@ -938,6 +945,9 @@ class AdminChainMvcTest {
         // step 61: trying two values with a door's kind of value reads the pack and changes nothing
         mvc.perform(bearer(post("/api/admin/intent/doors/d-1/pack/kinds/company/match"), stale))
                 .andExpect(status().isOk());
+        // step 77: measuring a door's request form reads its examples with the reader and changes nothing
+        mvc.perform(bearer(post("/api/admin/intent/doors/d-1/capture-form/measure"), stale))
+                .andExpect(status().isOk());
         for (var check : java.util.List.of(post("/api/admin/mcp-servers/broker/check"),
                 post("/api/admin/a2a/agents/news/check"))) {
             mvc.perform(check.header("X-WS-Tenant", TestTokens.TENANT)).andExpect(status().isUnauthorized())
@@ -960,7 +970,11 @@ class AdminChainMvcTest {
                 put("/api/admin/intent/doors/d-1/pack/kinds/company/match"),
                 post("/api/admin/intent/doors/d-1/pack/kinds/company/match/x"),
                 post("/api/admin/intent/doors/d-1/pack/kinds/match"),
-                post("/api/admin/intent/doors/d-1/pack/kinds/company"))) {
+                post("/api/admin/intent/doors/d-1/pack/kinds/company"),
+                put("/api/admin/intent/doors/d-1/capture-form/measure"),
+                post("/api/admin/intent/doors/d-1/capture-form/measure/x"),
+                post("/api/admin/intent/doors/d-1/capture-form"),
+                post("/api/admin/intent/doors/capture-form/measure"))) {
             mvc.perform(bearer(change, stale)).andExpect(status().isUnauthorized())
                     .andExpect(jsonPath("$.error").value(AdminRefusal.SIGN_IN_TOO_OLD.message()));
         }

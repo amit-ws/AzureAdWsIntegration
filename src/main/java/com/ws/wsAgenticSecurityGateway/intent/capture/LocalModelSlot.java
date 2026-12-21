@@ -55,7 +55,12 @@ public class LocalModelSlot {
      * meanwhile: the call is cancelled then, and the caller stops.
      */
     public boolean background(Future<?> call) {
-        background.set(call);
+        if (!background.compareAndSet(null, call)) {
+            // Another background question has the model (build order step 77: a form's quality is measured in this
+            // lane too): this one waits its turn rather than queue behind it, where a request couldn't cancel it.
+            call.cancel(true);
+            return false;
+        }
         if (reading.get() > 0) {
             if (call.cancel(true)) {
                 yielded.incrementAndGet();

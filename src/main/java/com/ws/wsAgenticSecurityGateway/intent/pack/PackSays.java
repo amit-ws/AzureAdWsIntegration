@@ -19,7 +19,8 @@ public final class PackSays {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /** The gateway's own units, each with the word for one of it (build order step 62). */
-    private static final Map<String, String> OWN_ONES = Map.of("values", "value", "calls", "call", "minutes", "minute");
+    private static final Map<String, String> OWN_ONES = Map.of("values", "value", "calls", "call", "minutes", "minute",
+            "seconds", "second", "tokens", "token");
 
     private PackSays() {
     }
@@ -75,8 +76,40 @@ public final class PackSays {
                 }
                 out.add("Sent word for word, it counts as typed.");
             }
+            case EXAMPLE -> example(b, out);
         }
         return List.copyOf(out);
+    }
+
+    /**
+     * An example request (build order step 77): its words, how it reads, and each value it names with the words that
+     * name it; shown to the request reader with the door's form.
+     */
+    private static void example(JsonNode b, List<String> out) {
+        out.add("The request: " + b.path("words").asText(""));
+        JsonNode r = b.path("reading");
+        String mode = r.path("mode").asText("");
+        out.add(switch (mode) {
+            case "read" -> "Reads as a request that only reads.";
+            case "change" -> "Reads as a request for a change.";
+            default -> "Reads as a request whose meaning can't be told.";
+        });
+        List<String> values = new ArrayList<>();
+        for (JsonNode v : r.path("values")) {
+            String quote = "\"" + v.path("quote").asText("") + "\"";
+            values.add(v.path("role").asText("") + ": " + (v.hasNonNull("value")
+                    ? v.path("value").asText() + " (" + quote + ")" : quote));
+        }
+        if (!values.isEmpty()) {
+            out.add("Names " + String.join("; ", values) + ".");
+        }
+        if (r.path("unnamed").asBoolean(false)) {
+            out.add("Refers to values it doesn't name.");
+        }
+        if (r.path("send").asBoolean(false)) {
+            out.add("Asks for something to be sent.");
+        }
+        out.add("Shown to the request reader with the door's request form.");
     }
 
     /**
@@ -114,6 +147,9 @@ public final class PackSays {
         }
         if (b.path("nameMayBeRead").asBoolean(false)) {
             out.add("A name the person writes may be read as its code.");
+        }
+        if (b.hasNonNull("valueName")) {
+            out.add("The request reader writes a value of it as its " + b.path("valueName").asText() + ".");
         }
         if (b.has("selfWords")) {
             out.add("Words that mean the person themself: " + words(b.path("selfWords")) + ".");

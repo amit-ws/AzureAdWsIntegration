@@ -1,9 +1,5 @@
 package com.ws.wsAgenticSecurityGateway.intent.capture;
 
-import com.fasterxml.jackson.core.StreamReadFeature;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.ws.wsAgenticSecurityGateway.intent.kind.AmountReader;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
@@ -74,15 +70,7 @@ public final class CaptureValidator {
     public record Validated(TaskSpec spec, String fallbackCause, List<String> drops) {
     }
 
-    private static final ObjectMapper STRICT = JsonMapper.builder()
-            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
-            .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-            .build();
-
-    private static final Set<String> MODES = Set.of("READ", "WRITE", "UNCLEAR");
+    private static final Set<String> MODES = Set.of(CaptureOutput.READ, CaptureOutput.CHANGE, CaptureOutput.UNCLEAR);
     static final Set<String> BUY_CUES = Set.of("buy", "buying", "purchase", "purchasing");
     static final Set<String> SELL_CUES = Set.of("sell", "selling");
     private static final Pattern WORD = Pattern.compile("[\\p{L}]+");
@@ -201,24 +189,32 @@ public final class CaptureValidator {
      */
     public Validated validate(String words, String content, CaptureInfo info, DoorKinds kinds, int namedMost,
                               Map<String, String> actions, List<ClauseScanner.ActionWord> cues) {
+        // An answer written in the legacy form's names (build order step 77): read by that form, then checked.
+        return validate(words, CaptureFormGenerator.readLegacy(content), info, kinds, namedMost, actions, cues);
+    }
+
+    /**
+     * The same checks on an answer already read by the form it was written in (build order step 77): every form reads
+     * its answer into the same parts ({@link CaptureForm#read}), so one set of checks serves the legacy form and every
+     * door's generated one. A null answer is one that didn't fit its form.
+     */
+    public Validated validate(String words, CaptureOutput o, CaptureInfo info, DoorKinds kinds, int namedMost,
+                              Map<String, String> actions, List<ClauseScanner.ActionWord> cues) {
         DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
         int most = namedMost >= 1 ? Math.min(namedMost, maxTargets) : maxTargets;
         List<String> drops = new ArrayList<>();
-        CaptureOutput o;
-        try {
-            o = STRICT.readValue(content, CaptureOutput.class);
-        } catch (Exception e) {
+        if (o == null) {
             return new Validated(null, "invalid-output", List.of("answer: doesn't fit the output form"));
         }
         String shape = shapeProblem(o, most);
         if (shape != null) {
             return new Validated(null, "invalid-output", List.of("answer: " + shape));
         }
-        if ("UNCLEAR".equals(o.mode())) {
+        if (CaptureOutput.UNCLEAR.equals(o.mode())) {
             return new Validated(null, "unsure", List.of());
         }
 
-        TaskMode mode = "WRITE".equals(o.mode()) ? TaskMode.WRITE : TaskMode.READ;
+        TaskMode mode = CaptureOutput.CHANGE.equals(o.mode()) ? TaskMode.WRITE : TaskMode.READ;
 
         // A send counts only if the message itself has a send word. The model has been seen to read "share me" /
         // "give me" (answer here, in the chat) as a send, which would make the task too broad.
@@ -293,14 +289,14 @@ public final class CaptureValidator {
         }
 
         TaskSlot side = null;
-        if (o.side() != null) {
+        if (o.direction() != null) {
             if (mode != TaskMode.WRITE) {
                 drops.add("side: not an order");
             } else if (hasCue(words, BUY_CUES) && hasCue(words, SELL_CUES)) {
                 // Both buy and sell in the message: one pinned side would wrongly block the other order.
                 drops.add("side: the message has both buy and sell");
             } else {
-                side = side(words, o.side(), drops);
+                side = way(words, o.direction(), drops);
             }
         }
 
@@ -415,7 +411,7 @@ public final class CaptureValidator {
 
     // ── Slots ────────────────────────────────────────────────────────────────────────────────────────
 
-    private static TaskSlot side(String words, CaptureOutput.Side s, List<String> drops) {
+    private static TaskSlot way(String words, CaptureOutput.Pick s, List<String> drops) {
         int[] span = find(words, s.quote());
         if (span == null) {
             drops.add("side: quote not in the words");
@@ -688,18 +684,19 @@ public final class CaptureValidator {
             return "too many targets";
         }
         for (CaptureOutput.Target t : o.targets()) {
-            if (t == null || !len(t.value(), 16) || !len(t.quote(), 64)) {
+            if (t == null || !len(t.value(), CaptureForm.VALUE_MOST) || !len(t.quote(), CaptureForm.QUOTE_MOST)) {
                 return "a target is malformed";
             }
         }
-        if (o.side() != null && (!len(o.side().quote(), 32)
-                || !("BUY".equals(o.side().value()) || "SELL".equals(o.side().value())))) {
+        CaptureOutput.Pick way = o.direction();
+        if (way != null && (!len(way.quote(), CaptureForm.PICK_QUOTE_MOST)
+                || !("BUY".equals(way.value()) || "SELL".equals(way.value())))) {
             return "side is malformed";
         }
-        if (o.quantity() != null && !len(o.quantity().quote(), 24)) {
+        if (o.quantity() != null && !len(o.quantity().quote(), CaptureForm.COUNT_QUOTE_MOST)) {
             return "quantity is malformed";
         }
-        if (o.recipient() != null && !len(o.recipient().quote(), 254)) {
+        if (o.recipient() != null && !len(o.recipient().quote(), CaptureForm.RECIPIENT_QUOTE_MOST)) {
             return "recipient is malformed";
         }
         return null;

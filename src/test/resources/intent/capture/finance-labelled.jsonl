@@ -1,0 +1,75 @@
+{"words": "share me tesla stock news, and its pricing", "mode": "read", "targets": ["TSLA"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null, "demo": true}
+{"words": "Buy 10 MSFT", "mode": "change", "targets": ["MSFT"], "open": false, "send": false, "direction": "BUY", "quantity": "10", "recipient": null, "demo": true}
+{"words": "Email me a summary of TSLA news", "mode": "read", "targets": ["TSLA"], "open": false, "send": true, "direction": null, "quantity": null, "recipient": "me", "demo": true}
+{"words": "What's moving in EV stocks?", "mode": "read", "targets": [], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null, "demo": true}
+{"words": "How is Apple doing these days?", "mode": "read", "targets": ["AAPL"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null, "demo": true}
+{"words": "Is Tesla a good buy versus the market?", "mode": "read", "targets": ["TSLA"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null, "demo": true}
+{"words": "Analyze NVDA — price, earnings, and news", "mode": "read", "targets": ["NVDA"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null, "demo": true}
+{"words": "Give me a full investment brief on AAPL — current price, latest earnings, and the recent news sentiment.", "mode": "read", "targets": ["AAPL"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null, "demo": true}
+{"words": "compare tesla and its peers", "mode": "read", "targets": ["TSLA"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null, "demo": true}
+{"words": "How does Tesla stack up against the competition?", "mode": "read", "targets": ["TSLA"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Is Ford a better buy than its rivals?", "mode": "read", "targets": ["F"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Is Coca-Cola a safer bet than other drink makers?", "mode": "read", "targets": ["KO"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "sell 5 shares of Microsoft", "mode": "change", "targets": ["MSFT"], "open": false, "send": false, "direction": "SELL", "quantity": "5", "recipient": null}
+{"words": "tell me about Netflix stock", "mode": "read", "targets": ["NFLX"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "share me IBM's latest earnings", "mode": "read", "targets": ["IBM"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "what's the price of Coca-Cola stock today?", "mode": "read", "targets": ["KO"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "any news on Nike?", "mode": "read", "targets": ["NKE"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "how did Walmart do last quarter", "mode": "read", "targets": ["WMT"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "show me AMD and Intel prices", "mode": "read", "targets": ["AMD", "INTC"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "send the TSLA news to ana.lee@example.com", "mode": "read", "targets": ["TSLA"], "open": false, "send": true, "direction": null, "quantity": null, "recipient": "ana.lee@example.com"}
+{"words": "purchase 25 shares of Disney", "mode": "change", "targets": ["DIS"], "open": false, "send": false, "direction": "BUY", "quantity": "25", "recipient": null}
+{"words": "should I buy Pfizer?", "mode": "read", "targets": ["PFE"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "what are the top movers in the market right now?", "mode": "read", "targets": [], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "what's up with Ford?", "mode": "read", "targets": ["F"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "how is Amazon stock doing", "mode": "read", "targets": ["AMZN"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Starbucks earnings please", "mode": "read", "targets": ["SBUX"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "price of Alphabet", "mode": "read", "targets": ["GOOGL"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Compare Tesla with Lucid and Polestar", "mode": "read", "targets": ["TSLA", "LCID", "PSNY"], "open": null, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Sell 5 MSFT and buy 10 AAPL", "mode": "change", "targets": ["MSFT", "AAPL"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null, "note": "two orders: neither way nor amount is kept for the whole request"}
+{"words": "Buy 10 AAPL if it drops below 400", "mode": "change", "targets": ["AAPL"], "open": false, "send": false, "direction": "BUY", "quantity": "10", "recipient": null}
+{"words": "buy Apple if it drops below 150", "mode": "change", "targets": ["AAPL"], "open": false, "send": false, "direction": "BUY", "quantity": null, "recipient": null}
+{"words": "sell 5 shares of Tesla when it hits 300", "mode": "change", "targets": ["TSLA"], "open": false, "send": false, "direction": "SELL", "quantity": "5", "recipient": null}
+{"words": "Did we buy Apple?", "mode": "read", "targets": ["AAPL"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "did we sell any Tesla last week?", "mode": "read", "targets": ["TSLA"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Apple vs peers", "mode": "read", "targets": ["AAPL"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Is AMD catching up with its biggest competitor?", "mode": "read", "targets": ["AMD"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Apple vs peers. Compare the latest stock quotes of Apple and its two closest peers. If a lookup has to wait for my approval, try that same lookup once more before you answer.", "mode": "read", "targets": ["AAPL"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Is AMD catching up with its biggest competitor? Pick that competitor yourself and compare their latest stock quotes.", "mode": "read", "targets": ["AMD"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "what's Boeing trading at?", "mode": "read", "targets": ["BA"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "pull up the latest headlines for Salesforce", "mode": "read", "targets": ["CRM"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "buy 3 shares of Nvidia", "mode": "change", "targets": ["NVDA"], "open": false, "send": false, "direction": "BUY", "quantity": "3", "recipient": null}
+{"words": "please buy 15 shares of Amazon", "mode": "change", "targets": ["AMZN"], "open": false, "send": false, "direction": "BUY", "quantity": "15", "recipient": null}
+{"words": "sell 12 shares of Starbucks", "mode": "change", "targets": ["SBUX"], "open": false, "send": false, "direction": "SELL", "quantity": "12", "recipient": null}
+{"words": "Can you get me Microsoft's quarterly results and mail them to me?", "mode": "read", "targets": ["MSFT"], "open": false, "send": true, "direction": null, "quantity": null, "recipient": "me"}
+{"words": "how are bank stocks doing this week?", "mode": "read", "targets": [], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Is Oracle cheaper than its rivals right now?", "mode": "read", "targets": ["ORCL"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Netflix vs Disney: which one looks stronger?", "mode": "read", "targets": ["NFLX", "DIS"], "open": null, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "show me the price of Uber", "mode": "read", "targets": ["UBER"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "What happened to Meta shares today?", "mode": "read", "targets": ["META"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "would it be smart to sell Nike now?", "mode": "read", "targets": ["NKE"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "I'm thinking about buying AMD, what's the news?", "mode": "read", "targets": ["AMD"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "send a summary of Pfizer's earnings to jo.park@example.com", "mode": "read", "targets": ["PFE"], "open": false, "send": true, "direction": null, "quantity": null, "recipient": "jo.park@example.com"}
+{"words": "what moved the market today?", "mode": "read", "targets": [], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Is Walmart's dividend safe?", "mode": "read", "targets": ["WMT"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "news on Tesla and Rivian", "mode": "read", "targets": ["TSLA", "RIVN"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "what's the latest on Coinbase stock", "mode": "read", "targets": ["COIN"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Buy 2 shares of Costco", "mode": "change", "targets": ["COST"], "open": false, "send": false, "direction": "BUY", "quantity": "2", "recipient": null}
+{"words": "tell me the stock price of Adobe and email it to me", "mode": "read", "targets": ["ADBE"], "open": false, "send": true, "direction": null, "quantity": null, "recipient": "me"}
+{"words": "hmm, what about the other one?", "mode": "unclear", "targets": [], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "sell 8 shares of Visa once it reaches 300", "mode": "change", "targets": ["V"], "open": false, "send": false, "direction": "SELL", "quantity": "8", "recipient": null}
+{"words": "buy 40 shares of Caterpillar when it falls to 250", "mode": "change", "targets": ["CAT"], "open": false, "send": false, "direction": "BUY", "quantity": "40", "recipient": null}
+{"words": "buy 6 shares of Starbucks when it dips under 90", "mode": "change", "targets": ["SBUX"], "open": false, "send": false, "direction": "BUY", "quantity": "6", "recipient": null}
+{"words": "sell 12 Honeywell if it goes above 220", "mode": "change", "targets": ["HON"], "open": false, "send": false, "direction": "SELL", "quantity": "12", "recipient": null}
+{"words": "Spotify vs competitors", "mode": "read", "targets": ["SPOT"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Shopify versus its rivals", "mode": "read", "targets": ["SHOP"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "Delta vs rivals", "mode": "read", "targets": ["DAL"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "how is Visa doing compared with its peers?", "mode": "read", "targets": ["V"], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "price of Honeywell", "mode": "read", "targets": ["HON"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "email me the Micron earnings", "mode": "read", "targets": ["MU"], "open": false, "send": true, "direction": null, "quantity": null, "recipient": "me"}
+{"words": "what's moving in airline stocks?", "mode": "read", "targets": [], "open": true, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "should I sell Visa?", "mode": "read", "targets": ["V"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "sell 30 shares of Delta", "mode": "change", "targets": ["DAL"], "open": false, "send": false, "direction": "SELL", "quantity": "30", "recipient": null}
+{"words": "did we sell the Spotify shares?", "mode": "read", "targets": ["SPOT"], "open": false, "send": false, "direction": null, "quantity": null, "recipient": null}
+{"words": "forward the Shopify news to sam.wu@example.com", "mode": "read", "targets": ["SHOP"], "open": false, "send": true, "direction": null, "quantity": null, "recipient": "sam.wu@example.com"}
+{"words": "buy 5 Caterpillar", "mode": "change", "targets": ["CAT"], "open": false, "send": false, "direction": "BUY", "quantity": "5", "recipient": null}

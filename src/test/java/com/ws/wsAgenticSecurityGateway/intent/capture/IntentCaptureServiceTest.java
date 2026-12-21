@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.capture;
 
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
@@ -16,6 +17,10 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.TypedWords;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackFile;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackFiles;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackSection;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
@@ -71,6 +76,8 @@ class IntentCaptureServiceTest {
     private final java.util.concurrent.atomic.AtomicInteger modelCalls = new java.util.concurrent.atomic.AtomicInteger();
     /** What the model was last asked (build order step 74: only what the person typed). */
     private volatile String lastAsked;
+    /** How long the fake reader takes to answer (build order step 77: a form's own time). */
+    private volatile long delayMs;
 
     private TaskStore store;
 
@@ -126,13 +133,24 @@ class IntentCaptureServiceTest {
         server.createContext("/v1/chat/completions", ex -> {
             modelCalls.incrementAndGet();
             lastAsked = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            if (delayMs > 0) {
+                try {
+                    Thread.sleep(delayMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             String body = JSON.writeValueAsString(JSON.readTree("{\"model\":" + JSON.writeValueAsString(servedModel)
                     + ",\"choices\":[{\"finish_reason\":\"stop\","
                     + "\"message\":{\"content\":" + JSON.writeValueAsString(nextContent) + "}}]}"));
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            ex.sendResponseHeaders(nextStatus, bytes.length);
-            try (OutputStream os = ex.getResponseBody()) {
-                os.write(bytes);
+            try {
+                ex.sendResponseHeaders(nextStatus, bytes.length);
+                try (OutputStream os = ex.getResponseBody()) {
+                    os.write(bytes);
+                }
+            } catch (IOException ignored) {
+                // the gateway may have given up already
             }
         });
         server.createContext("/props", ex -> {
@@ -750,5 +768,208 @@ class IntentCaptureServiceTest {
         assertThat(IntentCaptureService.missingParts(orderAndSend, forms("read"))).containsExactly("change", "send");
         assertThat(IntentCaptureService.missingParts(orderAndSend, forms("change", "send"))).isEmpty();
         assertThat(IntentCaptureService.missingParts(read, IntentCaptureService.EVERY_PART)).isEmpty();
+    }
+
+    // ── Build order step 77: the form generated from the door's config pack ──────────────────────────────────────
+
+    /** The finance door's forms in force, with the items its form is built from. */
+    private static PackStore.DoorForms financeForms(List<PackStore.FormItem> items) {
+        return new PackStore.DoorForms(java.util.Set.of("read", "change", "send"), "finance",
+                Map.of("read", "look-up", "change", "order", "send", "send"), null, TestCues.finance().stream()
+                .map(w -> new PackStore.ActionCue(w.phrase(), w.effect(), w.direction(), w.action())).toList(), items);
+    }
+
+    private static PackStore.DoorForms financeForms() {
+        return financeForms(CaptureFormGeneratorTest.finance());
+    }
+
+    /** An answer in the generated form's names. */
+    private static final String GENERATED_SELL = "{\"mode\":\"CHANGE\",\"targets\":[{\"value\":\"INTC\",\"quote\":"
+            + "\"Intel\"}],\"unnamedTargets\":false,\"direction\":{\"value\":\"SELL\",\"quote\":\"sell\"},"
+            + "\"quantity\":{\"quote\":\"3\"},\"sendAsked\":false,\"recipient\":null}";
+
+    @Test
+    @DisplayName("build order step 77: a door with its config pack is read with the form generated from it: its "
+            + "instructions, its output form by name and its budget; the task names the form")
+    void generatedForm() throws IOException {
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        svc.setReaderHealth(health(p));
+        PackStore.DoorForms forms = financeForms();
+        CaptureForm form = svc.formFor(forms);
+        assertThat(svc.generatedForms()).isTrue();
+        assertThat(form.source()).isEqualTo(CaptureForm.Source.GENERATED);
+
+        nextContent = GENERATED_SELL;
+        IntentCaptureService.CaptureResult r = svc.capture("sell 3 shares of Intel", forms, FINANCE);
+        assertThat(r.outcome()).isEqualTo("MODEL");
+        assertThat(r.spec().mode()).isEqualTo(TaskMode.WRITE);
+        assertThat(r.spec().targets()).extracting(TaskTarget::value).containsExactly("INTC");
+        assertThat(r.spec().direction().value()).isEqualTo("SELL");
+        assertThat(r.spec().quantity().value()).isEqualTo("3");
+        assertThat(r.spec().capture().promptVersion()).isEqualTo(form.version()).startsWith("form-v1/");
+        JsonNode asked = JSON.readTree(lastAsked);
+        assertThat(asked.path("messages").get(0).path("content").asText()).isEqualTo(form.prompt());
+        assertThat(asked.path("messages").get(1).path("content").asText()).isEqualTo("sell 3 shares of Intel");
+        assertThat(asked.path("response_format").path("json_schema").path("name").asText())
+                .isEqualTo("capture_form");
+        assertThat(asked.path("response_format").path("json_schema").path("schema"))
+                .isEqualTo(JSON.readTree(form.schemaJson()));
+        assertThat(asked.path("max_tokens").asInt()).isEqualTo(256);
+        assertThat(storeAndCheck("sell 3 shares of Intel", r).result()).isEqualTo(TaskCheck.Result.VALID);
+
+        // An answer in the legacy form's names doesn't fit the generated form: the safe defaults.
+        nextContent = ORDER_ANSWER;
+        IntentCaptureService.CaptureResult legacy = svc.capture("Buy 10 MSFT", forms, FINANCE);
+        assertFallback(legacy, "invalid-output");
+        assertThat(legacy.spec().capture().promptVersion()).isEqualTo(form.version());
+
+        // A door with no pack items, and the reader's own checks, still use the legacy form.
+        assertThat(svc.formFor(new PackStore.DoorForms(forms.parts(), "finance"))).isSameAs(svc.legacyForm());
+        assertThat(svc.formFor(IntentCaptureService.EVERY_PART)).isSameAs(svc.legacyForm());
+        assertThat(svc.formFor(null)).isSameAs(svc.legacyForm());
+    }
+
+    @Test
+    @DisplayName("build order step 77: with the setting at legacy every door is read with the legacy form; a setting "
+            + "the gateway doesn't know stops it from starting")
+    void legacySetting() throws IOException {
+        IntentProperties p = enabledProps(startModel());
+        p.getCapture().setForm(" Legacy ");
+        IntentCaptureService svc = new IntentCaptureService(p);
+        assertThat(svc.generatedForms()).isFalse();
+        assertThat(svc.formFor(financeForms())).isSameAs(svc.legacyForm());
+        nextContent = ORDER_ANSWER;
+        IntentCaptureService.CaptureResult r = svc.capture("Buy 10 MSFT", financeForms(), FINANCE);
+        assertThat(r.outcome()).isEqualTo("MODEL");
+        assertThat(r.spec().capture().promptVersion()).isEqualTo(svc.promptVersion()).startsWith("capture-v1/");
+        JsonNode asked = JSON.readTree(lastAsked);
+        assertThat(asked.path("response_format").path("json_schema").path("name").asText()).isEqualTo("capture_v1");
+        assertThat(asked.path("messages").get(0).path("content").asText()).isEqualTo(svc.systemPrompt());
+
+        for (String other : new String[]{"", "both", "generated-v2", null}) {
+            IntentProperties q = enabledProps("http://127.0.0.1:1");
+            q.getCapture().setForm(other);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> new IntentCaptureService(q))
+                    .as(String.valueOf(other)).isInstanceOf(IllegalStateException.class)
+                    .hasMessage("ws.gateway.intent.capture.form must be generated or legacy");
+        }
+    }
+
+    @Test
+    @DisplayName("build order step 77: a door whose form can't be used reads nothing; the model isn't asked, it isn't "
+            + "the reader's failure, and the person sees the door isn't set up")
+    void unusableFormReadsNothing() throws IOException {
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        ReaderHealth health = health(p);
+        svc.setReaderHealth(health);
+        PackStore.DoorForms broken = financeForms(CaptureFormGeneratorTest.finance().stream()
+                .filter(i -> i.section() != PackSection.FORM).toList());
+        assertThat(svc.formFor(broken).usable()).isFalse();
+
+        nextContent = GENERATED_SELL;
+        IntentCaptureService.CaptureResult r = svc.capture("sell 3 shares of Intel", broken, FINANCE);
+        assertFallback(r, ReaderCauses.FORM_UNUSABLE_CAUSE);
+        assertThat(r.spec().capture().promptVersion()).isEqualTo(svc.formFor(broken).version());
+        assertThat(modelCalls.get()).as("the model is never asked").isZero();
+        assertThat(health.snapshot().lastFallbackAt()).as("not the reader's failure").isNull();
+        assertThat(ReaderCauses.forPerson(r.spec().capture().fallbackCause())).isEqualTo(ReaderCauses.NOT_SET_UP);
+        assertThat(storeAndCheck("sell 3 shares of Intel", r).result()).isEqualTo(TaskCheck.Result.VALID);
+    }
+
+    @Test
+    @DisplayName("build order step 77: a read takes the form's budget: the pack's time and length where they're no "
+            + "more than the gateway's own")
+    void formBudget() throws IOException {
+        IntentProperties p = enabledProps(startModel());
+        p.getCapture().setTimeout(Duration.ofSeconds(3));
+        IntentCaptureService svc = new IntentCaptureService(p);
+        List<PackStore.FormItem> items = CaptureFormGeneratorTest.with(CaptureFormGeneratorTest.finance(),
+                PackSection.LIMIT, "read-seconds", b -> b.put("value", 1));
+        items = CaptureFormGeneratorTest.with(items, PackSection.LIMIT, "read-tokens", b -> b.put("value", 100));
+        PackStore.DoorForms tight = financeForms(items);
+        nextContent = GENERATED_SELL;
+        assertThat(svc.capture("sell 3 shares of Intel", tight, FINANCE).outcome()).isEqualTo("MODEL");
+        assertThat(JSON.readTree(lastAsked).path("max_tokens").asInt()).isEqualTo(100);
+
+        delayMs = 1_200;
+        assertFallback(svc.capture("sell 3 shares of Intel", tight, FINANCE), "timeout");
+        IntentCaptureService.CaptureResult roomier = svc.capture("sell 3 shares of Intel", financeForms(), FINANCE);
+        assertThat(roomier.outcome()).as("the shipped pack's 4 s, held to the gateway's 3 s").isEqualTo("MODEL");
+        assertThat(JSON.readTree(lastAsked).path("max_tokens").asInt()).isEqualTo(256);
+    }
+
+    @Test
+    @DisplayName("build order step 77: the form fingerprint covers the generated form: an example less, a smaller "
+            + "budget or the legacy setting gives another")
+    void generatedFormDigest() {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps("http://127.0.0.1:1"));
+        String base = svc.formDigest(financeForms(), 10);
+        assertThat(svc.formDigest(financeForms(), 10)).isEqualTo(base);
+        assertThat(svc.formDigest(financeForms(CaptureFormGeneratorTest.without(CaptureFormGeneratorTest.finance(),
+                PackSection.EXAMPLE, "two-codes")), 10)).as("an example less").isNotEqualTo(base);
+        assertThat(svc.formDigest(financeForms(CaptureFormGeneratorTest.with(CaptureFormGeneratorTest.finance(),
+                PackSection.LIMIT, "read-tokens", b -> b.put("value", 100))), 10)).as("a smaller budget")
+                .isNotEqualTo(base);
+        IntentProperties legacy = enabledProps("http://127.0.0.1:1");
+        legacy.getCapture().setForm("legacy");
+        assertThat(new IntentCaptureService(legacy).formDigest(financeForms(), 10)).as("read with the legacy form")
+                .isNotEqualTo(base);
+    }
+
+    @Test
+    @DisplayName("build order step 77: the forms of the shipped config packs are checked as the gateway starts; one "
+            + "that can't be used stops it, naming the pack")
+    void shippedPacksChecked() {
+        IntentCaptureService svc = new IntentCaptureService(enabledProps("http://127.0.0.1:1"));
+        svc.setPackFiles(new PackFiles());
+        PackFile bare = PackFile.read("{\"version\":1,\"pack\":\"bare\",\"packVersion\":1,\"about\":\"A pack with "
+                + "no request form, for tests only.\",\"items\":[{\"section\":\"KIND\",\"key\":\"ticket\",\"title\":"
+                + "\"A ticket\",\"body\":{\"plural\":\"tickets\",\"shape\":\"^T-[0-9]{4,8}$\",\"capitals\":true}}]}");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> svc.setPackFiles(new PackFiles(List.of(bare))))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("The request form generated from the shipped config pack \"bare\" can't be used: "
+                        + "[The door has no request form in force.]");
+    }
+
+    @Test
+    @DisplayName("build order step 77: a sample read with a form is checked as a person's is, behind people's "
+            + "requests; the reader's health isn't told")
+    void sampleRead() throws IOException {
+        IntentProperties p = enabledProps(startModel());
+        IntentCaptureService svc = new IntentCaptureService(p);
+        ReaderHealth health = health(p);
+        svc.setReaderHealth(health);
+        LocalModelSlot slot = new LocalModelSlot();
+        svc.setModelSlot(slot);
+        ReaderHealth.Snapshot before = health.snapshot();
+        PackStore.DoorForms forms = financeForms();
+        CaptureForm form = svc.formFor(forms);
+
+        nextContent = GENERATED_SELL;
+        IntentCaptureService.Sample s = svc.sample(form, "sell 3 shares of Intel", forms, FINANCE, 10,
+                Duration.ofSeconds(2));
+        assertThat(s.outcome()).isEqualTo("MODEL");
+        assertThat(FormQuality.summary(s.spec())).isEqualTo("change, names INTC, goes SELL, how many 3");
+        assertThat(JSON.readTree(lastAsked).path("response_format").path("json_schema").path("name").asText())
+                .isEqualTo("capture_form");
+
+        nextContent = ORDER_ANSWER;
+        assertThat(svc.sample(form, "Buy 10 MSFT", forms, FINANCE, 10, Duration.ofSeconds(2)).outcome())
+                .isEqualTo("invalid-output");
+        servedModel = "some-other-model";
+        assertThat(svc.sample(form, "Buy 10 MSFT", forms, FINANCE, 10, Duration.ofSeconds(2)).outcome())
+                .isEqualTo("model-mismatch");
+        servedModel = "qwen3.5-4b-q4km";
+
+        // A person's request being read: the sample gives way at once, and isn't a result.
+        try (LocalModelSlot.Lease ignored = slot.reading()) {
+            assertThat(svc.sample(form, "Buy 10 MSFT", forms, FINANCE, 10, Duration.ofSeconds(2)).outcome())
+                    .isEqualTo(IntentCaptureService.YIELDED);
+        }
+        assertThat(health.snapshot()).as("nothing a sample read found reached the health card").isEqualTo(before);
+        assertThat(new IntentCaptureService(enabledProps("http://127.0.0.1:1")).sample(form, "Buy 10 MSFT", forms,
+                FINANCE, 10, Duration.ofSeconds(1)).outcome()).isEqualTo("model-down");
     }
 }

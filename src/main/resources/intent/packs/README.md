@@ -9,7 +9,7 @@ Each folder here holds one reference setup in two files:
   below).
 
 `finance/` is the finance demo's setup: one label per tool or skill of the finance demo, and its config pack (version
-2: placing an order moves money, so it asks the person every time).
+10; placing an order moves money, so it asks the person every time).
 
 ## What a file holds
 
@@ -65,7 +65,8 @@ The sections:
 
 - `KIND`: a kind of value people name, with its `shape` (a pattern from `^` to `$`) or a `format` (`number`, `email`),
   and how it is read (`capitals`, `nameMayBeRead`, `digitsBeforePointMost`, `selfWords` such as "me", and `words`
-  people put next to its values, which tell it apart from a kind of the same shape).
+  people put next to its values, which tell it apart from a kind of the same shape). `valueName` says how the request
+  reader writes its values (for example "stock ticker symbol").
 - `ACTION`: something people can ask for, with its `effect` (`READ`, `CHANGE` or `SEND`), `money: true` when it moves
   money, the `words` that ask for it and the `notWords` that look like asking but don't, and `directions`: the words
   for each of its ways (for an order, the buy and sell words).
@@ -73,9 +74,16 @@ The sections:
   pack's actions with a matching effect. Its `slots` say which roles it keeps, of which kind, and how (`is`,
   `exactly`, `as typed`, `at most`); `openWords` and `openPhrases` let a read reach values the request doesn't name.
 - `WORDING`: a text people read (`text`, and `textOne` for one of something).
-- `LIMIT`: a number (`value`, `unit`). A pack may lower the gateway's own limits, never raise them.
+- `LIMIT`: a number (`value`, `unit`). A pack may lower the gateway's own limits, never raise them. `read-seconds` and
+  `read-tokens` are the request reader's budget for one message: how long it may take and how much it may write.
 - `APPROVAL`: an action that asks the person (`asks`) and how long its card waits (`waitMinutes`).
 - `RELATION`: which tool returns which kind of value, and in which field.
+- `SUGGESTION`: a request people can start from (`text`, a `note` on what it does, and its `place` in the list).
+- `EXAMPLE`: a request (`words`, at most 300 characters) and how it reads (`reading`): its `mode` (`read`, `change` or
+  `unclear`), the `values` it names (at most 12), each with its `role` (`target`, `direction`, `quantity` or
+  `recipient`), its `quote` from the words exactly as written and, for a target or a direction, the `value` the reader
+  writes; `unnamed` when it reaches values it doesn't name, and `send` when it asks for something to be sent. At most
+  16 per pack. The request reader is shown them (see "The request form" below).
 
 ### What the gateway checks
 
@@ -92,6 +100,8 @@ checks it. A pack that could misread requests is refused with a plain message na
   on reads and changes, a send on reads and sends, and nothing relies on a tool that hands work to another agent.
 - A pack may only lower the gateway's limits, shorten its wait for the person and narrow how many values one request
   names.
+- An example reads only as the pack's forms read: a change or a send only with a form for it, each value in a part a
+  form reads, of that part's kind, quoted from its words, and the way a change goes in the action's own words.
 - An action that moves money (the pack says so, or what its tool declares does, or that can't be read) asks the person
   every time: the gateway doesn't check the amount a request names yet, so the pack needs an approval for it that asks
   every time, and its form and action decide only while that approval is in force. Such an action is flagged
@@ -118,6 +128,22 @@ the checks can't run at all, nothing decides until they can.
 - With the development setup on, `dev-seed-pack` installs the named pack on each tenant's default door and approves
   its items once their labels decide. A door that ever had a pack is left alone.
 
-Today the gateway reads people's requests through the forms; the kinds, wording, limits and approvals are carried and
-approved but the engine still uses its own identical built-ins for them, and tests keep the finance pack equal to
-those built-ins until later steps read them from the pack.
+The gateway reads people's requests through the forms, checks them with the door's kinds and actions, shows people
+its wording and suggestions and holds requests to its limits. The approvals are carried and approved, but the engine
+still uses its own identical built-ins for them, and tests keep the finance pack equal to those built-ins.
+
+### The request form
+
+- The request reader reads each message at a door with a form built from the door's items in force: its kinds, its
+  actions and their words, its forms and their slots, its examples, and its `read-seconds` and `read-tokens` limits as
+  the form's budget (never more than the gateway's own `ws.gateway.intent.capture.timeout` and `max-output-tokens`).
+  Each request records which form read it.
+- An example the form can't show (its part has no form in force, it names more values than one request may, or a value
+  is longer than the form allows) is left out, and the reason is shown with the form.
+- The gateway checks the form of every shipped pack as it starts and refuses to start on one the reader's server
+  wouldn't enforce in full. A door whose form can't be used reads nothing: the person is told the app isn't set up for
+  requests like theirs.
+- Admins see each door's form on its Config pack card ("Request form"): the parts it reads and those it doesn't, the
+  examples it shows and leaves out, its instructions, its budget and its quality: how many of its examples it reads
+  right when each is left out of the form, measured on the reader on request, behind people's requests.
+- `ws.gateway.intent.capture.form: legacy` reads every door with the gateway's own built-in form instead.

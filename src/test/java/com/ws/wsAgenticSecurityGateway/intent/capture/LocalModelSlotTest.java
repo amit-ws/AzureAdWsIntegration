@@ -50,4 +50,24 @@ class LocalModelSlotTest {
         }
         assertThat(slot.yielded()).isZero();
     }
+
+    @Test
+    void aSecondBackgroundQuestionWaitsItsTurnInsteadOfQueueingBehindTheFirst() {
+        // Build order step 77: a form's quality is measured in this lane too, so two background questions can meet.
+        LocalModelSlot slot = new LocalModelSlot();
+        CompletableFuture<String> first = new CompletableFuture<>();
+        CompletableFuture<String> second = new CompletableFuture<>();
+        assertThat(slot.background(first)).isTrue();
+        assertThat(slot.background(second)).as("the first has the model").isFalse();
+        assertThat(second.isCancelled()).isTrue();
+        assertThat(first.isCancelled()).as("the first keeps it").isFalse();
+        assertThat(slot.yielded()).as("not given way to a request").isZero();
+
+        try (LocalModelSlot.Lease ignored = slot.reading()) {
+            assertThat(first.isCancelled()).as("a request still cancels the one that has the model").isTrue();
+        }
+        slot.backgroundDone(first);
+        CompletableFuture<String> third = new CompletableFuture<>();
+        assertThat(slot.background(third)).as("its turn, once the first ended").isTrue();
+    }
 }

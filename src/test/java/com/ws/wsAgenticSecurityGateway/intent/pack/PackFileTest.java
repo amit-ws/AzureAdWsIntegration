@@ -55,14 +55,15 @@ class PackFileTest {
     void financePackLoads() throws Exception {
         PackFile p = PackFile.read(finance());
         assertThat(p.name()).isEqualTo("finance");
-        assertThat(p.packVersion()).isEqualTo(9);
-        assertThat(p.source()).isEqualTo("pack:finance/9");
+        assertThat(p.packVersion()).isEqualTo(10);
+        assertThat(p.source()).isEqualTo("pack:finance/10");
         Map<PackSection, Integer> counts = new EnumMap<>(PackSection.class);
         p.items().forEach(i -> counts.merge(i.section(), 1, Integer::sum));
         assertThat(counts).containsEntry(PackSection.KIND, 3).containsEntry(PackSection.ACTION, 3)
                 .containsEntry(PackSection.FORM, 3).containsEntry(PackSection.WORDING, 43)
-                .containsEntry(PackSection.LIMIT, 6).containsEntry(PackSection.APPROVAL, 2)
-                .containsEntry(PackSection.SUGGESTION, 4).doesNotContainKey(PackSection.RELATION);
+                .containsEntry(PackSection.LIMIT, 8).containsEntry(PackSection.APPROVAL, 2)
+                .containsEntry(PackSection.SUGGESTION, 4).containsEntry(PackSection.EXAMPLE, 12)
+                .doesNotContainKey(PackSection.RELATION);
         assertThat(p.items().stream().filter(i -> i.section() == PackSection.FORM)
                 .map(i -> i.body().path("part").asText())).containsExactlyInAnyOrder("read", "change", "send");
 

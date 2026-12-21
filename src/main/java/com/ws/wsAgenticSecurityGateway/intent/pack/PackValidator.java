@@ -129,6 +129,8 @@ public final class PackValidator {
     public static final String NO_AMOUNT_ASK = "no-amount-ask";
     public static final String NOT_CHECKED = "not-checked";
     public static final String OTHER_VERSION = "other-version";
+    /** An example request names a part, or asks for one, the pack's request forms don't read (build order step 77). */
+    public static final String EXAMPLE_READING = "example-reading";
 
     private static final Pattern FILL = Pattern.compile("\\{([^{}]*)}");
 
@@ -156,7 +158,8 @@ public final class PackValidator {
             Map.entry(NO_AMOUNT, "No amount: always asks"),
             Map.entry(NO_AMOUNT_ASK, "Must ask every time"),
             Map.entry(NOT_CHECKED, "Couldn't be checked"),
-            Map.entry(OTHER_VERSION, "Written for another tool version"));
+            Map.entry(OTHER_VERSION, "Written for another tool version"),
+            Map.entry(EXAMPLE_READING, "Example can't be read so"));
 
     /**
      * Every name of the closed catalogues: the texts, limits, parts of a request form, action fields, parts, effects,
@@ -208,6 +211,7 @@ public final class PackValidator {
         forms(p, ceilings, out);
         actions(p, out);
         kinds(p, out);
+        examples(p, out);
         return out;
     }
 
@@ -332,6 +336,8 @@ public final class PackValidator {
                 String want = switch (l.unit()) {
                     case MINUTES -> "minutes".equals(unit) ? null : "minutes";
                     case CALLS -> "calls".equals(unit) ? null : "calls";
+                    case SECONDS -> "seconds".equals(unit) ? null : "seconds";
+                    case TOKENS -> "tokens".equals(unit) ? null : "tokens";
                     case VALUES -> p.plurals.contains(unit) ? null
                             : (p.plurals.isEmpty() ? "values of one of the pack's kinds, and the pack has none"
                             : "one of the pack's kinds (" + String.join(", ", p.plurals) + ")");
@@ -433,6 +439,113 @@ public final class PackValidator {
                     + "). A request keeps one list of values for each part, so every form must read a part as the "
                     + "same kind.", first, second);
         });
+    }
+
+    // ── Example requests (build order step 77) ──────────────────────────────────────────────────────────
+
+    /**
+     * An example request may name only parts the pack's request forms read, each as the kind of value its forms read it
+     * as, and ask only for parts the pack has a form for: the request reader is shown every example in force with the
+     * door's form, so an example the forms can't read would teach the reader what the gateway then can't keep. A way a
+     * change goes must be one of its action's ways, quoted with one of that way's words; a part only a change or only a
+     * send has needs an example that asks for one.
+     */
+    private static void examples(Pack p, List<Finding> out) {
+        Map<String, Set<String>> partsOfRole = new LinkedHashMap<>();
+        Map<String, String> kindOfRole = new LinkedHashMap<>();
+        Map<String, PackFile.Item> actionOfRole = new LinkedHashMap<>();
+        Set<String> parts = new LinkedHashSet<>();
+        for (PackFile.Item f : p.forms) {
+            String part = text(f.body(), "part");
+            parts.add(part);
+            for (JsonNode s : f.body().path("slots")) {
+                String role = text(s, "role");
+                partsOfRole.computeIfAbsent(role, r -> new LinkedHashSet<>()).add(part);
+                if (s.hasNonNull("kind")) {
+                    kindOfRole.putIfAbsent(role, text(s, "kind"));
+                }
+                PackFile.Item act = p.actions.get(text(f.body(), "action"));
+                if (act != null) {
+                    actionOfRole.putIfAbsent(role, act);
+                }
+            }
+        }
+        for (PackFile.Item e : p.all) {
+            if (e.section() != PackSection.EXAMPLE) {
+                continue;
+            }
+            JsonNode r = e.body().path("reading");
+            String mode = text(r, "mode");
+            boolean send = r.path("send").asBoolean(false);
+            if ("change".equals(mode) && !parts.contains("change")) {
+                refuse(out, EXAMPLE_READING, q(e) + " asks for a change, but the pack has no request form for a "
+                        + "change.", e);
+            }
+            if (send && !parts.contains("send")) {
+                refuse(out, EXAMPLE_READING, q(e) + " asks for something to be sent, but the pack has no request form "
+                        + "for a send.", e);
+            }
+            for (JsonNode v : r.path("values")) {
+                String problem = exampleValue(p, v, mode, send, partsOfRole, kindOfRole, actionOfRole);
+                if (problem != null) {
+                    refuse(out, EXAMPLE_READING, q(e) + " " + problem, e);
+                }
+            }
+        }
+    }
+
+    /** What stops one value of an example's reading from being read so, or null. */
+    private static String exampleValue(Pack p, JsonNode v, String mode, boolean send,
+                                       Map<String, Set<String>> partsOfRole, Map<String, String> kindOfRole,
+                                       Map<String, PackFile.Item> actionOfRole) {
+        String role = text(v, "role");
+        String quote = text(v, "quote");
+        String value = text(v, "value");
+        PackCatalog.Role r = PackCatalog.ROLES.get(role);
+        Set<String> partsOf = partsOfRole.get(role);
+        if (r == null || partsOf == null) {
+            return "names \"" + quote + "\" as \"" + role + "\", a part none of the pack's request forms reads.";
+        }
+        if (!partsOf.contains("read") && !partsOf.contains("change") && !send) {
+            return "names " + r.plain() + " (\"" + quote + "\"), which only a send has, but it doesn't ask for one.";
+        }
+        if (!partsOf.contains("read") && !partsOf.contains("send") && !"change".equals(mode)) {
+            return "names " + r.plain() + " (\"" + quote + "\"), which only a change has, but it doesn't ask for one.";
+        }
+        if (r.kinded() == PackCatalog.Kinded.NONE) {
+            PackFile.Item act = actionOfRole.get(role);
+            String field = PackCatalog.ACTION_VALUES.entrySet().stream().filter(x -> x.getValue().equals(role))
+                    .map(Map.Entry::getKey).findFirst().orElse(null);
+            JsonNode ways = act == null || field == null ? null : act.body().path(field);
+            if (value == null || ways == null || !ways.has(value)) {
+                return "gives " + r.plain() + " as " + (value == null ? "nothing" : "\"" + value + "\"") + ", which "
+                        + "isn't one of " + (act == null ? "its action's ways" : q(act) + "'s ways") + ".";
+            }
+            boolean said = false;
+            for (JsonNode w : ways.path(value)) {
+                said |= w.asText("").equalsIgnoreCase(quote);
+            }
+            return said ? null : "quotes \"" + quote + "\" for " + value + ", which isn't one of the words for it.";
+        }
+        PackFile.Item kindItem = p.kindsByKey.get(kindOfRole.get(role));
+        if (kindItem == null) {
+            return null; // the form's own check says its kind is missing
+        }
+        ValueKind kind;
+        try {
+            kind = PackKinds.kind(kindItem);
+        } catch (RuntimeException ex) {
+            return null; // the kind's own check says what is wrong with it
+        }
+        if (kind.format() == ValueKind.Format.CODE && kind.nameMayBeRead() && value == null) {
+            return "names \"" + quote + "\" without the value the reader writes for it, as " + q(kindItem)
+                    + " needs.";
+        }
+        String raw = value != null ? value : quote;
+        if (kind.isSelf(raw) || kind.read(raw, java.time.ZoneOffset.UTC).isPresent()) {
+            return null;
+        }
+        return "gives \"" + raw + "\" for " + r.plain() + ", which isn't a value of " + q(kindItem) + ".";
     }
 
     private static String kindName(Pack p, String key) {

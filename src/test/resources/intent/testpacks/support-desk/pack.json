@@ -25,6 +25,7 @@
      "needs": [{"protocol": "MCP", "owner": "helpdesk", "key": "refund", "pinFormat": "mcp.tool/1", "pin": "SyntheticRefundToolPin000000000000000000001"}]},
     {"section": "RELATION", "key": "found-tickets", "title": "Tickets a search found", "body": {"tool": {"protocol": "MCP", "owner": "helpdesk", "key": "find_tickets"}, "returns": "ticket", "field": "ticket_id"},
      "needs": [{"protocol": "MCP", "owner": "helpdesk", "key": "find_tickets", "pinFormat": "mcp.tool/1", "pin": "SyntheticFindToolPin00000000000000000000001"}]},
-    {"section": "SUGGESTION", "key": "open-tickets", "title": "Review a ticket", "body": {"text": "Show me ticket T-1001 and what the customer asked", "note": "Reads one ticket"}}
+    {"section": "SUGGESTION", "key": "open-tickets", "title": "Review a ticket", "body": {"text": "Show me ticket T-1001 and what the customer asked", "note": "Reads one ticket"}},
+    {"section": "EXAMPLE", "key": "one-ticket", "title": "A ticket named by its number", "body": {"words": "show me ticket T-1001 and what the customer asked", "reading": {"mode": "read", "values": [{"role": "target", "quote": "T-1001"}]}}}
   ]
 }

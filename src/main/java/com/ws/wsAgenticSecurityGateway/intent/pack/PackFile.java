@@ -53,6 +53,16 @@ public final class PackFile {
     public static final int MAX_SUGGESTION_TEXT = 300;
     /** The highest place in the list a suggestion may name (build order step 75). */
     public static final int MAX_SUGGESTION_PLACE = 99;
+    /** The most example requests a pack may have (build order step 77): the request reader is shown every one. */
+    public static final int MAX_EXAMPLES = 16;
+    /** The longest example request, in characters: one short message. */
+    public static final int MAX_EXAMPLE_WORDS = 300;
+    /** The most values one example's reading may name. */
+    public static final int MAX_EXAMPLE_VALUES = 12;
+    /** The longest quote of an example's words in its reading: the request reader's own limit on a quote. */
+    public static final int MAX_EXAMPLE_QUOTE = 64;
+    /** How an example request reads (build order step 77): it only reads, it asks for a change, or it can't be told. */
+    public static final Set<String> EXAMPLE_MODES = Set.of("read", "change", "unclear");
 
     /** The parts of a request today's reader writes: what it reads, a change it makes, a send. */
     public static final Set<String> PARTS = Set.of("read", "change", "send");
@@ -63,7 +73,8 @@ public final class PackFile {
     /** The formats a kind may have instead of a shape (build order step 61 added all but number and email). */
     public static final Set<String> FORMATS = ValueKind.Format.wires();
     /** The fields only a kind with a shape (a code) may have. */
-    static final Set<String> CODE_FIELDS = Set.of("capitals", "separators", "zeroPadding", "nameMayBeRead");
+    static final Set<String> CODE_FIELDS = Set.of("capitals", "separators", "zeroPadding", "nameMayBeRead",
+            "valueName");
     /** The most choices a kind may have, and the most other words for one choice. */
     static final int CHOICES_MOST = 50;
     static final int CHOICE_WORDS_MOST = 20;
@@ -205,6 +216,9 @@ public final class PackFile {
         if (keys.getOrDefault(PackSection.SUGGESTION, Set.of()).size() > MAX_SUGGESTIONS) {
             throw new IllegalArgumentException("The pack has more than " + MAX_SUGGESTIONS + " suggestions.");
         }
+        if (keys.getOrDefault(PackSection.EXAMPLE, Set.of()).size() > MAX_EXAMPLES) {
+            throw new IllegalArgumentException("The pack has more than " + MAX_EXAMPLES + " example requests.");
+        }
         checkReferences(items, keys);
         return new PackFile(name, pv.intValue(), about, items);
     }
@@ -296,8 +310,11 @@ public final class PackFile {
         switch (item.section()) {
             case KIND -> {
                 onlyFields(b, at, Set.of("plural", "shape", "format", "capitals", "separators", "zeroPadding",
-                        "nameMayBeRead", "digitsBeforePointMost", "currency", "choices", "selfWords", "words"));
+                        "nameMayBeRead", "valueName", "digitsBeforePointMost", "currency", "choices", "selfWords",
+                        "words"));
                 line(b, "plural", at, 80, true);
+                // Build order step 77: what a value of a code is called, for the request reader ("the order number").
+                line(b, "valueName", at, 60, false);
                 String shape = text(b, "shape");
                 String format = text(b, "format");
                 if ((shape == null) == (format == null)) {
@@ -458,7 +475,84 @@ public final class PackFile {
                 line(b, "note", at, 80, false);
                 whole(b, "place", at, 1, MAX_SUGGESTION_PLACE, false);
             }
+            case EXAMPLE -> example(b, at);
         }
+    }
+
+    /**
+     * An example request and how it reads (build order step 77): its words, on one line, and its reading: whether it
+     * only reads, asks for a change or can't be told; the values it names, each by the part of a request it fills
+     * ("role"), the words of the request that name it ("quote", whole words of the request) and, for a value the
+     * reader writes in its own form (a code, or a way a change goes), that value; whether it refers to values it
+     * doesn't name ("unnamed"); and whether it asks for something to be sent ("send"). Whether its parts are ones the
+     * pack's request forms read is checked with the pack ({@link PackValidator}).
+     */
+    private static void example(ObjectNode b, String at) {
+        onlyFields(b, at, Set.of("words", "reading"));
+        line(b, "words", at, MAX_EXAMPLE_WORDS, true);
+        String words = b.get("words").textValue();
+        if (!words.equals(words.strip())) {
+            throw new IllegalArgumentException(at + ": \"words\" must not start or end with a space.");
+        }
+        JsonNode r = b.get("reading");
+        if (r == null || !r.isObject()) {
+            throw new IllegalArgumentException(at + " needs \"reading\": how the request reads.");
+        }
+        onlyFields(r, at + "'s reading", Set.of("mode", "values", "unnamed", "send"));
+        String mode = text(r, "mode");
+        if (mode == null || !EXAMPLE_MODES.contains(mode)) {
+            throw new IllegalArgumentException(at + ": its reading's mode must be one of "
+                    + new java.util.TreeSet<>(EXAMPLE_MODES) + ".");
+        }
+        flag((ObjectNode) r, "unnamed", at);
+        flag((ObjectNode) r, "send", at);
+        JsonNode values = r.get("values");
+        if (values != null && (!values.isArray() || values.size() > MAX_EXAMPLE_VALUES)) {
+            throw new IllegalArgumentException(at + ": its reading's \"values\" must be a list of up to "
+                    + MAX_EXAMPLE_VALUES + ".");
+        }
+        if (values != null) {
+            for (JsonNode v : values) {
+                if (!v.isObject()) {
+                    throw new IllegalArgumentException(at + ": each value of its reading must be an object.");
+                }
+                onlyFields(v, at + "'s value", Set.of("role", "quote", "value"));
+                String role = text(v, "role");
+                if (role == null || !ROLE.matcher(role).matches()) {
+                    throw new IllegalArgumentException(at + ": each value of its reading needs the part of a request "
+                            + "it fills (\"role\"), in lower-case letters or dashes.");
+                }
+                line((ObjectNode) v, "quote", at, MAX_EXAMPLE_QUOTE, true);
+                line((ObjectNode) v, "value", at, MAX_EXAMPLE_QUOTE, false);
+                String quote = text(v, "quote");
+                if (!quotedIn(words, quote)) {
+                    throw new IllegalArgumentException(at + ": the quote \"" + quote + "\" isn't in its words as "
+                            + "whole words, exactly as written.");
+                }
+            }
+        }
+        boolean names = values != null && !values.isEmpty();
+        if ("unclear".equals(mode) && (names || r.path("unnamed").asBoolean(false)
+                || r.path("send").asBoolean(false))) {
+            throw new IllegalArgumentException(at + ": a request that can't be told names no values and asks for "
+                    + "nothing.");
+        }
+    }
+
+    /** Whether a quote is in the words exactly, as whole words: no letter or digit right before or after it. */
+    static boolean quotedIn(String words, String quote) {
+        if (words == null || quote == null || quote.isEmpty()) {
+            return false;
+        }
+        for (int at = words.indexOf(quote); at >= 0; at = words.indexOf(quote, at + 1)) {
+            int end = at + quote.length();
+            boolean before = at == 0 || !Character.isLetterOrDigit(words.codePointBefore(at));
+            boolean after = end == words.length() || !Character.isLetterOrDigit(words.codePointAt(end));
+            if (before && after) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** A form's action, an approval's action, and every kind a form or relation names must be in the same pack. */

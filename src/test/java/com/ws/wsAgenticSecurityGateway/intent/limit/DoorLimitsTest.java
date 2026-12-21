@@ -111,7 +111,7 @@ class DoorLimitsTest {
         p.setReadTaskTtl(Duration.ofMinutes(13));
         p.setWriteTaskTtl(Duration.ofMinutes(4));
         assertThat(DoorLimits.KEYS.stream().map(k -> DoorLimits.ceilingOf(k, p)).toList())
-                .containsExactly(7, 2, 11, 12, 13, 4);
+                .containsExactly(7, 2, 11, 12, 13, 4, 4, 256);
         assertThat(DoorLimits.ceilingOf("other", p)).isZero();
         assertThat(DoorLimits.ceilingOf(DoorLimits.NAMED_MOST, null)).isZero();
     }
@@ -150,6 +150,6 @@ class DoorLimitsTest {
         when(packs.limits(any(), any())).thenThrow(new IllegalStateException("down"));
         assertThat(new RequestLimits(packs, props).forDoor("t", "x")).isEqualTo(DoorLimits.gateway(props));
         assertThat(RequestLimits.gateway(props).forApp("t", "x")).isEqualTo(DoorLimits.gateway(props));
-        assertThat(List.copyOf(DoorLimits.KEYS)).hasSize(6);
+        assertThat(List.copyOf(DoorLimits.KEYS)).hasSize(8);
     }
 }

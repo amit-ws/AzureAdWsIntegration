@@ -73,6 +73,18 @@ class ReaderCausesTest {
     }
 
     @Test
+    @DisplayName("Build order step 77: a door whose request form can't be used isn't the reader's doing either: the "
+            + "person is told the app isn't set up for it, the admin sees why")
+    void formUnusable() {
+        assertThat(ReaderCauses.forPerson(ReaderCauses.FORM_UNUSABLE_CAUSE)).isEqualTo(ReaderCauses.NOT_SET_UP);
+        assertThat(ReaderCauses.reason(ReaderCauses.FORM_UNUSABLE_CAUSE).code()).isEqualTo("form-unusable");
+        assertThat(ReaderCauses.reason(ReaderCauses.FORM_UNUSABLE_CAUSE).label())
+                .isEqualTo("The door's request form can't be used");
+        assertThat(ReaderCauses.NOT_THE_READER).contains(ReaderCauses.FORM_UNUSABLE_CAUSE);
+        assertThat(ReaderCauses.unreachable(ReaderCauses.FORM_UNUSABLE_CAUSE)).isFalse();
+    }
+
+    @Test
     @DisplayName("Build order step 76: another model file, or one that couldn't be checked, is the reader being "
             + "unavailable for the person and its own reason for admins; it is the reader's doing, and isn't the "
             + "reader being unreachable")

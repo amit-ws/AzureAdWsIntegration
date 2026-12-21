@@ -46,6 +46,9 @@ public final class CaptureModelClient {
         }
     }
 
+    /** The most times the gateway's own time a background read may wait (build order step 77). */
+    public static final int BACKGROUND_TIMES = 3;
+
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final String baseUrl;
@@ -76,12 +79,25 @@ public final class CaptureModelClient {
      * @param schemaJson   the fixed output form (JSON schema)
      */
     public Answer ask(String systemPrompt, String words, String schemaJson) {
+        return ask(systemPrompt, words, schemaJson, "capture_v1", timeout, maxTokens);
+    }
+
+    /**
+     * As above, with a request form's own name and budget (build order step 77): the time the read may take and the
+     * most tokens the answer may have, each never more than the gateway's own.
+     *
+     * @param schemaName the output form's name, as the model server records it
+     * @param time       the time allowed; null for the gateway's own
+     * @param tokens     the most tokens the answer may have; 0 or less for the gateway's own
+     */
+    public Answer ask(String systemPrompt, String words, String schemaJson, String schemaName, Duration time,
+                      int tokens) {
         if (http == null) {
             return Answer.failed("not-configured");
         }
         String body;
         try {
-            body = JSON.writeValueAsString(requestBody(systemPrompt, words, schemaJson, "capture_v1"));
+            body = JSON.writeValueAsString(requestBody(systemPrompt, words, schemaJson, schemaName, tokens(tokens)));
         } catch (IOException e) {
             return Answer.failed("model-error");
         }
@@ -89,7 +105,7 @@ public final class CaptureModelClient {
         HttpResponse<String> response;
         try {
             HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/chat/completions"))
-                    .timeout(timeout)
+                    .timeout(time(time))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                     .build();
@@ -118,13 +134,26 @@ public final class CaptureModelClient {
     public java.util.concurrent.CompletableFuture<HttpResponse<String>> askLater(String systemPrompt, String words,
                                                                                  String schemaJson,
                                                                                  String schemaName) {
+        return askLater(systemPrompt, words, schemaJson, schemaName, timeout, maxTokens);
+    }
+
+    /**
+     * As above, with a request form's own budget (build order step 77): its tokens never more than the gateway's own,
+     * and its time at most {@value #BACKGROUND_TIMES} times the gateway's own, so a background read can wait while the
+     * reader loads a form's instructions the first time. A person's request is never read this way.
+     */
+    public java.util.concurrent.CompletableFuture<HttpResponse<String>> askLater(String systemPrompt, String words,
+                                                                                 String schemaJson,
+                                                                                 String schemaName, Duration time,
+                                                                                 int tokens) {
         if (http == null) {
             return null;
         }
         try {
-            String body = JSON.writeValueAsString(requestBody(systemPrompt, words, schemaJson, schemaName));
+            String body = JSON.writeValueAsString(requestBody(systemPrompt, words, schemaJson, schemaName,
+                    tokens(tokens)));
             HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/chat/completions"))
-                    .timeout(timeout)
+                    .timeout(backgroundTime(time))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                     .build();
@@ -164,8 +193,24 @@ public final class CaptureModelClient {
         }
     }
 
-    private ObjectNode requestBody(String systemPrompt, String words, String schemaJson, String schemaName)
-            throws IOException {
+    /** A form's time, never more than the gateway's own (nor zero or less). */
+    private Duration time(Duration time) {
+        return time == null || time.isZero() || time.isNegative() || time.compareTo(timeout) > 0 ? timeout : time;
+    }
+
+    /** A background read's time, at most {@value #BACKGROUND_TIMES} times the gateway's own. */
+    Duration backgroundTime(Duration time) {
+        Duration most = timeout.multipliedBy(BACKGROUND_TIMES);
+        return time == null || time.isZero() || time.isNegative() ? timeout : time.compareTo(most) > 0 ? most : time;
+    }
+
+    /** A form's most tokens, never more than the gateway's own (nor zero or less). */
+    private int tokens(int tokens) {
+        return tokens <= 0 || tokens > maxTokens ? maxTokens : tokens;
+    }
+
+    private ObjectNode requestBody(String systemPrompt, String words, String schemaJson, String schemaName,
+                                   int tokens) throws IOException {
         ObjectNode body = JSON.createObjectNode();
         body.put("model", modelId);
         ArrayNode messages = body.putArray("messages");
@@ -183,7 +228,7 @@ public final class CaptureModelClient {
         body.put("temperature", 0);
         body.put("top_k", 1);
         body.put("seed", 0);
-        body.put("max_tokens", maxTokens);
+        body.put("max_tokens", tokens);
         body.put("stream", false);
         return body;
     }

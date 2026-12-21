@@ -43,6 +43,12 @@ public final class ReaderCauses {
 
     /** The capture cause for a request the door's config pack has no form in force for (build order step 45). */
     public static final String NO_FORM_CAUSE = "no-request-form";
+    /**
+     * Build order step 77: the capture cause for a request at a door whose generated request form can't be used (the
+     * reader's server wouldn't enforce all of it). The reader isn't asked; an admin sees the form's problems on the
+     * door's Request form tab.
+     */
+    public static final String FORM_UNUSABLE_CAUSE = "form-unusable";
 
     /**
      * Build order step 76: the capture cause for a read whose reader loaded another model file than the approved one
@@ -73,8 +79,8 @@ public final class ReaderCauses {
      * The capture causes that say nothing about the reader's health: the reader wasn't asked, because the door had no
      * form for the request or because nothing in the message was typed.
      */
-    public static final java.util.Set<String> NOT_THE_READER = java.util.Set.of(NO_FORM_CAUSE, NOTHING_TYPED_CAUSE,
-            NOT_MARKED_CAUSE, MARKS_UNREADABLE_CAUSE);
+    public static final java.util.Set<String> NOT_THE_READER = java.util.Set.of(NO_FORM_CAUSE, FORM_UNUSABLE_CAUSE,
+            NOTHING_TYPED_CAUSE, NOT_MARKED_CAUSE, MARKS_UNREADABLE_CAUSE);
 
     /** The person sent more new messages in a minute than the limit allows. */
     public static final String TOO_MANY_MESSAGES = "too-many-messages";
@@ -113,6 +119,8 @@ public final class ReaderCauses {
     static final Reason DIDNT_FIT = new Reason("didnt-fit", "Its answer didn't fit");
     static final Reason COULDNT_TELL = new Reason("unsure", "Couldn't tell what was asked");
     static final Reason NO_FORM = new Reason("no-form", "No request form in force at the door");
+    /** Build order step 77: the door's request form can't be used. */
+    static final Reason FORM_UNUSABLE = new Reason("form-unusable", "The door's request form can't be used");
     /** Build order step 74: nothing in the message was typed. */
     static final Reason NOTHING_TYPED_REASON = new Reason("nothing-typed", "Nothing in the message was typed");
     /** Build order step 74: the app sent no marks of what was typed, or marks that couldn't be read. */
@@ -121,7 +129,7 @@ public final class ReaderCauses {
 
     /** Every admin reason, in the order the card lists them. */
     public static final List<Reason> REASONS = List.of(UNAVAILABLE, WRONG_MODEL, WRONG_FILE, FILE_UNCHECKED, ERROR,
-            SLOW, DIDNT_FIT, COULDNT_TELL, NO_FORM, NOTHING_TYPED_REASON, NOT_MARKED, OTHER);
+            SLOW, DIDNT_FIT, COULDNT_TELL, NO_FORM, FORM_UNUSABLE, NOTHING_TYPED_REASON, NOT_MARKED, OTHER);
 
     private static final Map<String, Reason> BY_CAUSE = Map.ofEntries(
             Map.entry("model-down", UNAVAILABLE),
@@ -135,6 +143,7 @@ public final class ReaderCauses {
             Map.entry("invalid-output", DIDNT_FIT),
             Map.entry("unsure", COULDNT_TELL),
             Map.entry(NO_FORM_CAUSE, NO_FORM),
+            Map.entry(FORM_UNUSABLE_CAUSE, FORM_UNUSABLE),
             Map.entry(NOTHING_TYPED_CAUSE, NOTHING_TYPED_REASON),
             Map.entry(NOT_MARKED_CAUSE, NOT_MARKED),
             Map.entry(MARKS_UNREADABLE_CAUSE, NOT_MARKED));
@@ -157,7 +166,7 @@ public final class ReaderCauses {
         if (r == UNAVAILABLE || r == WRONG_MODEL || r == WRONG_FILE || r == FILE_UNCHECKED || r == ERROR) {
             return READER_UNAVAILABLE;
         }
-        if (r == NO_FORM) {
+        if (r == NO_FORM || r == FORM_UNUSABLE) {
             return NOT_SET_UP;
         }
         if (r == NOTHING_TYPED_REASON || r == NOT_MARKED) {

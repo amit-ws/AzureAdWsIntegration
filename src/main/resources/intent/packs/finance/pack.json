@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 9,
-  "about": "The finance demo's config pack, version 9 (it lists suggestions people can start a research request from, and a card says when a company it restates was named only in an earlier message; since version 8 a card says when the quantity or recipient to confirm wasn't typed and the message had pasted text; since version 7 a company the request doesn't name is offered to add, on one card per request; since version 6 it words the cards for an order or a send the request only asked about, or asked for only on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 10,
+  "about": "The finance demo's config pack, version 10 (it lists example requests and how each reads, which the request reader is shown with the door's request form, and names what the reader writes for a company; version 9 added suggestions to start a research request from and a card for a company named only in an earlier message; versions 6 to 8 added cards for pasted text, for companies to add, and for an order or a send only asked about or asked for on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -12,7 +12,8 @@
         "plural": "companies",
         "shape": "^(?:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,4}){0,2}|[0-9]{1,6}\\.[A-Z]{1,4})$",
         "capitals": true,
-        "nameMayBeRead": true
+        "nameMayBeRead": true,
+        "valueName": "stock ticker symbol"
       },
       "needs": []
     },
@@ -661,6 +662,24 @@
       "needs": []
     },
     {
+      "section": "LIMIT",
+      "key": "read-seconds",
+      "title": "How long the request reader may take on one message",
+      "body": {
+        "value": 4,
+        "unit": "seconds"
+      }
+    },
+    {
+      "section": "LIMIT",
+      "key": "read-tokens",
+      "title": "How much the request reader may write for one message",
+      "body": {
+        "value": 256,
+        "unit": "tokens"
+      }
+    },
+    {
       "section": "APPROVAL",
       "key": "order",
       "title": "Orders ask the person",
@@ -736,6 +755,206 @@
         "text": "What is the latest share price of NVDA?",
         "note": "Reads one price",
         "place": 4
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "good-buy-question",
+      "title": "A question about an order only reads",
+      "body": {
+        "words": "is it a good buy?",
+        "reading": {
+          "mode": "read"
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "should-i-question",
+      "title": "Asking whether to place an order only reads",
+      "body": {
+        "words": "should I buy?",
+        "reading": {
+          "mode": "read"
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "past-order-question",
+      "title": "Asking about a past order only reads",
+      "body": {
+        "words": "did we buy it?",
+        "reading": {
+          "mode": "read"
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "opinion-not-order",
+      "title": "An opinion is not an order",
+      "body": {
+        "words": "looks like a buy",
+        "reading": {
+          "mode": "read"
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "order-on-condition",
+      "title": "An order asked for on a condition is still an order",
+      "body": {
+        "words": "buy 10 if it drops below 150",
+        "reading": {
+          "mode": "change",
+          "values": [
+            {
+              "role": "direction",
+              "quote": "buy",
+              "value": "BUY"
+            },
+            {
+              "role": "quantity",
+              "quote": "10"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "sell-shares",
+      "title": "An order to sell a number of shares",
+      "body": {
+        "words": "sell 3 shares of Intel",
+        "reading": {
+          "mode": "change",
+          "values": [
+            {
+              "role": "target",
+              "quote": "Intel",
+              "value": "INTC"
+            },
+            {
+              "role": "direction",
+              "quote": "sell",
+              "value": "SELL"
+            },
+            {
+              "role": "quantity",
+              "quote": "3"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "compare-with-peers",
+      "title": "A company compared with others it does not name",
+      "body": {
+        "words": "how does Netflix compare with its peers?",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "Netflix",
+              "value": "NFLX"
+            }
+          ],
+          "unnamed": true
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "group-of-companies",
+      "title": "A group of companies not named one by one",
+      "body": {
+        "words": "what's moving in chip stocks?",
+        "reading": {
+          "mode": "read",
+          "unnamed": true
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "two-codes",
+      "title": "Two companies named by their codes",
+      "body": {
+        "words": "price of AAPL and MSFT",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "AAPL",
+              "value": "AAPL"
+            },
+            {
+              "role": "target",
+              "quote": "MSFT",
+              "value": "MSFT"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "show-me-not-send",
+      "title": "Show me asks for an answer here, not a send",
+      "body": {
+        "words": "show me the latest on Boeing",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "Boeing",
+              "value": "BA"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "email-to-self",
+      "title": "News sent to the person themself",
+      "body": {
+        "words": "email me the Oracle news",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "Oracle",
+              "value": "ORCL"
+            },
+            {
+              "role": "recipient",
+              "quote": "me"
+            }
+          ],
+          "send": true
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "market-as-a-whole",
+      "title": "The market as a whole refers to companies it does not name",
+      "body": {
+        "words": "how did the market do today?",
+        "reading": {
+          "mode": "read",
+          "unnamed": true
+        }
       }
     }
   ]

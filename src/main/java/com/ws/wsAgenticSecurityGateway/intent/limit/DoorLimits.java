@@ -32,9 +32,20 @@ public final class DoorLimits {
     /** How long a request that may change or send something lasts, in minutes. */
     public static final String CHANGE_LIFETIME = "change-request-lifetime";
 
+    /**
+     * How long the request reader may take to read one message, in seconds (build order step 77): the budget of the
+     * door's request form. A read that takes longer falls back to the safe defaults.
+     */
+    public static final String READ_SECONDS = "read-seconds";
+    /**
+     * How much the request reader may write for one message, in tokens (build order step 77): the budget of the door's
+     * request form. An answer that needs more doesn't fit, and the read falls back to the safe defaults.
+     */
+    public static final String READ_TOKENS = "read-tokens";
+
     /** The limits a pack may set, in the order screens list them. */
     public static final List<String> KEYS = List.of(NAMED_MOST, OPEN_ROOM, CALLS_PER_VALUE, CALLS_PER_REQUEST,
-            READ_LIFETIME, CHANGE_LIFETIME);
+            READ_LIFETIME, CHANGE_LIFETIME, READ_SECONDS, READ_TOKENS);
 
     /** What a limit counts. */
     public enum Unit {
@@ -43,7 +54,11 @@ public final class DoorLimits {
         /** Steps. */
         CALLS,
         /** Minutes. */
-        MINUTES
+        MINUTES,
+        /** Seconds (build order step 77). */
+        SECONDS,
+        /** Tokens: the pieces of words a model writes (build order step 77). */
+        TOKENS
     }
 
     /**
@@ -76,6 +91,8 @@ public final class DoorLimits {
             case NAMED_MOST, OPEN_ROOM -> Unit.VALUES;
             case CALLS_PER_VALUE, CALLS_PER_REQUEST -> Unit.CALLS;
             case READ_LIFETIME, CHANGE_LIFETIME -> Unit.MINUTES;
+            case READ_SECONDS -> Unit.SECONDS;
+            case READ_TOKENS -> Unit.TOKENS;
             default -> null;
         };
     }
@@ -92,6 +109,8 @@ public final class DoorLimits {
             case CALLS_PER_REQUEST -> p.getMaxCalls();
             case READ_LIFETIME -> minutes(p.getReadTaskTtl());
             case CHANGE_LIFETIME -> minutes(p.getWriteTaskTtl());
+            case READ_SECONDS -> p.getCapture() == null ? 0 : seconds(p.getCapture().getTimeout());
+            case READ_TOKENS -> p.getCapture() == null ? 0 : Math.max(0, p.getCapture().getMaxOutputTokens());
             default -> 0;
         };
     }
@@ -139,6 +158,12 @@ public final class DoorLimits {
     private static int minutes(Duration d) {
         long m = d == null ? 0 : d.toMinutes();
         return (int) Math.min(Integer.MAX_VALUE, Math.max(0, m));
+    }
+
+    /** Whole seconds, rounded down: a pack may set no more than the gateway's own time. */
+    private static int seconds(Duration d) {
+        long s = d == null ? 0 : d.getSeconds();
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(0, s));
     }
 
     /** One limit as it applies here; null for a key that isn't a limit. */

@@ -47,6 +47,10 @@ final class PackCatalog {
     enum Unit {
         /** In minutes. */
         MINUTES,
+        /** In seconds (build order step 77). */
+        SECONDS,
+        /** In tokens (build order step 77). */
+        TOKENS,
         /** In calls. */
         CALLS,
         /** In values of one of the pack's kinds, named by its plural. */
@@ -73,6 +77,8 @@ final class PackCatalog {
                 case VALUES -> Unit.VALUES;
                 case CALLS -> Unit.CALLS;
                 case MINUTES -> Unit.MINUTES;
+                case SECONDS -> Unit.SECONDS;
+                case TOKENS -> Unit.TOKENS;
             };
             l.put(key, new Limit(unit, p -> DoorLimits.ceilingOf(key, p)));
         }

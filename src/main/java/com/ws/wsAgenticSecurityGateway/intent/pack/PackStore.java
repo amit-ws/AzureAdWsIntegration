@@ -244,7 +244,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
      *                no pack, and when the forms weren't read from one
      */
     public record DoorForms(Set<String> parts, String pack, Map<String, String> actions, String digest,
-                            List<ActionCue> cues) {
+                            List<ActionCue> cues, List<FormItem> items) {
 
         public static final DoorForms NONE = new DoorForms(Set.of(), null);
 
@@ -252,6 +252,13 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             parts = parts == null ? Set.of() : Set.copyOf(parts);
             actions = actions == null ? Map.of() : Map.copyOf(actions);
             cues = cues == null ? List.of() : List.copyOf(cues);
+            items = items == null ? List.of() : List.copyOf(items);
+        }
+
+        /** Forms with no pack items to build the request reader's form from (build order step 77). */
+        public DoorForms(Set<String> parts, String pack, Map<String, String> actions, String digest,
+                         List<ActionCue> cues) {
+            this(parts, pack, actions, digest, cues, List.of());
         }
 
         /** Forms with no actions named. */
@@ -277,6 +284,22 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             return !parts.isEmpty();
         }
     }
+
+    /**
+     * One item a door's config pack has in force that the request reader's form is built from (build order step 77):
+     * its kinds of value, actions, request forms, example requests and limits.
+     *
+     * @param section the item's section
+     * @param key     its key in the pack
+     * @param title   its title
+     * @param body    its content
+     */
+    public record FormItem(PackSection section, String key, String title, JsonNode body) {
+    }
+
+    /** The sections the request reader's form is built from (build order step 77). */
+    static final Set<PackSection> FORM_SECTIONS = Set.of(PackSection.KIND, PackSection.ACTION, PackSection.FORM,
+            PackSection.EXAMPLE, PackSection.LIMIT);
 
     /**
      * A word or phrase a door's config pack lists for one of its actions in force (build order step 67): what the
@@ -487,11 +510,54 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     }
                 }
             }
-            return new DoorForms(parts, p.pack(), soleActions(actionsByPart), readingDigest(p), actionCues(p));
+            return new DoorForms(parts, p.pack(), soleActions(actionsByPart), readingDigest(p), actionCues(p),
+                    formItems(p));
         } catch (Exception e) {
             warnRead(tenant, e);
             return DoorForms.NONE;
         }
+    }
+
+    /**
+     * The items of a shipped config pack the request reader's form would be built from once every item is in force
+     * (build order step 77), in the same order as a door's: the gateway checks the form of each shipped pack at startup.
+     */
+    public static List<FormItem> formItemsOf(PackFile file) {
+        List<FormItem> out = new ArrayList<>();
+        for (PackFile.Item i : file.items()) {
+            if (FORM_SECTIONS.contains(i.section())) {
+                out.add(new FormItem(i.section(), i.key(), i.title(), i.body()));
+            }
+        }
+        out.sort(java.util.Comparator.comparing((FormItem f) -> f.section().ordinal()).thenComparing(FormItem::key));
+        return out;
+    }
+
+    /**
+     * The items a door's pack has in force that the request reader's form is built from (build order step 77), in key
+     * order within each section, so the same items always give the same form. An item whose body can't be read is left
+     * out, as everywhere the reader reads a pack.
+     */
+    static List<FormItem> formItems(DoorPack p) {
+        List<FormItem> out = new ArrayList<>();
+        if (p == null) {
+            return out;
+        }
+        for (ItemView i : p.items()) {
+            if (!FORM_SECTIONS.contains(i.section()) || i.state() != State.IN_FORCE) {
+                continue;
+            }
+            try {
+                JsonNode body = MAPPER.readTree(i.row().getBody());
+                if (body != null && body.isObject()) {
+                    out.add(new FormItem(i.section(), i.row().getItemKey(), i.row().getTitle(), body));
+                }
+            } catch (Exception e) {
+                // Left out: an item the reader can't read adds nothing to its form.
+            }
+        }
+        out.sort(java.util.Comparator.comparing((FormItem f) -> f.section().ordinal()).thenComparing(FormItem::key));
+        return out;
     }
 
     /**

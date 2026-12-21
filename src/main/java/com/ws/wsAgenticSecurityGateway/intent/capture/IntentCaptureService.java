@@ -61,6 +61,14 @@ public class IntentCaptureService {
     static final String PROMPT_PATH = "intent/capture-prompt-v1.txt";
     static final String SCHEMA_PATH = "intent/capture-schema-v1.json";
     static final String PROMPT_LABEL = "capture-v1/";
+    /** Build order step 77: the setting's value that reads each door with the form generated from its pack. */
+    static final String FORM_GENERATED = "generated";
+    /** Build order step 77: the setting's value that reads every door with the legacy form, until its gate passes. */
+    static final String FORM_LEGACY = "legacy";
+    /** The name the legacy form's output form is sent to the reader's server under. */
+    static final String LEGACY_SCHEMA_NAME = "capture_v1";
+    /** The name a generated form's output form is sent under. */
+    static final String GENERATED_SCHEMA_NAME = "capture_form";
     private static final String WARM_UP_WORDS = "warm up: what is the latest price of one share?";
 
     /**
@@ -90,6 +98,9 @@ public class IntentCaptureService {
     private final String promptVersion;
     private final CaptureModelClient client;
     private final CaptureValidator validator;
+    private final CaptureFormGenerator generator;
+    private final CaptureForm legacyForm;
+    private final boolean generatedForms;
     private volatile ReaderHealth health;
 
     /** Step 19: every read tells the reader's health how it went. Optional, so tests can leave it out. */
@@ -127,8 +138,61 @@ public class IntentCaptureService {
         this.client = new CaptureModelClient(c.getUrl(), c.getTimeout(), c.getConnectTimeout(), c.getModelId(),
                 c.getMaxOutputTokens());
         this.validator = new CaptureValidator(c.getMaxTargets(), c.baseCurrencyOrNull());
-        log.info("Intent capture is ready (model {} at {}, timeout {} ms, {})",
-                c.getModelId(), c.getUrl(), c.getTimeout().toMillis(), promptVersion);
+        // Build order step 77: each door is read with the form generated from its config pack; the legacy form stays
+        // for the reader's own checks and as the setting's fallback until the generated forms have passed their gate.
+        this.generator = new CaptureFormGenerator(c.getTimeout(), c.getMaxOutputTokens(), c.getMaxTargets());
+        this.legacyForm = generator.legacy(systemPrompt, schema, promptVersion);
+        if (!legacyForm.usable()) {
+            throw new IllegalStateException("The capture output form " + SCHEMA_PATH + " uses what the reader's server "
+                    + "wouldn't enforce: " + legacyForm.problems());
+        }
+        String which = c.getForm() == null ? "" : c.getForm().strip().toLowerCase(java.util.Locale.ROOT);
+        if (!which.equals(FORM_GENERATED) && !which.equals(FORM_LEGACY)) {
+            throw new IllegalStateException("ws.gateway.intent.capture.form must be " + FORM_GENERATED + " or "
+                    + FORM_LEGACY);
+        }
+        this.generatedForms = which.equals(FORM_GENERATED);
+        log.info("Intent capture is ready (model {} at {}, timeout {} ms, {}, each door read with {} form)",
+                c.getModelId(), c.getUrl(), c.getTimeout().toMillis(), promptVersion,
+                generatedForms ? "the generated" : "the legacy");
+    }
+
+    /**
+     * Build order step 77: the form generated from every config pack shipped with the gateway is checked as it starts.
+     * One the reader's server wouldn't enforce in full stops the gateway from starting, with the pack and the problems
+     * named, so a shipped pack can never give a door a form that can't be used.
+     */
+    @Autowired(required = false)
+    public void setPackFiles(com.ws.wsAgenticSecurityGateway.intent.pack.PackFiles files) {
+        for (PackFile p : files.all()) {
+            CaptureForm f = generator.form(PackStore.formItemsOf(p));
+            if (!f.usable()) {
+                throw new IllegalStateException("The request form generated from the shipped config pack \""
+                        + p.name() + "\" can't be used: " + f.problems());
+            }
+        }
+    }
+
+    /**
+     * The form a request at a door is read with (build order step 77): the one generated from the items its config pack
+     * has in force; the legacy form for the reader's own checks, for forms with no pack items, and while the gateway's
+     * setting says to read every door with it.
+     */
+    public CaptureForm formFor(PackStore.DoorForms forms) {
+        if (!generatedForms || forms == null || forms.items().isEmpty()) {
+            return legacyForm;
+        }
+        return generator.form(forms.items());
+    }
+
+    /** Whether each door is read with the form generated from its config pack (build order step 77). */
+    public boolean generatedForms() {
+        return generatedForms;
+    }
+
+    /** The legacy form (build order step 77). */
+    public CaptureForm legacyForm() {
+        return legacyForm;
     }
 
     /**
@@ -237,20 +301,29 @@ public class IntentCaptureService {
             return fallback(ReaderCauses.NO_FORM_CAUSE, t0, List.of("form: this door has no request form in force"),
                     Map.of());
         }
+        CaptureForm form = legacyForm;
         try {
+            // Build order step 77: the door's own form, generated from its config pack. One the reader's server
+            // wouldn't enforce in full isn't used: the model isn't asked, and the request falls back.
+            form = formFor(forms);
+            if (!form.usable()) {
+                return fallback(ReaderCauses.FORM_UNUSABLE_CAUSE, t0, List.of("form: the door's request form can't "
+                        + "be used"), Map.of(), form.version());
+            }
             // Build order step 76: the reader must run the approved model file, checked before it's asked. Another
             // file, or one that couldn't be checked, is a reading failure: the model isn't asked. Every read is
             // checked, counted or not; only a counted one tells the card what it found.
             ReaderHealth fh = health;
             String unchecked = fh == null ? null : fh.fileCause(counts);
             if (unchecked != null) {
-                return fallback(unchecked, t0, List.of(), Map.of());
+                return fallback(unchecked, t0, List.of(), Map.of(), form.version());
             }
             CaptureModelClient.Answer answer;
             // The model reads this request first: a background question about drafts gives way (build order step 42).
             LocalModelSlot s = slot;
             try (LocalModelSlot.Lease lease = s == null ? LocalModelSlot.Lease.NONE : s.reading()) {
-                answer = client.ask(systemPrompt, words, schemaJson);
+                answer = client.ask(form.prompt(), words, form.schemaJson(), schemaName(form),
+                        form.budget().timeout(), form.budget().tokens());
             }
             ReaderHealth h = counts ? health : null;
             if (h != null) {
@@ -261,25 +334,26 @@ public class IntentCaptureService {
                 }
             }
             if (!answer.ok()) {
-                return fallback(answer.cause(), t0, List.of(), answer.timings());
+                return fallback(answer.cause(), t0, List.of(), answer.timings(), form.version());
             }
             // Record only what really ran: if the server ran another model than the one configured (and recorded
             // with the task), the answer isn't used.
             if (!properties.getCapture().getModelId().equals(answer.servedModel())) {
                 log.warn("Capture: the model server ran '{}', not the configured '{}'; using the fallback",
                         answer.servedModel(), properties.getCapture().getModelId());
-                return fallback("model-mismatch", t0, List.of(), answer.timings());
+                return fallback("model-mismatch", t0, List.of(), answer.timings(), form.version());
             }
-            CaptureValidator.Validated v = validator.validate(words, answer.content(), modelInfo(),
-                    kinds == null ? DoorKinds.NONE : kinds, namedMost, forms.actions(), actionWords(forms));
+            CaptureValidator.Validated v = validator.validate(words, form.read(answer.content()),
+                    modelInfo(form.version()), kinds == null ? DoorKinds.NONE : kinds, namedMost, forms.actions(),
+                    actionWords(forms));
             if (v.spec() == null) {
-                return fallback(v.fallbackCause(), t0, v.drops(), answer.timings());
+                return fallback(v.fallbackCause(), t0, v.drops(), answer.timings(), form.version());
             }
             List<String> missing = missingParts(v.spec(), forms);
             if (!missing.isEmpty()) {
                 List<String> drops = new java.util.ArrayList<>(v.drops());
                 missing.forEach(part -> drops.add("form: no " + part + " form in force at this door"));
-                return fallback(ReaderCauses.NO_FORM_CAUSE, t0, drops, answer.timings());
+                return fallback(ReaderCauses.NO_FORM_CAUSE, t0, drops, answer.timings(), form.version());
             }
             CaptureResult r = new CaptureResult(v.spec(), "MODEL", ms(t0), v.drops(), answer.timings());
             log.info("Capture: model wrote a {} task, {} part(s), {} target(s), offer={}, send={}, {} amount(s), {} ms, "
@@ -292,8 +366,109 @@ public class IntentCaptureService {
             return r;
         } catch (RuntimeException e) {
             log.warn("Capture failed unexpectedly: {}", e.getClass().getSimpleName());
-            return fallback("model-error", t0, List.of(), Map.of());
+            return fallback("model-error", t0, List.of(), Map.of(), form.version());
         }
+    }
+
+    private static String schemaName(CaptureForm form) {
+        return form.source() == CaptureForm.Source.LEGACY ? LEGACY_SCHEMA_NAME : GENERATED_SCHEMA_NAME;
+    }
+
+    /**
+     * How one read of a form's quality went (build order step 77).
+     *
+     * @param outcome {@code MODEL}, a fallback cause, or {@link #YIELDED} when a person's request took the model first
+     * @param spec    the checked request, when the model's answer was kept
+     * @param ms      how long the read took
+     * @param tokens  how many tokens the answer had, when the server said
+     */
+    record Sample(String outcome, TaskSpec spec, long ms, int tokens) {
+    }
+
+    /** A sample read that gave way to a person's request: it isn't a result, and is tried again. */
+    static final String YIELDED = "yielded";
+
+    /**
+     * Reads one example request with a form in the background lane (build order step 77): exactly as a person's
+     * request is read and checked, but behind people's requests. A request read meanwhile cancels it at once, and it
+     * then reports {@link #YIELDED}. Its model file is checked first; the reader's health isn't told about it.
+     *
+     * @param wait how long to wait for the answer: the form's own time when measuring, longer to load the form
+     */
+    Sample sample(CaptureForm form, String words, PackStore.DoorForms forms, DoorKinds kinds, int namedMost,
+                  java.time.Duration wait) {
+        long t0 = System.nanoTime();
+        ReaderHealth fh = health;
+        String unchecked = fh == null ? null : fh.fileCause(false);
+        if (unchecked != null) {
+            return new Sample(unchecked, null, 0, 0);
+        }
+        java.util.concurrent.CompletableFuture<java.net.http.HttpResponse<String>> call = client.askLater(
+                form.prompt(), words, form.schemaJson(), schemaName(form), wait, form.budget().tokens());
+        if (call == null) {
+            return new Sample("not-configured", null, 0, 0);
+        }
+        LocalModelSlot s = slot;
+        if (s != null && !s.background(call)) {
+            return new Sample(YIELDED, null, 0, 0);
+        }
+        java.net.http.HttpResponse<String> response;
+        try {
+            response = call.get(wait.toMillis() + 2_000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.CancellationException e) {
+            return new Sample(YIELDED, null, ms(t0), 0);
+        } catch (java.util.concurrent.TimeoutException e) {
+            call.cancel(true);
+            return new Sample("timeout", null, ms(t0), 0);
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable c = e.getCause();
+            String cause = c instanceof java.net.http.HttpTimeoutException ? "timeout"
+                    : c instanceof java.net.ConnectException ? "model-down"
+                    : c instanceof java.util.concurrent.CancellationException ? YIELDED : "model-error";
+            return new Sample(cause, null, ms(t0), 0);
+        } catch (InterruptedException e) {
+            call.cancel(true);
+            Thread.currentThread().interrupt();
+            return new Sample(YIELDED, null, ms(t0), 0);
+        } finally {
+            if (s != null) {
+                s.backgroundDone(call);
+            }
+        }
+        long took = ms(t0);
+        CaptureModelClient.Answer a = CaptureModelClient.answer(response);
+        int tokens = a.timings() == null ? 0 : a.timings().getOrDefault("predicted_n", 0.0).intValue();
+        if (!a.ok()) {
+            return new Sample(a.cause(), null, took, tokens);
+        }
+        if (!properties.getCapture().getModelId().equals(a.servedModel())) {
+            return new Sample("model-mismatch", null, took, tokens);
+        }
+        CaptureValidator.Validated v = validator.validate(words, form.read(a.content()), modelInfo(form.version()),
+                kinds == null ? DoorKinds.NONE : kinds, namedMost, forms.actions(), actionWords(forms));
+        if (v.spec() == null) {
+            return new Sample(v.fallbackCause(), null, took, tokens);
+        }
+        if (!missingParts(v.spec(), forms).isEmpty()) {
+            return new Sample(ReaderCauses.NO_FORM_CAUSE, null, took, tokens);
+        }
+        return new Sample("MODEL", v.spec(), took, tokens);
+    }
+
+    /**
+     * What the gateway's checks make of a reading given as the reader's answer (build order step 77): an example
+     * request's own reading, checked as if the model had written it, so a form's quality compares what the gateway
+     * would keep. Null when the checks don't keep it.
+     */
+    CaptureValidator.Validated check(String words, CaptureOutput reading, CaptureForm form,
+                                     PackStore.DoorForms forms, DoorKinds kinds, int namedMost) {
+        return validator.validate(words, reading, modelInfo(form.version()), kinds == null ? DoorKinds.NONE : kinds,
+                namedMost, forms.actions(), actionWords(forms));
+    }
+
+    /** The model id the gateway approves, for an admin. */
+    String modelId() {
+        return properties.getCapture().getModelId();
     }
 
     /** The words the door's config pack lists for its actions in force, as the negation part reads them (step 67). */
@@ -339,8 +514,9 @@ public class IntentCaptureService {
      * @param namedMost the most values one request may name at the door; 0 for the gateway's own limit
      */
     public String formDigest(PackStore.DoorForms forms, int namedMost) {
-        return formDigest(promptVersion, validator.grammarDigest(), properties.getCapture().baseCurrencyOrNull(),
-                forms, namedMost);
+        // Build order step 77: the reader's version is the version of the form the door's requests are read with.
+        return formDigest(formFor(forms).version(), validator.grammarDigest(),
+                properties.getCapture().baseCurrencyOrNull(), forms, namedMost);
     }
 
     /** The same fingerprint from its pieces: the reader's version, the cue words' fingerprint and the currency. */
@@ -362,16 +538,22 @@ public class IntentCaptureService {
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
 
-    private CaptureInfo modelInfo() {
+    private CaptureInfo modelInfo(String formVersion) {
         IntentProperties.Capture c = properties.getCapture();
-        return new CaptureInfo(CaptureMethod.MODEL, null, c.getModelId(), c.getModelFileS256(), promptVersion,
+        return new CaptureInfo(CaptureMethod.MODEL, null, c.getModelId(), c.getModelFileS256(), formVersion,
                 CaptureValidator.VERSION);
     }
 
     private CaptureResult fallback(String cause, long t0, List<String> drops, Map<String, Double> timings) {
+        return fallback(cause, t0, drops, timings, promptVersion);
+    }
+
+    /** A fallback recording the version of the form the request was to be read with (build order step 77). */
+    private CaptureResult fallback(String cause, long t0, List<String> drops, Map<String, Double> timings,
+                                   String formVersion) {
         IntentProperties.Capture c = properties.getCapture();
         CaptureInfo info = new CaptureInfo(CaptureMethod.FALLBACK, cause, c.getModelId(), c.getModelFileS256(),
-                promptVersion, CaptureValidator.VERSION);
+                formVersion, CaptureValidator.VERSION);
         TaskSpec spec = LegacyFormMapper.notRead(info);
         CaptureResult r = new CaptureResult(spec, cause, ms(t0), drops, timings == null ? Map.of() : timings);
         log.info("Capture: fallback ({}) after {} ms {}", cause, r.latencyMs(), drops.isEmpty() ? "" : drops);

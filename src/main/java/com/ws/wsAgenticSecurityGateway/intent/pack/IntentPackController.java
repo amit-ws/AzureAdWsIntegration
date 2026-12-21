@@ -786,7 +786,11 @@ public class IntentPackController {
             DoorLimits.READ_LIFETIME, new String[]{"How long a request that only reads lasts",
                     "A request that only reads ends after this long."},
             DoorLimits.CHANGE_LIFETIME, new String[]{"How long a request that may change or send something lasts",
-                    "A request that may change or send something ends after this long."});
+                    "A request that may change or send something ends after this long."},
+            DoorLimits.READ_SECONDS, new String[]{"How long the request reader may take on one message",
+                    "A message the reader hasn't read in this time is read with the safe defaults."},
+            DoorLimits.READ_TOKENS, new String[]{"How much the request reader may write for one message",
+                    "An answer that needs more doesn't fit, and the message is read with the safe defaults."});
 
     /**
      * Every request limit at this door as it applies now (build order step 62): the door's pack's, when approved and in
@@ -843,7 +847,16 @@ public class IntentPackController {
             }
         }
         DoorLimits.Unit unit = DoorLimits.unitOf(key);
-        return unit == DoorLimits.Unit.VALUES ? "values" : unit == DoorLimits.Unit.CALLS ? "calls" : "minutes";
+        if (unit == null) {
+            return "minutes";
+        }
+        return switch (unit) {
+            case VALUES -> "values";
+            case CALLS -> "calls";
+            case MINUTES -> "minutes";
+            case SECONDS -> "seconds";
+            case TOKENS -> "tokens";
+        };
     }
 
     /**

@@ -132,23 +132,23 @@ class PackStoreTest {
     void installDraftsEverything() {
         PackStore.Result r = install(CONSOLE, "finance");
         assertThat(r).isInstanceOf(PackStore.Done.class);
-        assertThat(((PackStore.Done) r).changed()).hasSize(64);
+        assertThat(((PackStore.Done) r).changed()).hasSize(78);
         assertThat(rows.values()).allSatisfy(row -> {
             assertThat(row.getStatus()).isEqualTo(IntentPackItemEntity.DRAFT);
             assertThat(row.getVersion()).isEqualTo(1L);
-            assertThat(row.getSource()).isEqualTo("pack:finance/9");
+            assertThat(row.getSource()).isEqualTo("pack:finance/10");
             assertThat(row.getBound()).isNull();
             assertThat(row.getReason()).isEqualTo(REASON);
             assertThat(row.getChangedBy()).isEqualTo("sub-admin");
         });
-        assertThat(events).hasSize(64).allSatisfy(e -> assertThat(e.getKind()).isEqualTo("INSTALLED"));
-        verify(audit, times(1)).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(9), eq("INSTALLED"),
-                argThat(l -> l.size() == 64), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-1"));
+        assertThat(events).hasSize(78).allSatisfy(e -> assertThat(e.getKind()).isEqualTo("INSTALLED"));
+        verify(audit, times(1)).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(10), eq("INSTALLED"),
+                argThat(l -> l.size() == 78), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-1"));
 
         PackStore.DoorForms forms = store.forms(TENANT, CONSOLE);
         assertThat(forms.any()).isFalse();
         assertThat(forms.pack()).isEqualTo("finance");
-        assertThat(store.door(TENANT, CONSOLE).count(PackStore.State.DRAFT)).isEqualTo(64);
+        assertThat(store.door(TENANT, CONSOLE).count(PackStore.State.DRAFT)).isEqualTo(78);
     }
 
     @Test
@@ -156,18 +156,18 @@ class PackStoreTest {
     void installRefusals() {
         install(CONSOLE, "finance");
         assertThat(install(CONSOLE, "finance")).isInstanceOf(PackStore.Unchanged.class);
-        assertThat(events).hasSize(64);
+        assertThat(events).hasSize(78);
         verify(audit, times(1)).auditIntentPackChanged(any(), any(), any(), anyInt(), any(), any(), any(), any(),
                 any(), any(), any());
 
         assertThat(install(CONSOLE, "support-desk")).isEqualTo(new PackStore.Refused(
                 "This door has the finance config pack. Remove it before installing another one."));
         PackFiles v9 = new PackFiles(List.of(PackFile.read(PackFileTest.edit(PackFileTest.finance(),
-                root -> root.put("packVersion", 10)))));
+                root -> root.put("packVersion", 11)))));
         PackStore newer = new PackStore(items, history, v9, labels, audit, direct(), clock, true);
         assertThat(newer.install(TENANT, CONSOLE, "finance", REASON, "sub-admin", "Admin A", "req-2"))
-                .isEqualTo(new PackStore.Refused("This door has version 9 of the finance config pack. A pack can't be "
-                        + "updated in place yet: remove it, then install version 10."));
+                .isEqualTo(new PackStore.Refused("This door has version 10 of the finance config pack. A pack can't be "
+                        + "updated in place yet: remove it, then install version 11."));
         assertThat(install(CONSOLE, "playbook")).isEqualTo(new PackStore.Invalid(PackStore.NO_PACK));
         assertThat(store.install(TENANT, CONSOLE, "finance", "short", "sub-admin", "Admin A", "r"))
                 .isEqualTo(new PackStore.Invalid(PackStore.BAD_REASON));
@@ -376,10 +376,10 @@ class PackStoreTest {
                 .containsEntry("An order", "Approve the label of broker_place_order on the Intent setup page first: "
                         + "its label isn't approved.")
                 .hasSize(4);
-        assertThat(done.changed()).hasSize(60);
+        assertThat(done.changed()).hasSize(74);
         assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactly("send");
-        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(9), eq("APPROVED"),
-                argThat(l -> l.size() == 60), eq(done.skipped()), eq("sub-admin"), eq("Admin A"), eq(REASON),
+        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(10), eq("APPROVED"),
+                argThat(l -> l.size() == 74), eq(done.skipped()), eq("sub-admin"), eq("Admin A"), eq(REASON),
                 eq("req-3"));
         assertThat(store.approveAll(TENANT, CONSOLE, Map.of(), REASON, "s", "n", "r"))
                 .isEqualTo(new PackStore.Refused(PackStore.NOTHING_TO_APPROVE));
@@ -397,8 +397,8 @@ class PackStoreTest {
         assertThat(store.forms(TENANT, CONSOLE).pack()).isNull();
         assertThat(store.door(TENANT, CONSOLE).pack()).isNull();
         assertThat(store.door(TENANT, CONSOLE).items()).isEmpty();
-        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(9), eq("REMOVED"),
-                argThat(l -> l.size() == 64), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-4"));
+        verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(10), eq("REMOVED"),
+                argThat(l -> l.size() == 78), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(REASON), eq("req-4"));
         assertThat(store.remove(TENANT, CONSOLE, REASON, "sub-admin", "Admin A", "r"))
                 .isEqualTo(new PackStore.Refused(PackStore.NOTHING_TO_REMOVE));
         assertThat(approve(order)).isEqualTo(new PackStore.Refused(PackStore.RETIRED_ITEM));
@@ -442,7 +442,7 @@ class PackStoreTest {
                 r.getVersion()));
         PackStore.Done done = (PackStore.Done) store.approveAll(TENANT, DESK, seen, REASON, "sub-admin", "Admin A",
                 "r");
-        assertThat(done.changed()).hasSize(16);
+        assertThat(done.changed()).hasSize(17);
         assertThat(done.skipped()).isEmpty();
         assertThat(store.forms(TENANT, DESK).parts()).containsExactlyInAnyOrder("read", "change", "send");
         assertThat(store.forms(TENANT, DESK).pack()).isEqualTo("support-desk");
@@ -461,7 +461,7 @@ class PackStoreTest {
     @DisplayName("The development setup installs once and approves what its labels allow; a removed pack stays removed")
     void developmentSetup() {
         labelsNow.set(TenantLabelsFixture.of(List.of(sendReport(LabelStatus.APPROVED)), List.of()));
-        assertThat(store.devSeed(TENANT, CONSOLE, "finance")).containsExactly(64, 61);
+        assertThat(store.devSeed(TENANT, CONSOLE, "finance")).containsExactly(78, 75);
         assertThat(store.forms(TENANT, CONSOLE).parts()).containsExactlyInAnyOrder("read", "send");
         assertThat(row(CONSOLE, "FORM", "send").getApprovedByName()).isEqualTo("Automatic development setup");
         assertThat(store.devSeed(TENANT, CONSOLE, "finance")).as("nothing more to do").containsExactly(0, 0);
@@ -584,7 +584,7 @@ class PackStoreTest {
         PackStore.Done done = (PackStore.Done) store.approveAll(TENANT, DESK, seen(DESK), REASON, "sub-admin",
                 "Admin A", "r");
         assertThat(done.skipped()).isEqualTo(Map.of("A note sent", NOTE_MUST_ASK, "Send a note", NOTE_MUST_ASK));
-        assertThat(done.changed()).hasSize(14);
+        assertThat(done.changed()).hasSize(15);
         assertThat(store.forms(TENANT, DESK).parts()).containsExactlyInAnyOrder("read", "change");
 
         // It declares no money after all: everything is approved.
@@ -642,7 +642,7 @@ class PackStoreTest {
         PackStore.Done done = (PackStore.Done) store.approveAll(TENANT, CONSOLE, seen(CONSOLE), REASON, "sub-admin",
                 "Admin A", "r");
         assertThat(done.skipped()).isEmpty();
-        assertThat(done.changed()).hasSize(64);
+        assertThat(done.changed()).hasSize(78);
         assertThat(view(CONSOLE, "FORM", "order").state()).isEqualTo(PackStore.State.IN_FORCE);
         assertThat(view(CONSOLE, "FORM", "order").waitsFor()).isNull();
         assertThat(view(CONSOLE, "FORM", "order").checks()).as("still flagged: it always asks").hasSize(1);
@@ -729,7 +729,7 @@ class PackStoreTest {
         install(CONSOLE, "finance");
         labelsNow.set(TenantLabelsFixture.of(List.of(placeOrder(LabelStatus.APPROVED, null, "symbol"),
                 sendReport(LabelStatus.APPROVED)), List.of()));
-        assertThat(store.door(TENANT, CONSOLE).items()).hasSize(64).allSatisfy(i -> {
+        assertThat(store.door(TENANT, CONSOLE).items()).hasSize(78).allSatisfy(i -> {
             assertThat(i.canApprove()).isFalse();
             assertThat(i.refusal()).isNotNull().satisfies(f -> assertThat(f.headline()).isEqualTo("Couldn't be checked"));
         });
@@ -775,7 +775,7 @@ class PackStoreTest {
                 assertThat(e.getBody()).isEqualTo("{\"text\":\"Company research on {named}\"}");
                 assertThat(e.getReason()).isEqualTo(WHY);
             });
-            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(9), eq("EDITED"),
+            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(10), eq("EDITED"),
                     eq(List.of(r.getTitle())), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(WHY), eq("req-e"));
             assertThat(approve(r)).isInstanceOf(PackStore.Done.class);
             assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).isEqualTo("Company research on ABC");
@@ -842,7 +842,7 @@ class PackStoreTest {
             assertThat(r.hasProposal()).isFalse();
             assertThat(r.getProposedBy()).isNull();
             assertThat(inForce(WordingKey.LINE_READ, Map.of("named", "ABC"))).isEqualTo("Research on ABC");
-            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(9), eq("EDIT_DROPPED"),
+            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(10), eq("EDIT_DROPPED"),
                     eq(List.of(r.getTitle())), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(WHY), eq("req-d"));
             assertThat(store.dropEdit(TENANT, CONSOLE, r.getId(), r.getVersion(), WHY, "sub-admin", "Admin A", "r"))
                     .isEqualTo(new PackStore.Refused(PackStore.NO_EDIT));
@@ -1027,7 +1027,7 @@ class PackStoreTest {
             Map<String, Integer> l = store.limits(TENANT, CONSOLE);
             assertThat(l).containsExactlyInAnyOrderEntriesOf(Map.of("named-most", 10, "open-room", 3,
                     "calls-per-value", 30, "calls-per-request", 100, "read-request-lifetime", 15,
-                    "change-request-lifetime", 5));
+                    "change-request-lifetime", 5, "read-seconds", 4, "read-tokens", 256));
             assertThat(store.limits(TENANT, CONSOLE)).as("the same copy").isSameAs(l);
             assertThat(store.limits(TENANT, "other-door")).isEmpty();
             assertThat(store.limits(TENANT, null)).isEmpty();
@@ -1059,7 +1059,7 @@ class PackStoreTest {
                 assertThat(e.getKind()).isEqualTo(IntentPackEventEntity.EDITED);
                 assertThat(e.getReason()).isEqualTo(WHY);
             });
-            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(9), eq("EDITED"),
+            verify(audit).auditIntentPackChanged(eq(TENANT), eq(CONSOLE), eq("finance"), eq(10), eq("EDITED"),
                     eq(List.of(r.getTitle())), eq(Map.of()), eq("sub-admin"), eq("Admin A"), eq(WHY), eq("req-l"));
             assertThat(edit(r, 1)).as("the same number again").isInstanceOf(PackStore.Unchanged.class);
             assertThat(approve(r)).isInstanceOf(PackStore.Done.class);
@@ -1265,7 +1265,7 @@ class PackStoreTest {
         rows.values().stream().filter(r -> r.getDoorClientId().equals(CONSOLE))
                 .forEach(r -> seen.put(r.getId(), r.getVersion()));
         PackStore.Result r = store.approveAll(TENANT, CONSOLE, seen, REASON, "sub-admin", "Admin A", "req-9");
-        assertThat(((PackStore.Done) r).changed()).hasSize(64);
+        assertThat(((PackStore.Done) r).changed()).hasSize(78);
     }
 
     IntentPackItemEntity row(String door, String section, String key) {

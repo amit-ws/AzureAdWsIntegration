@@ -97,7 +97,10 @@ public final class AdminRoutes {
             // Build order step 57: checking a saved run report file reads it and changes nothing.
             new AntPathRequestMatcher("/api/admin/intent/runs/check-file", "POST"),
             // Build order step 61: trying two values with a door's kind of value reads the pack and changes nothing.
-            new AntPathRequestMatcher("/api/admin/intent/doors/*/pack/kinds/*/match", "POST"));
+            new AntPathRequestMatcher("/api/admin/intent/doors/*/pack/kinds/*/match", "POST"),
+            // Build order step 77: measuring a door's request form reads its examples with the reader, behind people's
+            // requests, and changes nothing.
+            new AntPathRequestMatcher("/api/admin/intent/doors/*/capture-form/measure", "POST"));
 
     /**
      * Calls that only take authority away (build order steps 13 and 39): ending a request, withdrawing one waiting card,

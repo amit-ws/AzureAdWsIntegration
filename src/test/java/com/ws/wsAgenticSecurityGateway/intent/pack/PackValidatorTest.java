@@ -91,6 +91,8 @@ class PackValidatorTest {
             entry("broken-no-amount", new String[]{PackValidator.NO_AMOUNT_ASK,
                     "\"Refund\" moves money and its request names no amount, so it must ask the person every time: "
                             + "the pack needs an approval for it that asks every time."}),
+            entry("broken-example-reading", new String[]{PackValidator.EXAMPLE_READING,
+                    "\"Closing a ticket\" asks for a change, but the pack has no request form for a change."}),
             entry("broken-reach", new String[]{PackValidator.REACH,
                     "\"Read tickets\" only reads, but it relies on helpdesk_refund, whose label says it changes "
                             + "things. A request the gateway reads as asking only to read would reach it."}));
