@@ -84,6 +84,12 @@ The sections:
   `recipient`), its `quote` from the words exactly as written and, for a target or a direction, the `value` the reader
   writes; `unnamed` when it reaches values it doesn't name, and `send` when it asks for something to be sent. At most
   16 per pack. The request reader is shown them (see "The request form" below).
+- `ALIAS`: the names people use for one value of a kind whose names may be read as values (`kind`, the `value` as the
+  kind writes it, and 1 to 12 `names`). A request takes such a value only from a name an alias in force lists, or from
+  the value itself as typed; the value the request reader writes for a name is never taken on its own. Names compare in
+  any case, with any run of spaces as one and signs around them left out; a name typed with a trailing "'s" is looked
+  up without it, and each value is also one of its own names. A name the person typed that no alias matches gives
+  nothing: the request keeps it, and a card that asks to add a value says so.
 
 ### What the gateway checks
 
@@ -102,6 +108,8 @@ checks it. A pack that could misread requests is refused with a plain message na
   names.
 - An example reads only as the pack's forms read: a change or a send only with a form for it, each value in a part a
   form reads, of that part's kind, quoted from its words, and the way a change goes in the action's own words.
+- An alias is for a kind whose names may be read as values, and gives a value written as that kind writes it. No name
+  may mean two values, and an example that reads a name as such a value needs an alias that gives it that value.
 - An action that moves money (the pack says so, or what its tool declares does, or that can't be read) asks the person
   every time: the gateway doesn't check the amount a request names yet, so the pack needs an approval for it that asks
   every time, and its form and action decide only while that approval is in force. Such an action is flagged

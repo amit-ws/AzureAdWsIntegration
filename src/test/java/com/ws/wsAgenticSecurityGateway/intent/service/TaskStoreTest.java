@@ -1747,4 +1747,51 @@ class TaskStoreTest {
             assertThat(check(plain.ref()).task().envelope().task().earlierValues()).isEmpty();
         }
     }
+
+    @Nested
+    @DisplayName("build order step 78: the names a request couldn't match")
+    class Unmatched78 {
+
+        private static final String SAID = "news on Cerebras and Groq";
+
+        private TaskSpec withNames(List<TaskSlot> names) {
+            return TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null, model())
+                    .withUnmatched(names);
+        }
+
+        @Test
+        @DisplayName("kept with the request, each where the person typed it, and left out of the bytes when there are "
+                + "none")
+        void kept() {
+            List<TaskSlot> names = List.of(new TaskSlot("Cerebras", 8, 16), new TaskSlot("Groq", 21, 25));
+            TaskRef ref = store.create(newTask("t78-1", SAID, withNames(names)), NOW);
+            TaskCheck c = check(ref);
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(c.task().envelope().task().unmatchedNames()).isEqualTo(names);
+            assertThat(rows.get(ref.id()).getTaskJson()).contains("\"unmatched\":[");
+            TaskRef none = store.create(newTask("t78-2", SAID, withNames(List.of())), NOW);
+            assertThat(rows.get(none.id()).getTaskJson()).doesNotContain("unmatched");
+            assertThat(check(none).result()).as("a request stored with no such field reads as before")
+                    .isEqualTo(TaskCheck.Result.VALID);
+            assertThat(check(none).task().envelope().task().unmatchedNames()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("refused: a blank or over-long name, one that points outside the words, or too many")
+        void refused() {
+            for (List<TaskSlot> bad : List.of(List.of(new TaskSlot(" ", 8, 16)),
+                    List.of(new TaskSlot("C".repeat(TaskStore.MAX_UNMATCHED_NAME + 1), 0, 25)),
+                    List.of(new TaskSlot("Groq", 21, 26)), List.of(new TaskSlot("Groq", -1, 4)),
+                    List.of(new TaskSlot("Groq", 21, 21)))) {
+                assertThatThrownBy(() -> store.create(newTask("t78-3", SAID, withNames(bad)), NOW))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+            List<TaskSlot> many = new java.util.ArrayList<>();
+            for (int i = 0; i <= TaskStore.MOST_VALUES; i++) {
+                many.add(new TaskSlot("Groq", 21, 25));
+            }
+            assertThatThrownBy(() -> store.create(newTask("t78-4", SAID, withNames(many)), NOW))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("names it couldn't match");
+        }
+    }
 }

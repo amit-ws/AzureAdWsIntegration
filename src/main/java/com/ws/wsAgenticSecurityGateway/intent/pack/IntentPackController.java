@@ -557,6 +557,9 @@ public class IntentPackController {
                     if (s == PackSection.KIND) {
                         kindOf(i, partsOf, m);
                     }
+                    if (s == PackSection.ALIAS) {
+                        aliasOf(i, m);
+                    }
                     if (s == PackSection.LIMIT) {
                         m.put("limit", limitOf(i, kindTitles));
                     }
@@ -596,6 +599,22 @@ public class IntentPackController {
      * A kind of value for the page (build order step 61): how two of its values compare, whether it can be told apart
      * in any text, and the parts of a request read as it. Left out when its body can't be read as a kind.
      */
+    /** Build order step 78: an alias's kind, value and names for the page. Left out when its body can't be read. */
+    static void aliasOf(PackStore.ItemView i, Map<String, Object> m) {
+        try {
+            com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases.Alias.of(
+                    PackStore.MAPPER.readTree(i.row().getBody())).ifPresent(a -> {
+                Map<String, Object> am = new LinkedHashMap<>();
+                am.put("kind", a.kind());
+                am.put("value", a.value());
+                am.put("names", a.names());
+                m.put("alias", am);
+            });
+        } catch (Exception e) {
+            // Its checks say what is wrong with it.
+        }
+    }
+
     static void kindOf(PackStore.ItemView i, Map<String, List<String>> partsOf, Map<String, Object> m) {
         try {
             ValueKind k = PackKinds.kind(i.row().getItemKey(), i.row().getTitle(),

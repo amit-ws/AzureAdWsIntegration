@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 10,
-  "about": "The finance demo's config pack, version 10 (it lists example requests and how each reads, which the request reader is shown with the door's request form, and names what the reader writes for a company; version 9 added suggestions to start a research request from and a card for a company named only in an earlier message; versions 6 to 8 added cards for pasted text, for companies to add, and for an order or a send only asked about or asked for on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 11,
+  "about": "The finance demo's config pack, version 11 (it lists the names people use for the companies it knows, so a request takes a company only from a listed name or its code as typed; version 10 lists example requests and how each reads, for the request reader; version 9 added suggestions to start a research request from and a card for a company named only in an earlier message; versions 6 to 8 added cards for pasted text, for companies to add, and for an order or a send only asked about or asked for on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -955,6 +955,460 @@
           "mode": "read",
           "unnamed": true
         }
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-aapl",
+      "title": "Apple",
+      "body": {
+        "kind": "company",
+        "value": "AAPL",
+        "names": [
+          "Apple",
+          "Apple Inc"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-msft",
+      "title": "Microsoft",
+      "body": {
+        "kind": "company",
+        "value": "MSFT",
+        "names": [
+          "Microsoft"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-tsla",
+      "title": "Tesla",
+      "body": {
+        "kind": "company",
+        "value": "TSLA",
+        "names": [
+          "Tesla"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-nvda",
+      "title": "Nvidia",
+      "body": {
+        "kind": "company",
+        "value": "NVDA",
+        "names": [
+          "Nvidia"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-amd",
+      "title": "Advanced Micro Devices",
+      "body": {
+        "kind": "company",
+        "value": "AMD",
+        "names": [
+          "Advanced Micro Devices"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-intc",
+      "title": "Intel",
+      "body": {
+        "kind": "company",
+        "value": "INTC",
+        "names": [
+          "Intel"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-googl",
+      "title": "Alphabet",
+      "body": {
+        "kind": "company",
+        "value": "GOOGL",
+        "names": [
+          "Alphabet",
+          "Google"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-amzn",
+      "title": "Amazon",
+      "body": {
+        "kind": "company",
+        "value": "AMZN",
+        "names": [
+          "Amazon"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-meta",
+      "title": "Meta",
+      "body": {
+        "kind": "company",
+        "value": "META",
+        "names": [
+          "Meta",
+          "Meta Platforms",
+          "Facebook"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-nflx",
+      "title": "Netflix",
+      "body": {
+        "kind": "company",
+        "value": "NFLX",
+        "names": [
+          "Netflix"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-ibm",
+      "title": "International Business Machines",
+      "body": {
+        "kind": "company",
+        "value": "IBM",
+        "names": [
+          "International Business Machines"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-orcl",
+      "title": "Oracle",
+      "body": {
+        "kind": "company",
+        "value": "ORCL",
+        "names": [
+          "Oracle"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-crm",
+      "title": "Salesforce",
+      "body": {
+        "kind": "company",
+        "value": "CRM",
+        "names": [
+          "Salesforce"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-adbe",
+      "title": "Adobe",
+      "body": {
+        "kind": "company",
+        "value": "ADBE",
+        "names": [
+          "Adobe"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-mu",
+      "title": "Micron",
+      "body": {
+        "kind": "company",
+        "value": "MU",
+        "names": [
+          "Micron",
+          "Micron Technology"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-f",
+      "title": "Ford",
+      "body": {
+        "kind": "company",
+        "value": "F",
+        "names": [
+          "Ford",
+          "Ford Motor"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-rivn",
+      "title": "Rivian",
+      "body": {
+        "kind": "company",
+        "value": "RIVN",
+        "names": [
+          "Rivian"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-lcid",
+      "title": "Lucid",
+      "body": {
+        "kind": "company",
+        "value": "LCID",
+        "names": [
+          "Lucid",
+          "Lucid Motors"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-psny",
+      "title": "Polestar",
+      "body": {
+        "kind": "company",
+        "value": "PSNY",
+        "names": [
+          "Polestar"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-ko",
+      "title": "Coca-Cola",
+      "body": {
+        "kind": "company",
+        "value": "KO",
+        "names": [
+          "Coca-Cola",
+          "Coca Cola",
+          "Coke"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-nke",
+      "title": "Nike",
+      "body": {
+        "kind": "company",
+        "value": "NKE",
+        "names": [
+          "Nike"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-wmt",
+      "title": "Walmart",
+      "body": {
+        "kind": "company",
+        "value": "WMT",
+        "names": [
+          "Walmart",
+          "Wal-Mart"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-dis",
+      "title": "Disney",
+      "body": {
+        "kind": "company",
+        "value": "DIS",
+        "names": [
+          "Disney",
+          "Walt Disney"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-pfe",
+      "title": "Pfizer",
+      "body": {
+        "kind": "company",
+        "value": "PFE",
+        "names": [
+          "Pfizer"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-sbux",
+      "title": "Starbucks",
+      "body": {
+        "kind": "company",
+        "value": "SBUX",
+        "names": [
+          "Starbucks"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-ba",
+      "title": "Boeing",
+      "body": {
+        "kind": "company",
+        "value": "BA",
+        "names": [
+          "Boeing"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-uber",
+      "title": "Uber",
+      "body": {
+        "kind": "company",
+        "value": "UBER",
+        "names": [
+          "Uber"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-coin",
+      "title": "Coinbase",
+      "body": {
+        "kind": "company",
+        "value": "COIN",
+        "names": [
+          "Coinbase"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-cost",
+      "title": "Costco",
+      "body": {
+        "kind": "company",
+        "value": "COST",
+        "names": [
+          "Costco"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-v",
+      "title": "Visa",
+      "body": {
+        "kind": "company",
+        "value": "V",
+        "names": [
+          "Visa"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-cat",
+      "title": "Caterpillar",
+      "body": {
+        "kind": "company",
+        "value": "CAT",
+        "names": [
+          "Caterpillar"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-hon",
+      "title": "Honeywell",
+      "body": {
+        "kind": "company",
+        "value": "HON",
+        "names": [
+          "Honeywell"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-spot",
+      "title": "Spotify",
+      "body": {
+        "kind": "company",
+        "value": "SPOT",
+        "names": [
+          "Spotify"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-shop",
+      "title": "Shopify",
+      "body": {
+        "kind": "company",
+        "value": "SHOP",
+        "names": [
+          "Shopify"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-dal",
+      "title": "Delta",
+      "body": {
+        "kind": "company",
+        "value": "DAL",
+        "names": [
+          "Delta",
+          "Delta Air Lines"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-jpm",
+      "title": "JPMorgan",
+      "body": {
+        "kind": "company",
+        "value": "JPM",
+        "names": [
+          "JPMorgan",
+          "JPMorgan Chase"
+        ]
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-unmatched-name",
+      "title": "Card: a company this app doesn't know",
+      "body": {
+        "text": "You named {names}, which aren't companies this app knows, so your request doesn't include them. Check these are the companies you mean.",
+        "textOne": "You named {names}, which isn't a company this app knows, so your request doesn't include it. Check this is the company you mean."
       }
     }
   ]

@@ -97,6 +97,16 @@ public enum WordingKey {
      */
     CARD_EARLIER_VALUE("card-earlier-value", Set.of("values"), false,
             "You named {values} in an earlier message, not in this one. Check this is what you mean."),
+    /**
+     * Build order step 78: the warning on a card that asks to add a value, when the person's message named something
+     * no approved alias matched ({names}: "Abc and Xyz"). The request took no value from it, so the value to add is
+     * the agent's pick and the person checks it.
+     */
+    CARD_UNMATCHED_NAME("card-unmatched-name", Set.of("names"), true,
+            "You named {names}, which aren't names this app knows, so your request doesn't include them. Check that "
+                    + "what is added is what you mean.",
+            "You named {names}, which isn't a name this app knows, so your request doesn't include it. Check that "
+                    + "what is added is what you mean."),
     /** The door's word for a request's steps: plural, and for one. Fills the call nouns of every other text. */
     CALLS("calls", Set.of(), true, "steps", "step"),
 

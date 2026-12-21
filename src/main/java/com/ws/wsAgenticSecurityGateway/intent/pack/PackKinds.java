@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.pack;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -61,6 +62,26 @@ public final class PackKinds {
             }
         }
         return new DoorKinds(byRole, byKey, ZoneOffset.UTC, pack);
+    }
+
+    /**
+     * The aliases these item bodies give (build order step 78): each for one of these kinds whose names may be read as
+     * values, and giving a value written as that kind writes it. Any other is left out, so it gives nothing.
+     *
+     * @param byKey  the kinds in force, by key
+     * @param bodies the bodies of the aliases in force
+     */
+    public static ValueAliases aliases(Map<String, ValueKind> byKey, List<JsonNode> bodies) {
+        List<ValueAliases.Alias> out = new java.util.ArrayList<>();
+        for (JsonNode b : bodies) {
+            ValueAliases.Alias.of(b).ifPresent(a -> {
+                ValueKind k = byKey.get(a.kind());
+                if (k != null && k.nameMayBeRead() && k.readAsWritten(a.value(), ZoneOffset.UTC).isPresent()) {
+                    out.add(a);
+                }
+            });
+        }
+        return ValueAliases.of(out);
     }
 
     /** Whether a kind's values stand out in any text, and why. */

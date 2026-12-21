@@ -270,6 +270,45 @@ class PackValidatorTest {
     }
 
     @Test
+    @DisplayName("build order step 78: an alias is for a kind whose names are read as values and gives a value of it; "
+            + "no name means two values; an example reads a name as a value only through an alias")
+    void aliases() {
+        String finance = PackFileTest.finance();
+        assertThat(refusals(PackValidator.alone(PackFile.read(finance).items(), GATEWAY))).isEmpty();
+        assertThat(refusals(PackValidator.alone(edited(finance, r -> PackFileTest.body(r, "ALIAS", "company-googl")
+                .put("kind", "shares")), GATEWAY))).extracting(PackValidator.Finding::code, PackValidator.Finding::text)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(PackValidator.ALIAS_UNUSED, "\"Alphabet\" is for "
+                        + "\"A number of shares\", whose names are never read as values, so it would never be used."));
+        assertThat(refusals(PackValidator.alone(edited(finance, r -> PackFileTest.body(r, "ALIAS", "company-googl")
+                .put("value", "googl")), GATEWAY))).extracting(PackValidator.Finding::code, PackValidator.Finding::text)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(PackValidator.ALIAS_VALUE, "\"Alphabet\": \"googl\" "
+                        + "isn't written as a value of \"A company\"."));
+        List<PackValidator.Finding> clash = refusals(PackValidator.alone(edited(finance, r -> {
+            ObjectNode more = ((com.fasterxml.jackson.databind.node.ArrayNode) r.get("items")).addObject();
+            more.put("section", "ALIAS").put("key", "company-goog").put("title", "Google class C");
+            more.putObject("body").put("kind", "company").put("value", "GOOG").putArray("names").add("google");
+        }), GATEWAY));
+        assertThat(clash).extracting(PackValidator.Finding::code, PackValidator.Finding::text).containsExactly(
+                org.assertj.core.groups.Tuple.tuple(PackValidator.ALIAS_CLASH, "The name \"google\" means GOOGL in "
+                        + "\"Alphabet\" and GOOG in \"Google class C\", so the gateway couldn't tell which one a person "
+                        + "means."));
+        assertThat(clash.get(0).items()).containsExactly("ALIAS/company-googl", "ALIAS/company-goog");
+        // the example "sell 3 shares of Intel" reads Intel as INTC: without its alias no request would take it
+        List<PackValidator.Finding> example = refusals(PackValidator.alone(edited(finance, r -> {
+            var list = (com.fasterxml.jackson.databind.node.ArrayNode) r.get("items");
+            for (int i = 0; i < list.size(); i++) {
+                if ("company-intc".equals(list.get(i).path("key").asText())) {
+                    list.remove(i);
+                    break;
+                }
+            }
+        }), GATEWAY));
+        assertThat(example).extracting(PackValidator.Finding::code).containsOnly(PackValidator.EXAMPLE_READING);
+        assertThat(example).extracting(PackValidator.Finding::text).allMatch(t -> t.endsWith("reads \"Intel\" as "
+                + "INTC, but no alias of the pack gives that name that value, so a request would take nothing from it."));
+    }
+
+    @Test
     @DisplayName("Limits follow the gateway's own: a gateway set lower refuses a pack value above it")
     void ceilingsComeFromTheGateway() {
         IntentProperties lower = new IntentProperties();

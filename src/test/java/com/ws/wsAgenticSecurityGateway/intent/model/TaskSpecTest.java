@@ -143,31 +143,57 @@ class TaskSpecTest {
             // them back as none (TaskStore fills the field before its strict read), so its bytes stay as before.
             assertThat(tree.has("earlier")).isFalse();
             ((ObjectNode) tree).putNull("earlier");
+            // Build order step 78: the same for a request with no names it couldn't match.
+            assertThat(tree.has("unmatched")).isFalse();
+            ((ObjectNode) tree).putNull("unmatched");
             TaskSpec back = strict.treeToValue(tree, TaskSpec.class);
             assertThat(back).isEqualTo(s);
             assertThat(CanonicalJson.bytes(back)).isEqualTo(bytes);
         }
 
         @Test
-        @DisplayName("build order step 75: a request with earlier values keeps them, each with its message, and reads "
-                + "back to the same record with nothing filled in")
+        @DisplayName("build order steps 75 and 78: a request with earlier values and names it couldn't match keeps "
+                + "them, each with its message or its place in the words, and reads back to the same record with "
+                + "nothing filled in")
         void earlierRoundTrip() throws Exception {
             Clause read = new Clause(null, Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(AI202),
                     null, null, null, null, List.of(), List.of(), null, null);
             TaskSpec s = new TaskSpec(List.of(read), List.of(), List.of(), List.of(), MODEL)
-                    .withEarlier(List.of(new EarlierValue("BA 117", "6f1c2a8e-3b7d-4c55-9a10-2e4b6d8f0a13", 1_766_300_000L)));
+                    .withEarlier(List.of(new EarlierValue("BA 117", "6f1c2a8e-3b7d-4c55-9a10-2e4b6d8f0a13", 1_766_300_000L)))
+                    .withUnmatched(List.of(new TaskSlot("Skyways", 7, 14)));
             byte[] bytes = CanonicalJson.bytes(s);
             JsonNode tree = strict.readTree(bytes);
             assertThat(tree.fieldNames()).toIterable()
-                    .containsExactly("capture", "ceilings", "clauses", "earlier", "excluded", "offer");
+                    .containsExactly("capture", "ceilings", "clauses", "earlier", "excluded", "offer", "unmatched");
             assertThat(tree.get("earlier").get(0).fieldNames()).toIterable()
                     .containsExactly("at", "request", "value");
+            assertThat(tree.get("unmatched").get(0).fieldNames()).toIterable()
+                    .containsExactly("end", "start", "value");
             TaskSpec back = strict.readValue(bytes, TaskSpec.class);
             assertThat(back).isEqualTo(s);
             assertThat(back.earlierValues()).extracting(EarlierValue::value).containsExactly("BA 117");
             assertThat(CanonicalJson.bytes(back)).isEqualTo(bytes);
-            assertThat(s.withEarlier(List.of())).as("none again: left out again").isEqualTo(
+            assertThat(back.unmatchedNames()).extracting(TaskSlot::value).containsExactly("Skyways");
+            assertThat(s.withEarlier(List.of()).withUnmatched(List.of())).as("none again: left out again").isEqualTo(
                     new TaskSpec(List.of(read), List.of(), List.of(), List.of(), MODEL));
         }
+    }
+
+    @Test
+    @DisplayName("build order step 78: the names a request couldn't match are kept apart from its values, left out when "
+            + "none, and kept when earlier values are added")
+    void unmatched() throws Exception {
+        TaskSpec s = spec(part(Clause.Effect.READ, Clause.Polarity.DO, List.of(), null, null, List.of()));
+        assertThat(s.unmatchedNames()).isEmpty();
+        assertThat(s.withUnmatched(List.of())).isEqualTo(s);
+        assertThat(s.withUnmatched(null)).isEqualTo(s);
+        TaskSpec named = s.withUnmatched(List.of(new TaskSlot("Cerebras", 8, 16)));
+        assertThat(named.unmatchedNames()).containsExactly(new TaskSlot("Cerebras", 8, 16));
+        assertThat(named).isNotEqualTo(s);
+        assertThat(named.withEarlier(List.of()).unmatchedNames()).containsExactly(new TaskSlot("Cerebras", 8, 16));
+        assertThat(named.targets()).isEmpty();
+        ObjectMapper json = new ObjectMapper();
+        assertThat(json.writeValueAsString(s)).doesNotContain("unmatched");
+        assertThat(json.writeValueAsString(named)).contains("\"unmatched\":[{");
     }
 }

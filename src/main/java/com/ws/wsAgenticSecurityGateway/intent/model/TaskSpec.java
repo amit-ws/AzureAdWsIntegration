@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
@@ -33,18 +34,45 @@ public record TaskSpec(
         List<Money> ceilings,
         List<OfferCause> offer,
         CaptureInfo capture,
-        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<EarlierValue> earlier) {
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<EarlierValue> earlier,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TaskSlot> unmatched) {
+
+    /** The record's own constructor reads a stored request: the shorter ones are for code, never for stored bytes. */
+    @JsonCreator
+    public TaskSpec {
+    }
 
     /** A request with no earlier values (every request before build order step 75). */
     public TaskSpec(List<Clause> clauses, List<ExcludedValue> excluded, List<Money> ceilings, List<OfferCause> offer,
                     CaptureInfo capture) {
-        this(clauses, excluded, ceilings, offer, capture, null);
+        this(clauses, excluded, ceilings, offer, capture, null, null);
+    }
+
+    /** A request with no names left unmatched (every request before build order step 78). */
+    public TaskSpec(List<Clause> clauses, List<ExcludedValue> excluded, List<Money> ceilings, List<OfferCause> offer,
+                    CaptureInfo capture, List<EarlierValue> earlier) {
+        this(clauses, excluded, ceilings, offer, capture, earlier, null);
     }
 
     /** The same request with these earlier values as its context (build order step 75). */
     public TaskSpec withEarlier(List<EarlierValue> values) {
         return new TaskSpec(clauses, excluded, ceilings, offer, capture,
-                values == null || values.isEmpty() ? null : List.copyOf(values));
+                values == null || values.isEmpty() ? null : List.copyOf(values), unmatched);
+    }
+
+    /**
+     * The same request with the names the person typed that no approved alias matched (build order step 78): each
+     * where it is in the words. The request took no value from them; a card that asks to add a value says so.
+     */
+    public TaskSpec withUnmatched(List<TaskSlot> names) {
+        return new TaskSpec(clauses, excluded, ceilings, offer, capture, earlier,
+                names == null || names.isEmpty() ? null : List.copyOf(names));
+    }
+
+    /** The names the person typed that no approved alias matched, never null (build order step 78). */
+    @JsonIgnore
+    public List<TaskSlot> unmatchedNames() {
+        return unmatched == null ? List.of() : unmatched;
     }
 
     /** The earlier values, never null (build order step 75). */

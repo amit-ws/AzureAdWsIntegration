@@ -118,6 +118,8 @@ public class TaskStore implements TaskKeyIds {
     public static final String END_NEWER_MESSAGE = "ended by a newer message";
     /** The most values from the person's earlier messages a request keeps (build order step 75). */
     static final int MOST_EARLIER = 10;
+    /** The longest name a request keeps as one it couldn't match, in characters (build order step 78). */
+    static final int MAX_UNMATCHED_NAME = 60;
     /** The longest value from an earlier message a request keeps, in characters (build order step 75). */
     static final int MAX_EARLIER_VALUE = 256;
 
@@ -796,6 +798,11 @@ public class TaskStore implements TaskKeyIds {
         if (root != null && root.path("task") instanceof ObjectNode task && !task.has("earlier")) {
             task.putNull("earlier");
         }
+        // Build order step 78: a request whose names all matched (and every request before then) leaves out the names
+        // it couldn't match, so its bytes stay as they were.
+        if (root != null && root.path("task") instanceof ObjectNode task && !task.has("unmatched")) {
+            task.putNull("unmatched");
+        }
         if (root != null && root.path("task").path("capture").path("typed") instanceof ObjectNode typed) {
             if (!typed.has("cutFrom")) {
                 typed.put("cutFrom", 0);
@@ -1001,6 +1008,17 @@ public class TaskStore implements TaskKeyIds {
                 throw new IllegalArgumentException("Every value from an earlier message is named once, with the "
                         + "request it came from");
             }
+        }
+        // Build order step 78: the names no approved alias matched, each where the person typed it.
+        if (spec.unmatchedNames().size() > MOST_VALUES) {
+            throw new IllegalArgumentException("A request keeps at most " + MOST_VALUES + " names it couldn't match");
+        }
+        for (TaskSlot n : spec.unmatchedNames()) {
+            if (n == null || isBlank(n.value()) || n.value().length() > MAX_UNMATCHED_NAME) {
+                throw new IllegalArgumentException("Every name the request couldn't match is 1 to "
+                        + MAX_UNMATCHED_NAME + " characters");
+            }
+            requireSpan(n.start(), n.end(), words, "name it couldn't match");
         }
     }
 

@@ -954,6 +954,7 @@ public class ApprovalService {
         // adding a value raises the allowance: no allowance warning
         List<String> warned = warnings(env, true, said);
         earlierWarning(earlierNamed(task, shown, task != null ? kindsOf(task) : null), said, warned);
+        unmatchedWarning(task, said, warned);
         card.put("warnings", warned);
         card.put("answers", List.of("approve", "reject"));
         card.put("canRun", true);
@@ -1797,6 +1798,21 @@ public class ApprovalService {
             }
         }
         return out;
+    }
+
+    /**
+     * Adds the warning, first, when the person's message named something no approved alias matched (build order step
+     * 78): the request took no value from it, so the value a card asks to add is the agent's pick, never the gateway's.
+     */
+    static void unmatchedWarning(TaskEnvelope task, Wording w, List<String> warned) {
+        if (task == null || task.task() == null) {
+            return;
+        }
+        List<String> names = new ArrayList<>(new java.util.LinkedHashSet<>(
+                task.task().unmatchedNames().stream().map(TaskSlot::value).toList()));
+        if (!names.isEmpty()) {
+            warned.add(0, w.text(WordingKey.CARD_UNMATCHED_NAME, names.size(), Map.of("names", joined(names))));
+        }
     }
 
     /** Adds the earlier-message warning, first, when a card restates values from earlier messages (step 75). */

@@ -29,6 +29,9 @@ public final class WordingSamples {
 
     private static final String ONE_VALUE = "ABC";
     private static final String OTHER_VALUE = "XYZ";
+    /** Names a person might type that no approved alias matches (build order step 78). */
+    private static final String ONE_NAME = "Northwind";
+    private static final String OTHER_NAME = "Contoso";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private WordingSamples() {
@@ -56,6 +59,11 @@ public final class WordingSamples {
             case CARD_EARLIER_VALUE -> {
                 out.add(new Sample(READ, w.text(key, Map.of("values", ONE_VALUE + " and " + OTHER_VALUE))));
                 out.add(new Sample(FOR_ONE, w.text(key, Map.of("values", ONE_VALUE))));
+            }
+            // Build order step 78: the names the person typed that no approved alias matched, as a card lists them.
+            case CARD_UNMATCHED_NAME -> {
+                out.add(new Sample(READ, w.text(key, 2, Map.of("names", ONE_NAME + " and " + OTHER_NAME))));
+                out.add(new Sample(FOR_ONE, w.text(key, 1, Map.of("names", ONE_NAME))));
             }
             case OPEN_ROOM -> {
                 out.add(new Sample(READ, w.text(key, limit, Map.of("limit", limit))));

@@ -732,7 +732,20 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                 // A form that can't be read names no kinds.
             }
         }
-        return PackKinds.doorKinds(byKey, forms, p.pack());
+        // Build order step 78: the aliases in force, each for a kind in force whose names may be read as values and
+        // giving a value written as that kind writes it; any other is left out, so it gives nothing.
+        List<JsonNode> aliases = new ArrayList<>();
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.ALIAS || i.state() != State.IN_FORCE) {
+                continue;
+            }
+            try {
+                aliases.add(MAPPER.readTree(i.row().getBody()));
+            } catch (Exception e) {
+                // Left out: it gives nothing.
+            }
+        }
+        return PackKinds.doorKinds(byKey, forms, p.pack()).withAliases(PackKinds.aliases(byKey, aliases));
     }
 
     /**

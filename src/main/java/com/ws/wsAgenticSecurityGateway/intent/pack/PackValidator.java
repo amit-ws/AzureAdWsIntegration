@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.pack;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingLint;
 
@@ -131,6 +132,12 @@ public final class PackValidator {
     public static final String OTHER_VERSION = "other-version";
     /** An example request names a part, or asks for one, the pack's request forms don't read (build order step 77). */
     public static final String EXAMPLE_READING = "example-reading";
+    /** Build order step 78: an alias for a kind whose names are never read as values. */
+    public static final String ALIAS_UNUSED = "alias-unused";
+    /** Build order step 78: an alias whose value isn't written as a value of its kind. */
+    public static final String ALIAS_VALUE = "alias-value";
+    /** Build order step 78: a name two aliases give different values. */
+    public static final String ALIAS_CLASH = "alias-clash";
 
     private static final Pattern FILL = Pattern.compile("\\{([^{}]*)}");
 
@@ -159,7 +166,10 @@ public final class PackValidator {
             Map.entry(NO_AMOUNT_ASK, "Must ask every time"),
             Map.entry(NOT_CHECKED, "Couldn't be checked"),
             Map.entry(OTHER_VERSION, "Written for another tool version"),
-            Map.entry(EXAMPLE_READING, "Example can't be read so"));
+            Map.entry(EXAMPLE_READING, "Example can't be read so"),
+            Map.entry(ALIAS_UNUSED, "Alias never used"),
+            Map.entry(ALIAS_VALUE, "Alias gives no value"),
+            Map.entry(ALIAS_CLASH, "Name means two values"));
 
     /**
      * Every name of the closed catalogues: the texts, limits, parts of a request form, action fields, parts, effects,
@@ -211,6 +221,7 @@ public final class PackValidator {
         forms(p, ceilings, out);
         actions(p, out);
         kinds(p, out);
+        aliases(p, out);
         examples(p, out);
         return out;
     }
@@ -543,9 +554,39 @@ public final class PackValidator {
         }
         String raw = value != null ? value : quote;
         if (kind.isSelf(raw) || kind.read(raw, java.time.ZoneOffset.UTC).isPresent()) {
-            return null;
+            return nameWithoutAlias(p, kind, quote, value, kindItem);
         }
         return "gives \"" + raw + "\" for " + r.plain() + ", which isn't a value of " + q(kindItem) + ".";
+    }
+
+    /**
+     * Build order step 78: an example that reads a name as a value of a kind whose names may be read as values needs an
+     * alias of the pack that gives the name that value, as the reader's checks take a value from a name only through
+     * one. Null when the quote is the value itself, as the kind writes it, or such an alias is in the pack.
+     */
+    private static String nameWithoutAlias(Pack p, ValueKind kind, String quote, String value, PackFile.Item kindItem) {
+        if (!kind.nameMayBeRead() || value == null || quote == null) {
+            return null;
+        }
+        java.util.Optional<ValueKind.Read> written = kind.readAsWritten(quote, java.time.ZoneOffset.UTC);
+        java.util.Optional<ValueKind.Read> given = kind.readAsWritten(value, java.time.ZoneOffset.UTC);
+        if (written.isPresent() && given.isPresent() && written.get().key().equals(given.get().key())) {
+            return null;
+        }
+        List<JsonNode> bodies = new ArrayList<>();
+        for (PackFile.Item i : p.all) {
+            if (i.section() == PackSection.ALIAS) {
+                bodies.add(i.body());
+            }
+        }
+        java.util.Optional<String> alias = PackKinds.aliases(Map.of(kindItem.key(), kind), bodies)
+                .valueOf(kindItem.key(), quote);
+        if (alias.isPresent() && given.isPresent() && kind.readAsWritten(alias.get(), java.time.ZoneOffset.UTC)
+                .map(ValueKind.Read::key).equals(java.util.Optional.of(given.get().key()))) {
+            return null;
+        }
+        return "reads \"" + quote + "\" as " + value + ", but no alias of the pack gives that name that value, so a "
+                + "request would take nothing from it.";
     }
 
     private static String kindName(Pack p, String key) {
@@ -607,6 +648,53 @@ public final class PackValidator {
     }
 
     // ── Kinds: safe shapes, and kinds that can't be told apart ──────────────────────────────────────────
+
+    /**
+     * Build order step 78: each alias is for a kind whose names may be read as values, gives a value written as that
+     * kind writes it, and no name (each value counting as one of its own names) means two values.
+     */
+    private static void aliases(Pack p, List<Finding> out) {
+        Map<String, Map<String, PackFile.Item>> named = new LinkedHashMap<>();
+        for (PackFile.Item i : p.all) {
+            if (i.section() != PackSection.ALIAS) {
+                continue;
+            }
+            java.util.Optional<ValueAliases.Alias> a = ValueAliases.Alias.of(i.body());
+            PackFile.Item k = a.isEmpty() ? null : p.kindsByKey.get(a.get().kind());
+            if (k == null) {
+                continue; // the pack file refuses it
+            }
+            ValueKind kind;
+            try {
+                kind = PackKinds.kind(k);
+            } catch (RuntimeException e) {
+                continue; // the kind's own checks say why
+            }
+            if (!kind.nameMayBeRead()) {
+                refuse(out, ALIAS_UNUSED, q(i) + " is for " + q(k) + ", whose names are never read as values, so it "
+                        + "would never be used.", i, k);
+                continue;
+            }
+            if (kind.readAsWritten(a.get().value(), java.time.ZoneOffset.UTC).isEmpty()) {
+                refuse(out, ALIAS_VALUE, q(i) + ": \"" + a.get().value() + "\" isn't written as a value of " + q(k)
+                        + ".", i);
+                continue;
+            }
+            Map<String, PackFile.Item> names = named.computeIfAbsent(a.get().kind(), x -> new LinkedHashMap<>());
+            List<String> all = new ArrayList<>(a.get().names());
+            all.add(a.get().value());
+            for (String n : all) {
+                PackFile.Item had = names.putIfAbsent(ValueAliases.name(n), i);
+                String hadValue = had == null ? null
+                        : ValueAliases.Alias.of(had.body()).map(ValueAliases.Alias::value).orElse(null);
+                if (had != null && had != i && hadValue != null && !hadValue.equals(a.get().value())) {
+                    refuse(out, ALIAS_CLASH, "The name \"" + n + "\" means " + hadValue + " in " + q(had) + " and "
+                            + a.get().value() + " in " + q(i) + ", so the gateway couldn't tell which one a person "
+                            + "means.", had, i);
+                }
+            }
+        }
+    }
 
     private static void kinds(Pack p, List<Finding> out) {
         // What people write for each kind (build order step 61): a code's shape with its separators between its

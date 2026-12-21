@@ -186,7 +186,7 @@ class CaptureValidatorTest {
             assertThat(s.direction()).isEqualTo(new TaskSlot("BUY", 0, 3));
             assertThat(s.quantity()).isEqualTo(new TaskSlot("10", 4, 6));
             assertThat(s.sendAsked()).isFalse();
-            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v2.2");
+            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v3");
         }
     }
 
@@ -241,32 +241,45 @@ class CaptureValidatorTest {
     class Targets {
 
         @Test
-        @DisplayName("a value that isn't a ticker shape (e.g. the company name) is dropped; the task becomes open")
+        @DisplayName("a value that isn't a ticker shape (e.g. the company name) gives nothing unless an approved alias "
+                + "names it; the task becomes open")
         void badFormatDropped() {
-            CaptureValidator.Validated v = run("tesla news",
-                    out("READ", t("Tesla Motors", "tesla"), false, "null", "null", false, "null"));
+            CaptureValidator.Validated v = run("cerebras news",
+                    out("READ", t("Cerebras Systems", "cerebras"), false, "null", "null", false, "null"));
             assertThat(v.spec().targets()).isEmpty();
             assertThat(v.spec().mayOffer()).isTrue();
+            assertThat(run("tesla news", out("READ", t("Tesla Motors", "tesla"), false, "null", "null", false, "null"))
+                    .spec().targets()).as("an approved alias decides, whatever the model wrote")
+                    .containsExactly(new TaskTarget("TSLA", 0, 5, TaskTarget.Provenance.MAPPED));
         }
 
         @Test
-        @DisplayName("tickers with a class or exchange suffix are allowed")
+        @DisplayName("tickers with a class or exchange suffix are allowed; in small letters only an approved alias "
+                + "gives one a value (step 78)")
         void suffixes() {
-            TaskSpec s = run("tsla and brk.b and tsco.lon", out("READ",
-                    t("TSLA", "tsla") + "," + t("BRK.B", "brk.b") + "," + t("TSCO.LON", "tsco.lon"),
+            TaskSpec s = run("TSLA and BRK.B and TSCO.LON", out("READ",
+                    t("TSLA", "TSLA") + "," + t("BRK.B", "BRK.B") + "," + t("TSCO.LON", "TSCO.LON"),
                     false, "null", "null", false, "null")).spec();
             assertThat(s.targets()).extracting(TaskTarget::value).containsExactly("TSLA", "BRK.B", "TSCO.LON");
+            TaskSpec small = run("tsla and brk.b", out("READ", t("TSLA", "tsla") + "," + t("BRK.B", "brk.b"),
+                    false, "null", "null", false, "null")).spec();
+            assertThat(small.targets()).extracting(TaskTarget::value).containsExactly("TSLA");
+            assertThat(small.unmatchedNames()).containsExactly(new TaskSlot("brk.b", 9, 14));
         }
 
         @Test
-        @DisplayName("a value not in capitals is the name copied, not a code: dropped, never upper-cased into a fake code")
+        @DisplayName("a value not in capitals is the name copied, not a code: never upper-cased into a code, only an "
+                + "approved alias gives it one")
         void notCapitalsDropped() {
-            CaptureValidator.Validated v = run("show me AMD and Intel prices",
-                    out("READ", t("AMD", "AMD") + "," + t("Intel", "Intel"), false, "null", "null", false, "null"));
+            CaptureValidator.Validated v = run("show me AMD and Cerebras prices",
+                    out("READ", t("AMD", "AMD") + "," + t("Cerebras", "Cerebras"), false, "null", "null", false, "null"));
             assertThat(v.spec().targets()).extracting(TaskTarget::value).containsExactly("AMD");
             assertThat(v.spec().mayOffer()).isTrue();
-            assertThat(run("tsla news", out("READ", t("tsla", "tsla"), false, "null", "null", false, "null"))
+            assertThat(run("crbp news", out("READ", t("crbp", "crbp"), false, "null", "null", false, "null"))
                     .spec().targets()).isEmpty();
+            assertThat(run("show me AMD and Intel prices", out("READ", t("AMD", "AMD") + "," + t("Intel", "Intel"),
+                    false, "null", "null", false, "null")).spec().targets()).extracting(TaskTarget::value)
+                    .containsExactly("AMD", "INTC");
         }
 
         @Test
@@ -574,11 +587,14 @@ class CaptureValidatorTest {
             TaskSpec s = run("compare 7203.T with 0700.HK", out("READ", t("7203.T", "7203.T") + ","
                     + t("0700.HK", "0700.HK"), false, "null", "null", false, "null")).spec();
             assertThat(s.targets()).extracting(TaskTarget::value).containsExactly("7203.T", "0700.HK");
-            CaptureValidator.Validated lower = run("msft news", out("READ", t("msft", "msft"), false, "null", "null",
+            CaptureValidator.Validated lower = run("crbp news", out("READ", t("crbp", "crbp"), false, "null", "null",
                     false, "null"));
-            assertThat(lower.drops()).containsExactly("target: not a value of its kind");
+            assertThat(lower.drops()).containsExactly("target: no approved alias for the name");
             assertThat(lower.spec().targets()).isEmpty();
             assertThat(lower.spec().mayOffer()).isTrue();
+            assertThat(run("msft news", out("READ", t("msft", "msft"), false, "null", "null", false, "null")).spec()
+                    .targets()).as("a value is one of its own approved names (step 78)")
+                    .containsExactly(new TaskTarget("MSFT", 0, 4, TaskTarget.Provenance.MAPPED));
         }
 
         @Test
@@ -760,7 +776,7 @@ class CaptureValidatorTest {
             TaskSpec peers = run("compare tesla and its peers", out("READ", t("TSLA", "tesla"), true, "null", "null",
                     false, "null")).spec();
             assertThat(peers.offer()).containsExactly(OfferCause.UNNAMED, OfferCause.COMPARISON);
-            TaskSpec dropped = run("news on tesla", out("READ", t("tesla inc", "tesla"), false, "null", "null",
+            TaskSpec dropped = run("news on cerebras", out("READ", t("cerebras inc", "cerebras"), false, "null", "null",
                     false, "null")).spec();
             assertThat(dropped.offer()).containsExactly(OfferCause.NOTHING_NAMED, OfferCause.DROPPED);
             TaskSpec closed = run("Buy 10 MSFT", out("WRITE", t("MSFT", "MSFT"), false, side("BUY", "Buy"), q("10"),
@@ -1137,6 +1153,135 @@ class CaptureValidatorTest {
                 assertThat(c.effect()).isEqualTo(Clause.Effect.CHANGE);
                 assertThat(c.mood()).isEqualTo(Clause.Mood.QUESTION);
             });
+        }
+    }
+    // ── Every value quotes the person's words; names only through approved aliases (build order step 78) ──────
+
+    @Nested
+    @DisplayName("step 78: a value comes from the person's words, a name only through an approved alias")
+    class Aliases78 {
+
+        /** A reader's answer: a read naming these values. */
+        private static String reading(String targets) {
+            return out("READ", targets, false, "null", "null", false, "null");
+        }
+
+        @Test
+        @DisplayName("'Cerebras' with no alias pins nothing, whatever code the model wrote, and is kept as a name the "
+                + "request couldn't match")
+        void unknownNamePinsNothing() {
+            String words = "What's Cerebras trading at?";
+            CaptureValidator.Validated v = run(words, reading(t("CRBP", "Cerebras")));
+            assertThat(v.spec().targets()).isEmpty();
+            assertThat(v.spec().offer()).containsExactly(OfferCause.NOTHING_NAMED, OfferCause.DROPPED);
+            assertThat(v.spec().unmatchedNames()).containsExactly(new TaskSlot("Cerebras", 7, 15));
+            assertThat(v.drops()).containsExactly("target: no approved alias for the name");
+            assertThat(v.spec().toString()).doesNotContain("CRBP");
+        }
+
+        @Test
+        @DisplayName("an approved alias gives the value, even when the model wrote another code")
+        void aliasDecides() {
+            CaptureValidator.Validated v = run("price of Alphabet", reading(t("GOOG", "Alphabet")));
+            assertThat(v.spec().targets()).containsExactly(new TaskTarget("GOOGL", 9, 17, TaskTarget.Provenance.MAPPED));
+            assertThat(v.spec().mayOffer()).isFalse();
+            assertThat(v.spec().unmatchedNames()).isEmpty();
+            assertThat(v.drops()).containsExactly("target: the model's value replaced by the approved alias");
+        }
+
+        @Test
+        @DisplayName("names are found as people write them: in small letters, and with a trailing 's")
+        void namesAsWritten() {
+            assertThat(run("how is alphabet doing", reading(t("GOOGL", "alphabet"))).spec().targets())
+                    .containsExactly(new TaskTarget("GOOGL", 7, 15, TaskTarget.Provenance.MAPPED));
+            assertThat(run("Alphabet's earnings", reading(t("GOOGL", "Alphabet's"))).spec().targets())
+                    .containsExactly(new TaskTarget("GOOGL", 0, 10, TaskTarget.Provenance.MAPPED));
+        }
+
+        @Test
+        @DisplayName("a code the person typed counts as written, with no alias; another code the model wrote doesn't")
+        void typedCodeCounts() {
+            assertThat(run("Buy 10 XYZW", out("WRITE", t("XYZW", "XYZW"), false, side("BUY", "Buy"), q("10"), false,
+                    "null")).spec().targets()).containsExactly(new TaskTarget("XYZW", 7, 11, TaskTarget.Provenance.LITERAL));
+            CaptureValidator.Validated v = run("price of GOOG", reading(t("GOOGL", "GOOG")));
+            assertThat(v.spec().targets()).containsExactly(new TaskTarget("GOOG", 9, 13, TaskTarget.Provenance.LITERAL));
+            assertThat(v.drops()).containsExactly("target: the model's value replaced by the value the words write");
+        }
+
+        @Test
+        @DisplayName("a quote that says more than the value still gives it from the words: the code, or an approved "
+                + "name, inside it")
+        void insideALongQuote() {
+            assertThat(run("show me shares of Apple today", reading(t("AAPL", "shares of Apple"))).spec().targets())
+                    .containsExactly(new TaskTarget("AAPL", 18, 23, TaskTarget.Provenance.MAPPED));
+            assertThat(run("Buy 10 MSFT and 20 AAPL", out("WRITE", t("MSFT", "MSFT and 20"), false,
+                    side("BUY", "Buy"), q("10"), false, "null")).spec().targets())
+                    .containsExactly(new TaskTarget("MSFT", 7, 11, TaskTarget.Provenance.LITERAL));
+            // a name inside a long quote that no alias gives the model's code is no value
+            CaptureValidator.Validated v = run("news on the Cerebras chips", reading(t("CRBP", "the Cerebras chips")));
+            assertThat(v.spec().targets()).isEmpty();
+            assertThat(v.spec().unmatchedNames()).containsExactly(new TaskSlot("the Cerebras chips", 8, 26));
+        }
+
+        @Test
+        @DisplayName("words that refer to values the person didn't name, and stand-ins, are never kept as names")
+        void notNames() {
+            String words = "Is AMD catching up with its biggest competitor?";
+            CaptureValidator.Validated v = run(words, out("READ", t("AMD", "AMD") + "," + t("NVDA",
+                    "its biggest competitor"), true, "null", "null", false, "null"));
+            assertThat(v.spec().targets()).extracting(TaskTarget::value).containsExactly("AMD");
+            assertThat(v.spec().unmatchedNames()).isEmpty();
+            assertThat(v.drops()).contains("target: its words refer to values the request doesn't name");
+            CaptureValidator.Validated w = run("tesla news and whatever else", reading(t("TSLA", "tesla") + ","
+                    + t("NONE", "whatever else")));
+            assertThat(w.spec().targets()).extracting(TaskTarget::value).containsExactly("TSLA");
+            assertThat(w.spec().unmatchedNames()).isEmpty();
+            assertThat(w.drops()).contains("target: a stand-in for a value the model couldn't tell");
+        }
+
+        @Test
+        @DisplayName("a name typed twice is kept once, where it is first; a long description is no name")
+        void keptOnce() {
+            CaptureValidator.Validated v = run("Cerebras news and more on cerebras", reading(t("CBRS", "Cerebras") + ","
+                    + t("CBRS", "cerebras")));
+            assertThat(v.spec().unmatchedNames()).containsExactly(new TaskSlot("Cerebras", 0, 8));
+            CaptureValidator.Validated w = run("news on the one that makes the big wafer chips",
+                    reading(t("CBRS", "the one that makes the big wafer chips")));
+            assertThat(w.spec().targets()).isEmpty();
+            assertThat(w.spec().unmatchedNames()).isEmpty();
+            assertThat(w.spec().mayOffer()).isTrue();
+        }
+
+        @Test
+        @DisplayName("an approved alias is a name even when it has a word that otherwise refers to other values")
+        void aliasBeforeComparison() {
+            DoorKinds k = TestKinds.finance().withAliases(com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases.of(
+                    List.of(new com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases.Alias("company", "PEER",
+                            List.of("Peers Inc")))));
+            assertThat(validator.validate("news on Peers Inc", reading(t("PEER", "Peers Inc")), INFO, k).spec()
+                    .targets()).containsExactly(new TaskTarget("PEER", 8, 17, TaskTarget.Provenance.MAPPED));
+        }
+
+        @Test
+        @DisplayName("with no aliases in force a name gives nothing: only an approved alias turns a name into a value; "
+                + "a code typed as written still counts")
+        void noAliasesNoNames() {
+            DoorKinds none = TestKinds.finance().withAliases(com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases.NONE);
+            CaptureValidator.Validated v = validator.validate("tell me about Netflix stock",
+                    reading(t("NFLX", "Netflix")), INFO, none);
+            assertThat(v.spec().targets()).isEmpty();
+            assertThat(v.spec().unmatchedNames()).containsExactly(new TaskSlot("Netflix", 14, 21));
+            assertThat(validator.validate("tell me about NFLX", reading(t("NFLX", "NFLX")), INFO, none).spec().targets())
+                    .extracting(TaskTarget::value).containsExactly("NFLX");
+        }
+
+        @Test
+        @DisplayName("a kind whose names are never read as values is read as before: the model's value, as written")
+        void otherKindsAsBefore() {
+            CaptureValidator.Validated v = validator.validate("change AI 202 to tomorrow", out("WRITE",
+                    t("AI 202", "AI 202"), false, "null", "null", false, "null"), INFO, TestKinds.travelDesk());
+            assertThat(v.spec().targets()).extracting(TaskTarget::value).containsExactly("AI 202");
+            assertThat(v.spec().unmatchedNames()).isEmpty();
         }
     }
 }

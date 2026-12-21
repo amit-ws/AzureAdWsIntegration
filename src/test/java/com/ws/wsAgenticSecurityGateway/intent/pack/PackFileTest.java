@@ -55,12 +55,15 @@ class PackFileTest {
     void financePackLoads() throws Exception {
         PackFile p = PackFile.read(finance());
         assertThat(p.name()).isEqualTo("finance");
-        assertThat(p.packVersion()).isEqualTo(10);
-        assertThat(p.source()).isEqualTo("pack:finance/10");
+        assertThat(p.packVersion()).isEqualTo(11);
+        assertThat(p.items().stream().filter(i -> i.section() == PackSection.ALIAS)).as("build order step 78")
+                .hasSize(36).allSatisfy(i -> assertThat(i.key()).isEqualTo("company-" + i.body().path("value")
+                        .asText().toLowerCase(java.util.Locale.ROOT)));
+        assertThat(p.source()).isEqualTo("pack:finance/11");
         Map<PackSection, Integer> counts = new EnumMap<>(PackSection.class);
         p.items().forEach(i -> counts.merge(i.section(), 1, Integer::sum));
         assertThat(counts).containsEntry(PackSection.KIND, 3).containsEntry(PackSection.ACTION, 3)
-                .containsEntry(PackSection.FORM, 3).containsEntry(PackSection.WORDING, 43)
+                .containsEntry(PackSection.FORM, 3).containsEntry(PackSection.WORDING, 44).containsEntry(PackSection.ALIAS, 36)
                 .containsEntry(PackSection.LIMIT, 8).containsEntry(PackSection.APPROVAL, 2)
                 .containsEntry(PackSection.SUGGESTION, 4).containsEntry(PackSection.EXAMPLE, 12)
                 .doesNotContainKey(PackSection.RELATION);
@@ -110,11 +113,13 @@ class PackFileTest {
     }
 
     @Test
-    @DisplayName("A made-up support-desk pack (tests only) uses every section, a relation included")
+    @DisplayName("A made-up support-desk pack (tests only) uses every section, a relation included, but aliases: no "
+            + "name of its kinds is read as a value")
     void syntheticPackLoads() {
         PackFile p = PackFile.read(supportDesk());
         assertThat(p.name()).isEqualTo("support-desk");
-        assertThat(p.items()).extracting(PackFile.Item::section).contains(PackSection.values());
+        assertThat(p.items()).extracting(PackFile.Item::section).contains(java.util.Arrays.stream(PackSection.values())
+                .filter(s -> s != PackSection.ALIAS).toArray(PackSection[]::new)).doesNotContain(PackSection.ALIAS);
         assertThat(item(p, PackSection.RELATION, "found-tickets").needs()).extracting(PackFile.Need::key)
                 .containsExactly("find_tickets");
     }
@@ -346,6 +351,44 @@ class PackFileTest {
                 more.putObject("body").put("text", "What is the latest news on MSFT " + i + "?");
             }
         }), "The pack has more than 6 suggestions.");
+    }
+
+    @Test
+    @DisplayName("build order step 78: an alias names a kind of the pack, its value and 1 to 12 plain names, each once")
+    void aliases() {
+        PackFile p = PackFile.read(finance());
+        assertThat(item(p, PackSection.ALIAS, "company-googl").body().path("value").asText()).isEqualTo("GOOGL");
+        String names = "Item ALIAS company-googl needs 1 to 12 names people use for its value.";
+        refusedEdit(r -> body(r, "ALIAS", "company-googl").remove("names"), names);
+        refusedEdit(r -> body(r, "ALIAS", "company-googl").putArray("names"), names);
+        refusedEdit(r -> body(r, "ALIAS", "company-googl").put("names", "Alphabet"), names);
+        refusedEdit(r -> {
+            ArrayNode list = body(r, "ALIAS", "company-googl").putArray("names");
+            for (int i = 0; i < 13; i++) {
+                list.add("Name " + i);
+            }
+        }, names);
+        String shape = "Item ALIAS company-googl: each name is 1 to 60 characters of letters, digits, spaces, dots, "
+                + "ampersands, apostrophes or dashes, starting with a letter or digit and ending with one or a dot.";
+        for (String bad : new String[]{"<b>Alphabet</b>", " Alphabet", "Alphabet ", "", "a".repeat(61), "Alpha;bet"}) {
+            refusedEdit(r -> body(r, "ALIAS", "company-googl").putArray("names").add(bad), shape);
+        }
+        refusedEdit(r -> body(r, "ALIAS", "company-googl").putArray("names").add(1), shape);
+        refusedEdit(r -> body(r, "ALIAS", "company-googl").putArray("names").add("Alphabet").add("ALPHABET  "),
+                shape);
+        refusedEdit(r -> body(r, "ALIAS", "company-googl").putArray("names").add("Alphabet").add("ALPHABET"),
+                "Item ALIAS company-googl lists the name \"ALPHABET\" twice.");
+        refusedEdit(r -> body(r, "ALIAS", "company-googl").remove("value"), "Item ALIAS company-googl needs \"value\".");
+        refusedEdit(r -> body(r, "ALIAS", "company-googl").remove("kind"), "Item ALIAS company-googl needs \"kind\".");
+        assertThatThrownBy(() -> PackFile.read(edit(finance(), r -> body(r, "ALIAS", "company-googl")
+                .put("kind", "airline")))).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("ALIAS company-googl").hasMessageContaining("the kind \"airline\" isn't a kind of "
+                        + "this pack");
+        assertThatThrownBy(() -> PackFile.read(edit(finance(), r -> body(r, "ALIAS", "company-googl")
+                .put("ticker", "G")))).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("ALIAS company-googl");
+        assertThat(PackFile.read(edit(finance(), r -> body(r, "ALIAS", "company-googl").putArray("names")
+                .add("Alphabet Inc.").add("AT&T").add("O'Reilly"))).items()).hasSize(p.items().size());
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────────────────────────────────

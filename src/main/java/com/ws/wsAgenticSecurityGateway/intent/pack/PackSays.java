@@ -77,6 +77,7 @@ public final class PackSays {
                 out.add("Sent word for word, it counts as typed.");
             }
             case EXAMPLE -> example(b, out);
+            case ALIAS -> alias(b, titles, out);
         }
         return List.copyOf(out);
     }
@@ -221,6 +222,17 @@ public final class PackSays {
         out.add(title(titles, "ACTION", b.path("action").asText("")) + ": the person is asked "
                 + b.path("asks").asText("") + ", and the step waits up to " + b.path("waitMinutes").asInt()
                 + " minutes for their answer.");
+    }
+
+    /** Build order step 78: the names people use for a value, and the value they mean. */
+    private static void alias(JsonNode b, Map<String, String> titles, List<String> out) {
+        List<String> names = new ArrayList<>();
+        for (JsonNode n : b.path("names")) {
+            names.add("\"" + n.asText("") + "\"");
+        }
+        out.add((names.size() == 1 ? "The name " : "The names ") + String.join(", ", names) + " mean "
+                + b.path("value").asText("") + ", as " + lower(title(titles, "KIND", b.path("kind").asText("")))
+                + ".");
     }
 
     private static void relation(JsonNode b, Map<String, String> titles, List<String> out) {

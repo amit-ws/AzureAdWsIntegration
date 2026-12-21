@@ -817,6 +817,53 @@ class ApprovalServiceTest {
                 + "this one. Check this is the company you mean.");
     }
 
+    /** A request that names no company the app knows, with the names the person typed that no alias matched. */
+    private void readRequestWithUnmatched(String words, String... names) {
+        List<TaskSlot> kept = new ArrayList<>();
+        for (String n : names) {
+            int at = words.indexOf(n);
+            kept.add(new TaskSlot(n, at, at + n.length()));
+        }
+        envelope = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "agent-console",
+                EMAIL), "turn-1", words, TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
+                new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v")).withUnmatched(kept), envelope.iat(),
+                envelope.exp());
+        taskIs(TaskCheck.Result.VALID);
+    }
+
+    @Test
+    @DisplayName("Build order step 78: the Add card says first, in the door's words, which names the person typed that "
+            + "the app doesn't know, each once; worded for one name and for several")
+    void unmatchedNamesOnTheAddCard() {
+        cardWords("advisor", TENANT);
+        readRequestWithUnmatched("What's Cerebras trading at?", "Cerebras");
+        addHold(BATCH, new HashMap<>(Map.of("symbols", "NVDA,AMD")), BATCH_SCHEMA, "NVDA", "AMD");
+        Map<String, Object> card = listed().stream().filter(c -> "add".equals(c.get("kind"))).findFirst()
+                .orElseThrow();
+        assertThat((List<?>) card.get("warnings")).first().isEqualTo("You named Cerebras, which isn't a company this "
+                + "app knows, so your request doesn't include it. Check this is the company you mean.");
+
+        List<String> warned = new ArrayList<>(List.of("other"));
+        readRequestWithUnmatched("news on Cerebras, Groq and Cerebras", "Cerebras", "Groq");
+        ApprovalService.unmatchedWarning(envelope, Wording.NEUTRAL, warned);
+        assertThat(warned).containsExactly("You named Cerebras and Groq, which aren't names this app knows, so your "
+                + "request doesn't include them. Check that what is added is what you mean.", "other");
+        List<String> none = new ArrayList<>();
+        orderRequest();
+        ApprovalService.unmatchedWarning(envelope, Wording.NEUTRAL, none);
+        ApprovalService.unmatchedWarning(null, Wording.NEUTRAL, none);
+        assertThat(none).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 78: only the Add card says it; a card for an action has no such line")
+    void unmatchedNamesOnlyOnTheAddCard() {
+        cardWords("advisor", TENANT);
+        readRequestWithUnmatched("What's Cerebras trading at?", "Cerebras");
+        quoteHold("H");
+        assertThat(listed()).allSatisfy(c -> assertThat(String.valueOf(c.get("warnings"))).doesNotContain("Cerebras"));
+    }
+
     // ── Run outcomes ───────────────────────────────────────────────────────────────────────────────────────
 
     @Test

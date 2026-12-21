@@ -21,7 +21,8 @@ import java.util.Optional;
  * @param zone   the door's time zone (UTC when it has none)
  * @param pack   the pack's name, or null
  */
-public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> byKey, ZoneId zone, String pack) {
+public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> byKey, ZoneId zone, String pack,
+                        ValueAliases aliases) {
 
     /** What a request names: the values a step must be about. */
     public static final String TARGET = "target";
@@ -35,16 +36,35 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
     /** No kinds: values compare only when written the same. */
     public static final DoorKinds NONE = new DoorKinds(Map.of(), Map.of(), ZoneOffset.UTC, null);
 
+    /** A door's kinds with no aliases (every door before build order step 78). */
+    public DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> byKey, ZoneId zone, String pack) {
+        this(byRole, byKey, zone, pack, ValueAliases.NONE);
+    }
+
     public DoorKinds {
         byRole = byRole == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(byRole));
         byKey = byKey == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(byKey));
         zone = zone == null ? ZoneOffset.UTC : zone;
+        aliases = aliases == null ? ValueAliases.NONE : aliases;
+    }
+
+    /** The same kinds with these approved aliases (build order step 78). */
+    public DoorKinds withAliases(ValueAliases other) {
+        return new DoorKinds(byRole, byKey, zone, pack, other);
+    }
+
+    /**
+     * The value the door's approved aliases give a name the person typed, for this kind (build order step 78), or
+     * empty when none does.
+     */
+    public Optional<String> alias(String kindKey, String typed) {
+        return aliases.valueOf(kindKey, typed);
     }
 
     /** The same kinds read in another time zone. */
     public DoorKinds inZone(ZoneId other) {
         ZoneId z = other == null ? ZoneOffset.UTC : other;
-        return z.equals(zone) ? this : new DoorKinds(byRole, byKey, z, pack);
+        return z.equals(zone) ? this : new DoorKinds(byRole, byKey, z, pack, aliases);
     }
 
     /** The kind a part of a request is read as. */

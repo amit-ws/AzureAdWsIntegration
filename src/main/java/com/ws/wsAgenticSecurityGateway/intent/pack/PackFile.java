@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 
@@ -476,6 +477,28 @@ public final class PackFile {
                 whole(b, "place", at, 1, MAX_SUGGESTION_PLACE, false);
             }
             case EXAMPLE -> example(b, at);
+            case ALIAS -> {
+                // Build order step 78: one value of a kind and the names people use for it.
+                onlyFields(b, at, Set.of("kind", "value", "names"));
+                line(b, "kind", at, 48, true);
+                line(b, "value", at, ValueAliases.MAX_LENGTH, true);
+                JsonNode names = b.get("names");
+                if (names == null || !names.isArray() || names.isEmpty() || names.size() > ValueAliases.MAX_NAMES) {
+                    throw new IllegalArgumentException(at + " needs 1 to " + ValueAliases.MAX_NAMES + " names people "
+                            + "use for its value.");
+                }
+                Set<String> seen = new HashSet<>();
+                for (JsonNode n : names) {
+                    if (!n.isTextual() || !ValueAliases.NAME.matcher(n.textValue()).matches()) {
+                        throw new IllegalArgumentException(at + ": each name is 1 to " + ValueAliases.MAX_LENGTH
+                                + " characters of letters, digits, spaces, dots, ampersands, apostrophes or dashes, "
+                                + "starting with a letter or digit and ending with one or a dot.");
+                    }
+                    if (!seen.add(ValueAliases.name(n.textValue()))) {
+                        throw new IllegalArgumentException(at + " lists the name \"" + n.textValue() + "\" twice.");
+                    }
+                }
+            }
         }
     }
 
@@ -602,6 +625,13 @@ public final class PackFile {
                     if (!actions.contains(action)) {
                         throw new IllegalArgumentException(at + ": its action \"" + action + "\" isn't an action of "
                                 + "this pack.");
+                    }
+                }
+                case ALIAS -> {
+                    String kind = text(i.body(), "kind");
+                    if (!kinds.contains(kind)) {
+                        throw new IllegalArgumentException(at + ": the kind \"" + kind + "\" isn't a kind of this "
+                                + "pack.");
                     }
                 }
                 case RELATION -> {

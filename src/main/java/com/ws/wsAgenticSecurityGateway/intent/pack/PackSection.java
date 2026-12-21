@@ -29,7 +29,13 @@ public enum PackSection {
      * Example requests and how each reads (build order step 77): the request reader is shown them with the door's
      * request form, so it reads requests like them the same way, and the form's quality is measured on them.
      */
-    EXAMPLE("Examples", "Example requests and how each reads");
+    EXAMPLE("Examples", "Example requests and how each reads"),
+    /**
+     * Names people use for a value and the value each name means (build order step 78): reference data an admin
+     * approves. A kind whose names may be read as values turns a name into a value only through these, never through
+     * what the request reader remembers.
+     */
+    ALIAS("Aliases", "Names people use for a value, and the value each name means");
 
     private final String title;
     private final String about;

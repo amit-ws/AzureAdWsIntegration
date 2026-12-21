@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.capture;
 
 import com.ws.wsAgenticSecurityGateway.intent.kind.AmountReader;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
@@ -61,7 +62,7 @@ public final class CaptureValidator {
      * v2.2 (build order step 68): what the person only asked about, or asked for only on a condition, is kept as such;
      * a number in a condition is never the quantity; and an order counts only with one of the door's words for a change.
      */
-    public static final String VERSION = "validator-v2.2";
+    public static final String VERSION = "validator-v3";
 
     /** The most values one request may leave out; more can't be kept, so the request is unsure (the store's limit). */
     static final int MOST_EXCLUDED = 50;
@@ -304,6 +305,8 @@ public final class CaptureValidator {
         // Every way the person wrote each value ("Paris", "PAR"), for the negation part to find each place it is named.
         Map<String, Set<String>> quotes = new LinkedHashMap<>();
         boolean anyDropped = false;
+        // Build order step 78: the names the person typed that no approved alias matched, each where they typed it.
+        List<TaskSlot> unmatched = new ArrayList<>();
         List<int[]> taken = new ArrayList<>();
         if (quantity != null) {
             taken.add(new int[]{quantity.start(), quantity.end()});
@@ -317,6 +320,10 @@ public final class CaptureValidator {
             // code, and upper-casing it would turn a name into a well-formed but wrong code and wrongly narrow the
             // task.
             String raw = t.value().trim();
+            if (targetKind != null && targetKind.nameMayBeRead()) {
+                anyDropped |= named(words, t, k, targetKind, taken, targets, quotes, unmatched, drops);
+                continue;
+            }
             Optional<ValueKind.Read> read = targetKind == null ? Optional.empty()
                     : targetKind.readAsWritten(raw, k.zone());
             if (read.isEmpty()) {
@@ -405,8 +412,120 @@ public final class CaptureValidator {
         }
 
         TaskSpec spec = LegacyFormMapper.map(new LegacyFormMapper.Reading(mode, List.copyOf(targets.values()), side,
-                quantity, sendAsked, recipient, offer, amounts.amounts()), actions, info, negation, keys);
+                quantity, sendAsked, recipient, offer, amounts.amounts()), actions, info, negation, keys)
+                .withUnmatched(unmatched);
         return new Validated(spec, null, List.copyOf(drops));
+    }
+
+    /** The most words a name the person typed has, for it to be kept as a name no alias matched (step 78). */
+    static final int MOST_NAME_WORDS = 5;
+
+    /**
+     * One value the model read for a kind whose names may be read as values (build order step 78). Its value comes
+     * from the person's words, never from what the model remembers: the words it quotes are a name an approved alias
+     * gives a value, or the value itself as the kind writes it. A name no alias matches gives nothing: it is kept as a
+     * name the request couldn't match, so a card that asks to add a value can say so. The model's own value only
+     * shows, in the drops, when the words gave another.
+     *
+     * @return whether the model's value was dropped, so the request may offer to add values
+     */
+    private static boolean named(String words, CaptureOutput.Target t, DoorKinds k, ValueKind kind, List<int[]> taken,
+                                 Map<String, TaskTarget> targets, Map<String, Set<String>> quotes,
+                                 List<TaskSlot> unmatched, List<String> drops) {
+        String raw = t.value().trim();
+        int[] span = find(words, t.quote(), taken);
+        if (span == null) {
+            drops.add(find(words, t.quote()) == null
+                    ? "target: quote not in the words" : "target: only inside the quantity or recipient");
+            return true;
+        }
+        String quoted = words.substring(span[0], span[1]);
+        Resolved found = resolve(quoted, k, kind);
+        if (found == null) {
+            // A quote that says more than the value (the model quoted "ABC and 20"): the model's value as the kind
+            // writes it, or one of its approved names, written inside the quote.
+            int[] inner = inside(words, span, raw, k, kind);
+            if (inner != null) {
+                span = inner;
+                quoted = words.substring(span[0], span[1]);
+                found = resolve(quoted, k, kind);
+            }
+        }
+        if (found == null) {
+            String why = namesNothing(raw, quoted);
+            if (why == null && COMPARISON_WORD.matcher(quoted).find()) {
+                // Words that refer to values the person didn't name ("its biggest competitor") are no name.
+                why = "target: its words refer to values the request doesn't name";
+            }
+            drops.add(why != null ? why : "target: no approved alias for the name");
+            String name = ValueAliases.name(quoted);
+            if (why == null && ValueAliases.NAME.matcher(quoted).matches() && !quoted.contains("  ")
+                    && quoted.split(" ").length <= MOST_NAME_WORDS
+                    && unmatched.stream().noneMatch(u -> ValueAliases.name(u.value()).equals(name))) {
+                unmatched.add(new TaskSlot(quoted, span[0], span[1]));
+            }
+            return true;
+        }
+        Optional<ValueKind.Read> modelRead = kind.readAsWritten(raw, k.zone());
+        if (modelRead.isEmpty() || !modelRead.get().key().equals(found.read().key())) {
+            drops.add(found.alias() ? "target: the model's value replaced by the approved alias"
+                    : "target: the model's value replaced by the value the words write");
+        }
+        TaskTarget.Provenance prov = found.alias() && !found.read().shown().equals(quoted)
+                ? TaskTarget.Provenance.MAPPED : TaskTarget.Provenance.LITERAL;
+        String key = found.read().key();
+        TaskTarget target = new TaskTarget(found.read().shown(), span[0], span[1], prov);
+        TaskTarget existing = targets.get(key);
+        if (existing == null
+                || (existing.prov() != TaskTarget.Provenance.LITERAL && prov == TaskTarget.Provenance.LITERAL)) {
+            targets.put(key, target);
+        }
+        quotes.computeIfAbsent(key, x -> new java.util.LinkedHashSet<>()).add(t.quote());
+        return false;
+    }
+
+    /** The value the person's words give: through an approved alias, or written as the kind writes it (step 78). */
+    private record Resolved(ValueKind.Read read, boolean alias) {
+    }
+
+    /** What these words give as a value of the kind, or null: an approved alias first, then the value as written. */
+    private static Resolved resolve(String quoted, DoorKinds k, ValueKind kind) {
+        Optional<String> alias = k.alias(kind.key(), quoted);
+        if (alias.isPresent()) {
+            return kind.readAsWritten(alias.get(), k.zone()).map(r -> new Resolved(r, true)).orElse(null);
+        }
+        return kind.readAsWritten(quoted, k.zone()).map(r -> new Resolved(r, false)).orElse(null);
+    }
+
+    /**
+     * Where, inside a quote that gives no value, the model's value is written as the kind writes it or as one of its
+     * approved names, as a whole word or phrase, so the value still comes from the person's words: the first place
+     * that gives a value, or null. Never for a stand-in or a value that isn't one of the kind.
+     */
+    private static int[] inside(String words, int[] span, String raw, DoorKinds k, ValueKind kind) {
+        if (raw.isEmpty() || STAND_INS.contains(raw.toUpperCase(Locale.ROOT))) {
+            return null;
+        }
+        Optional<ValueKind.Read> modelRead = kind.readAsWritten(raw, k.zone());
+        if (modelRead.isEmpty()) {
+            return null;
+        }
+        String quoted = words.substring(span[0], span[1]);
+        List<String> ways = new ArrayList<>();
+        ways.add(raw);
+        ways.addAll(k.aliases().namesOf(kind.key(), modelRead.get().shown()));
+        for (String way : ways) {
+            String regex = "(?<![\\p{L}\\p{N}])" + Pattern.quote(way).replace(" ", "\\E\\s+\\Q")
+                    + "(?![\\p{L}\\p{N}])";
+            Matcher m = Pattern.compile(regex, Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(quoted);
+            while (m.find()) {
+                int[] at = {span[0] + m.start(), span[0] + m.end()};
+                if (resolve(words.substring(at[0], at[1]), k, kind) != null) {
+                    return at;
+                }
+            }
+        }
+        return null;
     }
 
     // ── Slots ────────────────────────────────────────────────────────────────────────────────────────
