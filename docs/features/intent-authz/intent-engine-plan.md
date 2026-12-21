@@ -2507,6 +2507,8 @@ The form the local reader fills in is built from each door's approved pack inste
 - **Console:** None needed
 - **Shown live when:** The finance demo passes on the generated form, and 'Is AMD catching up with its biggest competitor?' still names AMD.
 
+**Status (2026-12-22): built and shown live on the copy; the check by eye of the config pack card's new Request form tab (the generated form, its budget, its quality score and the Measure button) waits for the user.** Gateway and dashboard (the console and sample agents needed nothing new). The form the local reader fills in for every message is built from each door's approved config pack (its fields, cue words, example requests and budget) instead of being written by hand for stocks. Each form has a fingerprint, is kept ready per pack version and is sealed into every request, so each request records the exact form that read it. The pack sets each form's time and length budget within the gateway's own (finance: 4 seconds and 256 tokens). A form that can't be used is refused at startup and on approval, and that door's messages then aren't read, with people told the app isn't set up for requests like theirs. The pack's example requests, comparisons included, are shown to the reader. Dashboard: a Request form tab on the config pack card shows the form, where it came from, its fingerprint, budget, fields and examples, and a Measure button that reads each example request with the form and scores it, behind people's requests; a form with no example requests says it can't be measured and asks for some (without them it reads worse: 64 of 75 labelled requests read as labelled, against 68 for the hand-written form). Gate on the real local reader, over 75 labelled requests: the two forms agree on 64 (85.3%), and on 70 (93.3%) counting the 6 the generated form reads right where the hand-written form didn't (gate 90%; the strict number is printed beside it); read as labelled: generated 69, hand-written 68; a typical read takes 0.9 seconds against 1.6. It breaks 5: company codes (Alphabet, and Visa twice), 'Apple vs peers' naming nothing, and a sell-when order losing its quantity (it still asks the person, as every conditional order does); the company codes are Step 78's work. Found and fixed while testing: planted faults showed two time limits the tests didn't cover (now covered), and a finance word in the engine's comments. Tests: the gateway's full run (4,488) passes, as do the 40 that need a shared database and the 7 that read the other repositories; 20 planted faults in the gateway, all caught; dashboard 493 tests, 20 planted faults, all caught. Shown live on the gateway copy: two finance requests read with the generated form, 'Is AMD catching up with its biggest competitor?' still names AMD, and the form scored 12 of 12 examples read right, slowest 2.4 seconds, longest answer 52 tokens (the day's market data quota was spent, so the tools said so). Commits: gateway da3cd74, dashboard aed6160.
+
 #### Step 78. Every value quotes the person's words; aliases
 
 *M12. Size M. Needs: Step 77. Basis: Resolve names from reference data, not model memory.*
@@ -2517,6 +2519,8 @@ A lesser-known company is never quietly turned into another company's code; an u
 - **Dashboard:** An Aliases tab.
 - **Console:** An Add card for a name the gateway can't match.
 - **Shown live when:** 'Cerebras' with no alias pins nothing and gives one Add card, never CRBP.
+
+**Status (2026-12-22): built and shown live on the copy; the check by eye of the config pack card's new Aliases tab and the Add card's first line waits for the user.** Gateway and dashboard (the console and sample agents needed nothing new). A company is taken only from what the person typed: either its code as written, or a name the config pack lists for it (the finance pack now lists 36 companies by the names people use, such as Alphabet or Google for GOOGL and Coca-Cola or Coke for KO), never from what the request reader remembers. A name the pack doesn't list pins nothing: the request keeps the name, and the Add card says first "You named Cerebras, which isn't a company this app knows, so your request doesn't include it". The pack checks refuse an alias for a kind whose names are never read as values, a value written the wrong way, a name that would mean two companies, and an example request that reads a name no alias gives. Dashboard: the config pack card has a new Aliases tab. Found and fixed while testing: requests stored before this step could no longer be read (they read as before now), and a reader quote that said more than the company ("MSFT and 20") lost the company (it is now found inside the quote). 10 planted bugs, all caught (one only after a stronger test). Shown live on the gateway copy: "What's Cerebras trading at?" pinned nothing, kept the name, gave one Add card with that line, and CRBP appears nowhere. Commits: gateway 6d93849, dashboard 6cd24a5.
 
 #### Step 79. Rules v2, and 'What I understood'
 
@@ -2540,6 +2544,8 @@ The gateway drafts a business's kinds of values from its approved tools, and fro
 - **Console:** None needed
 - **Shown live when:** Re-drafted finance kinds match the reference pack, with company merged across Alpha Vantage and the broker; an agent that acts on its own credentials gets kinds and cue words drafted from its skill examples.
 
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
+
 #### Step 81. Actions, cue words, audiences, forms and wording drafted
 
 *M13. Size M. Needs: Step 80. Basis: Reviewable drafts with evidence (Microsoft Purview classifiers).*
@@ -2551,6 +2557,8 @@ The rest of the pack is drafted for review: actions, the words people use for th
 - **Console:** None needed
 - **Shown live when:** Approve and re-export the finance pack.
 
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
+
 #### Step 82. Starter checks and Go live
 
 *M13. Size M. Needs: Step 81. Basis: Release gate on measured accuracy.*
@@ -2561,6 +2569,8 @@ Approving a pack runs starter checks on the live reader and shows how well reque
 - **Dashboard:** Pass rate, failing examples, and a Go live switch that stays off below the bar (default 85%).
 - **Console:** None needed
 - **Shown live when:** The finance capture gate passes on the re-exported pack; a door below its bar can't go live.
+
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
 
 #### Step 83. Every input of every tool gets a role
 
@@ -2672,6 +2682,8 @@ How hard a 'yes' is follows the risk (money, high, medium, low), and admins set 
 - **Console:** Cards show their class.
 - **Shown live when:** Cards follow the configured tiers; a low-risk card needs no new sign-in.
 
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
+
 #### Step 93. A money sign-in tied to its card
 
 *M16. Size M. Needs: Step 92; Keycloak's nonce mapper on the console client (the owner runs the setup script). Basis: Dynamic linking (PSD2 RTS Art. 5, as a model); OIDC nonce.*
@@ -2682,6 +2694,8 @@ Each order or refund needs its own fresh sign-in, started from that card and usa
 - **Dashboard:** The sign-in method on Runs.
 - **Console:** Fetches the card's challenge and starts the sign-in with it (random nonce today, server.js:255).
 - **Shown live when:** One sign-in can't approve two money cards; the finance order card needs its own sign-in (the user signs in and approves).
+
+**Status (2026-12-22): not needed here (section 19.5).** Not needed here (owner, 2026-12-22): gateway work rather than intent authZ.
 
 #### Step 94. Second approvers
 
@@ -2694,6 +2708,8 @@ Large orders and refunds, and high-risk changes if the admin wants, need a secon
 - **Console:** A 'Waiting for you' queue for approvers.
 - **Shown live when:** A large order waits for a second approver and runs once after their yes; the requester can't be the second approver.
 
+**Status (2026-12-22): not needed here (section 19.5).** Not needed here (owner, 2026-12-22): gateway work rather than intent authZ.
+
 #### Step 95. Approvers notified, expiry told, and admins told when intent is lowered
 
 *M16. Size M. Needs: Steps 94 and 44. Basis: Escalation on approval timeout (ITSM); CIBA ping mode; alerts on security-setting changes (NIST SI-4).*
@@ -2704,6 +2720,8 @@ Approvers are notified outside the console, a backup group is asked when nobody 
 - **Dashboard:** The approvals channel per door (email or chat webhook) with a test button; where admins' notices go.
 - **Console:** Notices for approvers and requesters.
 - **Shown live when:** A second approver gets the notice in a local test mailbox; an expired card tells the requester; switching a door to Watch only sends every admin a notice.
+
+**Status (2026-12-22): not needed here (section 19.5).** Not needed here (owner, 2026-12-22): gateway work rather than intent authZ.
 
 #### Step 96. Results checked; relations drafted
 
@@ -2749,6 +2767,8 @@ Every request counter, mark and step list survives a restart and agrees across s
 - **Console:** Counts and steps in the box survive a restart.
 - **Shown live when:** Totals and request state survive a restart and agree across two gateway copies; after a restart the request box still lists every step.
 
+**Status (2026-12-22): not needed here (section 19.5).** Not needed here (owner, 2026-12-22): gateway work rather than intent authZ.
+
 #### Step 100. A revoke reaches every gateway copy at once
 
 *M18 (added: revocations across copies). Size S. Needs: Step 99. Basis: Revocation takes effect everywhere (NIST SP 800-207 continuous evaluation; OpenID Continuous Access Evaluation Profile).*
@@ -2784,6 +2804,8 @@ Admins set per-request, daily, weekly and monthly caps per person, per payee and
 - **Console:** A plain over-limit reason.
 - **Shown live when:** Set a daily cap, go over it, and see the plain reason.
 
+**Status (2026-12-22): not needed here (section 19.5).** Not needed here (owner, 2026-12-22): gateway work rather than intent authZ.
+
 #### Step 103. Lifetime from the riskiest action
 
 *M18. Size S. Needs: Step 102. Basis: Reauthentication by risk (NIST SP 800-63B).*
@@ -2794,6 +2816,8 @@ A request lives as long as its riskiest action allows, and the box shows the lif
 - **Dashboard:** None needed
 - **Console:** The box shows lifetime and ceiling.
 - **Shown live when:** An order request shows the shorter lifetime; a refund with no amount shows the full ceiling and asks.
+
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
 
 #### Step 104. Support servers connected and drafted
 
@@ -2806,6 +2830,8 @@ A second business, customer support, is set up only by connecting its servers an
 - **Console:** None needed
 - **Shown live when:** Every support tool has a draft.
 
+**Scope (owner, 2026-12-22):** support is set up with a config pack written by hand, since drafting packs (Steps 80 to 82) is later (section 19.5); its servers and agents are connected the same way, and the step is shown live when every support tool is labelled and read from that pack.
+
 #### Step 105. Two admins approve support
 
 *M19. Size M. Needs: Step 104; the second admin account (Step 38). Basis: Segregation of duties (SOX).*
@@ -2816,6 +2842,8 @@ Two admins approve the whole support setup on the dashboard and move it into a c
 - **Dashboard:** Approvals of amount unit, system-written fields, the reply's audience, refund cap, a $500 second-approver amount, which agents act only through the gateway; export and import.
 - **Console:** None needed
 - **Shown live when:** A second admin imports the exported support setup into a clean tenant.
+
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
 
 #### Step 106. Support end to end in the console
 
@@ -2839,6 +2867,8 @@ Numbers for how well setup works: drafts accepted unchanged, zero under-labels, 
 - **Console:** None needed
 - **Shown live when:** The report shows a capture pass rate of at least 85%, zero under-labels and admin minutes.
 
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
+
 #### Step 108. Proof suite and Proof page
 
 *M20. Size L. Needs: Step 107; M0b Watch only. Basis: Independent, repeatable testing (NIST CA-8, SA-11).*
@@ -2860,6 +2890,8 @@ A customer's team runs Watch only on real work and marks each would-have decisio
 - **Dashboard:** A pilot review screen.
 - **Console:** None needed
 - **Shown live when:** Run Watch only for one session and mark its would-have decisions.
+
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
 
 #### Step 110. Pilot kit
 
@@ -2885,6 +2917,8 @@ Outside and adaptive attacks, capacity, the reader staying local, and the time e
 - **Console:** None needed
 - **Shown live when:** Added time under 50 ms per hop at p95, 1.0 model calls per message and zero under-labels show on the Proof page.
 
+**Status (2026-12-22): not needed here (section 19.5).** Not needed here (owner, 2026-12-22): gateway work rather than intent authZ.
+
 #### Step 112. Batch cards
 
 *M21. Size M. Needs: Steps 111, 93 and 72. Basis: One authentication for a batch with total and payees (PSD2 RTS Art. 5(3), as a model).*
@@ -2895,6 +2929,8 @@ Several money steps are approved on one card listing every item, payee and the t
 - **Dashboard:** Batch cards on Runs.
 - **Console:** The batch card.
 - **Shown live when:** Three refunds approved on one card with one sign-in (the user approves).
+
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
 
 #### Step 113. Follow-ups and pick cards
 
@@ -2907,6 +2943,8 @@ Several money steps are approved on one card listing every item, payee and the t
 - **Console:** Follow-up and pick cards.
 - **Shown live when:** 'Buy 10 of it' works; 'that order' gives a pick card.
 
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
+
 #### Step 114. The plan card
 
 *M21. Size M. Needs: Step 113. Basis: The person signs off before the agent acts (AP2 cart and intent mandates).*
@@ -2917,6 +2955,8 @@ For a big goal like 'prepare my board summary', the person confirms and fills in
 - **Dashboard:** The confirmed plan on Runs.
 - **Console:** The plan card.
 - **Shown live when:** A multi-step request shows a plan card the person fills and confirms, and only its steps run.
+
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
 
 #### Step 115. Ask load measured and cut
 
@@ -2929,6 +2969,8 @@ About one card per request that matters, cut only where the proof stays at zero 
 - **Console:** None needed
 - **Shown live when:** At most 1 card per consequential request on the benign set.
 
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
+
 #### Step 116. The card-free rule and its switch
 
 *M22. Size M. Needs: Steps 115, 111, 90, 86, 82 and 44. Basis: Low-risk exemptions under strict conditions (PSD2 RTS exemptions, as a model).*
@@ -2940,6 +2982,8 @@ After the person confirms a plan, an exact, typed, low-risk step may run without
 - **Console:** None needed
 - **Shown live when:** The switch won't turn on until every condition is met.
 
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
+
 #### Step 117. Console marks for card-free steps
 
 *M22. Size S. Needs: Step 116. Basis: Transparency on automated actions.*
@@ -2950,6 +2994,8 @@ The person sees which confirmed steps will run without another card.
 - **Dashboard:** Runs gives the reason a step ran without a card.
 - **Console:** Marks on the plan card and the step list.
 - **Shown live when:** A confirmed low-risk change runs without a second card, and the proof run still shows 0 silent wrong actions.
+
+**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
 
 ### 19.4 Every milestone, step by step
 
@@ -2968,21 +3014,23 @@ The person sees which confirmed steps will run without another card.
 | M10 | Steps 69 to 71 (Step 69 also gives the reader comparison examples) | Nothing. |
 | M11 | Steps 72 to 75 (Step 72 includes 'a newer card for the same action and target replaces the older') | Nothing. |
 | M12 | Steps 76 to 79 | Nothing. |
-| M13 | Steps 80 to 82 (Step 80 includes skill examples for agents that act on their own) | Nothing. |
+| M13 | Steps 80 to 82 (Step 80 includes skill examples for agents that act on their own); all three later (section 19.5) | Nothing. |
 | M14 | Steps 83 to 86 | Nothing. An unlabelled prompt or resource is refused with a plain reason in Step 85 and waits for the person from Step 88. Templates are published on the session door; the parked stateless door doesn't publish them. |
 | M15 | Steps 87 to 91 | Nothing. |
-| M16 | Step 14 (one-click no, brought forward), 92 to 95 | Nothing. |
+| M16 | Step 14 (one-click no, brought forward), 92 to 95; Step 92 later, Steps 93 to 95 not needed here (section 19.5) | Nothing. |
 | M17 | Steps 96 to 98 | Nothing. |
-| M18 | Steps 99 to 103 (Step 99 adds each request's step list; Step 100, added, makes revocations reach every gateway copy) | Nothing. |
-| M19 | Steps 104 to 107 | Nothing. |
-| M20 | Steps 108 to 111 | Nothing. The proof run on the cloud setup stays outside the plan, unchanged. |
-| M21 | Steps 112 to 115 | Nothing. |
-| M22 | Steps 116, 117 | Nothing. |
+| M18 | Steps 99 to 103 (Step 99 adds each request's step list; Step 100, added, makes revocations reach every gateway copy); Step 101 stays, Steps 99, 100 and 102 not needed here, Step 103 later (section 19.5) | Nothing. |
+| M19 | Steps 104 to 107; Steps 104 (with a config pack written by hand) and 106 stay, Steps 105 and 107 later (section 19.5) | Nothing. |
+| M20 | Steps 108 to 111; Step 108 stays, Step 109 later, Steps 110 and 111 not needed here (section 19.5) | Nothing. The proof run on the cloud setup stays outside the plan, unchanged. |
+| M21 | Steps 112 to 115; all later (section 19.5) | Nothing. |
+| M22 | Steps 116, 117; both later (section 19.5) | Nothing. |
 
 ### 19.5 Parked, and outside the plan
 
 - **The gateway's own admin sign-in (Steps 5, 6, 10 and 11).** Parked by the owner on 2026-12-19. The WS backend already signs in the admin on the gateway and the person on the console, and this code moves into the WS backend, so the gateway doesn't need a sign-in of its own. What is built stays: Steps 1 to 4 (the person's trail from their own sign-in, the demo tools' machine sign-in, and the admin sign-in on the policy, server, agent and identity pages). Step 5 was built, tested and shown live on a copy of the gateway, but not committed; its changes are kept as patch files outside the repositories. Intent needs no stronger sign-in: its records already name the admin behind every intent change (labels, drafts and the intent setting), and the two-admin rule for loosening stays in the plan as Step 38, which builds its own second-admin inbox. **When this code moves into the WS backend:** keep the backend's sign-ins in place of the gateway's admin sign-in (the `security/admin` package: the admin chain and its routes list, first-setup rule, token decoder, refused-call records and the demo tools' machine sign-in), and have `AdminActor`, which the intent, policy, agent and identity routes read to name the admin, come from the backend's signed-in user.
 - **Steps that aren't a core part of intent authZ (Steps 59, 60, 100 and 110).** Set aside by the owner on 2026-12-21: the build keeps to the intent engine itself. Step 59 (a feed to the customer's SIEM) was taken out before any commit and its code is kept outside the repositories for later; Step 60 (intent controls in the SOC 2 and SOX packs) needs it. Step 100 (revokes reaching every gateway copy) is about passes and sessions, and Step 110 (the pilot kit) is pilot tooling; Step 108's proof run stays. Each later step is checked the same way before it is built.
+- **Gateway work rather than intent authZ (Steps 93, 94, 95, 99, 102 and 111).** Not needed here, set aside by the owner on 2026-12-22: a sign-in tied to each money card, a second approver, approver notices, requests kept in the database across restarts and copies, spending caps per period, and capacity and speed. They count neither as done nor as left.
+- **Intent features kept for after the proof (Steps 80, 81, 82, 92, 103, 105, 107, 109 and 112 to 117).** Later, set aside by the owner on 2026-12-22: not needed to prove intent authZ or show it enforcing. Drafting config packs automatically and the Go live check (80 to 82), how strong a yes must be (92), a request's lifetime from its riskiest action (103), the support setup's two-admin approval and setup numbers (105, 107), the customer pilot (109), and fewer cards (112 to 117: batch cards, follow-up pick cards, the plan card, measuring cards, steps with no card). Step 104 sets up support with a config pack written by hand instead of a drafted one. What stays is the intent core that proves intent authZ and shows it enforcing: Steps 78, 79, 83 to 91, 96 to 98, 101, 104, 106 and 108.
 - **The stateless tool door (`/stateless/mcp`).** Parked by the owner on 2026-12-13. What is built stays: its own pass, the agent's credential check, person and service-identity checks in every state, and lists of the agent's own tools. No more work: it gets no titles or output schemas (M5), no published templates (M14) and no new checks beyond shared code (M6); it keeps today's lists, the safer side, and its tests stay as regression checks. Its list records also keep lacking the caller's address (features doc: "A few records can miss a detail").
 - **Other front doors (ChatGPT, Copilot, Claude).** Outside the plan, unchanged: needs its own design after the plan, most likely through Netskope's proxy plus vendor hooks (section 15).
 - **Automated jobs (no person typing).** Outside the plan, unchanged: a separate track with standing mandates an admin approves; M9 reserves the source, and runs with no person stay blocked while intent is on.
