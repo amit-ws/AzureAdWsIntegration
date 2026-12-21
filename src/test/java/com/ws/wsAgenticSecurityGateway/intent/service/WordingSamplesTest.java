@@ -66,8 +66,13 @@ class WordingSamplesTest {
                 .extracting(WordingSamples.Sample::label).containsExactly(WordingSamples.READ, WordingSamples.FOR_ONE);
         assertThat(WordingSamples.of(WordingKey.LINE_UP_TO, Wording.NEUTRAL, List.of(), 0))
                 .extracting(WordingSamples.Sample::text)
-                .containsExactly("Open request for information on up to 3 values",
-                        "Open request for information on up to 1 value");
+                .containsExactly("Open request for information on up to 3 values you add",
+                        "Open request for information on up to 1 value you add");
+        assertThat(WordingSamples.of(WordingKey.ADD_TO_REQUEST, FinanceWording.get(), DIRECTIONS, 3))
+                .extracting(WordingSamples.Sample::text)
+                .as("step 69: the values to add, listed as a step's reason lists them, and its wording for one")
+                .containsExactly("your request doesn't name the companies ABC, XYZ, so you're asked whether to add them",
+                        "your request doesn't name the company ABC, so you're asked whether to add it");
         assertThat(WordingSamples.of(WordingKey.CALLS, FinanceWording.get(), DIRECTIONS, 3))
                 .extracting(WordingSamples.Sample::text).startsWith("lookups", "lookup");
     }

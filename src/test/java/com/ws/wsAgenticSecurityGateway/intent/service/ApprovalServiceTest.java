@@ -296,6 +296,7 @@ class ApprovalServiceTest {
         UUID old = quoteHold("F");
         ObjectNode tree = (ObjectNode) new ObjectMapper().readTree(rows.get(old).getHoldJson());
         tree.remove("label");
+        tree.remove("add"); // a hold made before build order step 69 has no value-to-add field
         tree.put("v", 1);
         String json = new String(CanonicalJson.bytes(tree), StandardCharsets.UTF_8);
         rows.get(old).setHoldJson(json);
@@ -368,7 +369,7 @@ class ApprovalServiceTest {
         h.resolve(type == CapabilityType.TOOL ? "alphavantage" : "news", name);
         h.setTraceId("trace-held");
         h.setTaskRef(new TaskRef(taskId, S256));
-        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Set.of(), false, false, name,
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of(), false, false, name,
                 envelope));
         return h;
     }
@@ -1965,7 +1966,7 @@ class ApprovalServiceTest {
         h.resolve("alphavantage", QUOTE);
         h.setTraceId("trace-theirs");
         h.setTaskRef(new TaskRef(taskId, S256));
-        h.setIntentReservation(new IntentReservation(taskId, state, "loop-theirs", true, Set.of(), false, false, QUOTE,
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-theirs", true, Map.of(), false, false, QUOTE,
                 theirs));
         PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
                 .resourceType("Tool").resourceName(QUOTE).serverName("alphavantage")
@@ -2222,5 +2223,178 @@ class ApprovalServiceTest {
             assertThat(answer.body()).containsEntry("error", stoppedAnswer(reason));
         }
         verify(orchestrator, never()).runApproved(any(), any(), any());
+    }
+
+    // ── Values to add (build order step 69) ───────────────────────────────────────────────────────────────
+
+    private static String valueKey(String value) {
+        return TestKinds.finance().key(DoorKinds.TARGET, value);
+    }
+
+    /** A read of values the request doesn't name, as the gateway holds it: on the request's "Add these?" card. */
+    private HoldOutcome addHold(String tool, Map<String, Object> args, String schema, String... values) {
+        Hop h = hop(CapabilityType.TOOL, tool, args);
+        Map<String, String> toAdd = new LinkedHashMap<>();
+        for (String v : values) {
+            toAdd.put(valueKey(v), v);
+        }
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, toAdd, false, false, tool,
+                envelope, 3));
+        PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
+                .resourceType("Tool").resourceName(tool).serverName("alphavantage").arguments(args)
+                .actChain(chain("advisor", true).toClaim())
+                .customAttributes(facts("READ", IntentFacts.ADD_OFFERED)).build();
+        return holds.hold(new HoldRequest(h, chain("advisor", true), TENANT, "MCP", AGENT_ID, "session-1",
+                "corr-add", "advisor", pdp, PolicyEvaluationResult.requireApproval(Set.of(IntentRules.ADD_OFFERED),
+                1L), 3, false, schema));
+    }
+
+    private UUID addRow(String value) {
+        String id = keys.addId(taskId, valueKey(value));
+        return rows.values().stream().filter(r -> id.equals(r.getAddKey())).findFirst().orElseThrow().getId();
+    }
+
+    private UUID carrier() {
+        return rows.values().stream().filter(r -> "ADD".equals(r.getKind()) && r.getArgsEnc() != null).findFirst()
+                .orElseThrow().getId();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> list(Map<String, Object> m, String key) {
+        return (List<Map<String, Object>>) m.get(key);
+    }
+
+    @Test
+    @DisplayName("step 69: a request's values to add share one card, beside its other cards: each value answered on its "
+            + "own, the step waiting on them, and no value kept in plain in the stored card")
+    @SuppressWarnings("unchecked")
+    void addCard() {
+        quoteHold("H");
+        HoldOutcome o = addHold(BATCH, new HashMap<>(Map.of("symbols", "NVDA,AMD")), BATCH_SCHEMA, "NVDA", "AMD");
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        // Both rows are stored with the same second, and rows that tie come back in no fixed order: here the
+        // database lists NVDA first.
+        UUID amd = addRow("AMD");
+        assertThat(rows.get(amd).getCreatedAt()).isEqualTo(rows.get(addRow("NVDA")).getCreatedAt());
+        rows.put(amd, rows.remove(amd));
+        List<Map<String, Object>> cards = listed();
+        assertThat(cards).hasSize(2);
+        Map<String, Object> card = cards.stream().filter(c -> "add".equals(c.get("kind"))).findFirst().orElseThrow();
+        assertThat(card.get("title")).isEqualTo("Add these companies to your request?");
+        // Values asked in one step show in a steady order (by value), whatever order they are stored or named in, and
+        // the card is known by its first value's id.
+        assertThat(list(card, "values")).extracting(v -> v.get("value")).containsExactly("AMD", "NVDA");
+        assertThat(list(card, "values").get(0).get("id")).isEqualTo(card.get("id"))
+                .isEqualTo(addRow("AMD").toString());
+        assertThat((String) card.get("reason")).contains("NVDA").contains("AMD");
+        List<Map<String, Object>> waiting = list(card, "waiting");
+        assertThat(waiting).hasSize(1);
+        assertThat(((Map<?, ?>) waiting.get(0).get("tool")).get("name")).isEqualTo(BATCH);
+        assertThat((List<Object>) waiting.get(0).get("needs")).containsExactlyInAnyOrder("NVDA", "AMD");
+        assertThat((List<Object>) waiting.get(0).get("added")).isEmpty();
+        assertThat(card.get("answers")).isEqualTo(List.of("approve", "reject"));
+        // What the answers do, saying where a waiting step's result shows, as the "continue?" card does.
+        assertThat(card.get("meaning")).isEqualTo("Add lets this request use it from now on, and a lookup waiting on "
+                + "it runs once when everything it needs is added (its result shows on the approvals page). Don't add "
+                + "leaves it out of this request.");
+        for (IntentHoldEntity row : rows.values()) {
+            assertThat(row.getHoldJson()).doesNotContain("\"NVDA\"").doesNotContain("\"AMD\"");
+        }
+    }
+
+    @Test
+    @DisplayName("step 69: Add runs the read once: adding one value runs nothing yet; adding the last one it needs runs "
+            + "it once, as answered by every rule except the add rule; answering again runs nothing")
+    void addRunsTheReadOnce() {
+        runs(ApprovedRun.Outcome.DONE, ok());
+        addHold(BATCH, new HashMap<>(Map.of("symbols", "NVDA,AMD")), BATCH_SCHEMA, "NVDA", "AMD");
+        UUID nvda = addRow("NVDA");
+        UUID amd = addRow("AMD");
+
+        ApprovalService.Reply first = approve(nvda);
+        assertThat(first.status()).isEqualTo(200);
+        assertThat(first.body()).containsEntry("outcome", "added").containsEntry("value", "NVDA");
+        assertThat(list(first.body(), "runs")).isEmpty();
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+        assertThat(status(nvda)).isEqualTo(HoldStatus.APPROVED);
+
+        ApprovalService.Reply last = approve(amd);
+        assertThat(last.status()).isEqualTo(200);
+        List<Map<String, Object>> ran = list(last.body(), "runs");
+        assertThat(ran).hasSize(1);
+        assertThat(ran.get(0)).containsEntry("outcome", "done");
+        assertThat((String) last.body().get("message")).contains("ran once");
+        ArgumentCaptor<ApprovedCall> call = ArgumentCaptor.forClass(ApprovedCall.class);
+        verify(orchestrator, times(1)).runApproved(call.capture(), any(), any());
+        assertThat(call.getValue().askedBy()).doesNotContain(IntentRules.ADD_OFFERED);
+        assertThat(status(carrier())).isEqualTo(HoldStatus.DONE);
+
+        ApprovalService.Reply again = approve(nvda);
+        assertThat(again.status()).isEqualTo(409);
+        assertThat((String) again.body().get("error")).isEqualTo("This was already added.");
+        verify(orchestrator, times(1)).runApproved(any(), any(), any());
+        assertThat(listed()).isEmpty();
+        assertThat(state.addedCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("step 69: Don't add leaves the value out: the step waiting on it never runs, even when its other value "
+            + "is added, and the answer's record keeps the value hidden")
+    @SuppressWarnings("unchecked")
+    void addDeclined() {
+        runs(ApprovedRun.Outcome.DONE, ok());
+        addHold(BATCH, new HashMap<>(Map.of("symbols", "NVDA,AMD")), BATCH_SCHEMA, "NVDA", "AMD");
+        UUID nvda = addRow("NVDA");
+        UUID amd = addRow("AMD");
+        ApprovalService.Reply no = service.decline(person, nvda.toString(), Instant.now());
+        assertThat(no.status()).isEqualTo(200);
+        assertThat(no.body()).containsEntry("outcome", "not_added");
+        assertThat(status(nvda)).isEqualTo(HoldStatus.REJECTED);
+        ApprovalService.Reply yes = approve(amd);
+        assertThat(yes.status()).isEqualTo(200);
+        assertThat(list(yes.body(), "runs")).isEmpty();
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+        assertThat(service.approve(person, nvda.toString(), null, Instant.now()).status()).isEqualTo(409);
+
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(audit, times(2)).recordIntentApprovalNow(any(), eq(AuditEventType.INTENT_HOLD_ANSWERED), any(),
+                any(), any(), any(), any(), any(), any(), any(), payload.capture(), any(), any(), any());
+        assertThat(payload.getAllValues()).extracting(m -> m.get("answer")).containsExactly("REJECT", "APPROVE");
+        assertThat(payload.getAllValues()).allSatisfy(m -> {
+            assertThat(m.get("kind")).isEqualTo("ADD");
+            assertThat(m.get("value")).isInstanceOf(Map.class);
+            assertThat(((Map<String, Object>) m.get("value"))).containsEntry("hidden", "text");
+        });
+        assertThat(payload.getAllValues().toString()).doesNotContain("NVDA").doesNotContain("AMD");
+    }
+
+    @Test
+    @DisplayName("step 69: a value to add has no continue or stop answer; its own words say so")
+    void addAnswersOnlyAddOrNot() {
+        addHold(QUOTE, new HashMap<>(Map.of("symbol", "NVDA")), QUOTE_SCHEMA, "NVDA");
+        UUID nvda = addRow("NVDA");
+        ApprovalService.Reply r = service.continueRequest(person, nvda.toString(), null, Instant.now());
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(service.stop(person, nvda.toString(), Instant.now()).status()).isEqualTo(409);
+        assertThat(status(nvda)).isEqualTo(HoldStatus.PENDING);
+    }
+
+    @Test
+    @DisplayName("step 69: with another reason to ask, the action's own card runs that one action once and adds "
+            + "nothing")
+    void addWithAnotherReasonAddsNothing() {
+        runs(ApprovedRun.Outcome.DONE, ok());
+        UUID id = hold(QUOTE, new HashMap<>(Map.of("symbol", "NVDA")), QUOTE_SCHEMA,
+                facts("READ", IntentFacts.ADD_OFFERED), chain("advisor", true), false, AGENT_ID,
+                IntentRules.ADD_OFFERED, "admin-quotes");
+        assertThat(rows.get(id).getKind()).isEqualTo("CALL");
+        Map<String, Object> card = onlyCard();
+        assertThat(card.get("kind")).isEqualTo("action");
+        assertThat(approve(id).status()).isEqualTo(200);
+        ArgumentCaptor<ApprovedCall> call = ArgumentCaptor.forClass(ApprovedCall.class);
+        verify(orchestrator).runApproved(call.capture(), any(), any());
+        assertThat(call.getValue().askedBy()).contains(IntentRules.ADD_OFFERED, "admin-quotes");
+        assertThat(store.addLedger(taskId).asked()).isZero();
+        assertThat(state.addedCount()).isZero();
     }
 }

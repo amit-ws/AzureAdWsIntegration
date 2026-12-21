@@ -184,7 +184,7 @@ class AuditStepReasonsTest {
         reasons.fill(rows);
 
         assertThat(own.getRequestLine()).isEqualTo("An order: buy 10 MSFT");
-        assertThat(viaDecision.getRequestLine()).isEqualTo("Open research on AAPL, plus up to 3 other companies");
+        assertThat(viaDecision.getRequestLine()).isEqualTo("Open research on AAPL, plus up to 3 other companies you add");
         assertThat(elsewhere.getRequestLine()).isEqualTo("Information on AAPL");
         assertThat(old.getRequestLine()).isNull();
         assertThat(odd.getRequestLine()).isNull();

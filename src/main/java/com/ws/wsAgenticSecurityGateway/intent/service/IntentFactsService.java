@@ -455,8 +455,9 @@ public class IntentFactsService {
         if (held != null && held.result() != null) {
             return switch (held.result()) {
                 case ALREADY_HANDLED, DECLINED, EXPIRED, CANCELLED, NOT_HOLDABLE, CAP_REACHED, HOLD_LIMIT, TOO_LARGE,
-                     DENY_FACT -> true;
-                case OFF, HELD, SAME, BUDGET_ASKED, BUDGET_WAITING, NOT_HELD, NO_TASK, NOT_CHECKED -> false;
+                     DENY_FACT, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT -> true;
+                case OFF, HELD, SAME, BUDGET_ASKED, BUDGET_WAITING, NOT_HELD, NO_TASK, NOT_CHECKED, ADD_ASKED,
+                     ADD_WAITING, ADD_RETRY -> false;
             };
         }
         return "DENY".equalsIgnoreCase(hop.policyDecision()) && !"EVAL_ERROR".equals(hop.decidedBy());
@@ -551,7 +552,9 @@ public class IntentFactsService {
      */
     public long allowanceFor(TaskSpec spec, TaskState state, DoorKinds kinds, DoorLimits limits) {
         DoorLimits l = limits != null ? limits : DoorLimits.gateway(properties);
-        return l.allowance(namedCount(spec, kinds), state != null ? state.allowanceGrants() : 0);
+        // Values the person added count as values the request names (build order step 69).
+        return l.allowance(namedCount(spec, kinds) + (state != null ? state.addedCount() : 0),
+                state != null ? state.allowanceGrants() : 0);
     }
 
     /**
@@ -651,11 +654,18 @@ public class IntentFactsService {
         boolean open = open(spec, fallback, kinds);
         Map<String, String> named = named(spec, kinds);
 
-        Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
-                open, fallback, named, () -> gatewayOnly(hop, tenant), words, kinds);
-
-        // Reserve: room for unnamed companies (open task), the repeat count, one step. Given back if anything fails.
         TaskState state = states.get(ref.id(), Instant.ofEpochSecond(envelope.exp()));
+        // The person's answers about values to add (build order step 69): read only if this step reads a value the
+        // request doesn't name, and shared with a label in preview. A Watch only step also counts the values earlier
+        // Watch only steps would have asked about, as On would have asked the person.
+        HoldService hs = holdService;
+        AddAnswers given = hs != null
+                ? hs.answersFor(ref.id(), state, hop.stepMode().mode() == IntentMode.WATCH) : null;
+        AddAnswers answers = given != null ? given : AddAnswers.NONE;
+        Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
+                fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, answers, limits.openRoom());
+
+        // Reserve: the repeat count and one step. Given back if anything fails.
         if (hop.stepMode().mode().enforces() && state.firstEnforcedUse()) {
             taskStore.markEnforced(ref.id()); // a request captured in Watch only is shown from its first On step (M0b)
         }
@@ -664,20 +674,10 @@ public class IntentFactsService {
             // yet: refused like a stored stop, before anything is reserved (M1).
             return invalid(hop, TaskCheck.Result.STOPPED.name(), stoppedReason(state.stopCode()), ref.id());
         }
-        Set<String> held = Set.of();
-        boolean openRefused = false;
         boolean loopReserved = false;
         int loopCount;
         int step;
         try {
-            if (!reading.off().off() && !reading.off().toHold().isEmpty()) {
-                Set<String> got = state.reserveTargets(reading.off().toHold(), limits.openRoom());
-                if (got == null) {
-                    openRefused = true;
-                } else {
-                    held = got;
-                }
-            }
             loopCount = state.recordSent(reading.loopKey());
             loopReserved = true;
             step = state.reserveStep();
@@ -685,24 +685,25 @@ public class IntentFactsService {
             if (loopReserved) {
                 state.releaseSent(reading.loopKey());
             }
-            if (!held.isEmpty()) {
-                state.releaseTargets(held);
-            }
             throw e;
         }
         boolean loop = loopCount > properties.getLoopCap();
-        // A broken label no longer vouches for itself (M1): an unreviewed tool's answer counts as outside content.
-        IntentReservation reservation = new IntentReservation(ref.id(), state, reading.loopKey(), true, held, loop,
-                reading.marksOutsideContent(), hop.publicName(), envelope);
+        // A broken label no longer vouches for itself (M1): an unreviewed tool's answer counts as outside content. The
+        // values to add go with the step to its hold (build order step 69).
+        IntentReservation reservation = new IntentReservation(ref.id(), state, reading.loopKey(), true,
+                reading.off().toAdd(), loop, reading.marksOutsideContent(), hop.publicName(), envelope,
+                limits.openRoom());
 
         try {
-            long allowance = limits.allowance(namedCount(spec, kinds), state.allowanceGrants());
-            Map<String, Object> facts = validFacts(hop, ref.id(), spec, state, reading, openRefused, loopCount, step,
-                    allowance, open, fallback, words, limits.openRoom());
+            // Values the person added count for the allowance as values the request names (build order step 69).
+            long allowance = limits.allowance(namedCount(spec, kinds) + state.addedCount(), state.allowanceGrants());
+            Map<String, Object> facts = validFacts(hop, ref.id(), spec, state, reading, loopCount, step, allowance,
+                    open, fallback, words);
             hop.setIntentReservation(reservation);
             if (preview != null) {
                 hop.setPreviewFacts(previewFacts(preview, hop, chain, tenant, inputSchema, ref.id(), spec, envelope,
-                        state, reading, loopCount, step, allowance, open, fallback, named, words, kinds, limits));
+                        state, reading, loopCount, step, allowance, open, fallback, named, words, kinds, limits,
+                        answers));
             }
             return facts;
         } catch (RuntimeException e) {
@@ -724,8 +725,9 @@ public class IntentFactsService {
     }
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
-                      boolean readByKind, TaskSpec spec, TaskEnvelope envelope, boolean open, boolean fallback,
-                      Map<String, String> named, BooleanSupplier marked, Wording words, DoorKinds kinds) {
+                      boolean readByKind, TaskSpec spec, TaskEnvelope envelope, boolean fallback,
+                      Map<String, String> named, BooleanSupplier marked, Wording words, DoorKinds kinds,
+                      AddAnswers answers, int addLimit) {
         CapabilityType type = hop.capabilityType();
         boolean broken = label != null && labelBroken(label, inputSchema);
         boolean unlabelled = !readByKind && (label == null || broken);
@@ -762,7 +764,8 @@ public class IntentFactsService {
                 ? ruledOut(effect, label, hop.arguments(), called, spec, words, kinds) : OffTask.ON;
         OffTask off = ruled.off() ? ruled
                 : label != null && effect != null && !broken && !handover
-                ? offTask(effect, label, hop.arguments(), called, named, spec, envelope, open, fallback, words, kinds)
+                ? offTask(effect, label, hop.arguments(), called, named, spec, envelope, fallback, words, kinds, answers,
+                addLimit)
                 : OffTask.ON;
 
         // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing.
@@ -857,11 +860,14 @@ public class IntentFactsService {
 
     /** A valid step's facts, under one label (or none), from what its check read and reserved. */
     private Map<String, Object> validFacts(Hop hop, UUID taskId, TaskSpec spec, TaskState state, Reading s,
-                                           boolean openRefused, int loopCount, int step, long allowance, boolean open,
-                                           boolean fallback, Wording words, int openRoom) {
-        boolean offTask = s.off().off() || openRefused;
-        // The room is all or nothing per call, so the reason holds whether it was used up or this call is too big.
-        Reason offWhy = openRefused ? openLimitReason(openRoom, words) : s.off().why();
+                                           int loopCount, int step, long allowance, boolean open, boolean fallback,
+                                           Wording words) {
+        boolean offTask = s.off().off();
+        Reason offWhy = s.off().why();
+        // Values a read reaches that the request doesn't name, which the person may add (build order step 69).
+        boolean addOffered = !offTask && !s.off().toAdd().isEmpty();
+        Reason addWhy = addOffered ? words.reason(ReasonCode.ADD_TO_REQUEST, s.off().toAdd().size(),
+                fills("tried", listed(s.off().toAdd(), words))) : null;
         boolean loop = loopCount > properties.getLoopCap();
         boolean budgetReached = step > allowance;
 
@@ -887,14 +893,15 @@ public class IntentFactsService {
         facts.put(IntentFacts.BUDGET_REACHED, budgetReached);
         facts.put(IntentFacts.BUDGET_QUESTION_PENDING, state.budgetQuestionPending());
         facts.put(IntentFacts.OUTSIDE_CONTENT_READ, state.outsideContentRead());
-        facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.targetsInUse());
+        facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.addedCount());
+        facts.put(IntentFacts.ADD_OFFERED, addOffered);
         facts.put(IntentFacts.HANDOVER, s.handover());
         facts.put(IntentFacts.HANDOVER_VALUES, s.carried().carried());
         facts.put(IntentFacts.UNLABELLED_VALUE, s.unlabelledValue());
         Reason reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.carried(), s.unlabelledValue(), s.scan(), s.changeInResearch(), s.changeNotConfirmed(),
-                s.anySend(), budgetReached, s.mood()), words);
+                s.anySend(), addWhy, budgetReached, s.mood()), words);
         putReason(facts, notSetUp(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
@@ -903,25 +910,23 @@ public class IntentFactsService {
 
     /**
      * The facts this step would have had if the label in preview decided it (build order step 42), worked out from
-     * what the step's own check read and reserved, reserving nothing: the same step number, allowance and request,
-     * room for unnamed items only checked, and the repeat count of the call as that label would key it. A failure
+     * what the step's own check read and reserved, reserving nothing: the same step number, allowance, request and
+     * answers about values to add, and the repeat count of the call as that label would key it. A failure
      * is recorded as a failed preview check; the step itself goes on as decided.
      */
     private PreviewFacts previewFacts(LabelPreviews.Applied preview, Hop hop, ActChain chain, String tenant,
                                       String inputSchema, UUID taskId, TaskSpec spec, TaskEnvelope envelope,
                                       TaskState state, Reading real, int loopCount, int step, long allowance,
                                       boolean open, boolean fallback, Map<String, String> named, Wording words,
-                                      DoorKinds kinds, DoorLimits limits) {
+                                      DoorKinds kinds, DoorLimits limits, AddAnswers answers) {
         try {
             TrustMarks m = marks;
-            Reading s = reading(hop, chain, inputSchema, preview.label(), false, false, spec, envelope, open, fallback,
+            Reading s = reading(hop, chain, inputSchema, preview.label(), false, false, spec, envelope, fallback,
                     named, () -> m != null && m.gatewayOnly(tenant, preview.protocol(), preview.owner()), words,
-                    kinds);
-            boolean openRefused = !s.off().off() && !s.off().toHold().isEmpty()
-                    && !state.wouldFitTargets(s.off().toHold(), limits.openRoom());
+                    kinds, answers, limits.openRoom());
             int loops = s.loopKey().equals(real.loopKey()) ? loopCount : state.sentCount(s.loopKey()) + 1;
-            return PreviewFacts.of(preview.id(), validFacts(hop, taskId, spec, state, s, openRefused, loops, step,
-                    allowance, open, fallback, words, limits.openRoom()));
+            return PreviewFacts.of(preview.id(), validFacts(hop, taskId, spec, state, s, loops, step, allowance, open,
+                    fallback, words));
         } catch (RuntimeException e) {
             log.warn("Intent: what the label in preview for '{}' would have done couldn't be worked out ({}); "
                     + "recorded as a failed preview check", hop.publicName(), e.getClass().getSimpleName());
@@ -954,27 +959,41 @@ public class IntentFactsService {
         DoorLimits limits = limitsFor(tenant, envelope);
         Map<String, String> named = named(spec, kinds);
         Wording words = wordsFor(tenant, envelope);
+        // A test run is the request's first step: nobody has answered anything about values to add yet.
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
-                open, fallback, named, () -> gatewayOnly(hop, tenant), words, kinds);
+                fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, AddAnswers.NONE, limits.openRoom());
         TaskState state = new TaskState(true, Instant.ofEpochSecond(envelope.exp()));
-        boolean openRefused = !reading.off().off() && !reading.off().toHold().isEmpty()
-                && !state.wouldFitTargets(reading.off().toHold(), limits.openRoom());
-        return validFacts(hop, uuidOf(envelope.id()), spec, state, reading, openRefused, 1, 1,
-                limits.allowance(namedCount(spec, kinds), 0), open, fallback, words, limits.openRoom());
+        return validFacts(hop, uuidOf(envelope.id()), spec, state, reading, 1, 1,
+                limits.allowance(namedCount(spec, kinds), 0), open, fallback, words);
     }
 
-    /** Off task and why, and the unnamed values an open read must hold room for. */
-    record OffTask(boolean off, Reason why, Set<String> toHold) {
-        static final OffTask ON = new OffTask(false, null, Set.of());
+    /**
+     * Off task and why, or the values a read reaches that the request doesn't name, which the person may add (build
+     * order step 69), by their key in the door's kind with how the kind shows each.
+     */
+    record OffTask(boolean off, Reason why, Map<String, String> toAdd) {
+        static final OffTask ON = new OffTask(false, null, Map.of());
+
+        /** A step off task offers nothing to add: a request is never widened for a step that is refused. */
+        OffTask {
+            if (off && toAdd != null && !toAdd.isEmpty()) {
+                throw new IllegalArgumentException("A step off task offers no values to add");
+            }
+        }
 
         static OffTask off(Reason why) {
-            return new OffTask(true, why, Set.of());
+            return new OffTask(true, why, Map.of());
+        }
+
+        /** Values to add, in the order the step names them (the person's reason lists them so). */
+        static OffTask add(Map<String, String> values) {
+            return new OffTask(false, null, Collections.unmodifiableMap(new LinkedHashMap<>(values)));
         }
     }
 
     private OffTask offTask(ToolEffect effect, ToolLabel label, Map<String, Object> args, Map<String, String> called,
-                            Map<String, String> named, TaskSpec spec, TaskEnvelope envelope, boolean open,
-                            boolean fallback, Wording words, DoorKinds kinds) {
+                            Map<String, String> named, TaskSpec spec, TaskEnvelope envelope, boolean fallback,
+                            Wording words, DoorKinds kinds, AddAnswers answers, int addLimit) {
         Map<String, String> unnamed = new LinkedHashMap<>(called);
         unnamed.keySet().removeAll(named.keySet());
         switch (effect) {
@@ -982,12 +1001,31 @@ public class IntentFactsService {
                 if (unnamed.isEmpty()) {
                     return OffTask.ON;
                 }
-                if (!open || unnamed.containsValue(null)) {
-                    // An open request holds room for one value per value it reads, so each must be a value of the
-                    // door's kind for what a request is about (M1, build order step 61)
+                if (unnamed.containsValue(null)) {
+                    // Only a value of the door's kind for what a request is about can be shown to the person and added
+                    // (M1, build order steps 61 and 69): anything else is refused.
                     return OffTask.off(unnamedReason(effect, unnamed, named, words));
                 }
-                return new OffTask(false, null, Set.copyOf(unnamed.keySet()));
+                // Build order step 69: a value the person added counts as named for the request's reads; the rest are
+                // offered to them to add, in any request, within the most values one request may ask to add.
+                Map<String, String> toAdd = new LinkedHashMap<>();
+                int fresh = 0;
+                for (Map.Entry<String, String> e : unnamed.entrySet()) {
+                    if (answers.added(e.getKey())) {
+                        continue;
+                    }
+                    toAdd.put(e.getKey(), e.getValue());
+                    if (!answers.asked(e.getKey())) {
+                        fresh++;
+                    }
+                }
+                if (toAdd.isEmpty()) {
+                    return OffTask.ON;
+                }
+                if (fresh > 0 && answers.askedCount() + fresh > addLimit) {
+                    return OffTask.off(openLimitReason(addLimit, words));
+                }
+                return OffTask.add(toAdd);
             }
             case WRITE -> {
                 if (fallback) {
@@ -1159,7 +1197,10 @@ public class IntentFactsService {
         return true;
     }
 
-    /** Why a step past an open request's room is refused (M1): the room is all or nothing for each call. */
+    /**
+     * Why a step past the most values one request may ask to add is refused (M1; build order step 69): all or nothing
+     * for each step.
+     */
     static Reason openLimitReason(int limit, Wording words) {
         return words.reason(ReasonCode.OPEN_ROOM_USED, limit, fills("limit", limit));
     }
@@ -1239,7 +1280,8 @@ public class IntentFactsService {
                        boolean unlabelled, boolean broken, boolean toolChanged, boolean unknownTool,
                        boolean handover, boolean unmarked, MessageScanner.Result carried,
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInResearch,
-                       boolean changeNotConfirmed, boolean anySend, boolean budgetReached, Clause.Mood mood) {
+                       boolean changeNotConfirmed, boolean anySend, Reason addWhy, boolean budgetReached,
+                       Clause.Mood mood) {
     }
 
     /**
@@ -1333,6 +1375,10 @@ public class IntentFactsService {
         }
         if (w.anySend()) {
             return words.reason(ReasonCode.SEND_TO_CONFIRM);
+        }
+        // Values to add (build order step 69), before the allowance: adding a value raises it.
+        if (w.addWhy() != null) {
+            return w.addWhy();
         }
         if (w.budgetReached()) {
             return words.reason(ReasonCode.MORE_CALLS_NEEDED);

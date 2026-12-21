@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
@@ -55,6 +56,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -102,6 +104,10 @@ public class ApprovalService {
     static final String USE_APPROVE = "Answer this one with Approve or Decline.";
     static final String USE_DECLINE = "Use Decline for this one.";
     static final String DECLINED = "Declined. It won't run.";
+    // Build order step 69: values to add.
+    static final String USE_ADD = "Answer this one with Add or Don't add.";
+    static final String NOT_ADDED = "Not added. It won't be used in this request.";
+    static final String ADDED = "Added to your request.";
     /** After Continue (build order step 52: in the words of the person's app, "more steps" when it has none). */
     static final String CONTINUED = "Continued: more %s are allowed for this request.";
     /** "Recent" on the approvals page (piece 13): answered or ended actions of the last day, newest first. */
@@ -318,13 +324,35 @@ public class ApprovalService {
         List<Map<String, Object>> cards = new ArrayList<>();
         Map<String, String> agentNames = new HashMap<>(); // each assistant looked up once per list
         Map<UUID, Wording> words = new HashMap<>(); // each request's door words read once per list
+        // Build order step 69: a request's values to add share one card, where its first value waits.
+        List<Object> listed = new ArrayList<>(); // a card's hold, or a request's id for its "Add these?" card
+        Map<UUID, List<Owned>> adds = new LinkedHashMap<>();
         for (StoredHold row : store.pendingForOwner(p.tenant(), p.sub(), now)) {
-            if (cards.size() >= MAX_LIST) {
-                break;
-            }
             Owned o = owned(p, store.verify(row.id()));
-            if (o != null && o.hold().pendingAt(now) && answeredHere(p, o)) {
+            if (o == null || !o.hold().pendingAt(now) || !answeredHere(p, o)) {
+                continue;
+            }
+            if (o.hold().kind() == HoldKind.ADD) {
+                List<Owned> group = adds.get(o.hold().taskId());
+                if (group == null) {
+                    if (listed.size() >= MAX_LIST) {
+                        continue;
+                    }
+                    group = new ArrayList<>();
+                    adds.put(o.hold().taskId(), group);
+                    listed.add(o.hold().taskId());
+                }
+                group.add(o);
+            } else if (listed.size() < MAX_LIST) {
+                listed.add(o);
+            }
+        }
+        for (Object item : listed) {
+            if (item instanceof Owned o) {
                 cards.add(card(o, now, agentNames, wordsOf(p, o, words), appOf(p)));
+            } else {
+                List<Owned> group = adds.get((UUID) item);
+                cards.add(addCard(group, now, agentNames, wordsOf(p, group.get(0), words)));
             }
         }
         Map<String, Object> signIn = new LinkedHashMap<>();
@@ -363,9 +391,12 @@ public class ApprovalService {
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("id", o.hold().id().toString());
                 item.put("ref", ref(o.hold().id()));
-                item.put("kind", o.hold().kind() == HoldKind.BUDGET ? "continue" : "action");
+                item.put("kind", kindWord(o.hold().kind()));
                 Wording w = wordsOf(p, o, words);
                 item.put("title", title(o.hold().card(), w));
+                if (o.hold().kind() == HoldKind.ADD) {
+                    item.put("value", shownOf(o.check())); // build order step 69: the value, only to its owner
+                }
                 item.put("tool", tool);
                 item.put("status", statusWord(o.hold(), now));
                 item.put("message", statusMessage(o, now, w));
@@ -397,7 +428,10 @@ public class ApprovalService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", o.hold().id().toString());
         body.put("ref", ref(o.hold().id()));
-        body.put("kind", o.hold().kind() == HoldKind.BUDGET ? "continue" : "action");
+        body.put("kind", kindWord(o.hold().kind()));
+        if (o.hold().kind() == HoldKind.ADD) {
+            body.put("value", shownOf(o.check()));
+        }
         body.put("status", statusWord(o.hold(), now));
         body.put("message", statusMessage(o, now, wordsOf(p, o)));
         if (withdrawn(o.hold())) {
@@ -417,6 +451,9 @@ public class ApprovalService {
         Owned o = owned(p, id);
         if (o == null) {
             return refused(p, null, answer, 404, "NOT_FOUND", NOT_FOUND);
+        }
+        if (o.hold().kind() == HoldKind.ADD) {
+            return approveAdd(p, o, now);
         }
         if (o.hold().kind() != HoldKind.CALL) {
             return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", USE_CONTINUE);
@@ -455,16 +492,18 @@ public class ApprovalService {
         if (o == null) {
             return refused(p, null, answer, 404, "NOT_FOUND", NOT_FOUND);
         }
-        if (o.hold().kind() != HoldKind.CALL) {
+        if (o.hold().kind() == HoldKind.BUDGET) {
             return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", USE_CONTINUE);
         }
+        boolean add = o.hold().kind() == HoldKind.ADD; // build order step 69: "Don't add"
         Reply notWaiting = notWaiting(p, o, answer, now);
         if (notWaiting != null) {
             return notWaiting;
         }
         boolean closed;
         try {
-            closed = store.close(o.check(), HoldStatus.REJECTED, "declined by the person", now);
+            closed = store.close(o.check(), HoldStatus.REJECTED, add ? "not added by the person" : "declined by the person",
+                    now);
         } catch (RuntimeException e) {
             log.warn("Intent approval: couldn't decline hold {} ({})", o.hold().id(), e.getClass().getSimpleName());
             return error(503, BUSY, true, true);
@@ -473,10 +512,10 @@ public class ApprovalService {
             return afterLost(p, o, answer, now);
         }
         answeredAnyway(p, o, answer, Map.of());
-        logAnswer(null, answer, "DECLINED", o);
+        logAnswer(null, answer, add ? "NOT_ADDED" : "DECLINED", o);
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("outcome", "declined");
-        body.put("message", DECLINED);
+        body.put("outcome", add ? "not_added" : "declined");
+        body.put("message", add ? NOT_ADDED : DECLINED);
         body.put("ref", ref(o.hold().id()));
         return ok(body);
     }
@@ -492,7 +531,8 @@ public class ApprovalService {
             return refused(p, null, answer, 404, "NOT_FOUND", NOT_FOUND);
         }
         if (o.hold().kind() != HoldKind.BUDGET) {
-            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", USE_APPROVE);
+            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER",
+                    o.hold().kind() == HoldKind.ADD ? USE_ADD : USE_APPROVE);
         }
         Reply notWaiting = notWaiting(p, o, answer, now);
         if (notWaiting != null) {
@@ -539,7 +579,8 @@ public class ApprovalService {
             return refused(p, null, answer, 404, "NOT_FOUND", NOT_FOUND);
         }
         if (o.hold().kind() != HoldKind.BUDGET) {
-            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", USE_DECLINE);
+            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER",
+                    o.hold().kind() == HoldKind.ADD ? USE_ADD : USE_DECLINE);
         }
         UUID taskId = o.hold().taskId();
         TaskCheck t = tasks.check(taskId, o.env().task().s256(), o.env().owner().sub(), o.env().owner().idp(),
@@ -681,8 +722,23 @@ public class ApprovalService {
      */
     private Ran runHeld(ApprovalGuard.Person p, Owned o, Prepared r, TaskCheck t, String answer,
                         boolean retypeChecked) {
-        HoldEnvelope env = o.env();
         TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(t.task().envelope().exp()));
+        // Inside the run: the run's correlation id and trace are on the thread. The answer's record goes in with the
+        // claim, in one transaction (build order step 56): no record, no run.
+        return runCall(o, r, o.env().askedBy(), answer, () -> holds.claimForRun(o.check(), state, Instant.now(),
+                () -> answered(p, o, answer, MDC.get("correlationId"), MDC.get("traceId"),
+                        Map.of("retype", retypeChecked ? "MATCHED" : "NOT_NEEDED"),
+                        AuditGapTracker.Reason.ANSWER_REFUSED)));
+    }
+
+    /**
+     * Runs a held call through the orchestrator, which re-checks it (the rules in {@code askedBy} count as answered)
+     * and claims it with {@code claimer} only right before sending. Once claimed, the hold is finished here whatever
+     * happens: DONE, FAILED, or OUTCOME_UNKNOWN when it may have run.
+     */
+    private Ran runCall(Owned o, Prepared r, List<String> askedBy, String answer,
+                        java.util.function.Supplier<HoldService.Claim> claimer) {
+        HoldEnvelope env = o.env();
         Hop hop = new Hop(CapabilityType.TOOL, env.capability().publicName(), r.args(), null, RequestContext.empty());
         // The run is decided with the label the person's card was checked with (build order step 35): a label
         // approved or changed from here on applies to the next step, never to this one.
@@ -690,16 +746,10 @@ public class ApprovalService {
         ApprovedCall call = new ApprovedCall(o.hold().id(), env.tenant(), new TaskRef(o.hold().taskId(),
                 env.task().s256()), env.capability().publicName(), env.capability().server(),
                 env.capability().original(), env.capability().protocol(), r.agentId(), env.actor().sessionId(),
-                r.chain(), r.request(), env.askedBy(), env.traceId(), env.correlationId(), runOf(o),
-                activeCardDoor(o));
+                r.chain(), r.request(), askedBy, env.traceId(), env.correlationId(), runOf(o), activeCardDoor(o));
         AtomicReference<HoldService.Claim> claimed = new AtomicReference<>();
         BooleanSupplier claim = () -> {
-            // Inside the run: the run's correlation id and trace are on the thread. The answer's record goes in with
-            // the claim, in one transaction (build order step 56): no record, no run.
-            HoldService.Claim c = holds.claimForRun(o.check(), state, Instant.now(),
-                    () -> answered(p, o, answer, MDC.get("correlationId"), MDC.get("traceId"),
-                            Map.of("retype", retypeChecked ? "MATCHED" : "NOT_NEEDED"),
-                            AuditGapTracker.Reason.ANSWER_REFUSED));
+            HoldService.Claim c = claimer.get();
             claimed.set(c);
             return c == HoldService.Claim.WON;
         };
@@ -716,6 +766,234 @@ public class ApprovalService {
             }
         }
         return new Ran(claimed.get(), run, finished);
+    }
+
+    // ── Values to add (build order step 69) ──────────────────────────────────────────────────────────────
+
+    /**
+     * Add a waiting value to its request: re-checked, then added, with the answer's record in the same transaction.
+     * Every waiting step of the request this answer completes then runs once, each with its own outcome on the reply
+     * (its result for the person only).
+     */
+    private Reply approveAdd(ApprovalGuard.Person p, Owned o, Instant now) {
+        String answer = "APPROVE";
+        Reply notWaiting = notWaiting(p, o, answer, now);
+        if (notWaiting != null) {
+            return notWaiting;
+        }
+        TaskCheck t = tasks.check(o.hold().taskId(), o.env().task().s256(), o.env().owner().sub(),
+                o.env().owner().idp(), o.env().tenant(), now, true);
+        Reply ended = requestEnded(p, o, answer, t, now);
+        if (ended != null) {
+            return ended;
+        }
+        TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(t.task().envelope().exp()));
+        HoldService.Claim claim = holds.addValue(o.check(), state, now,
+                () -> answered(p, o, answer, null, null, Map.of(), AuditGapTracker.Reason.ANSWER_REFUSED));
+        if (claim != HoldService.Claim.WON) {
+            return claimLost(p, o, answer, claim, now);
+        }
+        logAnswer(null, answer, "ADDED", o);
+        List<Map<String, Object>> runs = new ArrayList<>();
+        try {
+            for (HoldCheck c : holds.readyAddedRuns(o.hold().taskId(), Instant.now())) {
+                Owned w = owned(p, c);
+                if (w != null) {
+                    runs.add(runAdded(w, state));
+                }
+            }
+        } catch (RuntimeException e) {
+            // The value stays added; a step still waiting on it runs when the next value it needs is added.
+            log.warn("Intent approval: the steps waiting on hold {} couldn't be run ({})", o.hold().id(),
+                    e.getClass().getSimpleName());
+        }
+        Wording w = wordsOf(p, o);
+        long ran = runs.stream().filter(r -> "done".equals(r.get("outcome"))).count();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", "added");
+        body.put("message", ADDED + (runs.isEmpty() ? ""
+                : ran == runs.size() ? (runs.size() == 1 ? " The " + w.call() + " waiting on it ran once."
+                : " The " + w.calls() + " waiting on it ran, once each.")
+                : " Not every " + w.call() + " waiting on it went through."));
+        body.put("ref", ref(o.hold().id()));
+        body.put("value", shownOf(o.check()));
+        body.put("runs", runs);
+        return ok(body);
+    }
+
+    /** Runs the waiting step of an added value once; its outcome for the reply, and its result only for the person. */
+    private Map<String, Object> runAdded(Owned w, TaskState state) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ref", ref(w.hold().id()));
+        out.put("tool", toolOf(w.env()));
+        Prepared r = prepare(w);
+        if (r.cannot() != null) {
+            // It can't run from here: it is claimed and finished as not run, so it never runs later either.
+            if (holds.claimAddedRun(w.check(), state, Instant.now()) == HoldService.Claim.WON) {
+                finishQuietly(w.hold().id(), HoldStatus.FAILED, "added; the waiting step couldn't run", Instant.now());
+                ranRecord(w, "NOT_RUN", null);
+            }
+            out.put("outcome", "not_run");
+            out.put("message", r.cannot());
+            out.put("result", null);
+            return out;
+        }
+        Ran ran = runCall(w, r, HoldService.addedRunAskedBy(w.env().askedBy()), "APPROVE",
+                () -> holds.claimAddedRun(w.check(), state, Instant.now()));
+        if (ran.claim() == HoldService.Claim.WON) {
+            out.putAll(runBody(ran));
+            return out;
+        }
+        // Not claimed: nothing was sent. The value stays added; the step may run on a later answer.
+        ApprovedRun run = ran.run();
+        out.put("outcome", ran.claim() == HoldService.Claim.LOST ? "handled" : "not_run");
+        out.put("message", run != null && run.outcome() == ApprovedRun.Outcome.NOT_RUN ? run.reason()
+                : ran.claim() == HoldService.Claim.LOST ? "Another answer is handling this." : BUSY);
+        out.put("result", null);
+        return out;
+    }
+
+    /** The value an ADD hold asks to add, as the door's kind shows it; null when it can't be read. */
+    private String shownOf(HoldCheck check) {
+        String json = store.addValueJson(check).orElse(null);
+        if (json == null) {
+            return null;
+        }
+        try {
+            Object shown = READER.readValue(json, new TypeReference<Map<String, Object>>() {
+            }).get("shown");
+            return shown instanceof String s ? s : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Map<String, Object> toolOf(HoldEnvelope env) {
+        Map<String, Object> tool = new LinkedHashMap<>();
+        tool.put("name", env.capability().publicName());
+        tool.put("service", env.capability().server());
+        tool.put("action", env.capability().original());
+        return tool;
+    }
+
+    /**
+     * The request's "Add these?" card: every value its steps reach that the request doesn't name and that still waits
+     * for the person, each answered on its own, and the steps waiting on them, each of which runs once when every value
+     * it needs is added. Its id is its first value's.
+     */
+    private Map<String, Object> addCard(List<Owned> rows, Instant now, Map<String, String> agentNames, Wording said) {
+        // The values in the order they were asked, those asked together by how they read: the same on every screen.
+        List<Owned> group = new ArrayList<>(rows);
+        group.sort(Comparator.comparingLong((Owned o) -> o.env().iat())
+                .thenComparing(o -> String.valueOf(shownOf(o.check())))
+                .thenComparing(o -> o.hold().id()));
+        Owned first = group.get(0);
+        HoldEnvelope env = first.env();
+        List<Map<String, Object>> values = new ArrayList<>();
+        List<String> shown = new ArrayList<>();
+        long expires = Long.MAX_VALUE;
+        long held = Long.MAX_VALUE;
+        for (Owned o : group) {
+            String value = shownOf(o.check());
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("id", o.hold().id().toString());
+            v.put("ref", ref(o.hold().id()));
+            v.put("value", value);
+            v.put("expiresAt", Instant.ofEpochSecond(o.env().exp()).toString());
+            values.add(v);
+            if (value != null) {
+                shown.add(value);
+            }
+            expires = Math.min(expires, o.env().exp());
+            held = Math.min(held, o.env().iat());
+        }
+        Map<String, Object> card = new LinkedHashMap<>();
+        card.put("id", first.hold().id().toString());
+        card.put("ref", ref(first.hold().id()));
+        card.put("kind", "add");
+        card.put("title", title(HoldCard.ADD, said));
+        card.put("label", label(first, now, said));
+        card.put("meaning", addMeaning(said));
+        card.put("ruleKind", ruleKind(env));
+        card.put("reason", sentence(said.reason(ReasonCode.ADD_TO_REQUEST, shown.size(),
+                Map.of("tried", joined(shown))).text()));
+        card.put("values", values);
+        card.put("waiting", waitingSteps(first.hold().taskId(), now));
+        CardWords w = words;
+        TaskEnvelope task = w != null ? requestOf(first, now) : null;
+        card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
+        card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
+        card.put("warnings", warnings(env, true, said)); // adding a value raises the allowance: no allowance warning
+        card.put("answers", List.of("approve", "reject"));
+        card.put("canRun", true);
+        card.put("note", null);
+        card.put("heldAt", Instant.ofEpochSecond(held).toString());
+        card.put("expiresAt", Instant.ofEpochSecond(expires).toString());
+        return card;
+    }
+
+    /** What the "Add these?" card's answers do, in the words of the person's app. */
+    static String addMeaning(Wording w) {
+        return "Add lets this request use it from now on, and a " + w.call() + " waiting on it runs once when "
+                + "everything it needs is added (its result shows on the approvals page). Don't add leaves it out of "
+                + "this request.";
+    }
+
+    /**
+     * The steps of a request waiting on values to add, oldest first: each with its tool and the values it needs, and
+     * which of them are added. Read fresh; a value that can't be read is left out of the list it would be in.
+     */
+    private List<Map<String, Object>> waitingSteps(UUID taskId, Instant now) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        try {
+            HoldStore.AddLedger ledger = store.addLedger(taskId);
+            for (HoldStore.AddAnswer a : ledger.answers().values()) {
+                StoredHold h = a.hold();
+                boolean open = a.waitingAt(now) || (a.added() && h.status() == HoldStatus.APPROVED);
+                if (h.envelope().call() == null || !open) {
+                    continue;
+                }
+                List<String> needs = new ArrayList<>();
+                List<String> added = new ArrayList<>();
+                for (String k : h.envelope().add().needs()) {
+                    HoldStore.AddAnswer n = ledger.answers().get(k);
+                    String v = n != null ? shownOf(new HoldCheck(HoldCheck.Result.VALID, n.hold())) : null;
+                    if (v != null) {
+                        needs.add(v);
+                        if (n.added()) {
+                            added.add(v);
+                        }
+                    }
+                }
+                Map<String, Object> step = new LinkedHashMap<>();
+                step.put("ref", ref(h.id()));
+                step.put("tool", toolOf(h.envelope()));
+                needs.sort(null); // by how they read, the same on every screen
+                added.sort(null);
+                step.put("needs", needs);
+                step.put("added", added);
+                out.add(step);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Approvals: couldn't read the steps waiting on values to add ({})", e.getClass().getSimpleName());
+        }
+        return out;
+    }
+
+    /** "A", "A and B", "A, B and C". */
+    static String joined(List<String> values) {
+        if (values.isEmpty()) {
+            return "a value";
+        }
+        if (values.size() == 1) {
+            return values.get(0);
+        }
+        return String.join(", ", values.subList(0, values.size() - 1)) + " and " + values.get(values.size() - 1);
+    }
+
+    /** What a hold is on every screen: a "continue?" question, a value to add (build order step 69), or an action. */
+    static String kindWord(HoldKind kind) {
+        return kind == HoldKind.BUDGET ? "continue" : kind == HoldKind.ADD ? "add" : "action";
     }
 
     /** Finishes a claimed hold with its run's outcome, and records the run. Never throws. */
@@ -925,9 +1203,14 @@ public class ApprovalService {
         if (h.pendingAt(now)) {
             return null;
         }
+        if (h.kind() == HoldKind.ADD && h.status().isAdded()) {
+            // The person decides whether to add the value; whatever its waiting look-up did since is another matter.
+            return refused(p, o, answer, 409, "NOT_WAITING", "This was already added.");
+        }
         return switch (h.status()) {
             case PENDING, EXPIRED -> refused(p, o, answer, 410, "EXPIRED", EXPIRED);
             case EXECUTING -> refused(p, o, answer, 409, "NOT_WAITING", "This is already running.");
+            case APPROVED -> refused(p, o, answer, 409, "NOT_WAITING", "This was already added.");
             case DONE, FAILED, OUTCOME_UNKNOWN -> refused(p, o, answer, 409, "NOT_WAITING",
                     "This was already answered and handled.");
             case REJECTED -> refused(p, o, answer, 409, "NOT_WAITING", "This was already declined.");
@@ -1025,7 +1308,7 @@ public class ApprovalService {
      * which one it was checked with, so it can't run either.
      */
     static LabelNow labelNow(ToolLabelCatalog catalog, HoldEnvelope env) {
-        if (env.v() < HoldStore.FORMAT_VERSION) {
+        if (env.v() == HoldStore.FIRST_FORMAT) { // only the first format has no label recorded
             return new LabelNow(null, HELD_BEFORE_VERSIONS);
         }
         if (catalog == null || env.capability() == null) {
@@ -1356,6 +1639,7 @@ public class ApprovalService {
             case CHANGE_NOT_CONFIRMED -> w.text(WordingKey.CARD_CHANGE_TO_CONFIRM);
             case SEND -> w.text(WordingKey.CARD_SEND_TO_CONFIRM);
             case BUDGET -> w.text(WordingKey.CARD_MORE_CALLS);
+            case ADD -> w.text(WordingKey.CARD_ADD);
             case POLICY -> "An approval rule asks you to confirm this action";
         };
     }
@@ -1388,6 +1672,19 @@ public class ApprovalService {
     static String label(Owned o, Instant now, Wording w) {
         StoredHold h = o.hold();
         boolean question = h.kind() == HoldKind.BUDGET;
+        if (h.kind() == HoldKind.ADD) {
+            // Build order step 69: a value to add, and what became of the step waiting on it, if any.
+            return switch (statusWord(h, now)) {
+                case "waiting" -> "Waiting for you";
+                case "added", "done" -> "Added";
+                case "running" -> "Added; running";
+                case "failed" -> "Added, but the waiting " + w.call() + " didn't go through";
+                case "unknown" -> "Added; whether the waiting " + w.call() + " ran is unknown";
+                case "declined" -> "Not added";
+                case "expired" -> "Expired";
+                default -> withdrawnByAdmin(h) ? "Withdrawn by an administrator" : "Withdrawn";
+            };
+        }
         return switch (statusWord(h, now)) {
             case "waiting" -> "Waiting for you";
             case "running" -> "Running";
@@ -1415,6 +1712,13 @@ public class ApprovalService {
         boolean question = h.kind() == HoldKind.BUDGET;
         boolean carriesCall = o.env().call() != null;
         String status = statusWord(h, now);
+        if (h.kind() == HoldKind.ADD) {
+            if ("expired".equals(status)) {
+                return "Nobody answered in time, so it wasn't added and nothing waiting on it ran. Send your message "
+                        + "again if you still want it.";
+            }
+            return "waiting".equals(status) ? addMeaning(w) : null;
+        }
         if ("expired".equals(status)) {
             if (!question) {
                 return "Nobody answered in time, so nothing ran. Send your message again if you still want it.";
@@ -1443,6 +1747,7 @@ public class ApprovalService {
         return switch (h.status()) {
             case PENDING -> h.pendingAt(now) ? "waiting" : "expired";
             case EXECUTING -> "running";
+            case APPROVED -> h.kind() == HoldKind.ADD ? "added" : "approved"; // only a value to add rests here
             case DONE -> "done";
             case FAILED -> "failed";
             case OUTCOME_UNKNOWN -> "unknown";
@@ -1460,9 +1765,13 @@ public class ApprovalService {
     static String statusMessage(Owned o, Instant now, Wording w) {
         StoredHold h = o.hold();
         boolean question = h.kind() == HoldKind.BUDGET;
+        if (h.kind() == HoldKind.ADD) {
+            return addStatusMessage(o, now, w);
+        }
         return switch (h.status()) {
             case PENDING -> h.pendingAt(now) ? "Waiting for your answer." : "Nobody answered in time. It won't run.";
             case EXECUTING -> "It's running now.";
+            case APPROVED -> "It was approved.";
             case DONE -> question && o.env().call() == null ? "You continued this request." : "It ran once.";
             case FAILED -> question ? "You continued this request, but its waiting " + w.call() + " didn't go through."
                     : "It didn't go through.";
@@ -1470,6 +1779,23 @@ public class ApprovalService {
             case REJECTED -> "You declined it. It won't run.";
             case EXPIRED -> "Nobody answered in time. It won't run.";
             // Step 23: a card a limit withdrew names the limit, with the number it kept.
+            case CANCELLED -> h.withdrawnForIntentOff() ? WITHDRAWN_OFF
+                    : StopCause.personCard(StopCause.ofCard(h.statusReason()));
+        };
+    }
+
+    /** Where a value to add stands (build order step 69), in the words of the person's app. */
+    static String addStatusMessage(Owned o, Instant now, Wording w) {
+        StoredHold h = o.hold();
+        return switch (h.status()) {
+            case PENDING -> h.pendingAt(now) ? "Waiting for your answer." : "Nobody answered in time. It wasn't added.";
+            case APPROVED -> "You added it to this request.";
+            case EXECUTING -> "You added it. The " + w.call() + " waiting on it is running now.";
+            case DONE -> "You added it. The " + w.call() + " waiting on it ran once.";
+            case FAILED -> "You added it, but the " + w.call() + " waiting on it didn't go through.";
+            case OUTCOME_UNKNOWN -> "You added it. Whether the " + w.call() + " waiting on it ran is unknown.";
+            case REJECTED -> "You chose not to add it. It won't be used in this request.";
+            case EXPIRED -> "Nobody answered in time. It wasn't added.";
             case CANCELLED -> h.withdrawnForIntentOff() ? WITHDRAWN_OFF
                     : StopCause.personCard(StopCause.ofCard(h.statusReason()));
         };
@@ -1520,9 +1846,16 @@ public class ApprovalService {
         payload.put("runCorrelationId", runCorrelationId);
         payload.put("heldCorrelationId", env.correlationId());
         payload.putAll(extra);
+        if (o.hold().kind() == HoldKind.ADD) {
+            // Build order step 69: which value, hidden with its match (step 58), for the run's grants.
+            payload.put("value", holds.hiddenValue(env.tenant(), shownOf(o.check())));
+        }
+        String comment = o.hold().kind() != HoldKind.ADD ? answerComment(answer)
+                : "APPROVE".equals(answer) ? "The person added a value to this request"
+                : "The person chose not to add a value to this request";
         audit.recordIntentApprovalNow(ifLost, AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, env.tenant(),
                 traceId != null ? traceId : env.traceId(), runCorrelationId, p.username(), p.sub(),
-                env.capability().publicName(), env.capability().server(), payload, answerComment(answer),
+                env.capability().publicName(), env.capability().server(), payload, comment,
                 LocalDateTime.now(), new RunStamp(runOf(o), null));
     }
 
@@ -1545,6 +1878,7 @@ public class ApprovalService {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("holdId", o.hold().id().toString());
         payload.put("taskId", o.hold().taskId().toString());
+        payload.put("kind", o.hold().kind().name()); // a step waiting on added values reads as such (step 69)
         payload.put("outcome", outcome);
         payload.put("runCorrelationId", run != null ? run.correlationId() : null);
         payload.put("heldCorrelationId", env.correlationId());

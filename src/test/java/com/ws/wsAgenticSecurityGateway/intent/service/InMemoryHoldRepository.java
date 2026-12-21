@@ -35,7 +35,8 @@ public final class InMemoryHoldRepository {
                 boolean clash = rows.values().stream().anyMatch(r -> !r.getId().equals(e.getId())
                         && r.getTaskId().equals(e.getTaskId())
                         && ((e.getCallMac() != null && e.getCallMac().equals(r.getCallMac()))
-                        || (e.getBudgetSlot() != null && e.getBudgetSlot().equals(r.getBudgetSlot()))));
+                        || (e.getBudgetSlot() != null && e.getBudgetSlot().equals(r.getBudgetSlot()))
+                        || (e.getAddKey() != null && e.getAddKey().equals(r.getAddKey()))));
                 if (clash) {
                     throw new DataIntegrityViolationException("duplicate key");
                 }
@@ -55,6 +56,10 @@ public final class InMemoryHoldRepository {
                 r.getTaskId().equals(inv.getArgument(0)) && inv.getArgument(1).equals(r.getCallMac())));
         when(repository.findByTaskIdAndBudgetSlot(any(), any())).thenAnswer(inv -> find(rows, r ->
                 r.getTaskId().equals(inv.getArgument(0)) && inv.getArgument(1).equals(r.getBudgetSlot())));
+        when(repository.findByTaskIdAndAddKey(any(), any())).thenAnswer(inv -> find(rows, r ->
+                r.getTaskId().equals(inv.getArgument(0)) && inv.getArgument(1).equals(r.getAddKey())));
+        when(repository.findByTaskIdAndKindOrderByCreatedAtAsc(any(), any())).thenAnswer(inv -> list(rows, r ->
+                r.getTaskId().equals(inv.getArgument(0)) && r.getKind().equals(inv.getArgument(1))));
         when(repository.countByTaskIdAndKindAndStatusAndExpiresAtAfter(any(), any(), any(), any())).thenAnswer(inv ->
                 count(rows, r -> r.getTaskId().equals(inv.getArgument(0)) && r.getKind().equals(inv.getArgument(1))
                         && r.getStatus().equals(inv.getArgument(2))
@@ -86,9 +91,28 @@ public final class InMemoryHoldRepository {
         });
 
         when(repository.markExecuting(any(), any(), any(), any())).thenAnswer(inv -> change(rows, inv.getArgument(0),
-                r -> "PENDING".equals(r.getStatus()) && r.getExpiresAt().equals(inv.getArgument(3))
+                r -> "PENDING".equals(r.getStatus()) && !"ADD".equals(r.getKind())
+                        && r.getExpiresAt().equals(inv.getArgument(3))
                         && r.getExpiresAt().isAfter(inv.getArgument(2, LocalDateTime.class)),
                 "EXECUTING", inv.getArgument(1), inv.getArgument(2), true));
+        when(repository.markAdded(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            synchronized (rows) {
+                IntentHoldEntity r = rows.get((UUID) inv.getArgument(0));
+                if (r == null || !"PENDING".equals(r.getStatus()) || !"ADD".equals(r.getKind())
+                        || !r.getExpiresAt().equals(inv.getArgument(3))
+                        || !r.getExpiresAt().isAfter(inv.getArgument(2, LocalDateTime.class))) {
+                    return 0;
+                }
+                set(r, "APPROVED", inv.getArgument(1), inv.getArgument(2), false);
+                r.setAddGrantMac(inv.getArgument(4));
+                return 1;
+            }
+        });
+        when(repository.markAddedRunning(any(), any(), any(), any())).thenAnswer(inv -> change(rows,
+                inv.getArgument(0), r -> "APPROVED".equals(r.getStatus()) && "ADD".equals(r.getKind())
+                        && r.getArgsEnc() != null && r.getExpiresAt().equals(inv.getArgument(3))
+                        && r.getExpiresAt().isAfter(inv.getArgument(2, LocalDateTime.class)),
+                "EXECUTING", inv.getArgument(1), inv.getArgument(2), false));
         when(repository.markFinished(any(), any(), any(), any())).thenAnswer(inv -> change(rows, inv.getArgument(0),
                 r -> "EXECUTING".equals(r.getStatus()), inv.getArgument(1), inv.getArgument(2), inv.getArgument(3),
                 false));
@@ -133,7 +157,7 @@ public final class InMemoryHoldRepository {
                 return n;
             }
         });
-        when(repository.countHoldConstraints()).thenReturn(2L);
+        when(repository.countHoldConstraints()).thenReturn(3L);
         return repository;
     }
 

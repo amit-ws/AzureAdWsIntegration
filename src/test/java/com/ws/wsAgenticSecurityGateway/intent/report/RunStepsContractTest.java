@@ -159,9 +159,11 @@ class RunStepsContractTest {
         assertThat(RunTexts.effect("ANOTHER")).isNull();
         assertThat(RunTexts.effect(null)).isNull();
         assertThat(l.get("outcomeOther").asText()).isEqualTo(RunTexts.outcome("anything else"));
-        assertThat(List.of(l.get("heldEnded").get(0).asText(), l.get("heldEnded").get(1).asText()))
-                .containsExactly(RunTexts.outcome("held", "expired"), RunTexts.outcome("held", "withdrawn"));
-        assertThat(l.get("heldEnded")).hasSize(2);
+        // Every way a held step ends: without an answer, or by the person's answer (build order steps 68 and 69).
+        List<String> ended = new java.util.ArrayList<>();
+        l.get("heldEnded").forEach(e -> ended.add(e.asText()));
+        assertThat(ended).containsExactlyElementsOf(
+                RunSteps.HELD_ENDS.stream().map(e -> RunTexts.outcome("held", e)).toList());
 
         JsonNode deciders = l.get("deciders");
         assertThat(deciders).hasSize(4);

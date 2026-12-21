@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 6,
-  "about": "The finance demo's config pack, version 6 (it words the reasons and cards for an order or a send the request only asked about, or asked for only on a condition; since version 5 a company's code may also be an exchange code that starts with digits, such as 7203.T): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 7,
+  "about": "The finance demo's config pack, version 7 (a company the request doesn't name is offered to the person to add, on one card per request, and the request line says so; since version 6 it words the reasons and cards for an order or a send the request only asked about, or asked for only on a condition; since version 5 a company's code may also be an exchange code that starts with digits, such as 7203.T): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -314,10 +314,29 @@
     {
       "section": "WORDING",
       "key": "open-room",
-      "title": "Past the room of an open request",
+      "title": "Past the most companies one request may ask to add",
       "body": {
-        "text": "a request can look up at most {limit} companies you didn't name, and this step would go past that",
-        "textOne": "a request can look up at most one of the companies you didn't name, and this step would go past that"
+        "text": "a request can ask to add at most {limit} companies you didn't name, and this step would go past that",
+        "textOne": "a request can ask to add only one company you didn't name, and this step would go past that"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "add-to-request",
+      "title": "A lookup of companies the request doesn't name",
+      "body": {
+        "text": "your request doesn't name the companies {tried}, so you're asked whether to add them",
+        "textOne": "your request doesn't name the company {tried}, so you're asked whether to add it"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "card-add",
+      "title": "Card: companies to add to the request",
+      "body": {
+        "text": "Add these companies to your request?"
       },
       "needs": []
     },
@@ -495,8 +514,8 @@
       "key": "line-others",
       "title": "Request line: companies named, plus others",
       "body": {
-        "text": "{named}, plus up to {limit} other companies",
-        "textOne": "{named}, plus up to {limit} other company"
+        "text": "{named}, plus up to {limit} other companies you add",
+        "textOne": "{named}, plus up to {limit} other company you add"
       }
     },
     {
@@ -504,7 +523,7 @@
       "key": "line-others-few",
       "title": "Request line: companies named, plus a few others",
       "body": {
-        "text": "{named}, plus a few other companies"
+        "text": "{named}, plus a few other companies you add"
       }
     },
     {
@@ -512,8 +531,8 @@
       "key": "line-up-to",
       "title": "Request line: up to a number of companies",
       "body": {
-        "text": "up to {limit} companies",
-        "textOne": "up to {limit} company"
+        "text": "up to {limit} companies you add",
+        "textOne": "up to {limit} company you add"
       }
     },
     {
@@ -521,7 +540,7 @@
       "key": "line-few",
       "title": "Request line: a few companies",
       "body": {
-        "text": "a few companies"
+        "text": "a few companies you add"
       }
     },
     {
@@ -578,7 +597,7 @@
     {
       "section": "LIMIT",
       "key": "open-room",
-      "title": "Companies an open request may read without naming them",
+      "title": "Companies one request may ask the person to add",
       "body": {
         "value": 3,
         "unit": "companies"

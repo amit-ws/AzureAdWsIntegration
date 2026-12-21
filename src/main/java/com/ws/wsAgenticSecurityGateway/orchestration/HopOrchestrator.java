@@ -397,6 +397,10 @@ public class HopOrchestrator {
                     e.getClass().getSimpleName());
             would = WouldHave.evalError(0L);
         }
+        HoldService holds = holdService;
+        if (holds != null) {
+            holds.noteWatchAsked(hop, would); // values On would have asked to add count for later steps (step 69)
+        }
         hop.addWatchNanos(w.wouldNanos() + (System.nanoTime() - start));
         WouldHave stamped = would.withNanos(hop.watchNanos());
         hop.setWouldHave(stamped);

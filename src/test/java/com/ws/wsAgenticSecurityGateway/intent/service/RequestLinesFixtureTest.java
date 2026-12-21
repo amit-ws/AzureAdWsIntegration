@@ -61,6 +61,16 @@ class RequestLinesFixtureTest {
         return JSON.readTree(fixtureBytes()).get("cases");
     }
 
+    /**
+     * The built examples the gateway words differently on purpose today (build order step 69): an open request, or one
+     * that couldn't be read, no longer looks up values it doesn't name on its own; the person adds them, so its line
+     * says so. A summary kept up to step 53 still reads as its example on the screens, as such a request did then.
+     */
+    private static final Map<String, String> WORDED_SINCE = Map.of(
+            "open-named", "Open research on AAPL, plus up to 3 other companies you add",
+            "open-none", "Open research on up to 3 companies you add",
+            "fallback", "Research on up to 3 companies you add (the request couldn't be read exactly)");
+
     /** The request behind each built example. */
     private static Map<String, TaskSpec> requests() {
         Map<String, TaskSpec> m = new LinkedHashMap<>();
@@ -86,7 +96,8 @@ class RequestLinesFixtureTest {
     }
 
     @Test
-    @DisplayName("every built example's request, summarized today and worded with the finance pack, reads as before")
+    @DisplayName("every built example's request, summarized today and worded with the finance pack, reads as before, "
+            + "except where it now says the person adds the values (step 69)")
     void builtReadAsBefore() throws IOException {
         Map<String, TaskSpec> requests = requests();
         Set<String> built = new HashSet<>();
@@ -100,8 +111,13 @@ class RequestLinesFixtureTest {
             assertThat(spec).as("a request for the built example '%s'", name).isNotNull();
             Map<String, Object> made = TaskSummary.of(spec, TaskFixtures.EMAIL, IAT, EXP, FINANCE,
                     TaskSummary.LISTED_MOST, OPEN_LIMIT);
+            String line = c.get("line").asText();
+            String today = WORDED_SINCE.get(name);
+            if (today != null) {
+                assertThat(today.replace(" you add", "")).as("'%s' only adds who adds the values", name).isEqualTo(line);
+            }
             assertThat(RequestLines.of(made, FinanceWording.get())).as("the line for '%s'", name)
-                    .isEqualTo(c.get("line").asText());
+                    .isEqualTo(today != null ? today : line);
             assertThat(formatOne(made)).as("the summary for '%s', as kept up to step 53", name)
                     .isEqualTo(c.get("summary"));
         }

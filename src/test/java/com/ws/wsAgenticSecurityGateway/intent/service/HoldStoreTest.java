@@ -300,15 +300,28 @@ class HoldStoreTest {
                 new com.fasterxml.jackson.databind.ObjectMapper().readTree(row(a).getHoldJson());
         assertThat(tree.get("v").intValue()).isEqualTo(HoldStore.FORMAT_VERSION);
         assertThat(tree.has("label")).as("a hold now records the label it was checked with").isTrue();
+        // Build order step 69: a hold made before then never had the value-to-add field at all.
+        com.fasterxml.jackson.databind.node.ObjectNode second = tree.deepCopy();
+        second.remove("add");
+        second.put("v", 2);
+        reseal(a, new String(CanonicalJson.bytes(second), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).as("a hold made before step 69 still reads").isEqualTo(HoldCheck.Result.VALID);
+        assertThat(store.verify(a).hold().envelope().add()).isNull();
+        second.putNull("add");
+        reseal(a, new String(CanonicalJson.bytes(second), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).as("a format 2 hold never names a value to add").isEqualTo(
+                HoldCheck.Result.EDITED);
         tree.remove("label");
+        tree.remove("add");
         tree.put("v", HoldStore.FIRST_FORMAT);
         reseal(a, new String(CanonicalJson.bytes(tree), java.nio.charset.StandardCharsets.UTF_8));
         HoldCheck check = store.verify(a);
         assertThat(check.result()).as("a hold made before step 35 still reads").isEqualTo(HoldCheck.Result.VALID);
         assertThat(check.hold().envelope().v()).isEqualTo(HoldStore.FIRST_FORMAT);
         assertThat(check.hold().envelope().label()).isNull();
-        // A format 2 hold may name a label only as an id and a version of 1 or more.
+        // A format 2 or 3 hold may name a label only as an id and a version of 1 or more.
         tree.put("v", HoldStore.FORMAT_VERSION);
+        tree.putNull("add");
         tree.putObject("label").put("id", "not-an-id").put("version", 1);
         reseal(a, new String(CanonicalJson.bytes(tree), java.nio.charset.StandardCharsets.UTF_8));
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
@@ -337,9 +350,12 @@ class HoldStoreTest {
 
         reseal(a, "{\"v\":1}");
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
-        reseal(a, json.replace("\"v\":2", "\"v\":3"));
+        reseal(a, json.replace("\"v\":3", "\"v\":4"));
         assertThat(store.verify(a).result()).as("a format the gateway never wrote").isEqualTo(HoldCheck.Result.EDITED);
-        reseal(a, json.replace("\"v\":2", "\"v\":1"));
+        reseal(a, json.replace("\"v\":3", "\"v\":2"));
+        assertThat(store.verify(a).result()).as("a format 2 hold never names a value to add")
+                .isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"v\":3", "\"v\":1"));
         assertThat(store.verify(a).result()).as("a format 1 hold never records a label")
                 .isEqualTo(HoldCheck.Result.EDITED);
         reseal(a, json.replaceFirst("\\{", "{\"tenant\":\"tenant-b\","));
@@ -546,9 +562,9 @@ class HoldStoreTest {
     @Test
     @DisplayName("the gateway won't start without both unique keys, whatever state it starts in")
     void constraintsChecked() {
-        when(repository.countHoldConstraints()).thenReturn(2L);
+        when(repository.countHoldConstraints()).thenReturn(3L);
         store.checkConstraints();
-        when(repository.countHoldConstraints()).thenReturn(1L);
+        when(repository.countHoldConstraints()).thenReturn(2L); // build order step 69: the value-to-add key is the third
         assertThatThrownBy(store::checkConstraints).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("unique keys");
 

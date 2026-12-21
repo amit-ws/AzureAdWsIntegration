@@ -21,7 +21,7 @@ public final class DoorLimits {
 
     /** How many values one request may name. */
     public static final String NAMED_MOST = "named-most";
-    /** How many values an open request may look up without naming them. */
+    /** How many values one request may ask the person to add (build order step 69). */
     public static final String OPEN_ROOM = "open-room";
     /** How many steps one request may take for each value it names. */
     public static final String CALLS_PER_VALUE = "calls-per-value";
@@ -156,7 +156,7 @@ public final class DoorLimits {
         return byKey.get(NAMED_MOST).value();
     }
 
-    /** How many values an open request may look up without naming them. */
+    /** How many values one request may ask the person to add (build order step 69). */
     public int openRoom() {
         return byKey.get(OPEN_ROOM).value();
     }

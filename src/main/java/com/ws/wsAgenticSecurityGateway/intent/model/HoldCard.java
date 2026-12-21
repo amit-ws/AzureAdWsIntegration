@@ -22,6 +22,11 @@ public enum HoldCard {
     CHANGE_NOT_CONFIRMED("Change to confirm"),
     /** A send. */
     SEND("Send to confirm"),
+    /**
+     * Values a step reads that the request doesn't name, to add to the request (build order step 69): the card of an
+     * ADD hold, and a reason on an exact action's card when another reason asks too.
+     */
+    ADD("Values to add to the request"),
     /** The request has used its allowance of steps: continue? */
     BUDGET("More steps needed"),
     /** An administrator's own approval rule, with no task fact behind it. */

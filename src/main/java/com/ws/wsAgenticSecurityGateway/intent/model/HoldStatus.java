@@ -6,6 +6,12 @@ public enum HoldStatus {
     PENDING,
     /** Approved and running now (only one approval can get here). */
     EXECUTING,
+    /**
+     * A value the person added to the request (build order step 69, ADD holds only): it counts as named for the
+     * request's reads from now on. A waiting call the row carries runs once every value it needs is added (then
+     * EXECUTING); until then, or when one of them isn't added, it stays here.
+     */
+    APPROVED,
     /** Ran, or (for a "continue?" with no call) the person continued. */
     DONE,
     /**
@@ -25,5 +31,13 @@ public enum HoldStatus {
     /** Statuses a hold can finish in after running. */
     public boolean isRunResult() {
         return this == DONE || this == FAILED || this == OUTCOME_UNKNOWN;
+    }
+
+    /**
+     * Whether an ADD hold in this status means the person added its value (build order step 69): approved, and
+     * whatever its waiting call did since.
+     */
+    public boolean isAdded() {
+        return this == APPROVED || this == EXECUTING || isRunResult();
     }
 }

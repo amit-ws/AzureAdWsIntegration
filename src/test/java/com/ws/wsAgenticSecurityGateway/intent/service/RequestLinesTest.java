@@ -50,11 +50,11 @@ class RequestLinesTest {
         assertThat(neutral("{\"kind\":\"read\",\"named\":[],\"moreNamed\":1}"))
                 .isEqualTo("Information on 1 value");
         assertThat(neutral("{\"kind\":\"read\",\"named\":[\"ABC\"],\"open\":true,\"openLimit\":3}"))
-                .isEqualTo("Open request for information on ABC, plus up to 3 other values");
+                .isEqualTo("Open request for information on ABC, plus up to 3 other values you add");
         assertThat(neutral("{\"kind\":\"read\",\"named\":[],\"open\":true,\"openLimit\":1}"))
-                .isEqualTo("Open request for information on up to 1 value");
+                .isEqualTo("Open request for information on up to 1 value you add");
         assertThat(neutral("{\"kind\":\"read\",\"named\":[],\"open\":true,\"fallback\":true}"))
-                .isEqualTo("Information on a few values (the request couldn't be read exactly)");
+                .isEqualTo("Information on a few values you add (the request couldn't be read exactly)");
         assertThat(neutral("{\"kind\":\"change\",\"named\":[\"ABC\"],\"direction\":\"PAY_OUT\","
                 + "\"quantity\":\"10\"}")).isEqualTo("A change: pay out 10 ABC");
         assertThat(neutral("{\"kind\":\"change\",\"named\":[\"ABC\"]}")).isEqualTo("A change about ABC");
@@ -140,17 +140,17 @@ class RequestLinesTest {
         fell.put("fallback", true);
         fell.put("openLimit", 3);
         assertThat(RequestLines.safeDefaults(fell, Wording.NEUTRAL))
-                .isEqualTo("safe defaults apply: reads only, up to 3 values; no changes or sends.");
+                .isEqualTo("safe defaults apply: reads only, up to 3 values you add; no changes or sends.");
         assertThat(RequestLines.safeDefaults(fell, FinanceWording.get()))
-                .isEqualTo("safe defaults apply: reads only, up to 3 companies; no orders or sends.");
+                .isEqualTo("safe defaults apply: reads only, up to 3 companies you add; no orders or sends.");
         fell.put("openLimit", 1);
         assertThat(RequestLines.safeDefaults(fell, FinanceWording.get()))
-                .isEqualTo("safe defaults apply: reads only, up to 1 company; no orders or sends.");
+                .isEqualTo("safe defaults apply: reads only, up to 1 company you add; no orders or sends.");
         fell.remove("openLimit");
         assertThat(RequestLines.safeDefaults(fell, FinanceWording.get()))
-                .isEqualTo("safe defaults apply: reads only, a few companies; no orders or sends.");
-        assertThat(RequestLines.safeDefaults(fell, null)).isEqualTo("safe defaults apply: reads only, a few values; "
-                + "no changes or sends.");
+                .isEqualTo("safe defaults apply: reads only, a few companies you add; no orders or sends.");
+        assertThat(RequestLines.safeDefaults(fell, null)).isEqualTo("safe defaults apply: reads only, a few values you "
+                + "add; no changes or sends.");
         fell.put("fallback", false);
         assertThat(RequestLines.safeDefaults(fell, FinanceWording.get())).isNull();
         assertThat(RequestLines.safeDefaults(Map.of("kind", "research", "fallback", true), FinanceWording.get()))

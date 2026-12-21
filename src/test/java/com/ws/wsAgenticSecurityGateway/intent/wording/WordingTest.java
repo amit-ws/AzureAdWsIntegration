@@ -34,10 +34,10 @@ class WordingTest {
                 .isEqualTo(new Reason(ReasonCode.DIRECTION_DIFFERS,
                         "the change's direction (down) differs from your request (up)"));
         assertThat(w.reason(ReasonCode.OPEN_ROOM_USED, 3, Map.of("limit", 3)).text())
-                .isEqualTo("a request can look up at most 3 values you didn't name, and this step would go past that");
+                .isEqualTo("a request can ask to add at most 3 values you didn't name, and this step would go past that");
         assertThat(w.reason(ReasonCode.OPEN_ROOM_USED, 1, Map.of("limit", 1)).text())
-                .as("its wording for one").isEqualTo("a request can look up at most one of the values you didn't "
-                        + "name, and this step would go past that");
+                .as("its wording for one").isEqualTo("a request can ask to add only one value you didn't name, and "
+                        + "this step would go past that");
         assertThat(w.calls()).isEqualTo("steps");
         assertThat(w.call()).isEqualTo("step");
         assertThat(w.reason(ReasonCode.MORE_CALLS_NEEDED).text()).isEqualTo("this request needs more steps");

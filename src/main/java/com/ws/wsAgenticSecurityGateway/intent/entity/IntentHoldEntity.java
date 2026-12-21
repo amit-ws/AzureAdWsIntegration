@@ -17,7 +17,8 @@ import java.util.UUID;
 
 /**
  * One hold: a step waiting for the person's approval (intent-authZ MVP, piece 8). Either one exact tool call
- * ({@code kind} CALL), or the task's one "needs more lookups, continue?" question ({@code kind} BUDGET).
+ * ({@code kind} CALL), the task's one "needs more lookups, continue?" question ({@code kind} BUDGET), or one value a
+ * step reads that the request doesn't name, waiting for the person to add it ({@code kind} ADD, build order step 69).
  *
  * <p>The hold itself is the exact canonical bytes in {@link #holdJson} (text, never jsonb) sealed with a keyed MAC
  * ({@link #holdMac}, see {@code HoldKeys}); every decision reads those verified bytes, and every plain column must
@@ -25,16 +26,18 @@ import java.util.UUID;
  * change after creation). The held call's arguments and the evaluated policy request are stored encrypted, bound to
  * this hold by keyed fingerprints. Never the person's words, never argument values in plain.
  *
- * <p>Two unique keys make it race-free: one hold per call per task, for good ({@code uk_intent_hold_call}; rows with no
- * call have a null {@code call_mac}, and nulls never collide), and at most one waiting "continue?" per task
- * ({@code uk_intent_hold_budget}: {@code budget_slot} is 1 only while a BUDGET hold is PENDING). Times are UTC. The
+ * <p>Three unique keys make it race-free: one hold per call per task, for good ({@code uk_intent_hold_call}; rows with
+ * no call identity have a null {@code call_mac}, and nulls never collide), at most one waiting "continue?" per task
+ * ({@code uk_intent_hold_budget}: {@code budget_slot} is 1 only while a BUDGET hold is PENDING), and one value to add
+ * per value per task, for good ({@code uk_intent_hold_add}; only ADD holds have an {@code add_key}). Times are UTC. The
  * table is created by Hibernate {@code ddl-auto: update}.
  */
 @Entity
 @Table(name = "intent_hold", schema = "ws_agentic_security",
         uniqueConstraints = {
                 @UniqueConstraint(name = "uk_intent_hold_call", columnNames = {"task_id", "call_mac"}),
-                @UniqueConstraint(name = "uk_intent_hold_budget", columnNames = {"task_id", "budget_slot"})},
+                @UniqueConstraint(name = "uk_intent_hold_budget", columnNames = {"task_id", "budget_slot"}),
+                @UniqueConstraint(name = "uk_intent_hold_add", columnNames = {"task_id", "add_key"})},
         indexes = {
                 @Index(name = "idx_intent_hold_status_expires", columnList = "status, expires_at"),
                 @Index(name = "idx_intent_hold_owner", columnList = "ws_tenant_name, owner_sub, status"),
@@ -66,7 +69,7 @@ public class IntentHoldEntity {
     @Column(name = "owner_idp", nullable = false, length = 512)
     private String ownerIdp;
 
-    /** CALL or BUDGET. */
+    /** CALL, BUDGET or ADD. */
     @Column(name = "kind", nullable = false, length = 16)
     private String kind;
 
@@ -101,6 +104,24 @@ public class IntentHoldEntity {
     /** 1 while a BUDGET hold is PENDING, otherwise null. */
     @Column(name = "budget_slot")
     private Integer budgetSlot;
+
+    /**
+     * An ADD hold's value, by its keyed identity in its request (build order step 69; see {@code HoldKeys}); null for
+     * every other hold. Never the value itself.
+     */
+    @Column(name = "add_key", length = 43)
+    private String addKey;
+
+    /** An ADD hold's value, encrypted. */
+    @Column(name = "add_value_enc", columnDefinition = "text")
+    private String addValueEnc;
+
+    /**
+     * Set once, when the person adds an ADD hold's value (build order step 69): a keyed fingerprint of the hold and the
+     * answer, so a status edited in the database never counts as the person's answer. Null otherwise.
+     */
+    @Column(name = "add_grant_mac", length = 43)
+    private String addGrantMac;
 
     /** The held call's exact arguments, encrypted. */
     @Column(name = "args_enc", columnDefinition = "text")

@@ -6,7 +6,6 @@ import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
-import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -301,7 +300,7 @@ public class TaskViewService {
                 Map<String, Object> a = new LinkedHashMap<>();
                 a.put("id", o.hold().id().toString());
                 a.put("ref", ApprovalService.ref(o.hold().id()));
-                a.put("kind", o.hold().kind() == HoldKind.BUDGET ? "continue" : "action");
+                a.put("kind", ApprovalService.kindWord(o.hold().kind()));
                 a.put("title", ApprovalService.title(o.hold().card(), w));
                 a.put("status", ApprovalService.statusWord(o.hold(), now));
                 a.put("message", ApprovalService.statusMessage(o, now, w));

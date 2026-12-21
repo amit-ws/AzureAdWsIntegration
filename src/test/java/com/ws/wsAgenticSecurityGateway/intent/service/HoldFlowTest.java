@@ -132,7 +132,7 @@ class HoldFlowTest {
         h.resolve("broker", "place_order");
         h.setTraceId("trace-1");
         h.setTaskRef(new TaskRef(taskId, S256));
-        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Set.of(), false, false, name,
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of(), false, false, name,
                 envelope));
         return h;
     }
@@ -210,7 +210,7 @@ class HoldFlowTest {
         Hop skill = new Hop(CapabilityType.SKILL, "news.sentiment", Map.of("input", "x"), null, RequestContext.empty());
         skill.resolve("news", "sentiment");
         skill.setTaskRef(new TaskRef(taskId, S256));
-        skill.setIntentReservation(new IntentReservation(taskId, state, "k", true, Set.of(), false, false,
+        skill.setIntentReservation(new IntentReservation(taskId, state, "k", true, Map.of(), false, false,
                 "news.sentiment", envelope));
         PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder()
                 .customAttributes(facts(taskId, IntentFacts.BUDGET_REACHED)).build();

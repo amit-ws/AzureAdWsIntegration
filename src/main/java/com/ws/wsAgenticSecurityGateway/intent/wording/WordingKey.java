@@ -38,10 +38,17 @@ public enum WordingKey {
     READ_ONLY_REQUEST("read-only-request", Set.of(), false, "your request only asked for information"),
     /** A change the person asked for, waiting for them to confirm it. */
     CHANGE_TO_CONFIRM("change-to-confirm", Set.of(), false, "changes need your confirmation"),
-    /** Past the room an open request has for values the person didn't name. */
+    /**
+     * Past the most values one request may ask the person to add (build order step 69; before, the room an open request
+     * had for values the person didn't name).
+     */
     OPEN_ROOM("open-room", Set.of("limit"), true,
-            "a request can look up at most {limit} values you didn't name, and this step would go past that",
-            "a request can look up at most one of the values you didn't name, and this step would go past that"),
+            "a request can ask to add at most {limit} values you didn't name, and this step would go past that",
+            "a request can ask to add only one value you didn't name, and this step would go past that"),
+    /** Values a read reaches that the request doesn't name, which the person is asked to add (build order step 69). */
+    ADD_TO_REQUEST("add-to-request", Set.of("tried"), true,
+            "your request doesn't name {tried}, so you're asked whether to add them",
+            "your request doesn't name {tried}, so you're asked whether to add it"),
     /** A send waiting for the person to confirm it. */
     SEND_TO_CONFIRM("send-to-confirm", Set.of(), false, "sends need your confirmation"),
     /** A send to someone the request didn't name. */
@@ -71,6 +78,8 @@ public enum WordingKey {
     CARD_CONDITION("card-condition", Set.of(), false, "Your request asked for this only on a condition"),
     /** The card asking whether a request may use more calls. */
     CARD_MORE_CALLS("card-more-calls", Set.of(), false, "This request needs more {calls}. Continue?"),
+    /** The card asking the person to add values their request doesn't name (build order step 69). */
+    CARD_ADD("card-add", Set.of(), false, "Add these to your request?"),
     /** The warning on a card asked for after the assistant read content from outside the business. */
     CARD_OUTSIDE_CONTENT("card-outside-content", Set.of(), false,
             "This was asked for after the assistant read outside content. Outside content can carry instructions "
@@ -91,15 +100,18 @@ public enum WordingKey {
     LINE_CHANGE("line-change", Set.of("action"), false, "A change: {action}"),
     /** A change with no direction, naming values. */
     LINE_CHANGE_ON("line-change-on", Set.of("named"), false, "A change about {named}"),
-    /** What an open request may read: the values it names, plus up to {limit} it doesn't. */
-    LINE_OTHERS("line-others", Set.of("named", "limit"), true, "{named}, plus up to {limit} other values",
-            "{named}, plus up to {limit} other value"),
-    /** What an open request may read, when its room isn't known: the values it names, plus a few more. */
-    LINE_OTHERS_FEW("line-others-few", Set.of("named"), false, "{named}, plus a few other values"),
-    /** What an open request naming nothing may read: up to {limit} values. */
-    LINE_UP_TO("line-up-to", Set.of("limit"), true, "up to {limit} values", "up to {limit} value"),
-    /** What an open request naming nothing may read, when its room isn't known. */
-    LINE_FEW("line-few", Set.of(), false, "a few values"),
+    /**
+     * What an open request may read: the values it names, plus up to {limit} it doesn't, each one the person adds (build
+     * order step 69).
+     */
+    LINE_OTHERS("line-others", Set.of("named", "limit"), true, "{named}, plus up to {limit} other values you add",
+            "{named}, plus up to {limit} other value you add"),
+    /** What an open request may read, when its room isn't known: the values it names, plus a few more the person adds. */
+    LINE_OTHERS_FEW("line-others-few", Set.of("named"), false, "{named}, plus a few other values you add"),
+    /** What an open request naming nothing may read: up to {limit} values, each one the person adds. */
+    LINE_UP_TO("line-up-to", Set.of("limit"), true, "up to {limit} values you add", "up to {limit} value you add"),
+    /** What an open request naming nothing may read, when its room isn't known: a few values the person adds. */
+    LINE_FEW("line-few", Set.of(), false, "a few values you add"),
     /** Values the request named that can't be shown, counted. */
     LINE_COUNT("line-count", Set.of("count"), true, "{count} values", "{count} value"),
     /** The end of a request that sends its result to the person who asked. */

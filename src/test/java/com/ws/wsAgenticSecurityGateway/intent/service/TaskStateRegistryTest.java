@@ -30,7 +30,7 @@ class TaskStateRegistryTest {
     }
 
     @Test
-    @DisplayName("a registered task starts clean: known, no outside content, no counts, no targets")
+    @DisplayName("a registered task starts clean: known, no outside content, no counts, no values added")
     void registeredStartsClean() {
         TaskStateRegistry registry = new TaskStateRegistry(props());
         UUID id = UUID.randomUUID();
@@ -38,7 +38,7 @@ class TaskStateRegistryTest {
         assertThat(s.isKnown()).isTrue();
         assertThat(s.outsideContentRead()).isFalse();
         assertThat(s.sentCount("k")).isZero();
-        assertThat(s.distinctTargetCount()).isZero();
+        assertThat(s.addedCount()).isZero();
         assertThat(registry.get(id, NOW.plusSeconds(900))).isSameAs(s);
     }
 
@@ -117,57 +117,35 @@ class TaskStateRegistryTest {
     }
 
     @Test
-    @DisplayName("a list of targets is admitted all or nothing, so a refused list uses up no room")
-    void admitTargetsAllOrNothing() {
-        TaskState s = new TaskStateRegistry(props()).register(UUID.randomUUID(), NOW.plusSeconds(900));
-        assertThat(s.admitTargets(java.util.List.of("AAA", "BBB"), 3)).isTrue();
-        assertThat(s.admitTargets(java.util.List.of("CCC", "DDD"), 3)).as("would make 4").isFalse();
-        assertThat(s.distinctTargetCount()).as("nothing from the refused list was kept").isEqualTo(2);
-        assertThat(s.admitTargets(java.util.List.of("aaa", " CCC ", "CCC", ""), 3))
-                .as("one new target, repeats and blanks don't count").isTrue();
-        assertThat(s.distinctTargetCount()).isEqualTo(3);
-        assertThat(s.admitTargets(java.util.List.of(), 3)).isTrue();
-        assertThat(s.admitTargets(java.util.List.of("AAA", "BBB", "CCC"), 3)).as("all already admitted").isTrue();
+    @DisplayName("values added to a request (build order step 69) are kept with its state, counted once each")
+    void addedValuesKeptWithState() {
+        TaskStateRegistry registry = new TaskStateRegistry(props());
+        UUID id = UUID.randomUUID();
+        TaskState s = registry.register(id, NOW.plusSeconds(900));
+        s.noteAdded(java.util.List.of("AAA", "BBB", "AAA"));
+        assertThat(registry.find(id)).containsSame(s);
+        assertThat(registry.find(id).orElseThrow().addedCount()).isEqualTo(2);
     }
 
     @Test
-    @DisplayName("open-task targets: admitted up to the limit; repeats, case and spacing don't count twice; blank counts 0")
-    void admitTargets() {
-        TaskState s = new TaskStateRegistry(props()).register(UUID.randomUUID(), NOW.plusSeconds(900));
-        assertThat(s.admitTarget("AAA", 3)).isTrue();
-        assertThat(s.admitTarget("BBB", 3)).isTrue();
-        assertThat(s.admitTarget("CCC", 3)).isTrue();
-        assertThat(s.admitTarget("DDD", 3)).as("the 4th distinct target is refused").isFalse();
-        assertThat(s.admitTarget("AAA", 3)).as("already admitted").isTrue();
-        assertThat(s.admitTarget("aaa", 3)).as("case doesn't make a new target").isTrue();
-        assertThat(s.admitTarget(" BBB ", 3)).as("spacing doesn't make a new target").isTrue();
-        assertThat(s.admitTarget("  ", 3)).as("a blank target names no one").isTrue();
-        assertThat(s.distinctTargetCount()).isEqualTo(3);
-    }
-
-    @Test
-    @DisplayName("parallel admissions never go over the limit")
-    void admitTargetsAtomic() throws InterruptedException {
+    @DisplayName("parallel answers adding values never lose one")
+    void addedValuesAtomic() throws InterruptedException {
         TaskState s = new TaskStateRegistry(props()).register(UUID.randomUUID(), NOW.plusSeconds(900));
         int threads = 16;
-        AtomicInteger admitted = new AtomicInteger();
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         CountDownLatch start = new CountDownLatch(1);
         for (int t = 0; t < threads; t++) {
-            String target = "T" + t;
+            String value = "T" + t;
             pool.submit(() -> {
                 start.await();
-                if (s.admitTarget(target, 10)) {
-                    admitted.incrementAndGet();
-                }
+                s.noteAdded(java.util.List.of(value));
                 return null;
             });
         }
         start.countDown();
         pool.shutdown();
         assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
-        assertThat(admitted.get()).isEqualTo(10);
-        assertThat(s.distinctTargetCount()).isEqualTo(10);
+        assertThat(s.addedCount()).isEqualTo(threads);
     }
 
     @Test

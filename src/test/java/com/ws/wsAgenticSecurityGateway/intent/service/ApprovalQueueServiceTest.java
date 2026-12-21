@@ -83,7 +83,7 @@ class ApprovalQueueServiceTest {
                 "place_order", "MCP"), new HoldEnvelope.Actor("advisor", agentId, "session", false),
                 call ? new HoldEnvelope.Call("mac", "argsMac", "pdpMac") : null,
                 new HoldEnvelope.Flags(true, "news", false, false, false, "WRITE"), null, null, "corr-" + id, "trace",
-                iat, exp);
+                null, iat, exp);
         StoredHold h = new StoredHold(id, kind, card, status, UUID.randomUUID(), call ? "mac" : null,
                 "broker_place_order", TENANT, Instant.ofEpochSecond(exp), env, statusReason);
         IntentHoldEntity row = IntentHoldEntity.builder().id(id).wsTenantName(TENANT).status(status.name())

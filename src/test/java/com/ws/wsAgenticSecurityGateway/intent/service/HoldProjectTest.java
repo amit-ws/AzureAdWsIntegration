@@ -114,7 +114,7 @@ class HoldProjectTest {
         Hop h = new Hop(type, name, args, null, RequestContext.empty());
         h.resolve("server", name);
         h.setTaskRef(new TaskRef(taskId, S256));
-        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Set.of(), false, false, name,
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of(), false, false, name,
                 envelope));
         return Steps.stamp(h, mode, TENANT);
     }

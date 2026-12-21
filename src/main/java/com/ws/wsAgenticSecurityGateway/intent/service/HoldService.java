@@ -1,5 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.audit.service.RecordInputs;
+import com.fasterxml.jackson.databind.node.TextNode;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
@@ -74,6 +77,11 @@ import java.util.function.BooleanSupplier;
  *   <li>the same tool call in the same task (any agent; labelled values compared as the facts compare them) already
  *       has a hold: that hold (same reference), or the reason it can't be asked again (handled, declined, expired,
  *       stopped);</li>
+ *   <li>only values a read reaches that its request doesn't name asked (with, at most, the call budget; build order
+ *       step 69): the request's one "Add these?" card, one row per value. A value declined or not added in time
+ *       refuses the step; one still waiting makes it wait; the rest are asked, within the most values one request may
+ *       ask to add. A value the person adds is used by later reads of the request, and the call kept with the card
+ *       runs once;</li>
  *   <li>the call-budget rule asked: if a "continue?" is already waiting, refused without a new card; if the budget
  *       rule is the only reason to ask, the task's one "continue?" question is raised (carrying the call when the step
  *       is a tool). Any other reason (an unreviewed tool, an order, a send, an administrator's own approval rule) gets
@@ -107,6 +115,26 @@ public class HoldService {
             + "whether to continue (ref %s). This step was not run; it can be tried again once they continue.";
     /** Waiting on the "continue?" question (build order step 52: its steps in the words of the request's door). */
     static final String BUDGET_WAITING = "Waiting for the person to allow more %s (ref %s). This step was not run.";
+    // Build order step 69: values to add. Never "don't retry": once the person adds a value, a later step that uses it
+    // runs as part of the request.
+    // The values aren't named here: this text is also the hold's record, which never keeps a value (step 58).
+    static final String ADD_ASKED_TOOL = "The person was asked whether to add values this step uses to the request "
+            + "(ref %s). This step wasn't run: if they add them, it runs once and the result goes to them, and later "
+            + "steps that use them run as part of the request.";
+    static final String ADD_ASKED_STEP = "The person was asked whether to add values this step uses to the request "
+            + "(ref %s). This step wasn't run; once they add them, steps that use them run as part of the request.";
+    static final String ADD_WAITING = "Waiting for the person to decide whether to add values this step uses to the "
+            + "request (ref %s). This step wasn't run; once they add them, steps that use them run as part of the "
+            + "request.";
+    static final String ADD_RETRY = "The values this step uses were added to this request while it was checked, so "
+            + "it wasn't run this time; it can be tried again now.";
+    static final String ADD_DECLINED = "The person chose not to add a value this step uses to this request (ref %s). "
+            + "It was not run.";
+    static final String ADD_EXPIRED = "A value this step uses wasn't added to this request in time (ref %s). It was "
+            + "not run.";
+    static final String ADD_LIMIT = "This request has already asked the person to add as many values as it may, so "
+            + "this step was not run.";
+    static final String ADD_REASON = "a value your request doesn't name";
     static final String ALREADY_HANDLED = "This exact action was already approved and handled for this request (ref %s)."
             + " It will not run again.";
     static final String DECLINED = "The person declined this action (ref %s). It was not run and won't be.";
@@ -131,6 +159,8 @@ public class HoldService {
     static final String APPROVED = "approved by the person";
     static final String CONTINUED = "continued by the person";
     static final String INTERRUPTED = "the gateway restarted while this was running, so whether it ran is unknown";
+    static final String ADDED = "added by the person";
+    static final String ADDED_RUNNING = "added by the person; its waiting step is running";
     static final Duration MAX_LOGIN_AGE = Duration.ofMinutes(15);
 
     private final IntentProperties properties;
@@ -282,6 +312,41 @@ public class HoldService {
         }
     }
 
+    /**
+     * The person's answers about values to add in a request (build order step 69), for one step's checks: read once,
+     * when first needed. The values found added are noted in the request's state, for its allowance.
+     */
+    public AddAnswers answersFor(UUID taskId, TaskState state) {
+        return answersFor(taskId, state, false);
+    }
+
+    /**
+     * {@link #answersFor(UUID, TaskState)}; for a Watch only step, the values the request's earlier Watch only steps
+     * would have asked about count as asked and waiting, as On's rows for them would (no one is asked in Watch only).
+     */
+    public AddAnswers answersFor(UUID taskId, TaskState state, boolean watch) {
+        if (taskId == null) {
+            return AddAnswers.NONE;
+        }
+        return new AddAnswers(v -> keys.addId(taskId, v), () -> {
+            HoldStore.AddLedger ledger = store.addLedger(taskId);
+            if (state != null) {
+                state.noteAdded(addedKeys(ledger));
+            }
+            return ledger;
+        }, watch && state != null ? state.watchAsked() : Set.of());
+    }
+
+    private static List<String> addedKeys(HoldStore.AddLedger ledger) {
+        List<String> out = new ArrayList<>();
+        ledger.answers().forEach((k, a) -> {
+            if (a.added()) {
+                out.add(k);
+            }
+        });
+        return out;
+    }
+
     // ── Deciding ─────────────────────────────────────────────────────────────────────────────────────────
 
     private HoldOutcome decide(HoldRequest q) {
@@ -312,6 +377,10 @@ public class HoldService {
         boolean budgetReached = isTrue(f, IntentFacts.BUDGET_REACHED);
         boolean budgetAsked = budgetReached && askedBy.contains(IntentRules.CALL_BUDGET);
         boolean onlyBudget = budgetAsked && asks.isEmpty() && askedBy.equals(List.of(IntentRules.CALL_BUDGET));
+        // Build order step 69: when only values to add ask (with, at most, the request's step allowance, which adding a
+        // value raises), the step waits on the request's "Add these?" card. With any other reason it gets the exact
+        // action's own card instead, whose approval runs that one action and adds nothing.
+        boolean onlyAdd = onlyAdd(f, askedBy, asks);
 
         TaskState state = r.state();
         ReentrantLock lock = state.holdLock();
@@ -332,6 +401,9 @@ public class HoldService {
                 if (existing.isPresent()) {
                     return byStatus(q, existing.get(), now);
                 }
+            }
+            if (onlyAdd) {
+                return askToAdd(q, r, ref, f, askedBy, tool, argsJson, now);
             }
             if (budgetAsked) {
                 Optional<StoredHold> waiting = liveQuestion(q, ref.id(), state, now);
@@ -416,6 +488,119 @@ public class HoldService {
             return byStatus(q, h, now); // this exact call already has its own hold
         }
         return refused(HoldOutcome.Result.NOT_HELD, NOT_HELD);
+    }
+
+    /**
+     * Values a read reaches that its request doesn't name (build order step 69). Each waits on the request's one "Add
+     * these?" card as one row per value, made once for the request's life, decided from the database under the task's
+     * lock. A value the person declined, or didn't add in time, refuses the step with no new card; one still waiting
+     * makes the step wait on the same card; the rest are asked, within the most values one request may ask to add.
+     * The first new one keeps this step's tool call (with no call identity, so a later step the person's answer allows
+     * is never refused as handled), which runs once when every value it needs is added. A step that isn't a tool call
+     * is never kept: steps that use the values run once they are added.
+     */
+    private HoldOutcome askToAdd(HoldRequest q, IntentReservation r, TaskRef ref, Map<String, Object> f,
+                                 List<String> askedBy, boolean tool, String argsJson, Instant now) {
+        Map<String, String> values = r.toAdd();
+        if (values.isEmpty()) {
+            return refused(HoldOutcome.Result.NOT_HELD, NOT_HELD); // the checks offered nothing to add
+        }
+        UUID taskId = ref.id();
+        TaskState state = r.state();
+        HoldStore.AddLedger ledger = store.addLedger(taskId);
+        state.noteAdded(addedKeys(ledger));
+        // Each value by its identity in the request, with the card it waits on, in the order of the values' keys: the
+        // same in every gateway copy and every run, so the value that keeps the step's call, and the answer given for a
+        // value that ended, never depend on the identities' random order.
+        Map<String, String> wanted = new LinkedHashMap<>();
+        values.forEach((key, shown) -> wanted.put(keys.addId(taskId, key), key));
+        Map<String, UUID> cards = new LinkedHashMap<>();
+        List<String> fresh = new ArrayList<>();
+        for (Map.Entry<String, String> e : wanted.entrySet()) {
+            HoldStore.AddAnswer a = ledger.answers().get(e.getKey());
+            if (a == null) {
+                fresh.add(e.getKey());
+                cards.put(e.getKey(), null);
+            } else if (a.waitingAt(now)) {
+                cards.put(e.getKey(), a.hold().id());
+            } else if (!a.added()) {
+                return addEnded(q, a.hold(), now);
+            }
+        }
+        if (cards.isEmpty()) {
+            // Every value was added while this step was checked: nothing to ask; the step can be tried again now.
+            return refused(HoldOutcome.Result.ADD_RETRY, ADD_RETRY);
+        }
+        if (!fresh.isEmpty() && ledger.asked() + fresh.size() > r.addLimit()) {
+            return refused(HoldOutcome.Result.ADD_LIMIT, ADD_LIMIT);
+        }
+        List<String> needs = cards.keySet().stream().sorted().toList(); // the identities, sorted, as the hold seals them
+        UUID first = null;
+        Set<String> asked = new HashSet<>();
+        for (String addKey : fresh) {
+            String valueKey = wanted.get(addKey);
+            boolean carries = tool && first == null;
+            String valueJson = new String(CanonicalJson.bytes(Map.of("key", valueKey, "shown", values.get(valueKey))),
+                    StandardCharsets.UTF_8);
+            HoldStore.Created c = store.create(newAdd(q, r, ref, f, askedBy, carries ? argsJson : null, addKey,
+                    valueJson, carries ? needs : List.of()), now);
+            if (c.created()) {
+                first = first != null ? first : c.hold().id();
+                asked.add(addKey);
+                cards.put(addKey, c.hold().id());
+                continue;
+            }
+            // Another gateway copy asked about this value a moment ago: wait on its card.
+            HoldCheck winner = store.verify(c.hold().id());
+            if (!winner.isValid() || !winner.hold().pendingAt(now)) {
+                return refused(HoldOutcome.Result.NOT_HELD, NOT_HELD);
+            }
+            cards.put(addKey, winner.hold().id());
+        }
+        List<HoldOutcome.AddItem> items = new ArrayList<>();
+        cards.forEach((addKey, id) -> items.add(new HoldOutcome.AddItem(id, values.get(wanted.get(addKey)),
+                asked.contains(addKey))));
+        if (first == null) {
+            UUID on = cards.values().iterator().next();
+            return new HoldOutcome(HoldOutcome.Result.ADD_WAITING, on, true, String.format(ADD_WAITING, on), items);
+        }
+        state.rearmWatchWithdraw();
+        return new HoldOutcome(HoldOutcome.Result.ADD_ASKED, first, true,
+                String.format(tool ? ADD_ASKED_TOOL : ADD_ASKED_STEP, first), items);
+    }
+
+    /** A value already asked about that is no longer waiting and wasn't added: why the step can't use it. */
+    private HoldOutcome addEnded(HoldRequest q, StoredHold h, Instant now) {
+        if (h.status() == HoldStatus.PENDING) {
+            // Past its expiry but not yet swept: it ends now.
+            if (store.expire(h.id(), "nobody answered in time", now)) {
+                expired(h, q != null ? q.correlationId() : null);
+            }
+            return refusedRef(HoldOutcome.Result.ADD_EXPIRED, h.id(), ADD_EXPIRED);
+        }
+        if (h.status() == HoldStatus.REJECTED) {
+            return refusedRef(HoldOutcome.Result.ADD_DECLINED, h.id(), ADD_DECLINED);
+        }
+        if (h.status() == HoldStatus.CANCELLED) {
+            return refusedRef(HoldOutcome.Result.CANCELLED, h.id(),
+                    h.withdrawnForIntentOff() ? WITHDRAWN_OFF : StopCause.agentReply(StopCause.ofCard(h.statusReason())));
+        }
+        return refusedRef(HoldOutcome.Result.ADD_EXPIRED, h.id(), ADD_EXPIRED);
+    }
+
+    /** One value to add, as stored: the add card, sealed with the step it came from. */
+    private NewHold newAdd(HoldRequest q, IntentReservation r, TaskRef ref, Map<String, Object> f,
+                           List<String> askedBy, String argsJson, String addKey, String valueJson, List<String> needs) {
+        NewHold base = newHold(q, r, ref, f, HoldKind.ADD, HoldCard.ADD, List.of(HoldCard.ADD), askedBy, null,
+                argsJson);
+        boolean carries = argsJson != null;
+        return new NewHold(base.tenant(), base.taskId(), base.taskS256(), base.ownerSub(), base.ownerIdp(),
+                base.kind(), base.card(), base.asks(), base.askedBy(), base.capabilityType(), base.publicName(),
+                base.serverName(), base.originalName(), base.protocol(), base.actorKey(), base.agentId(),
+                base.sessionId(), base.ownCredentials(), null, argsJson,
+                carries ? new String(CanonicalJson.bytes(q.pdpRequest()), StandardCharsets.UTF_8) : null,
+                base.flags(), base.label(), null, ADD_REASON, base.correlationId(), base.traceIdHint(), addKey,
+                valueJson, needs);
     }
 
     /** An existing hold for the same call: the same reference while it waits, otherwise why it can't be asked again. */
@@ -503,7 +688,20 @@ public class HoldService {
         if (askedBy.isEmpty() || askedBy.stream().anyMatch(id -> !IntentRules.isIntentRule(id))) {
             asks.add(HoldCard.POLICY);
         }
+        if (isTrue(f, IntentFacts.ADD_OFFERED)) {
+            // Last (build order step 69): with any other reason the card is that exact action's, and adds nothing.
+            asks.add(HoldCard.ADD);
+        }
         return asks;
+    }
+
+    /**
+     * Whether only values to add ask (build order step 69), with at most the request's step allowance, which adding a
+     * value raises: then the step waits on the request's "Add these?" card.
+     */
+    static boolean onlyAdd(Map<String, Object> f, List<String> askedBy, List<HoldCard> asks) {
+        return isTrue(f, IntentFacts.ADD_OFFERED) && askedBy.contains(IntentRules.ADD_OFFERED)
+                && asks.equals(List.of(HoldCard.ADD));
     }
 
     /**
@@ -754,6 +952,82 @@ public class HoldService {
         } finally {
             lock.unlock();
         }
+    }
+
+    // ── Values to add (build order step 69) ──────────────────────────────────────────────────────────────
+
+    /**
+     * The person adds a verified, waiting value to its request: PENDING to APPROVED with the answer's keyed fingerprint,
+     * and the answer's record, in one transaction, under the task's lock and refused once the task is stopped. The value
+     * counts as added in the request's state at once. Never throws.
+     */
+    public Claim addValue(HoldCheck check, TaskState state, Instant now, Runnable record) {
+        StoredHold h = check != null && check.isValid() ? check.hold() : null;
+        if (h == null || h.kind() != HoldKind.ADD || h.envelope() == null || h.envelope().add() == null) {
+            return Claim.LOST;
+        }
+        Claim c = claim(state, h, () -> store.markAdded(check, ADDED, now), false, record);
+        if (c == Claim.WON) {
+            state.noteAdded(List.of(h.envelope().add().key()));
+        }
+        return c;
+    }
+
+    /**
+     * The waiting steps of a request that may run now: each kept by a value the person added, not yet run, not past its
+     * expiry, and needing only values that are added; oldest first, verified, read fresh.
+     */
+    public List<HoldCheck> readyAddedRuns(UUID taskId, Instant now) {
+        List<HoldCheck> out = new ArrayList<>();
+        HoldStore.AddLedger ledger = store.addLedger(taskId);
+        for (HoldStore.AddAnswer a : ledger.answers().values()) {
+            StoredHold h = a.hold();
+            if (a.added() && h.status() == HoldStatus.APPROVED && h.envelope().call() != null
+                    && h.expiresAt() != null && now.isBefore(h.expiresAt()) && allAdded(ledger, h)) {
+                HoldCheck fresh = store.verify(h.id());
+                if (fresh.isValid()) {
+                    out.add(fresh);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Claims the waiting step of an added value for its one run: APPROVED to EXECUTING, under the task's lock, refused
+     * once the task is stopped, and only when every value it needs is added now (read fresh and checked). Never throws.
+     */
+    public Claim claimAddedRun(HoldCheck check, TaskState state, Instant now) {
+        StoredHold h = check != null && check.isValid() ? check.hold() : null;
+        if (h == null || h.kind() != HoldKind.ADD || h.envelope() == null || h.envelope().add() == null
+                || h.envelope().call() == null) {
+            return Claim.LOST;
+        }
+        return claim(state, h, () -> allAdded(store.addLedger(h.taskId()), h)
+                && store.startAddedRun(check, ADDED_RUNNING, now), false, null);
+    }
+
+    private static boolean allAdded(HoldStore.AddLedger ledger, StoredHold h) {
+        List<String> needs = h.envelope().add().needs();
+        if (needs == null || needs.isEmpty()) {
+            return false;
+        }
+        for (String k : needs) {
+            HoldStore.AddAnswer a = ledger.answers().get(k);
+            if (a == null || !a.added()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The rules a waiting step of an added value runs as answered: those that asked when it was held, but never the add
+     * rule, so its run is refused unless every value it uses is added by then.
+     */
+    public static List<String> addedRunAskedBy(List<String> askedBy) {
+        return askedBy == null ? List.of()
+                : askedBy.stream().filter(id -> !IntentRules.ADD_OFFERED.equals(id)).toList();
     }
 
     /** The hold's change, and the answer's record when there is one, in one transaction: true when the change won. */
@@ -1152,6 +1426,9 @@ public class HoldService {
                 return statusView(existing.get(), now);
             }
         }
+        if (onlyAdd(f, askedBy, asks)) {
+            return projectAdd(r, ref, now);
+        }
         if (budgetAsked) {
             Optional<StoredHold> waiting = store.pendingQuestion(ref.id());
             if (waiting.isPresent() && waiting.get().pendingAt(now)) {
@@ -1195,15 +1472,60 @@ public class HoldService {
         return store.findForCall(ref.id(), callMac).map(h -> statusView(h, Instant.now()));
     }
 
+    /** {@link #askToAdd} without its writes: what the request's "Add these?" card would have said of this step. */
+    private WouldHave.Projection projectAdd(IntentReservation r, TaskRef ref, Instant now) {
+        Map<String, String> values = r.toAdd();
+        if (values.isEmpty()) {
+            return new WouldHave.Projection(HoldOutcome.Result.NOT_HELD, null);
+        }
+        HoldStore.AddLedger ledger = store.addLedger(ref.id());
+        java.util.Set<String> wanted = new java.util.LinkedHashSet<>(); // in the order askToAdd reads them
+        values.keySet().forEach(key -> wanted.add(keys.addId(ref.id(), key)));
+        // Values earlier Watch only steps would have asked about: On would have rows for them, still waiting.
+        java.util.Set<String> watched = r.state() != null ? r.state().watchAsked() : java.util.Set.of();
+        int asked = ledger.asked();
+        for (String id : watched) {
+            if (!ledger.answers().containsKey(id)) {
+                asked++;
+            }
+        }
+        int fresh = 0;
+        boolean waiting = false;
+        for (String addKey : wanted) {
+            HoldStore.AddAnswer a = ledger.answers().get(addKey);
+            if (a == null && watched.contains(addKey)) {
+                waiting = true;
+            } else if (a == null) {
+                fresh++;
+            } else if (a.waitingAt(now)) {
+                waiting = true;
+            } else if (!a.added()) {
+                HoldOutcome.Result ended = switch (a.hold().status()) {
+                    case REJECTED -> HoldOutcome.Result.ADD_DECLINED;
+                    case CANCELLED -> HoldOutcome.Result.CANCELLED;
+                    default -> HoldOutcome.Result.ADD_EXPIRED;
+                };
+                return new WouldHave.Projection(ended, HoldCard.ADD);
+            }
+        }
+        if (fresh == 0 && !waiting) {
+            return new WouldHave.Projection(HoldOutcome.Result.ADD_RETRY, null);
+        }
+        if (fresh > 0 && asked + fresh > r.addLimit()) {
+            return new WouldHave.Projection(HoldOutcome.Result.ADD_LIMIT, null);
+        }
+        return new WouldHave.Projection(fresh > 0 ? HoldOutcome.Result.ADD_ASKED : HoldOutcome.Result.ADD_WAITING,
+                HoldCard.ADD);
+    }
+
     /** {@link #byStatus} without its writes: what an existing hold for the same call would answer. */
     private static WouldHave.Projection statusView(StoredHold h, Instant now) {
         HoldOutcome.Result result = switch (h.status()) {
             case PENDING -> h.pendingAt(now) ? HoldOutcome.Result.SAME : HoldOutcome.Result.EXPIRED;
-            case EXECUTING, DONE, FAILED, OUTCOME_UNKNOWN -> HoldOutcome.Result.ALREADY_HANDLED;
+            case APPROVED, EXECUTING, DONE, FAILED, OUTCOME_UNKNOWN -> HoldOutcome.Result.ALREADY_HANDLED;
             case REJECTED -> HoldOutcome.Result.DECLINED;
             case EXPIRED -> HoldOutcome.Result.EXPIRED;
             case CANCELLED -> HoldOutcome.Result.CANCELLED;
-            default -> HoldOutcome.Result.NOT_HELD;
         };
         return new WouldHave.Projection(result, h.card());
     }
@@ -1240,6 +1562,34 @@ public class HoldService {
             }
         } catch (RuntimeException e) {
             log.warn("Intent hold: couldn't note the Watch only call '{}' ({}); a card for it would still run once",
+                    hop.publicName(), e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * A Watch only step that On would have held on the request's "Add these?" card with new values (build order step
+     * 69): those values are kept in the task's state, keyed as their rows would be, so its later Watch only steps count
+     * them as asked and waiting, as On would, and see the most values a request may ask to add. Nothing else changes.
+     * Never throws.
+     */
+    public void noteWatchAsked(Hop hop, WouldHave would) {
+        if (hop == null || hop.stepMode() == null || hop.stepMode().mode() != IntentMode.WATCH || would == null
+                || !HoldOutcome.Result.ADD_ASKED.name().equals(would.hold())) {
+            return;
+        }
+        try {
+            IntentReservation r = hop.intentReservation();
+            TaskRef ref = hop.taskRef();
+            if (r == null || ref == null || !ref.id().equals(r.taskId()) || r.state() == null) {
+                return;
+            }
+            List<String> ids = r.toAdd().keySet().stream().map(key -> keys.addId(ref.id(), key)).toList();
+            if (!r.state().noteWatchAsked(ids) && r.state().firstWatchAskedOverflow()) {
+                log.warn("Intent hold: task {} would have asked about more than {} values to add in Watch only; later "
+                        + "ones aren't kept", ref.id(), TaskState.MAX_WATCH_SENT);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: couldn't note the values '{}' would have asked to add in Watch only ({})",
                     hop.publicName(), e.getClass().getSimpleName());
         }
     }
@@ -1358,7 +1708,7 @@ public class HoldService {
             log.info("Intent hold [{}]: {} hold={} kind={} task={} on '{}'", q != null ? q.correlationId() : null,
                     o.result(), o.holdId(), kind, taskId, publicName);
             AuditEventType type = switch (o.result()) {
-                case HELD, BUDGET_ASKED -> AuditEventType.INTENT_HOLD_CREATED;
+                case HELD, BUDGET_ASKED, ADD_ASKED -> AuditEventType.INTENT_HOLD_CREATED;
                 case SAME -> AuditEventType.INTENT_HOLD_REUSED;
                 default -> AuditEventType.INTENT_HOLD_REFUSED;
             };
@@ -1367,6 +1717,19 @@ public class HoldService {
             payload.put("outcome", o.result().name());
             payload.put("kind", kind);
             payload.put("taskId", taskId);
+            if (!o.adds().isEmpty()) {
+                // Build order step 69: the values the step waits on, each as a hidden value with its match (step 58), so
+                // a run's report can tell which were asked and later added without showing them.
+                List<Map<String, Object>> adds = new ArrayList<>();
+                for (HoldOutcome.AddItem a : o.adds()) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("holdId", a.holdId() != null ? a.holdId().toString() : null);
+                    item.put("asked", a.asked());
+                    item.put("value", hiddenValue(q != null ? q.tenant() : null, a.value()));
+                    adds.add(item);
+                }
+                payload.put("adds", adds);
+            }
             int code = o.waiting() ? GatewayErrorCode.APPROVAL_REQUIRED.getCode() : GatewayErrorCode.PDP_DENIED.getCode();
             audit.auditIntentHold(type, q != null ? q.tenant() : null, hop != null ? hop.traceId() : null,
                     q != null ? q.correlationId() : null, q != null ? q.sessionId() : null,
@@ -1386,7 +1749,31 @@ public class HoldService {
         return switch (o.result()) {
             case HELD -> HoldKind.CALL.name();
             case BUDGET_ASKED, BUDGET_WAITING -> HoldKind.BUDGET.name();
+            case ADD_ASKED, ADD_WAITING, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT, ADD_RETRY -> HoldKind.ADD.name();
             default -> null;
         };
     }
+
+    /** Makes the matches of hidden values in records (build order step 58); none until it is set. */
+    private volatile RecordInputs.Matcher matcher;
+
+    @Autowired(required = false)
+    public void setMatcher(RecordInputs.Matcher matcher) {
+        this.matcher = matcher;
+    }
+
+    /**
+     * A value for a record: hidden, with what it was and its match (build order step 58), never the value itself. A
+     * value to add is matched as the request's kind shows it.
+     */
+    Object hiddenValue(String tenant, String value) {
+        if (value == null) {
+            return null;
+        }
+        JsonNode marker = RecordInputs.maskInputs(TextNode.valueOf(value), tenant, matcher);
+        return HIDDEN_VALUES.convertValue(marker, Map.class);
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper HIDDEN_VALUES =
+            new com.fasterxml.jackson.databind.ObjectMapper();
 }

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -61,6 +62,20 @@ public final class RunSteps {
      */
     private static final Map<String, String> ANSWER_ENDS = Map.of("APPROVE", "approved", "REJECT", "declined",
             "STOP", "stopped", "CONTINUE", "continued");
+    /**
+     * How a step held until the person added the values it reads ended (build order step 69): every value it waits on
+     * added, or one of them not added. Each value has its own card, so the step ends only when all are answered.
+     */
+    static final String ADDED = "added";
+    static final String NOT_ADDED = "not added";
+    /**
+     * Every value it waits on added, but the step's call wasn't kept to run once they were: it only waited on values
+     * another step had already asked about, or it isn't a tool call. It was never sent; the assistant has to ask again.
+     */
+    static final String ADDED_NOT_RUN = "added, not run";
+    /** Every way a held step can end, in the order a report's contract lists their words. */
+    public static final List<String> HELD_ENDS = List.of("expired", "withdrawn", "approved", "declined", "stopped",
+            "continued", ADDED, NOT_ADDED, ADDED_NOT_RUN);
 
     /** Where a step's call went: the server, the tool, and whether its tool-call record says it succeeded. */
     public record SentTo(String server, String tool, boolean ok) {
@@ -102,6 +117,8 @@ public final class RunSteps {
         private String holdEnd;
         /** The full reference of the card the step was held on, to find the person's answer by. */
         private String holdId;
+        /** The full references of the cards of the values a step held to be added waits on (build order step 69). */
+        private final List<String> addIds = new ArrayList<>();
         private boolean receipt;
         private UUID labelId;
         private Integer labelVersion;
@@ -141,6 +158,7 @@ public final class RunSteps {
          *  Shown only; not part of the compared contract. */
         public String holdEnd() { return holdEnd; }
         public String holdId() { return holdId; }
+        public List<String> addIds() { return Collections.unmodifiableList(addIds); }
         /** Whether a delegation token was issued for this step, so its token receipt can be opened (step 22). */
         public boolean receipt() { return receipt; }
         /** The label that decided the step (build order step 35), or null when none applied or its records don't
@@ -247,6 +265,7 @@ public final class RunSteps {
         if (!holds.isEmpty()) {
             step.hold = hold(holds.get(holds.size() - 1));
             step.holdId = holdId(holds.get(holds.size() - 1));
+            step.addIds.addAll(addIds(holds.get(holds.size() - 1)));
         }
         if (!step.sentTo.isEmpty()) {
             step.sent = true;
@@ -406,7 +425,64 @@ public final class RunSteps {
 
     /** Whether a held step's card was answered by the person. */
     public static boolean answeredEnd(String holdEnd) {
-        return holdEnd != null && ANSWER_ENDS.containsValue(holdEnd);
+        return holdEnd != null && (ANSWER_ENDS.containsValue(holdEnd) || ADDED.equals(holdEnd)
+                || NOT_ADDED.equals(holdEnd) || ADDED_NOT_RUN.equals(holdEnd));
+    }
+
+    /** Whether a step was held until the person added the values it reads (build order step 69). */
+    public static boolean waitsOnAdds(Step step) {
+        return step.hold != null && HoldKind.ADD.name().equals(step.hold.kind()) && !step.addIds.isEmpty();
+    }
+
+    /**
+     * How a step held until the person added the values it reads ended (build order step 69), from the person's last
+     * answer about each value: added once every one was added (a step whose call wasn't kept was still not run), not
+     * added as soon as one wasn't. Still waiting otherwise; a step that isn't waiting, or that already ended another
+     * way, keeps its end.
+     */
+    public static void addAnswered(Step step, Map<String, String> answerByCard) {
+        if (!waitsOnAdds(step) || !"held".equals(step.outcome) || step.holdEnd != null) {
+            return;
+        }
+        boolean all = true;
+        for (String id : step.addIds) {
+            String answer = answerByCard.get(id);
+            if ("REJECT".equals(answer)) {
+                step.holdEnd = NOT_ADDED;
+                return;
+            }
+            all &= "APPROVE".equals(answer);
+        }
+        if (all) {
+            step.holdEnd = keptCall(step.hold, step.kind) ? ADDED : ADDED_NOT_RUN;
+        }
+    }
+
+    /**
+     * Whether a step held until values are added had its call kept, to run once they all are (build order step 69):
+     * only a tool call that asked about a value nobody had asked about yet. A step that only waited on values already
+     * asked about, or that isn't a tool call, wasn't kept.
+     */
+    static boolean keptCall(Hold hold, String kind) {
+        return hold != null && "ADD_ASKED".equals(hold.outcome()) && "tool".equals(kind);
+    }
+
+    /** The full references of the cards of the values a hold record says its step waits on. */
+    private static List<String> addIds(GatewayAuditLog row) {
+        JsonNode payload = row.getRequestPayload() != null && row.getRequestPayload().isObject()
+                ? row.getRequestPayload() : null;
+        JsonNode adds = payload != null ? payload.get("adds") : null;
+        List<String> out = new ArrayList<>();
+        if (adds == null || !adds.isArray()) {
+            return out;
+        }
+        for (JsonNode item : adds) {
+            String id = item.path("holdId").isTextual() ? item.get("holdId").asText() : null;
+            if (id != null && REF.matcher(id).matches() && !out.contains(id)) {
+                out.add(id);
+            }
+        }
+        return out;
     }
 
     private static String holdId(GatewayAuditLog row) {

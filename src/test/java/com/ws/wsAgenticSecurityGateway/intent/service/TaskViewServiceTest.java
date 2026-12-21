@@ -410,7 +410,7 @@ class TaskViewServiceTest {
                     new HoldEnvelope.Actor("k", null, "session", false),
                     carriesCall ? new HoldEnvelope.Call("mac", "argsMac", "pdpMac") : null,
                     new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, null, "corr", "trace",
-                    IAT, exp);
+                    null, IAT, exp);
             StoredHold h = new StoredHold(id, kind, card, status, forTask, "mac", "broker_place_order", tenant,
                     Instant.ofEpochSecond(exp), env);
             when(holds.verify(id)).thenReturn(new HoldCheck(HoldCheck.Result.VALID, h));
@@ -483,7 +483,8 @@ class TaskViewServiceTest {
         @EnumSource(HoldCard.class)
         @DisplayName("every card has its plain title")
         void titles(HoldCard card) {
-            hold(card == HoldCard.BUDGET ? HoldKind.BUDGET : HoldKind.CALL, card, HoldStatus.PENDING);
+            hold(card == HoldCard.BUDGET ? HoldKind.BUDGET : card == HoldCard.ADD ? HoldKind.ADD : HoldKind.CALL, card,
+                    HoldStatus.PENDING);
             String title = (String) approvals(DURING).get(0).get("title");
             assertThat(title).isEqualTo(switch (card) {
                 case CHANGED_TOOL -> "This uses a tool that changed since it was reviewed";
@@ -494,6 +495,7 @@ class TaskViewServiceTest {
                 case CHANGE_NOT_CONFIRMED -> "Confirm this order";
                 case SEND -> "Confirm this send";
                 case BUDGET -> "This request needs more lookups. Continue?";
+                case ADD -> "Add these companies to your request?";
                 case POLICY -> "An approval rule asks you to confirm this action";
             });
         }
@@ -507,6 +509,7 @@ class TaskViewServiceTest {
             String[] expected = switch (status) {
                 case PENDING -> new String[] {"waiting", "Waiting for your answer."};
                 case EXECUTING -> new String[] {"running", "It's running now."};
+                case APPROVED -> new String[] {"approved", "It was approved."};
                 case DONE -> new String[] {"done", "It ran once."};
                 case FAILED -> new String[] {"failed", "It didn't go through."};
                 case OUTCOME_UNKNOWN -> new String[] {"unknown", "Whether it ran is unknown. It won't run again."};
@@ -650,7 +653,7 @@ class TaskViewServiceTest {
             assertThat(task.get("readCause")).as(e.getKey()).isEqualTo(e.getValue());
             // build order step 54: what the safe defaults let it do, in the door's words, for the box's note
             assertThat(task.get("safeDefaults")).as(e.getKey())
-                    .isEqualTo("safe defaults apply: reads only, up to 3 companies; no orders or sends.");
+                    .isEqualTo("safe defaults apply: reads only, up to 3 companies you add; no orders or sends.");
             if (!e.getKey().equals(e.getValue())) {
                 String json = new ObjectMapper().writeValueAsString(r.body());
                 assertThat(json).as(e.getKey()).doesNotContain("\"" + e.getKey() + "\"");
@@ -662,7 +665,8 @@ class TaskViewServiceTest {
         view.setWording(WordingRenderer.NEUTRAL);
         given(fallback("timeout"));
         assertThat(task(DURING)).as("a door with no words of its own reads the neutral ones")
-                .containsEntry("safeDefaults", "safe defaults apply: reads only, up to 3 values; no changes or sends.");
+                .containsEntry("safeDefaults", "safe defaults apply: reads only, up to 3 values you add; no changes or "
+                        + "sends.");
     }
 
     @Test

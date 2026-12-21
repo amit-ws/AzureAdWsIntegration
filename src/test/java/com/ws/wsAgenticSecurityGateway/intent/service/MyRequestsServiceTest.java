@@ -128,7 +128,7 @@ class MyRequestsServiceTest {
                 new HoldEnvelope.Owner(ownerSub, IDP), HoldKind.CALL.name(), HoldCard.SEND.name(), List.of(),
                 List.of(), null, new HoldEnvelope.Capability("TOOL", "mailer_send", "mailer", "send", "MCP"),
                 new HoldEnvelope.Actor("k", null, "session", false), new HoldEnvelope.Call("mac", "argsMac", "pdpMac"),
-                new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, null, "corr", "trace", IAT, exp);
+                new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, null, "corr", "trace", null, IAT, exp);
         StoredHold h = new StoredHold(id, HoldKind.CALL, HoldCard.SEND, status, forTask, "mac", "mailer_send", tenant,
                 Instant.ofEpochSecond(exp), env);
         HoldCheck check = new HoldCheck(HoldCheck.Result.VALID, h);

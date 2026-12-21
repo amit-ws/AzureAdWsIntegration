@@ -111,9 +111,10 @@ class HoldStoreDatabaseTest {
     }
 
     @Test
-    @DisplayName("the table has both unique keys (the gateway refuses to start with intent on otherwise)")
+    @DisplayName("the table has its three unique keys: one call, one allowance question and, since build order step 69, "
+            + "one value to add per request (the gateway refuses to start with intent on otherwise)")
     void constraintsExist() {
-        assertThat(repository.countHoldConstraints()).isEqualTo(2L);
+        assertThat(repository.countHoldConstraints()).isEqualTo(3L);
     }
 
     @Test

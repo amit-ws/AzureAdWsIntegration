@@ -19,6 +19,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
@@ -117,6 +118,7 @@ class IntentRulesOrchestrationTest {
     private final IntentProperties props = new IntentProperties();
     private final AtomicBoolean stopped = new AtomicBoolean();
     private TaskStateRegistry registry;
+    private IntentFactsService facts;
     private HopOrchestrator hopOrchestrator;
     private ToolCallOrchestrator orchestrator;
 
@@ -188,7 +190,7 @@ class IntentRulesOrchestrationTest {
             return true;
         });
         registry.register(TASK_ID, Instant.ofEpochSecond(exp));
-        IntentFactsService facts = new IntentFactsService(props, taskStore, registry, labels);
+        facts = new IntentFactsService(props, taskStore, registry, labels);
         facts.setKinds(TestKinds.financeEverywhere()); // the finance demo's kinds of value (build order step 61)
         hopOrchestrator.setIntentFactsService(facts);
         FrontDoorTaskBinder binder = mock(FrontDoorTaskBinder.class);
@@ -217,6 +219,7 @@ class IntentRulesOrchestrationTest {
                 labels, auditService);
         holdService.setKinds(TestKinds.financeEverywhere());
         hopOrchestrator.setHoldService(holdService);
+        facts.setHoldService(holdService); // what the person added counts (build order step 69)
         return store;
     }
 
@@ -244,16 +247,42 @@ class IntentRulesOrchestrationTest {
     // ── Decisions ────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("on task: allowed and sent; off task: denied, never sent, and the agent's reason names no rule")
+    @DisplayName("on task: allowed and sent; a value that isn't a company: denied, never sent, and the agent's reason "
+            + "names no rule")
     void onAndOffTask() {
         start(true);
         assertThat(quote("TSLA").isError()).isFalse();
-        McpSchema.CallToolResult off = quote("F");
+        McpSchema.CallToolResult off = quote(NOT_A_COMPANY);
         assertThat(off.isError()).isTrue();
         assertThat(text(off)).startsWith("[-33003]")
                 .contains("This step is outside what the person asked for, so it was not run.")
-                .doesNotContain("intent-").doesNotContain("F'").doesNotContain("TSLA");
+                .doesNotContain("intent-").doesNotContain("Ford").doesNotContain("TSLA");
         verify(mcpClientService, times(1)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
+    }
+
+    /** A value that is no company's code: never offered to add, so a look-up of it is refused (build order step 69). */
+    private static final String NOT_A_COMPANY = "Ford Motor";
+
+    @Test
+    @DisplayName("build order step 69: a company the request doesn't name is never read alone: the person is asked to "
+            + "add it on one card, the look-up waits, and the agent's text names no value and no rule")
+    void unnamedCompanyAsksToAdd() {
+        start(true);
+        FakeHoldStore store = holds();
+        McpSchema.CallToolResult asked = quote("F");
+        assertThat(asked.isError()).isTrue();
+        assertThat(text(asked)).startsWith("[-33020]").doesNotContain("intent-").doesNotContain("'F'")
+                .doesNotContain("TSLA");
+        assertThat(store.created).singleElement().satisfies(h -> {
+            assertThat(h.kind()).isEqualTo(HoldKind.ADD);
+            assertThat(h.card()).isEqualTo(HoldCard.ADD);
+            assertThat(h.askedBy()).containsExactly(IntentRules.ADD_OFFERED);
+            assertThat(h.hasAddCall()).as("the first value carries the look-up waiting on it").isTrue();
+        });
+        McpSchema.CallToolResult again = quote("F");
+        assertThat(text(again)).as("the same look-up again waits on the same card").startsWith("[-33020]");
+        assertThat(store.created).as("no second card").hasSize(1);
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -585,24 +614,28 @@ class IntentRulesOrchestrationTest {
     }
 
     @Test
-    @DisplayName("step list: an allowed look-up, an off-task one blocked with its plain reason (no rule id), a held "
-            + "order waiting with its approval")
+    @DisplayName("step list: an allowed look-up, a look-up waiting for the person to add its company, an off-task one "
+            + "blocked with its plain reason (no rule id), a held order waiting with its approval")
     void stepListWithTheRealRules() {
         start(true);
         FakeHoldStore store = holds();
         quote("TSLA");
         quote("F");
+        quote(NOT_A_COMPANY);
         orchestrator.orchestrate(exchange, ORDER, Map.of("symbol", "TSLA", "side", "BUY", "quantity", 1000));
         List<com.ws.wsAgenticSecurityGateway.intent.model.TaskStep> log = steps();
-        assertThat(log).hasSize(3);
+        assertThat(log).hasSize(4);
         assertThat(log.get(0).status().name()).isEqualTo("DONE");
         assertThat(log.get(0).service()).isEqualTo(SERVER);
         assertThat(log.get(0).action()).isEqualTo("quote");
-        assertThat(log.get(1).status().name()).isEqualTo("BLOCKED");
-        assertThat(log.get(1).reason()).isEqualTo("the assistant tried to look up F; your request named TSLA");
-        assertThat(log.get(2).status().name()).isEqualTo("WAITING");
-        assertThat(log.get(2).holdId()).isNotNull();
-        assertThat(store.created).hasSize(1);
+        assertThat(log.get(1).status().name()).isEqualTo("WAITING");
+        assertThat(log.get(1).holdId()).as("its card says why it waits").isNotNull();
+        assertThat(log.get(2).status().name()).isEqualTo("BLOCKED");
+        assertThat(log.get(2).reason())
+                .isEqualTo("the assistant tried to look up a value not in your request; your request named TSLA");
+        assertThat(log.get(3).status().name()).isEqualTo("WAITING");
+        assertThat(log.get(3).holdId()).isNotNull();
+        assertThat(store.created).extracting(NewHold::kind).containsExactly(HoldKind.ADD, HoldKind.CALL);
         assertThat(log).allSatisfy(s -> assertThat(String.valueOf(s.reason())).doesNotContain("intent-"));
     }
 
@@ -734,7 +767,7 @@ class IntentRulesOrchestrationTest {
         }
         Hop limit = new Hop(CapabilityType.TOOL, "broker_market_data", Map.of(), null, RequestContext.empty());
         limit.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON,
-                "a request can look up at most 3 companies you didn't name, and this step would go past that",
+                "a request can ask to add at most 3 companies you didn't name, and this step would go past that",
                 IntentFacts.REASON_CODE, "OPEN_ROOM_USED"), Instant.now());
         assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.OFF_TASK), 1L),
                 limit)).as("any other off-task refusal keeps the rule's sentence")
@@ -873,10 +906,10 @@ class IntentRulesOrchestrationTest {
     void sixthRefusedTryTellsTheAgentTheRequestEnded() {
         start(true);
         for (int i = 1; i <= 5; i++) {
-            assertThat(text(quote("F"))).as("try %d", i)
+            assertThat(text(quote(NOT_A_COMPANY))).as("try %d", i)
                     .contains("This step is outside what the person asked for, so it was not run.");
         }
-        assertThat(text(quote("F"))).as("try 6").startsWith("[-33003]")
+        assertThat(text(quote(NOT_A_COMPANY))).as("try 6").startsWith("[-33003]")
                 .contains("The same call was repeated too many times, so it was not run and the person's request was "
                         + "stopped.").doesNotContain("intent-");
         assertThat(stopped.get()).isTrue();
@@ -885,20 +918,23 @@ class IntentRulesOrchestrationTest {
     }
 
     @Test
-    @DisplayName("M1: six refused look-ups of six different companies reach a refusal limit of 6; the request is "
-            + "stopped and even an on-task step is refused after it")
+    @DisplayName("M1: six refused look-ups of six different values that are no company's code reach a refusal limit of "
+            + "6; the request is stopped and even an on-task step is refused after it")
     void variedRefusalsEndTheRequestAndTheNextStepIsRefused() {
         props.setRefusalCap(6);
         start(true);
-        for (String company : List.of("F", "GM", "TM", "HMC", "RIVN", "LCID")) {
+        for (String company : List.of("Ford Motor", "General Motors", "Toyota Motor", "Honda Motor", "Rivian Auto",
+                "Lucid Group")) {
             assertThat(text(quote(company))).as(company).contains("outside what the person asked for");
         }
         assertThat(stopped.get()).isTrue();
         verify(taskStore).stop(eq(TASK_ID), eq(TaskStore.STOP_REFUSALS), any());
         assertThat(text(quote("TSLA"))).contains("isn't part of a current request");
+        // The values aren't named in the step list (none is a company), so the five refusals before the limit share
+        // one row; the sixth ends the request.
         assertThat(steps()).extracting(s -> s.status().name() + "×" + s.count()).containsExactly(
-                "BLOCKED×1", "BLOCKED×1", "BLOCKED×1", "BLOCKED×1", "BLOCKED×1", "BLOCKED×1", "BLOCKED×1");
-        assertThat(steps().get(5).reason()).endsWith("; your request was stopped");
+                "BLOCKED×5", "BLOCKED×1", "BLOCKED×1");
+        assertThat(steps().get(1).reason()).endsWith("; your request was stopped");
         verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 

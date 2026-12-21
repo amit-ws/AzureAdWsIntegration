@@ -13,6 +13,10 @@ import java.util.UUID;
  * @param askedBy        the ids of the approval rules that asked, sorted
  * @param ownCredentials whether the agent's session carried its own credentials for the server
  * @param label          the label the step was checked with, or null when none applied (build order step 35)
+ * @param addKey         for an ADD hold (build order step 69): the value's keyed identity in its request
+ * @param addValueJson   for an ADD hold: the value, canonical JSON (stored encrypted)
+ * @param addNeeds       for an ADD hold that carries a call: the identities of every value the call needs, sorted;
+ *                       empty otherwise
  */
 public record NewHold(
         String tenant,
@@ -41,10 +45,38 @@ public record NewHold(
         String retypeArg,
         String reason,
         String correlationId,
-        String traceIdHint) {
+        String traceIdHint,
+        String addKey,
+        String addValueJson,
+        List<String> addNeeds) {
 
-    /** Whether this hold carries an exact call (and its encrypted copies). */
+    /** A hold that isn't a value to add: every hold before build order step 69, and every CALL and BUDGET hold. */
+    public NewHold(String tenant, UUID taskId, String taskS256, String ownerSub, String ownerIdp, HoldKind kind,
+                   HoldCard card, List<String> asks, List<String> askedBy, String capabilityType, String publicName,
+                   String serverName, String originalName, String protocol, String actorKey, String agentId,
+                   String sessionId, boolean ownCredentials, String callMac, String argsJson, String pdpRequestJson,
+                   HoldEnvelope.Flags flags, HoldEnvelope.Label label, String retypeArg, String reason,
+                   String correlationId, String traceIdHint) {
+        this(tenant, taskId, taskS256, ownerSub, ownerIdp, kind, card, asks, askedBy, capabilityType, publicName,
+                serverName, originalName, protocol, actorKey, agentId, sessionId, ownCredentials, callMac, argsJson,
+                pdpRequestJson, flags, label, retypeArg, reason, correlationId, traceIdHint, null, null, null);
+    }
+
+    /**
+     * Whether this hold carries an exact call (and its encrypted copies). An ADD hold's call has no identity, only
+     * its copies ({@link #hasAddCall()}).
+     */
     public boolean hasCall() {
         return callMac != null;
+    }
+
+    /** Whether this is a value to add (build order step 69). */
+    public boolean hasAdd() {
+        return addKey != null;
+    }
+
+    /** Whether this value to add carries the waiting call of the step that asked for it. */
+    public boolean hasAddCall() {
+        return hasAdd() && argsJson != null;
     }
 }

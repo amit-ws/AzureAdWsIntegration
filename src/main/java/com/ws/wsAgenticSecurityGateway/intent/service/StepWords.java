@@ -236,6 +236,15 @@ public final class StepWords {
             case TOO_LARGE -> notRun(words.reason(ReasonCode.TOO_LARGE_TO_HOLD), null);
             case NOT_CHECKED -> notRun(words.reason(ReasonCode.ANSWERS_NOT_CHECKED), null);
             case NO_TASK, DENY_FACT, NOT_HELD, OFF -> notRun(words.reason(ReasonCode.NOT_HELD), null);
+            // Values to add (build order step 69): a step whose tool call the new card keeps runs once they are added;
+            // any other step wasn't kept, and can be tried again once they are.
+            case ADD_ASKED -> type == CapabilityType.TOOL ? new Outcome(TaskStep.Status.WAITING, null, id)
+                    : notRun(words.reason(ReasonCode.ADD_ASKED), id);
+            case ADD_WAITING -> notRun(words.reason(ReasonCode.ADD_WAITING), id);
+            case ADD_DECLINED -> notRun(words.reason(ReasonCode.ADD_DECLINED_EARLIER), id);
+            case ADD_EXPIRED -> notRun(words.reason(ReasonCode.ADD_EXPIRED_EARLIER), id);
+            case ADD_LIMIT -> notRun(words.reason(ReasonCode.ADD_LIMIT_REACHED), null);
+            case ADD_RETRY -> notRun(words.reason(ReasonCode.ADD_RETRY), null);
         };
     }
 

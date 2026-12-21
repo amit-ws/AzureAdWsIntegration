@@ -60,11 +60,11 @@ class FinancePackMatchesWordingTest {
         assertThat(reason(ReasonCode.RECIPIENT_NOT_ONE)).isEqualTo("the send's recipient isn't one plain address");
         assertThat(reason(ReasonCode.RECIPIENT_NOT_NAMED)).isEqualTo("a recipient your request didn't name");
         assertThat(IntentFactsService.openLimitReason(3, FINANCE).text())
-                .isEqualTo("a request can look up at most 3 companies you didn't name, and this step would go past "
-                        + "that");
+                .isEqualTo("a request can ask to add at most 3 companies you didn't name, and this step would go "
+                        + "past that");
         assertThat(IntentFactsService.openLimitReason(1, FINANCE).text())
-                .isEqualTo("a request can look up at most one of the companies you didn't name, and this step would "
-                        + "go past that");
+                .isEqualTo("a request can ask to add only one company you didn't name, and this step would go past "
+                        + "that");
         assertThat(reason(ReasonCode.READ_ONLY_REQUEST)).isEqualTo("your request was research-only");
         assertThat(reason(ReasonCode.CHANGE_TO_CONFIRM)).isEqualTo("orders need your confirmation");
         assertThat(reason(ReasonCode.SEND_TO_CONFIRM)).isEqualTo("sends need your confirmation");
@@ -124,8 +124,8 @@ class FinancePackMatchesWordingTest {
         assertThat(n.reason(ReasonCode.CHANGE_NOT_NAMED, fills("tried", "F", "named", "TSLA")).text())
                 .isEqualTo("the assistant tried to make a change about F; your request named TSLA");
         assertThat(IntentFactsService.openLimitReason(1, n).text())
-                .isEqualTo("a request can look up at most one of the values you didn't name, and this step would go "
-                        + "past that");
+                .isEqualTo("a request can ask to add only one value you didn't name, and this step would go past "
+                        + "that");
         assertThat(ApprovalService.title(HoldCard.CHANGE_IN_RESEARCH, n))
                 .isEqualTo("This makes a change, but your request only asked for information");
         assertThat(ApprovalService.title(HoldCard.BUDGET, n)).isEqualTo("This request needs more steps. Continue?");

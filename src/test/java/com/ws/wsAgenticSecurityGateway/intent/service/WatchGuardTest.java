@@ -134,7 +134,7 @@ class WatchGuardTest {
         h.resolve("server", name);
         h.setTraceId("trace-1");
         h.setTaskRef(new TaskRef(taskId, S256));
-        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Set.of(), false, false, name,
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of(), false, false, name,
                 envelope));
         return Steps.stamp(h, mode, TENANT);
     }
@@ -405,6 +405,46 @@ class WatchGuardTest {
     }
 
     @Test
+    @DisplayName("step 69: the values a Watch only step would have asked the person to add are kept, keyed as their "
+            + "rows would be, so later Watch only steps count them as asked and waiting; On never counts them, and "
+            + "nothing but a would-be new card keeps any")
+    void valuesWouldHaveBeenAskedAreKept() {
+        Hop watch = hop(IntentMode.WATCH, CapabilityType.TOOL, QUOTE, args("symbol", "GM"));
+        watch.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of("GM", "GM", "F", "F"),
+                false, false, QUOTE, envelope, 3));
+        service.noteWatchAsked(watch, would("ADD_ASKED"));
+
+        assertThat(state.watchAsked()).hasSize(2);
+        AddAnswers inWatch = service.answersFor(taskId, state, true);
+        assertThat(inWatch.asked("GM")).isTrue();
+        assertThat(inWatch.asked("F")).isTrue();
+        assertThat(inWatch.asked("TM")).isFalse();
+        assertThat(inWatch.added("GM")).as("asked, never added").isFalse();
+        assertThat(inWatch.askedCount()).isEqualTo(2);
+        AddAnswers inOn = service.answersFor(taskId, state, false);
+        assertThat(inOn.asked("GM")).as("On counts only its own cards").isFalse();
+        assertThat(inOn.askedCount()).isZero();
+
+        Hop other = hop(IntentMode.WATCH, CapabilityType.TOOL, QUOTE, args("symbol", "TM"));
+        other.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of("TM", "TM"),
+                false, false, QUOTE, envelope, 3));
+        service.noteWatchAsked(other, would("ADD_WAITING"));
+        service.noteWatchAsked(other, would("ADD_LIMIT"));
+        service.noteWatchAsked(other, null);
+        Hop on = hop(IntentMode.ON, CapabilityType.TOOL, QUOTE, args("symbol", "TM"));
+        on.setIntentReservation(other.intentReservation());
+        service.noteWatchAsked(on, would("ADD_ASKED"));
+        assertThat(state.watchAsked()).as("only a Watch only step that would have made a card keeps values")
+                .hasSize(2);
+        assertThat(service.answersFor(taskId, state, true).askedCount()).isEqualTo(2);
+    }
+
+    private static com.ws.wsAgenticSecurityGateway.intent.model.WouldHave would(String hold) {
+        return new com.ws.wsAgenticSecurityGateway.intent.model.WouldHave("REQUIRE_APPROVAL", IntentRules.ADD_OFFERED,
+                null, 0, hold, "ADD_ASKED".equals(hold) || "ADD_WAITING".equals(hold) ? "ADD" : null);
+    }
+
+    @Test
     @DisplayName("a request keeps at most a set number of Watch only calls; past it, one warning, and the step goes on")
     void keptCallsCapped() {
         for (int i = 0; i < TaskState.MAX_WATCH_SENT; i++) {
@@ -417,6 +457,31 @@ class WatchGuardTest {
         service.noteWatchSent(hop(IntentMode.WATCH, CapabilityType.TOOL, ORDER, order()), null);
         service.noteWatchSent(hop(IntentMode.WATCH, CapabilityType.TOOL, ORDER, args("symbol", "GM")), null);
 
+        assertThat(logs.list).filteredOn(e -> e.getLevel() == Level.WARN).singleElement()
+                .satisfies(e -> assertThat(e.getFormattedMessage()).contains("Watch only")
+                        .contains(String.valueOf(TaskState.MAX_WATCH_SENT)));
+    }
+
+    @Test
+    @DisplayName("step 69: a request keeps at most a set number of values Watch only would have asked about; past it, "
+            + "one warning, the step goes on, and the ones kept still count")
+    void keptValuesCapped() {
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        for (int i = 0; i < TaskState.MAX_WATCH_SENT; i++) {
+            ids.add("value-" + i);
+        }
+        assertThat(state.noteWatchAsked(ids)).isTrue();
+        assertThat(state.noteWatchAsked(List.of("value-0"))).as("one already kept stays kept").isTrue();
+        assertThat(state.noteWatchAsked(List.of("one-too-many"))).isFalse();
+        assertThat(state.watchAsked()).hasSize(TaskState.MAX_WATCH_SENT).doesNotContain("one-too-many");
+
+        Hop watch = hop(IntentMode.WATCH, CapabilityType.TOOL, QUOTE, args("symbol", "GM"));
+        watch.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of("GM", "GM", "F", "F"),
+                false, false, QUOTE, envelope, 3));
+        service.noteWatchAsked(watch, would("ADD_ASKED"));
+        service.noteWatchAsked(watch, would("ADD_ASKED"));
+
+        assertThat(state.watchAsked()).hasSize(TaskState.MAX_WATCH_SENT);
         assertThat(logs.list).filteredOn(e -> e.getLevel() == Level.WARN).singleElement()
                 .satisfies(e -> assertThat(e.getFormattedMessage()).contains("Watch only")
                         .contains(String.valueOf(TaskState.MAX_WATCH_SENT)));

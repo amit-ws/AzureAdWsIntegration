@@ -79,54 +79,28 @@ class TaskStateCountersTest {
     }
 
     @Test
-    @DisplayName("held companies: shared by two steps, one released and one sent, it stays counted")
-    void heldShared() {
+    @DisplayName("added values (build order step 69): each counted once, never taken back; blanks don't count")
+    void addedValues() {
         TaskState s = state();
-        Set<String> a = s.reserveTargets(List.of("f"), 10);
-        Set<String> b = s.reserveTargets(List.of(" F "), 10);
-        assertThat(a).containsExactly("F");
-        assertThat(b).containsExactly("F");
-        assertThat(s.targetsInUse()).isEqualTo(1);
-        s.releaseTargets(a);
-        assertThat(s.targetsInUse()).as("still held by the other step").isEqualTo(1);
-        s.commitTargets(b);
-        assertThat(s.distinctTargetCount()).isEqualTo(1);
-        assertThat(s.targetsInUse()).isEqualTo(1);
-    }
-
-    @Test
-    @DisplayName("held companies: releasing gives the room back; committing an admitted one holds nothing")
-    void heldReleaseAndAdmitted() {
-        TaskState s = state();
-        Set<String> held = s.reserveTargets(List.of("F", "GM"), 10);
-        s.releaseTargets(held);
-        assertThat(s.targetsInUse()).isZero();
-        assertThat(s.admitTargets(List.of("F"), 10)).isTrue();
-        assertThat(s.reserveTargets(List.of("F"), 10)).as("already counted for good").isEmpty();
-        assertThat(s.reserveTargets(List.of(" ", ""), 10)).as("blanks name no one").isEmpty();
+        assertThat(s.addedCount()).isZero();
+        s.noteAdded(List.of("a1", "a2"));
+        s.noteAdded(List.of("a2", " ", ""));
+        s.noteAdded(null);
+        java.util.ArrayList<String> withNull = new java.util.ArrayList<>();
+        withNull.add(null);
+        s.noteAdded(withNull);
+        assertThat(s.addedCount()).isEqualTo(2);
     }
 
     @RepeatedTest(5)
-    @DisplayName("held companies: with 9 counted, two parallel steps each with a new company: exactly one fits")
-    void heldLimitRace() throws Exception {
+    @DisplayName("added values: two answers noted at once each count once")
+    void addedValuesRace() throws Exception {
         TaskState s = state();
-        for (int i = 0; i < 9; i++) {
-            s.admitTargets(List.of("C" + i), 10);
-        }
-        List<Set<String>> results = race(2, () -> s.reserveTargets(List.of("NEW" + Thread.currentThread().getId()), 10));
-        assertThat(results.stream().filter(r -> r != null)).hasSize(1);
-        assertThat(s.targetsInUse()).isEqualTo(10);
-    }
-
-    @Test
-    @DisplayName("admitTargets keeps its piece-3 behaviour: all or nothing, trimmed, upper case, blanks don't count")
-    void admitUnchanged() {
-        TaskState s = state();
-        assertThat(s.admitTargets(List.of(" tsla ", "", "F"), 2)).isTrue();
-        assertThat(s.distinctTargetCount()).isEqualTo(2);
-        assertThat(s.admitTargets(List.of("TSLA", "GM"), 2)).isFalse();
-        assertThat(s.distinctTargetCount()).isEqualTo(2);
-        assertThat(s.admitTarget("tsla", 2)).isTrue();
+        race(2, () -> {
+            s.noteAdded(List.of("same", "own-" + Thread.currentThread().getId()));
+            return Boolean.TRUE;
+        });
+        assertThat(s.addedCount()).isEqualTo(3);
     }
 
     @Test

@@ -8,8 +8,8 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The gateway's own intent rules (intent-authZ MVP, piece 12; two more in M1, one in build order step 68): thirteen
- * fixed rules that turn the intent checks into decisions. Seven block (DENY) and six ask the person
+ * The gateway's own intent rules (intent-authZ MVP, piece 12; two more in M1, one each in build order steps 68 and 69):
+ * fourteen fixed rules that turn the intent checks into decisions. Seven block (DENY) and seven ask the person
  * (REQUIRE_APPROVAL). They live here, in code, and
  * are compiled into every policy set's view with intent, which decides the steps in On; steps in Off are decided by
  * the view without them. No copy is stored, so nothing in the database can switch one off or change it.
@@ -48,6 +48,11 @@ public final class IntentRules {
      * about, or asked for only on a condition, is changed or sent.
      */
     public static final String QUESTION_OR_CONDITION = "intent-question-or-condition";
+    /**
+     * Values a step reads that the request doesn't name (build order step 69): asks the person whether to add them to
+     * the request, on one card for the request, instead of a silent lookup or a flat block.
+     */
+    public static final String ADD_OFFERED = "intent-add-offered";
 
     /** GATE blocks unless its fact is true; DENY blocks when it is true; ASK asks the person when it is true. */
     public enum Kind { GATE, DENY, ASK }
@@ -90,7 +95,7 @@ public final class IntentRules {
     private static final String APPLIES = " " + APPLIES_NOTE;
 
     /**
-     * The thirteen rules, in their order. The blocking rules come first, in the same order the facts name a reason
+     * The fourteen rules, in their order. The blocking rules come first, in the same order the facts name a reason
      * (words from the wrong place, no valid task, send not asked, off task, loop, handover, unreviewed value), so the
      * rule reported is the one the reason names. Any blocking rule beats any ask, whatever the order. The ask rules
      * are numbered in the order they were added; every ask rule that holds is reported, and the hold shows the person
@@ -158,6 +163,11 @@ public final class IntentRules {
             new Rule(CALL_BUDGET, 44, Kind.ASK, IntentFacts.BUDGET_REACHED,
                     "Asks the person whether to go on when a request has used up its allowance of steps." + APPLIES,
                     null, "The request's step allowance"),
+            new Rule(ADD_OFFERED, 46, Kind.ASK, IntentFacts.ADD_OFFERED,
+                    "Asks the person whether to add values a step reads that their request doesn't name, on one card "
+                            + "for the request, before the step runs; it never adds a value to a change or a send."
+                            + APPLIES, null,
+                    "A value to add to the request"),
             new Rule(QUESTION_OR_CONDITION, 47, Kind.ASK, IntentFacts.QUESTION_OR_CONDITION,
                     "Asks the person before anything their request only asked about, or asked for only on a "
                             + "condition, is changed or sent." + APPLIES, null,
@@ -190,13 +200,13 @@ public final class IntentRules {
         return policyId != null && policyId.startsWith(PREFIX);
     }
 
-    /** The ids of the thirteen rules. */
+    /** The ids of the fourteen rules. */
     public static Set<String> ids() {
         return BY_ID.keySet();
     }
 
     /**
-     * The rule with this id, if it is one of the thirteen: by its id now, or by an id it had before it was renamed
+     * The rule with this id, if it is one of the fourteen: by its id now, or by an id it had before it was renamed
      * ({@link #ALIASES}).
      */
     public static Optional<Rule> find(String id) {

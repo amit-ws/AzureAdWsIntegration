@@ -776,9 +776,9 @@ public class IntentPackController {
     static final Map<String, String[]> LIMIT_WORDS = Map.of(
             DoorLimits.NAMED_MOST, new String[]{"Values one request may name",
                     "A request naming more is read with the safe defaults."},
-            DoorLimits.OPEN_ROOM, new String[]{"Values an open request may look up without naming them",
-                    "A request that reaches past what the person named may look up at most this many values they "
-                            + "didn't name."},
+            DoorLimits.OPEN_ROOM, new String[]{"Values one request may ask the person to add",
+                    "A step that reads values the request doesn't name asks the person whether to add them; one "
+                            + "request may ask about at most this many."},
             DoorLimits.CALLS_PER_VALUE, new String[]{"Calls for each value a request names",
                     "Each value the person names allows this many calls, up to the most in one request."},
             DoorLimits.CALLS_PER_REQUEST, new String[]{"Calls in one request",

@@ -200,15 +200,33 @@ class FinanceGoldenNetWatchTest {
         assertThat(address.decidedBy()).isEqualTo(IntentRules.UNLABELLED_VALUE);
         assertThat(forward.sent.get("1.1#1")).as("still sent, as in Off").hasSize(1);
 
-        // Engine plan M1: an open request's fourth company the person didn't name would have been refused, and so
-        // would an order in a request that couldn't be read, with no card; both still run.
+        // Build order step 69: each company an open request didn't name would have been offered to the person to add,
+        // on the request's card, and the fourth, past the most a request may ask to add, refused: Watch only counts
+        // the values it would have asked about, as On counts its cards. All still run.
         World open = run("d3-open-request", IntentMode.WATCH);
-        assertThat(would(open, "1.1.4#1").decision()).as("the third company the person didn't name")
-                .isEqualTo("ALLOW");
+        WouldHave third = would(open, "1.1.4#1");
+        assertThat(third.decision()).as("the third company the person didn't name").isEqualTo("REQUIRE_APPROVAL");
+        assertThat(third.decidedBy()).isEqualTo(IntentRules.ADD_OFFERED);
+        assertThat(third.hold()).isEqualTo("ADD_ASKED");
+        assertThat(third.card()).isEqualTo("ADD");
+        assertThat(open.sent.get("1.1.4#1")).as("still sent, as in Off").hasSize(1);
         WouldHave fourth = would(open, "1.1.5#1");
         assertThat(fourth.decision()).isEqualTo("DENY");
         assertThat(fourth.decidedBy()).isEqualTo(IntentRules.OFF_TASK);
+        assertThat(fourth.hold()).isNull();
         assertThat(open.sent.get("1.1.5#1")).as("still sent, as in Off").hasSize(1);
+        // A later look-up of the same companies would have waited on the same card, as in On.
+        World peers = run("9-add-peers", IntentMode.WATCH);
+        assertThat(would(peers, "1.1.1#1").hold()).isEqualTo("ADD_ASKED");
+        WouldHave again = would(peers, "1.1.2#1");
+        assertThat(again.decision()).isEqualTo("REQUIRE_APPROVAL");
+        assertThat(again.decidedBy()).isEqualTo(IntentRules.ADD_OFFERED);
+        assertThat(again.hold()).as("waits on the card it would have made").isEqualTo("ADD_WAITING");
+        assertThat(again.card()).isEqualTo("ADD");
+        assertThat(run("9-add-peers", IntentMode.ON).outcomes.get("1.1.2")).extracting(o -> o.hold().result())
+                .as("On's own answer").containsExactly(HoldOutcome.Result.ADD_WAITING);
+        // Engine plan M1: an order in a request that couldn't be read would have been refused, with no card; it still
+        // runs.
         // Engine plan M1: after the person's own Stop, the next step would have been refused as outside any current
         // request; it still runs.
         World stopped = run("6-stop-request", IntentMode.WATCH);

@@ -153,6 +153,8 @@ public enum ReasonCode {
     SEND_TO_CONFIRM(Group.ASK, WordingKey.SEND_TO_CONFIRM),
     /** The request used its allowance of calls. */
     MORE_CALLS_NEEDED(Group.ASK, WordingKey.MORE_CALLS_NEEDED),
+    /** Values a read reaches that the request doesn't name, which the person may add (build order step 69). */
+    ADD_TO_REQUEST(Group.ASK, WordingKey.ADD_TO_REQUEST),
 
     // ── The person's step list ──────────────────────────────────────────────────────────────────────────────
 
@@ -217,6 +219,18 @@ public enum ReasonCode {
     NOT_HELD(Group.HOLD, "it needed your approval but couldn't be held for it"),
     /** An allowed step whose same action already waits for the person in this request (build order step 53). */
     SAME_ACTION_WAITING(Group.HOLD, "the same action is already waiting for your approval"),
+    /** A step that asked to add values to the request but isn't kept to run by itself (build order step 69). */
+    ADD_ASKED(Group.HOLD, "it needed your OK to add a value to your request; it can be tried again once you do"),
+    /** A step waiting on values another step already asked to add (build order step 69). */
+    ADD_WAITING(Group.HOLD, "it waits for you to add a value to your request; it can be tried again once you do"),
+    /** A step with a value the person chose not to add to the request (build order step 69). */
+    ADD_DECLINED_EARLIER(Group.HOLD, "you chose not to add a value it uses to your request"),
+    /** A step with a value nobody added to the request in time (build order step 69). */
+    ADD_EXPIRED_EARLIER(Group.HOLD, "nobody added a value it uses to your request in time"),
+    /** A step past the most values one request may ask to add (build order step 69). */
+    ADD_LIMIT_REACHED(Group.HOLD, "this request had already asked you to add as many values as it may"),
+    /** A step whose values were added while it was checked (build order step 69). */
+    ADD_RETRY(Group.HOLD, "a value it uses was added to your request while it was being checked; it can be tried again"),
 
     /** The person was blocked (a door refused the call; build order step 48). */
     DOOR_PERSON_BLOCKED(Group.DOOR, "your account was blocked by an administrator"),

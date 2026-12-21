@@ -59,6 +59,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -414,7 +415,7 @@ class IntentFactsServiceTest {
         givenTask(research("TSLA"));
         PolicyEvaluationRequest valid = PolicyEvaluationRequest.builder()
                 .customAttributes(new HashMap<>(Map.of("intentOffTask", false, "riskScore", 5L))).build();
-        service.apply(tool(QUOTE, args("symbol", "F")), chain("advisor"), TENANT, valid, QUOTE_SCHEMA);
+        service.apply(tool(QUOTE, args("symbol", "gm f")), chain("advisor"), TENANT, valid, QUOTE_SCHEMA);
         assertThat(valid.getCustomAttributes()).containsEntry(IntentFacts.OFF_TASK, true).containsEntry("riskScore", 5L);
     }
 
@@ -432,44 +433,126 @@ class IntentFactsServiceTest {
     // ── Off task ──────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("named task: the named company passes (any case, any spacing); another company is off task")
+    @DisplayName("named task: the named company passes (any case, any spacing); another company is offered to the "
+            + "person to add (build order step 69), never looked up on its own")
     void offTaskNamed() {
         givenTask(research("TSLA"));
         for (String ok : List.of("TSLA", "tsla", " TSLA ")) {
-            assertThat(facts(tool(QUOTE, args("symbol", ok)))).as(ok).containsEntry(IntentFacts.OFF_TASK, false);
+            assertThat(facts(tool(QUOTE, args("symbol", ok)))).as(ok).containsEntry(IntentFacts.OFF_TASK, false)
+                    .containsEntry(IntentFacts.ADD_OFFERED, false);
         }
         Map<String, Object> f = facts(tool(QUOTE, args("symbol", "F")));
-        assertThat(f).containsEntry(IntentFacts.OFF_TASK, true)
-                .containsEntry(IntentFacts.REASON, "the assistant tried to look up F; your request named TSLA");
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true)
+                .containsEntry(IntentFacts.REASON_CODE, "ADD_TO_REQUEST")
+                .containsEntry(IntentFacts.REASON, "your request doesn't name the company F, so you're asked whether "
+                        + "to add it");
+        assertThat(facts(tool(NEWS, args("tickers", "GM,F")))).containsEntry(IntentFacts.REASON,
+                "your request doesn't name the companies GM, F, so you're asked whether to add them");
     }
 
     @Test
-    @DisplayName("list inputs are checked item by item; no company named on the call is never off task")
+    @DisplayName("list inputs are checked item by item: a list with an unnamed company offers that one to add, not the "
+            + "whole list; no company named on the call is never off task")
     void offTaskLists() {
         givenTask(research("TSLA"));
-        assertThat(facts(tool(NEWS, args("tickers", "TSLA,F")))).containsEntry(IntentFacts.OFF_TASK, true);
-        assertThat(facts(tool(NEWS, args("tickers", "TSLA, TSLA")))).containsEntry(IntentFacts.OFF_TASK, false);
-        assertThat(facts(tool(NEWS, args("tickers", List.of("TSLA", "F"))))).containsEntry(IntentFacts.OFF_TASK, true);
+        Hop list = tool(NEWS, args("tickers", "TSLA,F"));
+        assertThat(facts(list)).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true);
+        assertThat(list.intentReservation().toAdd().values()).as("only the unnamed one").containsExactly("F");
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA, TSLA")))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.ADD_OFFERED, false);
+        assertThat(facts(tool(NEWS, args("tickers", List.of("TSLA", "F"))))).containsEntry(IntentFacts.ADD_OFFERED,
+                true);
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA,gm f")))).as("a value of no kind can't be added")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.ADD_OFFERED, false);
         assertThat(facts(tool(NEWS, args("sort", "LATEST")))).containsEntry(IntentFacts.OFF_TASK, false);
         assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.OFF_TASK, false);
     }
 
     private static final String ROOM_REASON =
-            "a request can look up at most 3 companies you didn't name, and this step would go past that";
+            "a request can ask to add at most 3 companies you didn't name, and this step would go past that";
+
+    /**
+     * The person's answers about values to add in the request (build order step 69), as the hold store keeps them: each
+     * value asked (by how a step writes it) and whether it was added, and how many were asked in all.
+     */
+    private void givenAnswers(int asked, Map<String, Boolean> byValue) {
+        givenAnswers(FINANCE, asked, byValue);
+    }
+
+    private void givenAnswers(DoorKinds kinds, int asked, Map<String, Boolean> byValue) {
+        Map<String, HoldStore.AddAnswer> answers = new LinkedHashMap<>();
+        List<String> added = new ArrayList<>();
+        byValue.forEach((v, isAdded) -> {
+            String id = "add:" + kinds.key(DoorKinds.TARGET, v);
+            answers.put(id, new HoldStore.AddAnswer(null, isAdded));
+            if (isAdded) {
+                added.add(id);
+            }
+        });
+        HoldStore.AddLedger ledger = new HoldStore.AddLedger(answers, asked);
+        HoldService holds = org.mockito.Mockito.mock(HoldService.class);
+        when(holds.answersFor(any(), any(), anyBoolean())).thenAnswer(inv -> {
+            TaskState s = inv.getArgument(1);
+            return new AddAnswers(v -> "add:" + v, () -> {
+                s.noteAdded(added);
+                return ledger;
+            });
+        });
+        service.setHoldService(holds);
+    }
 
     @Test
-    @DisplayName("open task: up to 3 unnamed companies, the 4th is off; a refused call holds no room")
+    @DisplayName("step 69: a read of an unnamed company offers to add it and never runs on its own; an added one reads "
+            + "like a named one; past the 3 values one request may ask to add, a new one is refused")
     void openTaskLimit() {
         givenTask(research()); // no company named: open
         for (int i = 0; i < 3; i++) {
-            assertThat(sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor")).as("company %%d", i)
-                    .containsEntry(IntentFacts.OFF_TASK, false);
+            assertThat(facts(tool(QUOTE, args("symbol", "CO" + i)))).as("company %%d", i)
+                    .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true);
         }
+        givenAnswers(3, Map.of("CO0", true, "CO1", false, "CO2", false));
+        assertThat(facts(tool(QUOTE, args("symbol", "CO0")))).as("added: read like a named one")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, false)
+                .containsEntry(IntentFacts.OPEN_TARGETS_USED, 1L);
+        assertThat(facts(tool(QUOTE, args("symbol", "CO1")))).as("asked, not added: offered on its card")
+                .containsEntry(IntentFacts.ADD_OFFERED, true);
         Map<String, Object> fourth = facts(tool(QUOTE, args("symbol", "CO3")));
-        assertThat(fourth).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON, ROOM_REASON);
-        assertThat(facts(tool(QUOTE, args("symbol", "CO1")))).as("one already looked up")
-                .containsEntry(IntentFacts.OFF_TASK, false);
-        assertThat(state().targetsInUse()).isEqualTo(3);
+        assertThat(fourth).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.ADD_OFFERED, false)
+                .containsEntry(IntentFacts.REASON, ROOM_REASON);
+        assertThat(state().addedCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("step 69: a capture failure never opens reads: every company is offered to the person, none read on "
+            + "its own")
+    void captureFailureNeverOpensReads() {
+        givenTask(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK));
+        for (String v : List.of("TSLA", "GM", "F")) {
+            assertThat(facts(tool(QUOTE, args("symbol", v)))).as(v).containsEntry(IntentFacts.OFF_TASK, false)
+                    .containsEntry(IntentFacts.ADD_OFFERED, true);
+        }
+    }
+
+    @Test
+    @DisplayName("step 69: added companies count for reads only: an order or a send about one is still checked against "
+            + "what the request named")
+    void addedCountsForReadsOnly() {
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "MSFT"));
+        givenAnswers(1, Map.of("AAPL", true));
+        assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).as("a read of an added company")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, false);
+        assertThat(facts(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 10))))
+                .as("an order never adds a company").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.ADD_OFFERED, false);
+    }
+
+    @Test
+    @DisplayName("step 69: an added company raises the step allowance as a named one does")
+    void addedRaisesTheAllowance() {
+        givenTask(research("TSLA"));
+        long before = (Long) facts(tool(QUOTE, args("symbol", "TSLA"))).get(IntentFacts.STEP_ALLOWANCE);
+        givenAnswers(1, Map.of("GM", true));
+        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).containsEntry(IntentFacts.STEP_ALLOWANCE, before * 2);
     }
 
     @Test
@@ -479,9 +562,7 @@ class IntentFactsServiceTest {
         service.setWording(new WordingRenderer((tenant, door) ->
                 "agent-console".equals(door) ? FinanceWording.get() : Wording.NEUTRAL));
         givenTask(research());
-        for (int i = 0; i < 3; i++) {
-            sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor");
-        }
+        givenAnswers(3, Map.of("CO0", false, "CO1", false, "CO2", false));
         Hop console = tool(QUOTE, args("symbol", "CO3"));
         assertThat(facts(console)).containsEntry(IntentFacts.REASON, ROOM_REASON)
                 .containsEntry(IntentFacts.REASON_CODE, "OPEN_ROOM_USED");
@@ -489,12 +570,9 @@ class IntentFactsServiceTest {
 
         taskId = UUID.randomUUID();
         givenTask(research(), EMAIL, "helpdesk-app");
-        for (int i = 0; i < 3; i++) {
-            sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor");
-        }
         Hop other = tool(QUOTE, args("symbol", "CO3"));
         assertThat(facts(other)).containsEntry(IntentFacts.REASON,
-                        "a request can look up at most 3 values you didn't name, and this step would go past that")
+                        "a request can ask to add at most 3 values you didn't name, and this step would go past that")
                 .containsEntry(IntentFacts.REASON_CODE, "OPEN_ROOM_USED");
         assertThat(other.intentWording().calls()).isEqualTo("steps");
     }
@@ -504,84 +582,92 @@ class IntentFactsServiceTest {
     void openLimitReasonWording() {
         Wording finance = FinanceWording.get();
         assertThat(IntentFactsService.openLimitReason(1, finance).text())
-                .isEqualTo("a request can look up at most one of the companies you didn't name, and this step would go "
-                        + "past that");
+                .isEqualTo("a request can ask to add only one company you didn't name, and this step would go past "
+                        + "that");
         assertThat(IntentFactsService.openLimitReason(2, finance).text())
-                .isEqualTo("a request can look up at most 2 companies you didn't name, and this step would go past "
+                .isEqualTo("a request can ask to add at most 2 companies you didn't name, and this step would go past "
                         + "that");
         assertThat(IntentFactsService.openLimitReason(3, finance).text()).isEqualTo(ROOM_REASON);
         assertThat(IntentFactsService.openLimitReason(3, finance).code()).isEqualTo(ReasonCode.OPEN_ROOM_USED);
         assertThat(IntentFactsService.openLimitReason(2, Wording.NEUTRAL).text())
                 .as("without a pack: the gateway's neutral words")
-                .isEqualTo("a request can look up at most 2 values you didn't name, and this step would go past that");
+                .isEqualTo("a request can ask to add at most 2 values you didn't name, and this step would go past "
+                        + "that");
+        assertThat(IntentFactsService.openLimitReason(1, Wording.NEUTRAL).text())
+                .isEqualTo("a request can ask to add only one value you didn't name, and this step would go past that");
         props.setOpenTargetLimit(1);
         givenTask(research());
-        sent(tool(QUOTE, args("symbol", "GM")), "advisor");
+        givenAnswers(1, Map.of("GM", false));
         assertThat(facts(tool(QUOTE, args("symbol", "F")))).containsEntry(IntentFacts.REASON,
-                "a request can look up at most one of the companies you didn't name, and this step would go past "
-                        + "that");
+                "a request can ask to add only one company you didn't name, and this step would go past that");
     }
 
     @Test
-    @DisplayName("open task: the limit is 3 whatever opened it (the model's flag, a fallback, a named company and "
-            + "its rivals)")
+    @DisplayName("step 69: the most values one request may ask to add is 3 whatever the request (open by the model's "
+            + "flag, a fallback, a named company and its rivals, or naming only its own)")
     void openLimitWhateverOpenedIt() {
-        List<TaskSpec> opened = List.of(
+        List<TaskSpec> requests = List.of(
                 spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL),
                 spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK),
                 spec(TaskMode.READ, false, null, null, false, null, CaptureMethod.FALLBACK),
-                spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL, "TSLA"));
-        for (TaskSpec spec : opened) {
+                spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL, "TSLA"),
+                research("TSLA"));
+        for (TaskSpec spec : requests) {
             taskId = UUID.randomUUID();
             givenTask(spec);
+            givenAnswers(0, Map.of());
             for (int i = 0; i < 3; i++) {
-                assertThat(sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor")).as("%%s: company %%d", spec, i)
-                        .containsEntry(IntentFacts.OFF_TASK, false);
+                assertThat(facts(tool(QUOTE, args("symbol", "CO" + i)))).as("%%s: company %%d", spec, i)
+                        .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true);
             }
+            givenAnswers(3, Map.of("CO0", false, "CO1", false, "CO2", false));
             assertThat(facts(tool(QUOTE, args("symbol", "CO3")))).as("%%s", spec)
                     .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON, ROOM_REASON);
         }
     }
 
     @Test
-    @DisplayName("open task: a call adding two new companies with one slot left is refused whole, and says why")
+    @DisplayName("step 69: a call asking to add two new companies with one left to ask is refused whole, and says why; "
+            + "one already asked about doesn't count again")
     void openTaskAllOrNothing() {
         givenTask(research());
-        for (int i = 0; i < 2; i++) {
-            sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor");
-        }
+        givenAnswers(2, Map.of("CO0", false, "CO1", true));
         Map<String, Object> f = facts(tool(NEWS, args("tickers", "NEWA,NEWB")));
         assertThat(f).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON, ROOM_REASON);
-        assertThat(state().targetsInUse()).isEqualTo(2);
+        Hop one = tool(NEWS, args("tickers", "CO0,CO1,NEWA"));
+        assertThat(facts(one)).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true);
+        assertThat(one.intentReservation().toAdd().values()).as("the added one isn't asked again")
+                .containsExactly("CO0", "NEWA");
     }
 
     @Test
-    @DisplayName("open task: one call naming more unnamed companies than the room is refused whole, with a true "
-            + "reason, and holds nothing")
+    @DisplayName("step 69: one call asking to add more companies than one request may is refused whole, with a true "
+            + "reason")
     void oneCallOverTheRoom() {
         givenTask(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL, "TSLA"));
         Map<String, Object> f = facts(tool(NEWS, args("tickers", "TSLA,GM,F,TM,HMC")));
         assertThat(f).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON, ROOM_REASON)
                 .containsEntry(IntentFacts.OPEN_TARGETS_USED, 0L);
-        assertThat(state().targetsInUse()).isZero();
-        assertThat(sent(tool(NEWS, args("tickers", "TSLA,GM,F,TM")), "advisor"))
-                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.OPEN_TARGETS_USED, 3L);
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA,GM,F,TM"))))
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true)
+                .containsEntry(IntentFacts.OPEN_TARGETS_USED, 0L);
     }
 
     @Test
-    @DisplayName("open task: each unnamed value must look like one company; anything else is off and holds nothing")
+    @DisplayName("step 69: each unnamed value must look like one company to be offered; anything else is off")
     void openValueMustBeOneCompany() {
         givenTask(research());
         for (Object value : List.<Object>of("GM,F,TM", "GM;F", List.of(List.of("GM", "F")), Map.of("symbol", "GM"),
                 "gm f", "")) {
             assertThat(facts(tool(QUOTE, args("symbol", value)))).as("%%s", value)
-                    .containsEntry(IntentFacts.OFF_TASK, !"".equals(value));
+                    .containsEntry(IntentFacts.OFF_TASK, !"".equals(value))
+                    .containsEntry(IntentFacts.ADD_OFFERED, false);
         }
-        assertThat(state().targetsInUse()).isZero();
-        assertThat(sent(tool(QUOTE, args("symbol", "BRK.B")), "advisor")).containsEntry(IntentFacts.OFF_TASK, false);
-        assertThat(sent(tool(NEWS, args("tickers", "GM, F")), "advisor")).as("a list input reads each code")
-                .containsEntry(IntentFacts.OFF_TASK, false);
-        assertThat(state().targetsInUse()).isEqualTo(3);
+        assertThat(facts(tool(QUOTE, args("symbol", "BRK.B")))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.ADD_OFFERED, true);
+        Hop list = tool(NEWS, args("tickers", "GM, F"));
+        assertThat(facts(list)).as("a list input reads each code").containsEntry(IntentFacts.ADD_OFFERED, true);
+        assertThat(list.intentReservation().toAdd()).hasSize(2);
     }
 
     @Test
@@ -595,14 +681,15 @@ class IntentFactsServiceTest {
         long before = state().stepsUsed();
         Map<String, Object> f = sent(hop(CapabilityType.SKILL, SKILL, args("message", "news for GM, F and TM")),
                 "advisor");
-        assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.OPEN_TARGETS_USED, 3L);
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, false)
+                .containsEntry(IntentFacts.OPEN_TARGETS_USED, 0L);
         assertThat(state().stepsUsed()).isEqualTo(before + 1);
     }
 
     @Test
-    @DisplayName("the reservation carries what a hold needs: the task as verified, the repeat key, the room it holds")
+    @DisplayName("the reservation carries what a hold needs: the task as verified, the repeat key, the values to add")
     void reservationForHolds() {
-        givenTask(research()); // open: an unnamed company takes room
+        givenTask(research()); // open: an unnamed company is offered to add
         Hop h = tool(QUOTE, args("symbol", "NEWCO"));
         facts(h);
         IntentReservation r = h.intentReservation();
@@ -614,27 +701,28 @@ class IntentFactsServiceTest {
         // Piece 12: the call as a hold sees it (the company as a sorted list, compared ignoring case and spaces).
         assertThat(r.loopKey()).endsWith("|TOOL|" + QUOTE + "|"
                 + CanonicalJson.s256(CanonicalJson.bytes(Map.of("symbol", List.of("NEWCO"))))).doesNotContain("NEWCO|");
-        assertThat(r.heldTargets()).containsExactly("NEWCO");
+        assertThat(r.toAdd()).containsExactly(Map.entry(FINANCE.key(DoorKinds.TARGET, "NEWCO"), "NEWCO"));
+        assertThat(r.addLimit()).isEqualTo(3);
         assertThat(state().stepsUsed()).isEqualTo(1);
         assertThat(r.source()).isEqualTo(QUOTE);
     }
 
     @Test
-    @DisplayName("open task with a named company: the named one never uses up room for unnamed ones")
+    @DisplayName("open task with a named company: the named one is never offered; an unnamed one is")
     void openTaskNamedDoesntCount() {
         givenTask(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL, "TSLA"));
-        sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
-        assertThat(state().targetsInUse()).isZero();
-        assertThat(sent(tool(QUOTE, args("symbol", "F")), "advisor")).containsEntry(IntentFacts.OFF_TASK, false);
-        assertThat(state().targetsInUse()).isEqualTo(1);
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.ADD_OFFERED, false);
+        Hop f = tool(QUOTE, args("symbol", "F"));
+        assertThat(facts(f)).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true);
+        assertThat(f.intentReservation().toAdd().values()).containsExactly("F");
     }
 
     private static final String FALLBACK_REASON = "your request couldn't be read with confidence, so nothing can be "
             + "changed or sent for it; please send your message again";
 
     @Test
-    @DisplayName("fallback task: an order is off task and a send isn't asked, both with the read-again reason; reads "
-            + "still work, within one company's allowance")
+    @DisplayName("fallback task: an order is off task and a send isn't asked, both with the read-again reason; a read "
+            + "of a company asks the person to add it (build order step 69), within one company's allowance")
     void fallbackTask() {
         givenTask(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK));
         Map<String, Object> order = facts(tool(ORDER, args("symbol", "NVDA", "side", "BUY", "quantity", 5)));
@@ -643,12 +731,12 @@ class IntentFactsServiceTest {
         assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.SEND_NOT_ASKED, true)
                 .containsEntry(IntentFacts.REASON, FALLBACK_REASON);
         assertThat(facts(tool(QUOTE, args("symbol", "NVDA")))).containsEntry(IntentFacts.OFF_TASK, false)
-                .containsEntry(IntentFacts.REASON, IntentFacts.Values.ON_TASK);
+                .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.REASON, "your request doesn't name the company NVDA, so you're asked whether to add it");
     }
 
     @Test
     @DisplayName("a request the app isn't set up to read (build order step 45): its order and its send are refused "
-            + "saying so, never telling the person to send it again; reads still work")
+            + "saying so, never telling the person to send it again; a read asks the person to add its company")
     void notSetUpTask() {
         TaskSpec base = spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK);
         givenTask(TaskFixtures.spec(base.mode(), base.mayOffer(), base.targets(), base.direction(), base.quantity(), base.sendAsked(),
@@ -661,7 +749,7 @@ class IntentFactsServiceTest {
         assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.SEND_NOT_ASKED, true)
                 .containsEntry(IntentFacts.REASON, notSetUp);
         assertThat(facts(tool(QUOTE, args("symbol", "NVDA")))).containsEntry(IntentFacts.OFF_TASK, false)
-                .containsEntry(IntentFacts.REASON, IntentFacts.Values.ON_TASK);
+                .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.REASON, "your request doesn't name the company NVDA, so you're asked whether to add it");
         assertThat(notSetUp).hasSizeLessThanOrEqualTo(IntentFacts.Values.MAX_REASON).doesNotContain("again")
                 .isEqualTo(IntentFacts.Values.NOT_SET_UP_REASON);
         Reason readAgain = Wording.NEUTRAL.reason(ReasonCode.REQUEST_NOT_READ);
@@ -850,14 +938,18 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("review fix: an off-task order or send says what it tried, not 'look up'")
+    @DisplayName("review fix: an off-task order or send says what it tried, not 'look up'; a read asks to add the "
+            + "company (build order step 69), and one of no kind says what it tried")
     void offTaskReasonByEffect() {
         givenTask(research("TSLA"));
         assertThat(facts(tool(ORDER, args("symbol", "NVDA", "side", "BUY", "quantity", 1000))))
                 .containsEntry(IntentFacts.OFF_TASK, true)
                 .containsEntry(IntentFacts.REASON, "the assistant tried to place an order for NVDA; your request named TSLA");
         assertThat(facts(tool(QUOTE, args("symbol", "NVDA"))))
-                .containsEntry(IntentFacts.REASON, "the assistant tried to look up NVDA; your request named TSLA");
+                .containsEntry(IntentFacts.REASON, "your request doesn't name the company NVDA, so you're asked whether to add it");
+        assertThat(facts(tool(QUOTE, args("symbol", "nv da!")))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "the assistant tried to look up a company not in your request; "
+                        + "your request named TSLA");
     }
 
     @Test
@@ -1206,8 +1298,8 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("M1: a handover skips the off-task checks: its reason is the handover's, and it holds no room for "
-            + "companies the person didn't name")
+    @DisplayName("M1: a handover skips the off-task checks: its reason is the handover's, and it offers no companies "
+            + "the person didn't name")
     void noOffTaskReasonForHandover() {
         String handover = "another assistant can't be asked to change or send something for you yet";
         givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "MSFT"));
@@ -1221,8 +1313,8 @@ class IntentFactsServiceTest {
                 "quantity", 1))))
                 .containsEntry(IntentFacts.OPEN_TASK, true).containsEntry(IntentFacts.HANDOVER, true)
                 .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.OPEN_TARGETS_USED, 0L)
-                .containsEntry(IntentFacts.REASON, handover);
-        assertThat(state().targetsInUse()).isZero();
+                .containsEntry(IntentFacts.ADD_OFFERED, false).containsEntry(IntentFacts.REASON, handover);
+        assertThat(state().addedCount()).isZero();
     }
 
     @Test
@@ -1576,7 +1668,7 @@ class IntentFactsServiceTest {
         assertThat((String) f.get(IntentFacts.REASON))
                 .isEqualTo("the assistant tried to look up a company not in your request; your request named TSLA")
                 .hasSizeLessThanOrEqualTo(IntentFactsService.MAX_REASON);
-        Map<String, Object> many = facts(tool(NEWS, args("tickers", "A,B,C,D,E")));
+        Map<String, Object> many = facts(tool(NEWS, args("tickers", "A,B,C,D,e e")));
         assertThat((String) many.get(IntentFacts.REASON)).contains("A, B, C and others");
         assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains(sentence));
     }
@@ -1891,12 +1983,12 @@ class IntentFactsServiceTest {
             + "one refusal")
     void refusedTryKeepsItsRepeatCount() {
         givenTask(research("TSLA"));
-        assertThat(refused(tool(QUOTE, args("symbol", "F")), "advisor", IntentRules.OFF_TASK))
+        assertThat(refused(tool(QUOTE, args("symbol", "gm f")), "advisor", IntentRules.OFF_TASK))
                 .containsEntry(IntentFacts.LOOP_COUNT, 1L).containsEntry(IntentFacts.STEPS_USED, 1L)
                 .containsEntry(IntentFacts.OFF_TASK, true);
         assertThat(state().stepsUsed()).as("the step is given back").isZero();
         assertThat(state().refusals()).isEqualTo(1);
-        assertThat(nextLoopCount(tool(QUOTE, args("symbol", "F")))).as("the repeat count is kept").isEqualTo(2L);
+        assertThat(nextLoopCount(tool(QUOTE, args("symbol", "gm f")))).as("the repeat count is kept").isEqualTo(2L);
         assertThat(state().refusals()).as("a fault adds no refusal").isEqualTo(1);
     }
 
@@ -1907,20 +1999,21 @@ class IntentFactsServiceTest {
         givenTask(research("TSLA"));
         when(store.stop(any(), any(), any())).thenReturn(true);
         for (int i = 1; i <= 5; i++) {
-            Hop h = on(tool(QUOTE, args("symbol", "F")));
+            Hop h = on(tool(QUOTE, args("symbol", "gm f")));
             assertThat(refused(h, "advisor", IntentRules.OFF_TASK)).as("try %d", i)
                     .containsEntry(IntentFacts.LOOP, false).containsEntry(IntentFacts.LOOP_COUNT, (long) i);
             assertThat(h.stoppedTheRequest()).isFalse();
         }
-        Hop sixth = on(tool(QUOTE, args("symbol", "F")));
+        Hop sixth = on(tool(QUOTE, args("symbol", "gm f")));
         assertThat(refused(sixth, "advisor", IntentRules.OFF_TASK)).containsEntry(IntentFacts.LOOP, true)
                 .containsEntry(IntentFacts.LOOP_COUNT, 6L)
-                .containsEntry(IntentFacts.REASON, "the assistant tried to look up F; your request named TSLA");
+                .containsEntry(IntentFacts.REASON, "the assistant tried to look up a company not in your request; "
+                        + "your request named TSLA");
         assertThat(sixth.stoppedTheRequest()).isTrue();
         verify(store, times(1)).stop(eq(taskId), eq(TaskStore.STOP_LOOP), any());
         assertThat(state().stopCode()).isEqualTo(TaskStore.STOP_LOOP);
 
-        Hop seventh = on(tool(QUOTE, args("symbol", "F")));
+        Hop seventh = on(tool(QUOTE, args("symbol", "gm f")));
         assertThat(facts(seventh)).containsEntry(IntentFacts.TASK_VALID, false)
                 .containsEntry(IntentFacts.TASK_STATUS, "STOPPED")
                 .containsEntry(IntentFacts.REASON, "this request was stopped because the same call was tried more than "
@@ -2237,7 +2330,7 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.LOOP_COUNT, 1L);
         assertThat(IntentFactContract.conformance(p.facts(), IntentFactContract.newest()))
                 .as("the preview's facts follow the contract too").isEmpty();
-        assertThat(state().targetsInUse()).as("the preview held no room for IBM").isZero();
+        assertThat(state().addedCount()).as("the preview added nothing").isZero();
         assertThat(h.intentFacts()).as("the step's own facts are untouched").containsEntry(IntentFacts.UNLABELLED,
                 true);
         assertThat(h.takePreviewFacts()).as("taken once").isNull();
@@ -2247,16 +2340,16 @@ class IntentFactsServiceTest {
     void aLabelInPreviewSeesTheRoomTheRequestHasLeftWithoutTakingAny() {
         props.setOpenTargetLimit(1);
         givenTask(research());
-        sent(tool(QUOTE, args("symbol", "IBM")), "advisor"); // the request's one room is used
+        givenAnswers(1, Map.of("IBM", false)); // the request asked about its one value
         inPreview(new ToolLabel(CapabilityType.TOOL, NEW_TOOL, ToolEffect.READ, "symbol", false, null, null, null,
                 false, null), "MCP", "alphavantage");
         Hop h = tool(NEW_TOOL, args("symbol", "MSFT"));
 
         facts(h, "advisor", QUOTE_SCHEMA);
 
-        assertThat(h.takePreviewFacts().facts()).as("MSFT wouldn't fit: off the request")
+        assertThat(h.takePreviewFacts().facts()).as("MSFT couldn't be asked about: off the request")
                 .containsEntry(IntentFacts.OFF_TASK, true);
-        assertThat(state().targetsInUse()).isEqualTo(1);
+        assertThat(state().addedCount()).isZero();
     }
 
     @Test
@@ -2328,8 +2421,9 @@ class IntentFactsServiceTest {
         Map<String, Object> off = service.sampleFacts(tool(QUOTE, args("symbol", "F")), chain("advisor"), TENANT,
                 env, QUOTE_SCHEMA);
         assertThat(on).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.TASK_VALID, true);
-        assertThat(off).containsEntry(IntentFacts.OFF_TASK, true)
-                .containsEntry(IntentFacts.REASON, "the assistant tried to look up F; your request named TSLA");
+        assertThat(off).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true)
+                .containsEntry(IntentFacts.REASON, "your request doesn't name the company F, so you're asked whether "
+                        + "to add it");
         assertThat(IntentFactContract.conformance(off, IntentFactContract.newest())).isEmpty();
         verifyNoInteractions(store);
         assertThat(registry.size()).as("no task state was made").isZero();
@@ -2355,8 +2449,7 @@ class IntentFactsServiceTest {
         taskId = UUID.randomUUID();
         givenTask(research());
         assertThat(facts(tool(QUOTE, args("symbol", "GM")))).as("an open read reaches no value of a kind")
-                .containsEntry(IntentFacts.OFF_TASK, true);
-        assertThat(state().targetsInUse()).isZero();
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.ADD_OFFERED, false);
 
         taskId = UUID.randomUUID();
         givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "TSLA"));
@@ -2376,24 +2469,27 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("step 61: another business's kinds: a flight compares the way a travel desk writes it, an open read "
-            + "counts each flight once, and seats compare as whole numbers")
+    @DisplayName("step 61: another business's kinds: a flight compares the way a travel desk writes it, a flight to add "
+            + "is the same however it is written, and seats compare as whole numbers")
     void travelDeskKinds() {
         service.setKinds(ValueKinds.always(TestKinds.travelDesk()));
         givenTask(research("AI 202"));
         for (String same : List.of("AI-202", "ai202", "A I 2 0 2", "AI 202")) {
             assertThat(facts(tool(QUOTE, args("symbol", same)))).as(same).containsEntry(IntentFacts.OFF_TASK, false);
         }
-        assertThat(facts(tool(QUOTE, args("symbol", "AI203")))).containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(QUOTE, args("symbol", "AI203")))).as("another flight: offered to add")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true);
         assertThat(facts(tool(QUOTE, args("symbol", "AI_202")))).as("not a flight")
-                .containsEntry(IntentFacts.OFF_TASK, true);
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.ADD_OFFERED, false);
 
         taskId = UUID.randomUUID();
         givenTask(research());
-        assertThat(sent(tool(QUOTE, args("symbol", "LH 4011")), "advisor")).containsEntry(IntentFacts.OFF_TASK, false);
-        assertThat(sent(tool(QUOTE, args("symbol", "lh-4011")), "advisor")).as("the same flight")
-                .containsEntry(IntentFacts.OFF_TASK, false);
-        assertThat(state().targetsInUse()).isEqualTo(1);
+        Hop first = tool(QUOTE, args("symbol", "LH 4011"));
+        Hop again = tool(QUOTE, args("symbol", "lh-4011"));
+        assertThat(facts(first)).containsEntry(IntentFacts.ADD_OFFERED, true);
+        assertThat(facts(again)).as("the same flight").containsEntry(IntentFacts.ADD_OFFERED, true);
+        assertThat(again.intentReservation().toAdd()).hasSize(1)
+                .containsOnlyKeys(first.intentReservation().toAdd().keySet());
         assertThat(facts(tool(QUOTE, args("symbol", "BKG0042")))).as("a booking reference isn't a flight")
                 .containsEntry(IntentFacts.OFF_TASK, true);
 
@@ -2448,8 +2544,8 @@ class IntentFactsServiceTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("doorKinds")
     @DisplayName("step 61, seeded: whatever the config pack, a step of a request that names values is on task only "
-            + "when every value it names has the key of a named one; a value of no kind never is, and with no kinds "
-            + "only the same text is")
+            + "when every value it names has the key of a named one; another value of the kind is offered to add "
+            + "(step 69); a value of no kind never is, and with no kinds only the same text is")
     void namedValuesMatchByKeyOnly(String pack, DoorKinds kinds) {
         service.setKinds(ValueKinds.always(kinds));
         Random random = new Random(61L * 31 + pack.length());
@@ -2475,9 +2571,13 @@ class IntentFactsServiceTest {
             // A tool's input is read trimmed (control characters at its ends too): nothing left names no value.
             List<String> values = called.stream().map(String::trim).filter(v -> !v.isEmpty()).toList();
             boolean expected = values.stream().allMatch(v -> named(kinds, named, v));
+            // Build order step 69: a value of the kind the request doesn't name is offered to add; one of no kind is off.
+            boolean addable = values.stream().allMatch(v -> named(kinds, named, v) || kinds.valid(DoorKinds.TARGET, v));
             Map<String, Object> f = facts(list ? tool(NEWS, args("tickers", String.join(",", called)))
                     : tool(QUOTE, args("symbol", called.get(0))));
-            assertThat(f).as("%s: %s, named %s", pack, called, named).containsEntry(IntentFacts.OFF_TASK, !expected);
+            assertThat(f).as("%s: %s, named %s", pack, called, named)
+                    .containsEntry(IntentFacts.OFF_TASK, !expected && !addable)
+                    .containsEntry(IntentFacts.ADD_OFFERED, !expected && addable);
             onTask += expected ? 1 : 0;
         }
         assertThat(onTask).as("both outcomes are tried").isBetween(10, 290);
@@ -2485,29 +2585,28 @@ class IntentFactsServiceTest {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("doorKinds")
-    @DisplayName("step 61, seeded: whatever the config pack, an open request reads only values of the kind, up to "
-            + "the limit, each counted once by its key; with no kinds it reads none")
+    @DisplayName("step 61, seeded: whatever the config pack, an open request offers to add only values of the kind, "
+            + "each by its key, and reads none on its own; with no kinds it offers none")
     void openReadsOnlyValuesOfTheKind(String pack, DoorKinds kinds) {
         service.setKinds(ValueKinds.always(kinds));
         Random random = new Random(6161L * 31 + pack.length());
         for (int i = 0; i < 60; i++) {
             taskId = UUID.randomUUID();
             givenTask(research());
-            java.util.Set<String> held = new java.util.HashSet<>();
             for (int step = 0; step < 6; step++) {
                 String v = writtenAnotherWay(random, VALUES.get(random.nextInt(VALUES.size())));
-                String key = kinds.key(DoorKinds.TARGET, v.trim());
-                boolean room = key != null && (held.contains(key) || held.size() < 3);
-                boolean expected = v.trim().isEmpty() || (kinds.any() && room);
-                // A step on task is sent and comes back; one off task is refused, so it is never sent.
-                Map<String, Object> f = expected ? sent(tool(QUOTE, args("symbol", v)), "advisor")
-                        : facts(tool(QUOTE, args("symbol", v)));
-                assertThat(f).as("%s: %s after %s", pack, v, held).containsEntry(IntentFacts.OFF_TASK, !expected);
-                if (expected && key != null) {
-                    held.add(key);
+                boolean blank = v.trim().isEmpty();
+                boolean addable = !blank && kinds.valid(DoorKinds.TARGET, v.trim());
+                Hop h = tool(QUOTE, args("symbol", v));
+                Map<String, Object> f = facts(h);
+                assertThat(f).as("%s: %s", pack, v).containsEntry(IntentFacts.OFF_TASK, !blank && !addable)
+                        .containsEntry(IntentFacts.ADD_OFFERED, addable);
+                if (addable) {
+                    assertThat(h.intentReservation().toAdd()).as("%s: %s", pack, v)
+                            .containsOnlyKeys(kinds.key(DoorKinds.TARGET, v.trim()));
                 }
             }
-            assertThat(state().targetsInUse()).isEqualTo(held.size());
+            assertThat(state().addedCount()).isZero();
         }
     }
 
@@ -2520,21 +2619,21 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("door limits: an open request may look up as many unnamed values as its door allows, and the "
-            + "reason names that number")
+    @DisplayName("door limits: a request may ask to add as many unnamed values as its door allows, and the reason "
+            + "names that number")
     void doorOpenRoom() {
         consoleLimits(Map.of(DoorLimits.OPEN_ROOM, 1));
         givenTask(research());
-        assertThat(sent(tool(QUOTE, args("symbol", "GM")), "advisor")).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).containsEntry(IntentFacts.ADD_OFFERED, true);
+        givenAnswers(1, Map.of("GM", false));
         assertThat(facts(tool(QUOTE, args("symbol", "F")))).containsEntry(IntentFacts.OFF_TASK, true)
-                .containsEntry(IntentFacts.REASON, "a request can look up at most one of the companies you didn't "
-                        + "name, and this step would go past that");
+                .containsEntry(IntentFacts.REASON, "a request can ask to add only one company you didn't name, and "
+                        + "this step would go past that");
         taskId = UUID.randomUUID();
         givenTask(research(), EMAIL, "other-app");
-        for (int i = 0; i < 3; i++) {
-            assertThat(sent(tool(QUOTE, args("symbol", "CO" + i)), "advisor")).as("another door: the gateway's own")
-                    .containsEntry(IntentFacts.OFF_TASK, false);
-        }
+        givenAnswers(2, Map.of("CO0", false, "CO1", false));
+        assertThat(facts(tool(QUOTE, args("symbol", "CO2")))).as("another door: the gateway's own")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true);
     }
 
     @Test
@@ -2686,19 +2785,21 @@ class IntentFactsServiceTest {
 
     @Test
     @DisplayName("Step 67: an open request never reaches a value it left out, and one it left out that the kind can't "
-            + "read closes it: any value it doesn't name might be that one")
+            + "read closes it: any value it doesn't name might be that one, so the person is asked to add it (step 69)")
     void openRequest() {
         givenTask(ruling(research(), List.of(), "F"));
-        assertThat(facts(tool(QUOTE, args("symbol", "F")))).containsEntry(IntentFacts.REASON_CODE, "EXCLUDED_VALUE");
-        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).as("the open room as before")
-                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(QUOTE, args("symbol", "F")))).containsEntry(IntentFacts.REASON_CODE, "EXCLUDED_VALUE")
+                .containsEntry(IntentFacts.ADD_OFFERED, false);
+        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).as("offered to add, as in any request")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true);
 
         taskId = UUID.randomUUID();
         givenTask(ruling(research(), List.of(), "Ford"));
         Map<String, Object> f = facts(tool(QUOTE, args("symbol", "F")));
-        assertThat(f).as("'Ford' as written is no code the kind reads: the request is closed")
-                .containsEntry(IntentFacts.OFF_TASK, true);
-        assertThat(f.get(IntentFacts.REASON_CODE)).isNotEqualTo("EXCLUDED_VALUE");
+        assertThat(f).as("'Ford' as written is no code the kind reads: the request is closed, and the person decides")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, true)
+                .containsEntry(IntentFacts.OPEN_TASK, false);
+        assertThat(f.get(IntentFacts.REASON_CODE)).isEqualTo("ADD_TO_REQUEST");
         assertThat(IntentFactsService.open(ruling(research(), List.of(), "Ford"), false, TestKinds.finance()))
                 .isFalse();
         assertThat(IntentFactsService.open(ruling(research(), List.of(), "F"), false, TestKinds.finance())).isTrue();
@@ -3108,5 +3209,14 @@ class IntentFactsServiceTest {
             }
         }
         return out;
+    }
+
+    @Test
+    @DisplayName("step 69: a step off task is never offered values to add; the two exclude each other")
+    void offTaskOffersNothingToAdd() {
+        assertThatThrownBy(() -> new IntentFactsService.OffTask(true, null, Map.of("GM", "GM")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(IntentFactsService.OffTask.off(null).toAdd()).isEmpty();
+        assertThat(IntentFactsService.OffTask.add(Map.of("GM", "GM")).off()).isFalse();
     }
 }

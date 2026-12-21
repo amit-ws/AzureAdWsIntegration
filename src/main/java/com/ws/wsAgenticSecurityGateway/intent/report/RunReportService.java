@@ -18,6 +18,8 @@ import com.ws.wsAgenticSecurityGateway.audit.entity.PdpAuditLog;
 import com.ws.wsAgenticSecurityGateway.audit.repository.GatewayAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.audit.repository.PdpAuditLogRepository;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
+import com.ws.wsAgenticSecurityGateway.audit.service.RecordInputs;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunRepository;
@@ -420,6 +422,7 @@ public class RunReportService {
         totals.put("refusedAtDoor", gateway.values().stream().filter(r -> DoorRefusalSteps.isRefusedStep(
                 r.getEventType(), r.getProtocolMethod(), r.getErrorCode())).count());
         out.put("counts", totals);
+        out.put("grants", grants(byRun)); // values the person added, or chose not to (build order step 69)
 
         Set<String> processed = processed(tenant, steps);
         Map<String, List<Map<String, Object>>> previewed = previewed(tenant, steps);
@@ -866,11 +869,46 @@ public class RunReportService {
                     }
                 });
         for (RunSteps.Step step : steps) {
-            if (step.holdId() != null && byCard.containsKey(step.holdId())) {
+            if (RunSteps.waitsOnAdds(step)) {
+                RunSteps.addAnswered(step, byCard); // one card per value it waits on (build order step 69)
+            } else if (step.holdId() != null && byCard.containsKey(step.holdId())) {
                 RunSteps.answered(step, byCard.get(step.holdId()));
             }
         }
     }
+
+    /**
+     * The person's answers in this run about values to add to the request (build order step 69), oldest first: when,
+     * the card's reference, whether they added the value, and the value itself hidden, with its match (step 58), so an
+     * admin can tell which value it was by its match without seeing it.
+     */
+    List<Map<String, Object>> grants(List<GatewayAuditLog> byRun) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        byRun.stream().filter(r -> r.getEventType() == AuditEventType.INTENT_HOLD_ANSWERED
+                        && r.getRequestPayload() != null && r.getRequestPayload().isObject()
+                        && HoldKind.ADD.name().equals(r.getRequestPayload().path("kind").asText("")))
+                .sorted(Comparator.comparing(GatewayAuditLog::getTimestamp,
+                        Comparator.nullsFirst(Comparator.naturalOrder())))
+                .forEach(r -> {
+                    JsonNode p = r.getRequestPayload();
+                    String id = p.path("holdId").isTextual() ? p.get("holdId").asText() : null;
+                    boolean added = "APPROVE".equals(p.path("answer").asText(""));
+                    JsonNode marker = p.get("value");
+                    Map<String, Object> g = new LinkedHashMap<>();
+                    g.put("at", r.getTimestamp() != null ? instant(r.getTimestamp()).toString() : null);
+                    g.put("ref", id != null && GRANT_REF.matcher(id).matches() ? id.substring(0, 8) : null);
+                    g.put("added", added);
+                    g.put("label", added ? RunTexts.GRANT_ADDED : RunTexts.GRANT_NOT_ADDED);
+                    g.put("value", marker != null && marker.isObject() ? StepKeyValues.words(marker) : null);
+                    JsonNode match = marker != null ? marker.get(RecordInputs.MATCH) : null;
+                    g.put("match", match != null && match.isTextual() ? match.asText() : null);
+                    out.add(g);
+                });
+        return out;
+    }
+
+    private static final java.util.regex.Pattern GRANT_REF =
+            java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]{7,63}");
 
     private static Map<String, Object> counts(List<RunSteps.Step> steps) {
         Map<String, Object> n = new LinkedHashMap<>();

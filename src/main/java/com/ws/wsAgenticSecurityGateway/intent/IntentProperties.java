@@ -93,9 +93,9 @@ public class IntentProperties {
     private int refusalCap = 50;
 
     /**
-     * Open request (it reaches past what the person named, such as "its rivals", or it couldn't be read): at most this
-     * many targets the person didn't name may be looked up. From 1 to 3, until a card lets the person add more. The
-     * gateway's own, which each door's config pack may lower (build order step 62).
+     * The most values one request may ask the person to add (build order step 69): a read of a value the request
+     * doesn't name asks the person, on the request's "Add these?" card, and past this many it is refused. From 1 to 3.
+     * The gateway's own, which each door's config pack may lower (build order step 62).
      */
     private int openTargetLimit = 3;
 

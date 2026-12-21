@@ -142,7 +142,8 @@ public class ApprovalQueueService {
         Map<String, Object> card = described(h, env, names);
         // The card's stored reason isn't sent: it's written to the person, and the card's kind already says it.
         card.put("inputs", inputNames(check, row));
-        card.put("signals", signals(env.flags(), h.kind() == HoldKind.BUDGET));
+        // A value to add raises the allowance, so it never says the allowance was used (build order step 69).
+        card.put("signals", signals(env.flags(), h.kind() != HoldKind.CALL));
         Instant heldAt = Instant.ofEpochSecond(env.iat());
         Instant expiresAt = Instant.ofEpochSecond(env.exp());
         card.put("heldAt", heldAt.toString());
@@ -177,7 +178,7 @@ public class ApprovalQueueService {
         Map<String, Object> card = new LinkedHashMap<>();
         card.put("id", h.id().toString());
         card.put("ref", ApprovalService.ref(h.id()));
-        card.put("kind", h.kind() == HoldKind.BUDGET ? "continue" : "action");
+        card.put("kind", ApprovalService.kindWord(h.kind()));
         card.put("card", cardLabel(h.card()));
         Person person = names.person(env.owner() != null ? env.owner().sub() : null);
         card.put("person", person.name());
@@ -288,14 +289,36 @@ public class ApprovalQueueService {
     static String statusMessage(StoredHold h, Instant now) {
         boolean question = h.kind() == HoldKind.BUDGET;
         boolean noCall = h.envelope() != null && h.envelope().call() == null;
+        if (h.kind() == HoldKind.ADD) {
+            return addStatusMessage(h, now);
+        }
         return switch (h.status()) {
             case PENDING -> h.pendingAt(now) ? "Waiting for the person." : "Nobody answered in time.";
+            case APPROVED -> "Approved.";
             case EXECUTING -> "Approved and running now.";
             case DONE -> question && noCall ? "The person continued the request." : "Approved; it ran once.";
             case FAILED -> question ? "The person continued, but the step that was waiting didn't go through."
                     : "Approved, but it didn't go through.";
             case OUTCOME_UNKNOWN -> "Approved; whether it ran is unknown. It won't run again.";
             case REJECTED -> "The person declined it.";
+            case EXPIRED -> "Nobody answered in time.";
+            case CANCELLED -> h.withdrawnForIntentOff()
+                    ? "Withdrawn: its request took a step while task checks were off."
+                    : StopCause.adminCard(StopCause.ofCard(h.statusReason()));
+        };
+    }
+
+    /** Where a value to add stands (build order step 69), for an admin: never the value. */
+    static String addStatusMessage(StoredHold h, Instant now) {
+        return switch (h.status()) {
+            case PENDING -> h.pendingAt(now) ? "Waiting for the person." : "Nobody answered in time.";
+            case APPROVED -> "The person added it to the request.";
+            case EXECUTING -> "The person added it; the step waiting on it is running now.";
+            case DONE -> "The person added it; the step waiting on it ran once.";
+            case FAILED -> "The person added it, but the step waiting on it didn't go through.";
+            case OUTCOME_UNKNOWN -> "The person added it; whether the step waiting on it ran is unknown. It won't run "
+                    + "again.";
+            case REJECTED -> "The person chose not to add it.";
             case EXPIRED -> "Nobody answered in time.";
             case CANCELLED -> h.withdrawnForIntentOff()
                     ? "Withdrawn: its request took a step while task checks were off."

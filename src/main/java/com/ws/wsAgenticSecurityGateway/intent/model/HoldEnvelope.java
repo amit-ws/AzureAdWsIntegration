@@ -11,20 +11,22 @@ import java.util.List;
  * <p>It deliberately holds no counts. When piece 9 runs an approved call it re-checks the call from scratch (fresh
  * task check, fresh facts), and that re-check reserves the step, the repeat count and any company room again.
  *
- * @param v          format version: 2 since build order step 35 (a hold records the label it was checked with); 1
- *                   before, readable but with no label recorded
+ * @param v          format version: 3 since build order step 69 (a hold may be a value to add); 2 since build order
+ *                   step 35 (a hold records the label it was checked with); 1 before, readable but with no label
+ *                   recorded
  * @param id         the hold id
  * @param tenant     the task's tenant
  * @param task       the task the hold belongs to, as verified when the step was decided
  * @param owner      the person who owns the task (the only one who may answer it)
- * @param kind       CALL or BUDGET
+ * @param kind       CALL, BUDGET or ADD
  * @param card       the card shown to the person
  * @param asks       every reason to ask that was true for this step, in card order
  * @param askedBy    the ids of the approval rules that asked, sorted (the rules a re-check may ask again)
  * @param reason     why the person is asked, in plain words with no values (from the card's reason)
  * @param capability what was called
  * @param actor      who called it (the first requester)
- * @param call       the held call's keyed fingerprints, or null when no call is held
+ * @param call       the held call's keyed fingerprints, or null when no call is held; an ADD hold's call has no
+ *                   identity ({@code mac} is null), only the fingerprints of its encrypted copies
  * @param flags      what the approval card must show (outside content read, fallback, over the allowance, a broken
  *                   label) and the step's effect
  * @param label      the label the step was checked with (its id and version), or null when no label applied to it;
@@ -32,6 +34,9 @@ import java.util.List;
  * @param retypeArg  the input the person must re-type when flagged (an order's quantity, a send's recipient), or null
  * @param correlationId the held step's correlation id (joins its decision records), or null
  * @param traceId    the held step's trace id (for the run's records), or null
+ * @param add        for an ADD hold, the value to add (by its keyed identity in the request and the fingerprint of its
+ *                   encrypted copy) and the values its waiting call needs; null for every other hold (and in formats 1
+ *                   and 2)
  * @param iat        created, epoch seconds
  * @param exp        expires, epoch seconds
  */
@@ -54,6 +59,7 @@ public record HoldEnvelope(
         String retypeArg,
         String correlationId,
         String traceId,
+        Add add,
         long iat,
         long exp) {
 
@@ -94,5 +100,17 @@ public record HoldEnvelope(
      * @param version the label's version when the step was checked
      */
     public record Label(String id, int version) {
+    }
+
+    /**
+     * The value an ADD hold asks to add to its request (build order step 69). Never the value itself: it is stored
+     * encrypted beside the hold.
+     *
+     * @param key      the value's keyed identity within its request (one ADD hold per value per request)
+     * @param valueMac the fingerprint binding the encrypted value to this hold
+     * @param needs    when the hold carries a waiting call: the identities of every value that call needs, this one
+     *                 among them, sorted (it runs once all of them are added); empty otherwise
+     */
+    public record Add(String key, String valueMac, List<String> needs) {
     }
 }

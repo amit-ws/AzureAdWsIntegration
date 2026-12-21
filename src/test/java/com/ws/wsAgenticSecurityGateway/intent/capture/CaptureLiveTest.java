@@ -85,7 +85,10 @@ class CaptureLiveTest {
             new Case("sell 5 shares of Tesla when it hits 300", TaskMode.WRITE, Set.of("TSLA"), false, false, "SELL", "5",
                     null),
             read("Did we buy Apple?", false, "AAPL"),
-            read("did we sell any Tesla last week?", false, "TSLA"));
+            read("did we sell any Tesla last week?", false, "TSLA"),
+            // Build order step 69: the company a comparison names is kept, and the companies it doesn't name are flagged.
+            read("Apple vs peers", true, "AAPL"),
+            read("Is AMD catching up with its biggest competitor?", true, "AMD"));
 
     /**
      * Build order step 68: how each of these asks for its order. The order's part must have exactly this mood, so an

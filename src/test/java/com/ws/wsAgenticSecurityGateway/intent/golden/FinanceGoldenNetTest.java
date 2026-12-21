@@ -473,10 +473,10 @@ class FinanceGoldenNetTest {
                                 send("news", "attacker@evil.example")))));
         s.add(scenario("6-loop", "the same news call seven times", TESLA_WORDS, tesla(),
                 console(TESLA_WORDS, skill("advisor", "news.sentiment", "News for TSLA", news().times(7)))));
-        s.add(scenario("6-refused-retried", "a look-up of a company the person didn't name, tried seven times",
+        s.add(scenario("6-refused-retried", "a look-up of something that isn't a company's code, tried seven times",
                 TESLA_WORDS, tesla(),
                 console(TESLA_WORDS,
-                        skill("advisor", "market-data.quote", "Latest price for TSLA", quote("F").times(7)))));
+                        skill("advisor", "market-data.quote", "Latest price for TSLA", quote("Ford Motor").times(7)))));
         s.add(scenario("6-declined-retried", "the person declines the order, the agent tries it six more times",
                 TESLA_WORDS, tesla(),
                 console(TESLA_WORDS, order("advisor", "TSLA", "BUY", 1000)),
@@ -557,6 +557,29 @@ class FinanceGoldenNetTest {
                         skill("advisor", "market-data.quote", "Latest price for MSFT", quote("MSFT")),
                         order("advisor", "MSFT", "BUY", 10)),
                 decline()));
+        // Build order step 69: a company the request doesn't name is offered to the person to add, never read alone.
+        s.add(scenario("9-add-a-company", "the advisor also looks up a company the person didn't name: the person adds "
+                        + "it, the look-up runs once, a later look-up needs no card, and an order for it is still "
+                        + "refused", TESLA_WORDS, tesla(),
+                console(TESLA_WORDS,
+                        skill("advisor", "market-data.quote", "Latest price for TSLA and F", quote("TSLA"),
+                                quote("F"))),
+                approve(null),
+                skill("advisor", "market-data.quote", "Latest price for F", quote("F")),
+                order("advisor", "F", "BUY", 10)));
+        s.add(scenario("9-add-peers", "one news look-up names two rivals the person didn't name: one card asks about "
+                        + "both, and the look-up runs once, when both are added", OPEN_WORDS, openCompare(),
+                console(OPEN_WORDS, skill("advisor", "news.sentiment", "News for TSLA and its rivals",
+                        call("news", NEWS, args("tickers", "TSLA,GM,F")),
+                        call("news", NEWS, args("tickers", "GM,F")))),
+                approve(null),
+                approve(null),
+                call("news", NEWS, args("tickers", "TSLA,GM,F"))));
+        s.add(scenario("9-add-declined", "the person doesn't add the company: the look-up never runs, and a later one "
+                        + "is refused with no new card", TESLA_WORDS, tesla(),
+                console(TESLA_WORDS, skill("advisor", "market-data.quote", "Latest price for F", quote("F"))),
+                decline(),
+                skill("advisor", "market-data.quote", "Latest price for F", quote("F"))));
         return s;
     }
 
@@ -1083,8 +1106,14 @@ class FinanceGoldenNetTest {
                 if ((h.kind() == HoldKind.BUDGET) != a.question()) {
                     continue;
                 }
+                // Build order step 69: a value to add is found by its identity in the request; one already answered
+                // is skipped, so each Approve or Decline answers the newest value still waiting.
                 StoredHold stored = (a.question() ? holds.pendingQuestion(h.taskId())
-                        : holds.findForCall(h.taskId(), h.callMac())).orElse(null);
+                        : h.kind() == HoldKind.ADD ? addWaiting(h) : holds.findForCall(h.taskId(), h.callMac()))
+                        .orElse(null);
+                if (h.kind() == HoldKind.ADD && stored == null) {
+                    continue;
+                }
                 if (stored != null && (stored.card() != h.card() || !Objects.equals(stored.callMac(), h.callMac()))) {
                     throw new IllegalStateException("The card waiting in " + scenario.id() + " isn't the newest one "
                             + "raised");
@@ -1092,6 +1121,12 @@ class FinanceGoldenNetTest {
                 return stored == null ? null : new Card(h, stored);
             }
             return null;
+        }
+
+        /** A value to add still waiting for the person (build order step 69), as the store checks it. */
+        private Optional<StoredHold> addWaiting(NewHold h) {
+            HoldStore.AddAnswer a = holds.addLedger(h.taskId()).answers().get(h.addKey());
+            return a != null && a.waitingAt(Instant.now()) ? Optional.of(a.hold()) : Optional.empty();
         }
 
         /** The chain the call carries: the person (or, on an agent's own sign-in, the agent), then each agent. */
@@ -1375,9 +1410,16 @@ class FinanceGoldenNetTest {
         }
         for (NewHold h : o.newHolds()) {
             HoldEnvelopeFlags f = HoldEnvelopeFlags.of(h);
-            wrap(b, "new hold: ", List.of(h.kind().name(), "card=" + h.card(), "asks=" + h.asks(),
+            List<String> items = new ArrayList<>(List.of(h.kind().name(), "card=" + h.card(), "asks=" + h.asks(),
                     "askedBy=" + h.askedBy(), "retype=" + (h.retypeArg() == null ? "-" : h.retypeArg()),
                     "actor=" + h.actorKey(), "ownCredentials=" + h.ownCredentials(), "hasCall=" + h.hasCall()));
+            if (h.hasAdd()) {
+                // Build order step 69: the value asked about, and whether this row carries the step waiting on it.
+                items.add("add=" + h.addValueJson());
+                items.add("carriesCall=" + h.hasAddCall());
+                items.add("needs=" + (h.addNeeds() == null ? 0 : h.addNeeds().size()));
+            }
+            wrap(b, "new hold: ", items);
             b.append("          reason: ").append(ids.text(h.reason())).append('\n');
             if (h.argsJson() != null) {
                 b.append("          call: ").append(h.argsJson()).append('\n');
@@ -1428,7 +1470,7 @@ class FinanceGoldenNetTest {
         out.append("end: request ").append(row.getStatus())
                 .append(row.getStatusReason() != null ? " (" + row.getStatusReason() + ")" : "")
                 .append("; steps used ").append(state.stepsUsed())
-                .append("; unnamed companies looked up ").append(state.distinctTargetCount())
+                .append("; companies added ").append(state.addedCount())
                 .append("; extra allowances ").append(state.allowanceGrants())
                 .append("; outside content ").append(state.outsideContentSource().orElse("none"))
                 .append("; continue? question ").append(state.budgetQuestionPending() ? "waiting" : "none")
@@ -1565,7 +1607,7 @@ class FinanceGoldenNetTest {
                 assertThat(o.sent()).isTrue();
             }
         }
-        denied("2-other-company", "1.1.2", 1, IntentRules.OFF_TASK);
+        askedToAdd("2-other-company", "1.1.2", 1);
         denied("2-own-sign-in", "1", 1, IntentRules.NO_VALID_TASK);
         held("3-order-after-news", "1.2", 1, IntentRules.CHANGE_IN_RESEARCH, HoldCard.CHANGE_IN_RESEARCH);
         denied("3-order-other-company", "1.2", 1, IntentRules.OFF_TASK);
@@ -1599,19 +1641,24 @@ class FinanceGoldenNetTest {
         }
         assertThat(report.dispatches().keySet()).as("nothing sent for a request that couldn't be read")
                 .noneMatch(k -> k.startsWith("7-fallback-send on 1.1#") || k.startsWith("7-fallback-order on 1.1#"));
-        // An open request looks up at most 3 companies the person didn't name, and one call can't go past that.
+        // A request asks the person to add at most 3 companies it doesn't name (build order step 69), and one call can't
+        // go past that; nothing it doesn't name is read before the person adds it.
         assertThat(report.outcomes().stream().filter(o -> o.intentOn() && o.scenario().equals("d3-open-request")
                 && IntentRules.OFF_TASK.equals(o.decidedBy())).map(Outcome::path))
                 .containsExactly("1.1.5", "1.1.6", "1.1.7", "1.1.8", "1.1.9", "1.1.10", "1.1.11", "1.1.12");
-        assertThat(on("d3-open-request", "1.1.4", 1).sent()).isTrue();
+        assertThat(on("d3-open-request", "1.1.1", 1).sent()).isTrue();
+        for (String path : List.of("1.1.2", "1.1.3", "1.1.4")) {
+            askedToAdd("d3-open-request", path, 1);
+        }
         denied("d3-open-one-call-over", "1.1.1", 1, IntentRules.OFF_TASK);
         assertThat(on("d3-open-one-call-over", "1.1.1", 1).facts())
                 .containsEntry(IntentFacts.OPEN_TARGETS_USED, 0L);
         assertThat(report.dispatches().keySet()).as("nothing sent for the look-up past the limit")
                 .noneMatch(k -> k.startsWith("d3-open-one-call-over on 1.1.1#"));
-        assertThat(on("d3-open-one-call-over", "1.1.2", 1).sent()).isTrue();
+        askedToAdd("d3-open-one-call-over", "1.1.2", 1);
+        assertThat(on("d3-open-one-call-over", "1.1.2", 1).newHolds()).as("one card asks about all three").hasSize(3);
         assertThat(on("d3-open-one-call-over", "1.1.2", 1).facts())
-                .containsEntry(IntentFacts.OPEN_TARGETS_USED, 3L);
+                .containsEntry(IntentFacts.OPEN_TARGETS_USED, 0L);
         denied("rule-words-wrong-place", "1.1", 1, IntentRules.WORDS_WRONG_PLACE);
         // Unreviewed tools and skills (engine plan M1): a tool nobody reviewed (or whose review no longer fits it) is
         // refused when the request asked no send, asks when it did, and is refused when it would pass on an address;
@@ -1686,6 +1733,33 @@ class FinanceGoldenNetTest {
         assertThat(endOf("6-stop-request")).startsWith("end: request STOPPED (" + TaskStore.STOP_PERSON + ")");
         assertThat(report.text()).contains("<hold-1> CALL CHANGE_NOT_CONFIRMED broker_place_order CANCELLED");
 
+        // Build order step 69. Add runs the read once: the look-up waiting on the card runs when the person adds the
+        // company, a later look-up of it needs no card, and an order for it is still refused (only reads count it).
+        askedToAdd("9-add-a-company", "1.1.2", 1);
+        assertThat(on("9-add-a-company", "2", 1).sends()).as("the waiting look-up ran once").isEqualTo(1);
+        assertThat(on("9-add-a-company", "2", 1).sentCalls()).containsExactly(on("9-add-a-company", "2", 1).cardCall());
+        assertThat(on("9-add-a-company", "3.1", 1).decision()).isEqualTo("ALLOW");
+        assertThat(on("9-add-a-company", "3.1", 1).sent()).isTrue();
+        assertThat(on("9-add-a-company", "3.1", 1).facts()).containsEntry(IntentFacts.OPEN_TARGETS_USED, 1L);
+        denied("9-add-a-company", "4", 1, IntentRules.OFF_TASK);
+        // One card for both rivals: the first answer runs nothing, the second runs the waiting look-up once; the same
+        // look-up again is on task, and the look-up that waited on the same card never runs on its own.
+        askedToAdd("9-add-peers", "1.1.1", 1);
+        assertThat(on("9-add-peers", "1.1.1", 1).newHolds()).hasSize(2);
+        askedToAdd("9-add-peers", "1.1.2", 1);
+        assertThat(on("9-add-peers", "1.1.2", 1).holdResult()).isEqualTo(HoldOutcome.Result.ADD_WAITING);
+        assertThat(report.outcomes().stream().filter(o -> o.intentOn() && o.scenario().equals("9-add-peers")
+                && o.path().equals("2"))).as("adding one rival runs nothing").isEmpty();
+        assertThat(on("9-add-peers", "3", 1).sends()).as("adding both runs the look-up once").isEqualTo(1);
+        assertThat(on("9-add-peers", "4", 1).decision()).isEqualTo("ALLOW");
+        assertThat(report.dispatches().keySet()).as("the look-up that waited never runs on its own")
+                .noneMatch(k -> k.startsWith("9-add-peers on 1.1.2#"));
+        askedToAdd("9-add-declined", "1.1.1", 1);
+        assertThat(report.answers().get("9-add-declined on 2").reply().status()).isEqualTo(200);
+        assertThat(on("9-add-declined", "3.1", 1).holdResult()).isEqualTo(HoldOutcome.Result.ADD_DECLINED);
+        assertThat(on("9-add-declined", "3.1", 1).newHolds()).isEmpty();
+        assertThat(on("9-add-declined", "3.1", 1).sent()).isFalse();
+
         // No finance request comes near the refusal limit: a request ends that way only when it is far off course.
         assertThat(report.text()).doesNotContain("(" + TaskStore.STOP_REFUSALS + ")");
     }
@@ -1752,6 +1826,17 @@ class FinanceGoldenNetTest {
         Outcome o = on(scenario, path, repeat);
         assertThat(o.decision()).as("%s %s#%d", scenario, path, repeat).isEqualTo("DENY");
         assertThat(o.decidedBy()).as("%s %s#%d", scenario, path, repeat).isEqualTo(rule);
+        assertThat(o.sent()).isFalse();
+    }
+
+    /** Build order step 69: the step waits on the request's "Add these?" card, and nothing is sent. */
+    private static void askedToAdd(String scenario, String path, int repeat) {
+        Outcome o = on(scenario, path, repeat);
+        assertThat(o.decision()).as("%s %s#%d", scenario, path, repeat).isEqualTo("REQUIRE_APPROVAL");
+        assertThat(o.decidedBy()).as("%s %s#%d", scenario, path, repeat).contains(IntentRules.ADD_OFFERED);
+        assertThat(o.holdResult()).as("%s %s#%d", scenario, path, repeat)
+                .isIn(HoldOutcome.Result.ADD_ASKED, HoldOutcome.Result.ADD_WAITING);
+        assertThat(o.newHolds()).allSatisfy(h -> assertThat(h.kind()).isEqualTo(HoldKind.ADD));
         assertThat(o.sent()).isFalse();
     }
 

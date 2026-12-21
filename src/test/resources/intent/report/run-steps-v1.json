@@ -40,7 +40,14 @@
     "outcomeOther": "Unknown",
     "heldEnded": [
       "Not sent: nobody answered in time",
-      "Not sent: the question was withdrawn"
+      "Not sent: the question was withdrawn",
+      "Approved by the person",
+      "Not sent: the person declined",
+      "Not sent: the person stopped the request",
+      "The person let the request go on",
+      "Added to the request by the person",
+      "Not sent: the person didn't add a value it reads",
+      "Not sent: the person added the value it waited on; the assistant has to ask again"
     ],
     "deciders": {
       "once-only check": "An earlier answer about the same call",
@@ -64,6 +71,7 @@
       "intent-change-not-confirmed": "A change to confirm",
       "intent-any-send": "Anything sent",
       "intent-call-budget": "The request's step allowance",
+      "intent-add-offered": "A value to add to the request",
       "intent-question-or-condition": "A question or a condition"
     },
     "hold": {

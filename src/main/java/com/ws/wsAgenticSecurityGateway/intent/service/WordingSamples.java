@@ -56,6 +56,11 @@ public final class WordingSamples {
                 out.add(new Sample(READ, w.text(key, limit, Map.of("limit", limit))));
                 out.add(new Sample(FOR_ONE, w.text(key, 1, Map.of("limit", 1))));
             }
+            case ADD_TO_REQUEST -> {
+                // The values a step reads that the request doesn't name, listed as a step's reason lists them.
+                out.add(new Sample(READ, w.text(key, 2, Map.of("tried", ONE_VALUE + ", " + OTHER_VALUE))));
+                out.add(new Sample(FOR_ONE, w.text(key, 1, Map.of("tried", ONE_VALUE))));
+            }
             case NOT_IN_REQUEST -> {
                 out.add(new Sample(READ, w.text(key)));
                 out.add(new Sample(IN_A_SENTENCE, w.text(WordingKey.CHANGE_NOT_NAMED, Map.of("tried", w.text(key),

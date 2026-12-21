@@ -85,7 +85,10 @@ public final class IntentFacts {
     public static final String BUDGET_QUESTION_PENDING = "intentBudgetQuestionPending";
     /** Some step of this task has already read content from outside (for example news). */
     public static final String OUTSIDE_CONTENT_READ = "intentOutsideContentRead";
-    /** How many companies the person didn't name this open task has looked up so far. */
+    /**
+     * How many values the person didn't name this task reaches so far: since build order step 69, the values the
+     * person added to it (before, those an open task looked up without asking).
+     */
     public static final String OPEN_TARGETS_USED = "intentOpenTargetsUsed";
     /**
      * A step for another agent that is unreviewed, or would change or send something (M1), or that hands work to an
@@ -122,6 +125,12 @@ public final class IntentFacts {
      * it only asked about it, or CONDITION when it asked for it only on a condition. A condition wins over a question.
      */
     public static final String STEP_MOOD = "intentStepMood";
+    /**
+     * The step reads values of the door's kind for what a request is about that the request doesn't name, and the
+     * person may add them to the request (build order step 69): it waits on one card for the request instead of being
+     * looked up silently or refused. Never true for a change or a send.
+     */
+    public static final String ADD_OFFERED = "intentAddOffered";
 
     private static final Set<String> NAMES = readNames();
 

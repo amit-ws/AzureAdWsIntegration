@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
 import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
@@ -138,8 +139,22 @@ final class RunTexts {
         if ("held".equals(outcome) && "continued".equals(holdEnd)) {
             return "The person let the request go on";
         }
+        // Build order step 69: a step held until the person added the values it reads.
+        if ("held".equals(outcome) && "added".equals(holdEnd)) {
+            return "Added to the request by the person";
+        }
+        if ("held".equals(outcome) && "not added".equals(holdEnd)) {
+            return "Not sent: the person didn't add a value it reads";
+        }
+        if ("held".equals(outcome) && "added, not run".equals(holdEnd)) {
+            return "Not sent: the person added the value it waited on; the assistant has to ask again";
+        }
         return outcome(outcome);
     }
+
+    /** The person's answer about a value to add to the request (build order step 69). */
+    static final String GRANT_ADDED = "Added to the request by the person";
+    static final String GRANT_NOT_ADDED = "Not added: the person chose not to add it";
 
     /** How a run started: a person's message through a front door, or a call the gateway gave a run of its own (a
      *  joined call never starts a run, but is named if one is ever stored). */
@@ -364,6 +379,18 @@ final class RunTexts {
      */
     static String event(AuditEventType type, JsonNode payload, String who, Integer code, String method) {
         String answer = payload != null ? payload.path("answer").asText("") : "";
+        // Build order step 69: an answer about a value to add, and the step that waited on added values.
+        boolean add = payload != null && HoldKind.ADD.name().equals(payload.path("kind").asText(""));
+        if (add && type == AuditEventType.INTENT_HOLD_ANSWERED) {
+            return switch (answer) {
+                case "APPROVE" -> "The person added a value to the request";
+                case "REJECT" -> "The person chose not to add a value to the request";
+                default -> "The person answered whether to add a value to the request";
+            };
+        }
+        if (add && type == AuditEventType.INTENT_HOLD_RUN) {
+            return "A step waiting on values the person added ran once";
+        }
         return switch (type) {
             case INTENT_TASK_CREATED -> "The request was read";
             case INTENT_TASK_STOPPED -> {

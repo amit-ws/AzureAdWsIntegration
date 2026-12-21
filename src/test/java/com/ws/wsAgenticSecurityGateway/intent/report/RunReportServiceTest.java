@@ -240,6 +240,127 @@ class RunReportServiceTest {
                 .isEqualTo("Not sent: nobody answered in time");
     }
 
+    @Test
+    @DisplayName("step 69: a step held until the person added the values it reads ends when every value is answered: "
+            + "added once all were added, not added as soon as one wasn't; the grants list each answer, the value "
+            + "hidden with its match, and the events say so")
+    @SuppressWarnings("unchecked")
+    void addedValues() throws IOException {
+        String first = "7f3e9a10-2b4c-4d5e-8f60-718293a4b5c6";
+        String second = "8a4f0b21-3c5d-4e6f-9071-8293a4b5c6d7";
+        Object[][] cases = {
+                {new String[]{"APPROVE", "APPROVE"}, "Added to the request by the person", 0L},
+                {new String[]{"APPROVE", "REJECT"}, "Not sent: the person didn't add a value it reads", 0L},
+                {new String[]{"REJECT", null}, "Not sent: the person didn't add a value it reads", 0L},
+                {new String[]{"APPROVE", null}, "Waiting for the person", 1L}};
+        for (Object[] c : cases) {
+            String[] answers = (String[]) c[0];
+            Stored s = asAdd(stored("support-refund-same-hold"), "corr-07-refund", "ADD_ASKED", first, second);
+            List<GatewayAuditLog> more = new ArrayList<>();
+            more.add(addAnswer(first, answers[0], "2026-12-13T05:21:30", 2));
+            if (answers[1] != null) {
+                more.add(addAnswer(second, answers[1], "2026-12-13T05:21:40", 3));
+            }
+            given(run("ON"), s, more.toArray(GatewayAuditLog[]::new));
+            Map<String, Object> report = service.report(run("ON"));
+            String as = String.join(",", java.util.Arrays.stream(answers).map(String::valueOf).toList());
+            Map<String, Object> held = step(report, "corr-07-refund");
+            assertThat(held.get("outcomeLabel")).as(as).isEqualTo(c[1]);
+            assertThat((Map<String, Object>) report.get("counts")).as(as).containsEntry("held", c[2]);
+            assertThat(records(held).get("outcome").asText()).as("the contract keeps the step's own outcome")
+                    .isEqualTo("held");
+            List<Map<String, Object>> grants = (List<Map<String, Object>>) report.get("grants");
+            assertThat(grants).as(as).hasSize(more.size());
+            Map<String, Object> g = grants.get(0);
+            assertThat(g.get("ref")).isEqualTo("7f3e9a10");
+            assertThat(g.get("added")).isEqualTo("APPROVE".equals(answers[0]));
+            assertThat(g.get("label")).isEqualTo("APPROVE".equals(answers[0]) ? "Added to the request by the person"
+                    : "Not added: the person chose not to add it");
+            assertThat(g.get("value")).as("never the value itself").isEqualTo("hidden (2 characters)");
+            assertThat(g.get("match")).isEqualTo("k1:AAAAAAAAAAAAAAAAAAAAA2");
+            assertThat(g.get("at")).isNotNull();
+            List<String> texts = ((List<Map<String, Object>>) report.get("events")).stream()
+                    .map(e -> (String) e.get("text")).toList();
+            assertThat(texts).as(as).contains("APPROVE".equals(answers[0]) ? "The person added a value to the request"
+                    : "The person chose not to add a value to the request");
+        }
+        // an answer about something else isn't a grant
+        given(run("ON"), stored("support-refund-same-hold"), answer(first, "APPROVE", "2026-12-13T05:21:30"));
+        assertThat((List<?>) service.report(run("ON")).get("grants")).isEmpty();
+
+        // A step that only waited on values another step had asked about isn't kept: once they are added it still
+        // wasn't sent, and Runs says the assistant has to ask again; declined, it reads as any other.
+        String notKept = "Not sent: the person added the value it waited on; the assistant has to ask again";
+        Stored waited = asAdd(stored("support-refund-same-hold"), "corr-07-refund", "ADD_WAITING", first, second);
+        given(run("ON"), waited, addAnswer(first, "APPROVE", "2026-12-13T05:21:30", 2),
+                addAnswer(second, "APPROVE", "2026-12-13T05:21:40", 3));
+        Map<String, Object> report = service.report(run("ON"));
+        assertThat(step(report, "corr-07-refund").get("outcomeLabel")).isEqualTo(notKept);
+        assertThat((Map<String, Object>) report.get("counts")).containsEntry("held", 0L);
+        given(run("ON"), asAdd(stored("support-refund-same-hold"), "corr-07-refund", "ADD_WAITING", first, second),
+                addAnswer(first, "APPROVE", "2026-12-13T05:21:30", 2), addAnswer(second, "REJECT", "2026-12-13T05:21:40", 3));
+        assertThat(step(service.report(run("ON")), "corr-07-refund").get("outcomeLabel"))
+                .isEqualTo("Not sent: the person didn't add a value it reads");
+        given(run("ON"), asAdd(stored("support-refund-same-hold"), "corr-07-refund", "ADD_WAITING", first, second),
+                addAnswer(first, "APPROVE", "2026-12-13T05:21:30", 2));
+        assertThat(step(service.report(run("ON")), "corr-07-refund").get("outcomeLabel"))
+                .as("still waiting while a value isn't answered").isEqualTo("Waiting for the person");
+    }
+
+    @Test
+    @DisplayName("step 69: only a tool call that asked about a new value has its call kept to run once it is added")
+    void keptCallOnlyForAToolThatAsked() {
+        RunSteps.Hold asked = new RunSteps.Hold("created", -33020, "7f3e9a10", "ADD_ASKED", "ADD");
+        assertThat(RunSteps.keptCall(null, "tool")).as("no hold record").isFalse();
+        assertThat(RunSteps.keptCall(asked, "tool")).isTrue();
+        assertThat(RunSteps.keptCall(asked, "skill")).as("a handover to another agent isn't kept").isFalse();
+        assertThat(RunSteps.keptCall(asked, "step")).as("a step of unknown kind isn't kept").isFalse();
+        assertThat(RunSteps.keptCall(new RunSteps.Hold("same", -33020, "7f3e9a10", "ADD_WAITING", "ADD"), "tool"))
+                .as("it only waited on a value already asked about").isFalse();
+    }
+
+    /** The scenario's hold records of one step, as a step held until the person added two values (step 69). */
+    private static Stored asAdd(Stored s, String correlation, String outcome, String... cards) {
+        for (GatewayAuditLog r : s.byCorrelation()) {
+            if (correlation.equals(r.getCorrelationId()) && (r.getEventType() == AuditEventType.INTENT_HOLD_CREATED
+                    || r.getEventType() == AuditEventType.INTENT_HOLD_REUSED)) {
+                ObjectNode p = JSON.createObjectNode();
+                p.put("holdId", cards[0]);
+                p.put("outcome", outcome);
+                p.put("kind", "ADD");
+                var adds = p.putArray("adds");
+                for (String card : cards) {
+                    ObjectNode item = adds.addObject();
+                    item.put("holdId", card);
+                    item.put("asked", "ADD_ASKED".equals(outcome));
+                    item.set("value", hidden());
+                }
+                r.setRequestPayload(p);
+            }
+        }
+        return s;
+    }
+
+    private static ObjectNode hidden() {
+        ObjectNode v = JSON.createObjectNode();
+        v.put("hidden", "text");
+        v.put("size", 2);
+        v.put("match", "k1:AAAAAAAAAAAAAAAAAAAAA2");
+        return v;
+    }
+
+    private static GatewayAuditLog addAnswer(String holdId, String answer, String at, int n) {
+        ObjectNode p = JSON.createObjectNode();
+        p.put("holdId", holdId);
+        p.put("kind", "ADD");
+        p.put("card", "ADD");
+        p.put("answer", answer);
+        p.set("value", hidden());
+        return GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_HOLD_ANSWERED).module(AuditModule.INTENT).runId(RUN)
+                .correlationId("corr-answer-" + n).requestPayload(p).timestamp(LocalDateTime.parse(at)).build();
+    }
+
     private static GatewayAuditLog answer(String holdId, String answer, String at) {
         ObjectNode p = JSON.createObjectNode();
         if (holdId != null) {

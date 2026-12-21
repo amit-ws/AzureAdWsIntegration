@@ -80,10 +80,10 @@ class PackSaysTest {
     @DisplayName("Wording, limits, approvals and relations")
     void theRest() {
         assertThat(says(FINANCE, "WORDING", "open-room")).containsExactly(
-                "Reads: a request can look up at most {limit} companies you didn't name, and this step would go past "
-                        + "that",
-                "When the number is one: a request can look up at most one of the companies you didn't name, and this "
-                        + "step would go past that");
+                "Reads: a request can ask to add at most {limit} companies you didn't name, and this step would go "
+                        + "past that",
+                "When the number is one: a request can ask to add only one company you didn't name, and this step "
+                        + "would go past that");
         assertThat(says(FINANCE, "WORDING", "card-change-to-confirm")).containsExactly("Reads: Confirm this order");
         assertThat(says(FINANCE, "LIMIT", "read-request-lifetime")).containsExactly("At most 15 minutes.");
         assertThat(says(FINANCE, "APPROVAL", "send")).containsExactly(

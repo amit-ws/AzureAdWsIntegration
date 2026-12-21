@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -11,8 +12,26 @@ import java.util.UUID;
  * @param holdId  the hold the person sees, or null
  * @param waiting whether a card is waiting for the person
  * @param detail  the reply's plain-words detail for the agent, or null for the unchanged intent-off reply
+ * @param adds    the values the step waits on the person to add (build order step 69), for its records; empty for
+ *                every other outcome
  */
-public record HoldOutcome(Result result, UUID holdId, boolean waiting, String detail) {
+public record HoldOutcome(Result result, UUID holdId, boolean waiting, String detail, List<AddItem> adds) {
+
+    public HoldOutcome {
+        adds = adds == null ? List.of() : List.copyOf(adds);
+    }
+
+    /** An outcome with no values to add. */
+    public HoldOutcome(Result result, UUID holdId, boolean waiting, String detail) {
+        this(result, holdId, waiting, detail, List.of());
+    }
+
+    /**
+     * A value a step waits on the person to add (build order step 69), for the step's records: its card, the value as
+     * the door's kind shows it, and whether this step asked for it (false: an earlier step did).
+     */
+    public record AddItem(UUID holdId, String value, boolean asked) {
+    }
 
     public enum Result {
         /** The step is in Off: today's reply, nothing stored. */
@@ -48,7 +67,25 @@ public record HoldOutcome(Result result, UUID holdId, boolean waiting, String de
         /** The hold couldn't be stored. */
         NOT_HELD,
         /** An allowed call couldn't be checked against the person's earlier answers about it. */
-        NOT_CHECKED
+        NOT_CHECKED,
+        /**
+         * The person was asked to add values the step reads that the request doesn't name (build order step 69): a new
+         * card, which keeps this step's tool call when it is the first to ask for one of them.
+         */
+        ADD_ASKED,
+        /** Every value the step needs added is already waiting for the person: the same card, nothing new kept. */
+        ADD_WAITING,
+        /** The person chose not to add a value the step uses. */
+        ADD_DECLINED,
+        /** Nobody added a value the step uses in time, or it was withdrawn. */
+        ADD_EXPIRED,
+        /** The request has already asked the person to add as many values as it may. */
+        ADD_LIMIT,
+        /**
+         * Every value the step needed added was added while it was checked: nothing is kept, and the step can be tried
+         * again now.
+         */
+        ADD_RETRY
     }
 
     /** Intent off: the unchanged reply. */

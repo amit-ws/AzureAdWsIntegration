@@ -4,11 +4,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
-import java.util.List;
-import java.util.Set;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The three ways a step's reservation settles (engine plan M1): sent (committed), refused by a decision, or released
@@ -21,12 +22,18 @@ class IntentReservationTest {
 
     private final TaskState state = new TaskState(true, Instant.now().plusSeconds(900));
 
-    /** Reserves what the facts service reserves for one step: its repeat count, a step, room for its companies. */
-    private IntentReservation reserve(String... companies) {
+    /**
+     * Reserves what the facts service reserves for one step: its repeat count and a step. The values it could add
+     * (build order step 69) are only carried, for its card: they hold no room in the request.
+     */
+    private IntentReservation reserve(String... values) {
         state.recordSent(KEY);
         state.reserveStep();
-        Set<String> held = state.reserveTargets(List.of(companies), 10);
-        return new IntentReservation(UUID.randomUUID(), state, KEY, true, held, false, false, "quote", null);
+        Map<String, String> toAdd = new LinkedHashMap<>();
+        for (String v : values) {
+            toAdd.put(v.toLowerCase(), v);
+        }
+        return new IntentReservation(UUID.randomUUID(), state, KEY, true, toAdd, false, false, "quote", null, 3);
     }
 
     @Test
@@ -51,19 +58,30 @@ class IntentReservationTest {
 
         assertThat(state.sentCount(KEY)).as("sent and refused keep their place; the wait gave its back").isEqualTo(2);
         assertThat(state.stepsUsed()).as("only the sent step uses a step").isEqualTo(1);
-        assertThat(state.distinctTargetCount()).as("only the sent step's company counts").isEqualTo(1);
-        assertThat(state.targetsInUse()).as("no room is still held").isEqualTo(1);
+        assertThat(state.addedCount()).as("settling never adds a value: only the person's answer does").isZero();
     }
 
     @Test
-    @DisplayName("a refused try keeps its repeat count, and gives back its step and the room it held for companies")
-    void refusedKeepsRepeatCountGivesBackStepAndRoom() {
+    @DisplayName("a refused try keeps its repeat count, and gives back its step")
+    void refusedKeepsRepeatCountGivesBackStep() {
         for (int i = 1; i <= 3; i++) {
             assertThat(reserve("F", "GM").refused()).isTrue();
             assertThat(state.sentCount(KEY)).as("try %d", i).isEqualTo(i);
         }
         assertThat(state.stepsUsed()).isZero();
-        assertThat(state.distinctTargetCount()).isZero();
-        assertThat(state.targetsInUse()).isZero();
+        assertThat(state.addedCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("the values a step could add are kept in identity order, can't be changed, and carry the request's limit")
+    void valuesToAddSortedAndFixed() {
+        IntentReservation r = reserve("TM", "F", "GM");
+        assertThat(r.toAdd().keySet()).containsExactly("f", "gm", "tm");
+        assertThat(r.addLimit()).isEqualTo(3);
+        assertThatThrownBy(() -> r.toAdd().put("x", "X")).isInstanceOf(UnsupportedOperationException.class);
+        IntentReservation none = new IntentReservation(UUID.randomUUID(), state, KEY, true, null, false, false,
+                "quote", null);
+        assertThat(none.toAdd()).isEmpty();
+        assertThat(none.addLimit()).isZero();
     }
 }

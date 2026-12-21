@@ -164,7 +164,7 @@ class ApprovedRunTest {
         doAnswer(inv -> {
             Hop hop = inv.getArgument(0);
             PolicyEvaluationRequest request = inv.getArgument(3);
-            hop.setIntentReservation(new IntentReservation(taskId, state, "k", true, Set.of(), false, false, TOOL,
+            hop.setIntentReservation(new IntentReservation(taskId, state, "k", true, Map.of(), false, false, TOOL,
                     null));
             request.setCustomAttributes(new HashMap<>(freshFacts));
             return null;
@@ -636,7 +636,7 @@ class ApprovedRunTest {
         doAnswer(inv -> {
             Hop h = inv.getArgument(0);
             mdcAtFacts.set(MDC.get(HopOrchestrator.MDC_RUN_ID));
-            h.setIntentReservation(new IntentReservation(taskId, state, "k", true, Set.of(), false, false, TOOL,
+            h.setIntentReservation(new IntentReservation(taskId, state, "k", true, Map.of(), false, false, TOOL,
                     null));
             ((PolicyEvaluationRequest) inv.getArgument(3)).setCustomAttributes(new HashMap<>(freshFacts));
             return null;

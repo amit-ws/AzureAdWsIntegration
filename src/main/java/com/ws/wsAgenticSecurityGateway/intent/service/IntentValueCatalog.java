@@ -84,6 +84,8 @@ public final class IntentValueCatalog {
                         + "the app's config pack gives the reason, so records can be searched and counted by it."));
         e.add(yesNo(IntentFacts.OFF_TASK,
                 "A value on this step, such as a target, a quantity or a recipient, isn't what the person asked for."));
+        e.add(yesNo(IntentFacts.ADD_OFFERED, "The step reads values the request doesn't name, of a kind the person can "
+                + "add, so the person is asked whether to add them to the request before it runs."));
         e.add(yesNo(IntentFacts.CHANGE_IN_RESEARCH, "A change in a request that only asked to read and look things up."));
         e.add(yesNo(IntentFacts.CHANGE_NOT_CONFIRMED, "A change in a request that asked for one."));
         e.add(yesNo(IntentFacts.ANY_SEND, "The step sends something, such as an email."));
@@ -118,7 +120,7 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.BUDGET_QUESTION_PENDING,
                 "A question asking the person whether to go past the step allowance is already waiting."));
         e.add(new Entry(IntentFacts.OPEN_TARGETS_USED, NUMBER, List.of(),
-                "How many targets the person didn't name this request has used so far."));
+                "How many values the request didn't name the person has added to it so far."));
         return List.copyOf(e);
     }
 

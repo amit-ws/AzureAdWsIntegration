@@ -56,6 +56,31 @@ public class HoldKeys {
         return hmac(crypto.purposeKey(tasks.keyIdOf(taskId), FINGERPRINT_PURPOSE), "call", identity);
     }
 
+    /**
+     * A value's identity within its request (build order step 69), with the task's key for the task's whole life, so
+     * the same value in the same request always gets the same identity (one value to add per value per request relies
+     * on it). The value is the door's own key for it, as the request's checks compare values.
+     */
+    public String addId(UUID taskId, String valueKey) {
+        return hmac(crypto.purposeKey(tasks.keyIdOf(taskId), FINGERPRINT_PURPOSE), "add",
+                (taskId + "\u0000" + valueKey).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** The fingerprint binding a value to add's encrypted copy to its hold, with the hold's key (build order step 69). */
+    public String addValueId(String keyId, UUID holdId, String valueJson) {
+        return hmac(crypto.purposeKey(keyId, FINGERPRINT_PURPOSE), "addValue",
+                (holdId + "\u0000" + valueJson).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * The fingerprint of the person's answer adding a value to its request (build order step 69), with the hold's key:
+     * only the gateway can make it, so an added value whose fingerprint doesn't match was never added by the person.
+     */
+    public String addGrantId(String keyId, UUID holdId) {
+        return hmac(crypto.purposeKey(keyId, FINGERPRINT_PURPOSE), "addGrant",
+                (holdId + "\u0000added").getBytes(StandardCharsets.UTF_8));
+    }
+
     /** The fingerprint binding a hold's encrypted arguments to that hold, with the hold's key. */
     public String argsId(String keyId, UUID holdId, String argsJson) {
         return hmac(crypto.purposeKey(keyId, FINGERPRINT_PURPOSE), "args",

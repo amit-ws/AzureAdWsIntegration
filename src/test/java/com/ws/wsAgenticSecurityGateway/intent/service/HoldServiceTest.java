@@ -165,7 +165,7 @@ class HoldServiceTest {
         h.resolve("server", name);
         h.setTraceId("trace-1");
         h.setTaskRef(new TaskRef(taskId, S256));
-        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Set.of(), false, false, name,
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of(), false, false, name,
                 envelope));
         h.setIntentWording(FinanceWording.get()); // the console's words, as the facts service sets them (step 52)
         return h;
@@ -1321,7 +1321,7 @@ class HoldServiceTest {
     @Test
     @DisplayName("an approved run is blocked by an invalid or different task, or a fact no approval can lift")
     void approvedRunBlock() {
-        IntentReservation r = new IntentReservation(taskId, state, "k", true, Set.of(), false, false, QUOTE, envelope);
+        IntentReservation r = new IntentReservation(taskId, state, "k", true, Map.of(), false, false, QUOTE, envelope);
         assertThat(HoldService.approvedRunBlock(facts(), taskId, r)).isNull();
         assertThat(HoldService.approvedRunBlock(null, taskId, r)).isEqualTo("TASK");
         assertThat(HoldService.approvedRunBlock(facts(), taskId, null)).isEqualTo("TASK");
@@ -1611,5 +1611,303 @@ class HoldServiceTest {
             default -> HoldService.CANCELLED;
         };
         assertThat(again.detail()).isEqualTo(String.format(text, held));
+    }
+
+    // ── Values to add (build order step 69) ───────────────────────────────────────────────────────────────
+
+    private static String key(String value) {
+        return TestKinds.finance().key(com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds.TARGET, value);
+    }
+
+    /** A step reading values its request doesn't name, as the facts found them, asked about by the given rules. */
+    private HoldOutcome addStep(HoldService on, CapabilityType type, String name, Map<String, Object> args,
+                                List<String> values, Map<String, Object> facts, String... askedBy) {
+        Hop h = hop(type, name, args);
+        Map<String, String> toAdd = new LinkedHashMap<>();
+        for (String v : values) {
+            toAdd.put(key(v), v);
+        }
+        h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, toAdd, false, false, name,
+                envelope, 3));
+        return on.hold(request(h, facts, askedBy.length == 0 ? new String[]{IntentRules.ADD_OFFERED} : askedBy));
+    }
+
+    private HoldOutcome addStep(String name, Map<String, Object> args, String... values) {
+        return addStep(service, CapabilityType.TOOL, name, args, List.of(values), facts(IntentFacts.ADD_OFFERED));
+    }
+
+    private StoredHold addRow(String value) {
+        String id = keys.addId(taskId, key(value));
+        return store.rows.values().stream().filter(r -> r.taskId().equals(taskId) && r.kind() == HoldKind.ADD
+                && id.equals(r.envelope().add().key())).findFirst().orElseThrow();
+    }
+
+    @Test
+    @DisplayName("step 69: a read of a value the request doesn't name waits on an Add card that keeps its call, once; "
+            + "the same value asked again waits on the same card; the step's reply names no value")
+    void addAsked() {
+        HoldOutcome o = addStep(QUOTE, args("symbol", "GM"), "GM");
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        assertThat(o.waiting()).isTrue();
+        assertThat(o.detail()).isEqualTo(String.format(HoldService.ADD_ASKED_TOOL, o.holdId())).doesNotContain("GM");
+        assertThat(o.adds()).containsExactly(new HoldOutcome.AddItem(o.holdId(), "GM", true));
+        NewHold made = lastCreated();
+        String id = keys.addId(taskId, key("GM"));
+        assertThat(made.kind()).isEqualTo(HoldKind.ADD);
+        assertThat(made.card()).isEqualTo(HoldCard.ADD);
+        assertThat(made.asks()).containsExactly("ADD");
+        assertThat(made.callMac()).as("no call identity: an allowed step is never refused as handled").isNull();
+        assertThat(made.addKey()).isEqualTo(id);
+        assertThat(made.addValueJson()).contains("\"shown\":\"GM\"");
+        assertThat(made.argsJson()).as("the waiting call").isNotNull();
+        assertThat(made.addNeeds()).containsExactly(id);
+        assertThat(made.reason()).isEqualTo(HoldService.ADD_REASON);
+
+        for (Map<String, Object> again : List.of(args("symbol", "GM"), args("symbol", "GM", "interval", "daily"))) {
+            HoldOutcome w = addStep(QUOTE, again, "GM");
+            assertThat(w.result()).isEqualTo(HoldOutcome.Result.ADD_WAITING);
+            assertThat(w.holdId()).isEqualTo(o.holdId());
+            assertThat(w.waiting()).isTrue();
+            assertThat(w.detail()).isEqualTo(String.format(HoldService.ADD_WAITING, o.holdId()));
+            assertThat(w.adds()).containsExactly(new HoldOutcome.AddItem(o.holdId(), "GM", false));
+        }
+        assertThat(store.created).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("step 69: a list with unnamed values asks about each on one card; the first new one keeps the call, "
+            + "needing all of them; a later step asks only about its new ones")
+    void addOneCardForAList() {
+        HoldOutcome o = addStep(QUOTE, args("symbols", "GM,F"), "GM", "F");
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        assertThat(store.created).hasSize(2);
+        List<String> ids = java.util.stream.Stream.of(keys.addId(taskId, key("GM")), keys.addId(taskId, key("F")))
+                .sorted().toList();
+        NewHold first = store.created.get(0);
+        NewHold second = store.created.get(1);
+        // In the order of the values' keys, whatever their identities: the same in every copy and every run.
+        assertThat(key("F")).isLessThan(key("GM"));
+        assertThat(first.addKey()).as("F before GM").isEqualTo(keys.addId(taskId, key("F")));
+        assertThat(second.addKey()).isEqualTo(keys.addId(taskId, key("GM")));
+        assertThat(first.argsJson()).isNotNull();
+        assertThat(first.addNeeds()).as("the identities, sorted, as the hold seals them").isEqualTo(ids);
+        assertThat(second.argsJson()).as("one call, kept once").isNull();
+        assertThat(second.addNeeds()).isEmpty();
+        assertThat(o.adds()).extracting(HoldOutcome.AddItem::value).containsExactly("F", "GM");
+        assertThat(o.adds()).allMatch(HoldOutcome.AddItem::asked);
+
+        HoldOutcome later = addStep(QUOTE, args("symbols", "F,TM"), "F", "TM");
+        assertThat(later.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        assertThat(store.created).hasSize(3);
+        NewHold tm = lastCreated();
+        assertThat(tm.addKey()).isEqualTo(keys.addId(taskId, key("TM")));
+        assertThat(tm.addNeeds()).isEqualTo(java.util.stream.Stream.of(keys.addId(taskId, key("F")), tm.addKey())
+                .sorted().toList());
+        assertThat(later.adds()).extracting(HoldOutcome.AddItem::value, HoldOutcome.AddItem::asked)
+                .containsExactlyInAnyOrder(org.assertj.core.groups.Tuple.tuple("F", false),
+                        org.assertj.core.groups.Tuple.tuple("TM", true));
+    }
+
+    @Test
+    @DisplayName("step 69: a request asks to add at most its limit of values, all asks counted whatever became of "
+            + "them; one already asked about isn't limited")
+    void addLimit() {
+        addStep(QUOTE, args("symbols", "GM,F"), "GM", "F");
+        store.set(addRow("F").id(), HoldStatus.REJECTED, null);
+        addStep(QUOTE, args("symbol", "TM"), "TM");
+        HoldOutcome over = addStep(QUOTE, args("symbol", "HMC"), "HMC");
+        assertThat(over.result()).isEqualTo(HoldOutcome.Result.ADD_LIMIT);
+        assertThat(over.waiting()).isFalse();
+        assertThat(over.detail()).isEqualTo(HoldService.ADD_LIMIT).doesNotContain("HMC");
+        assertThat(addStep(QUOTE, args("symbols", "GM,HMC"), "GM", "HMC").result()).as("all or nothing")
+                .isEqualTo(HoldOutcome.Result.ADD_LIMIT);
+        assertThat(addStep(QUOTE, args("symbol", "GM", "n", 2), "GM").result())
+                .isEqualTo(HoldOutcome.Result.ADD_WAITING);
+        assertThat(store.created).hasSize(3);
+    }
+
+    @Test
+    @DisplayName("step 69: a value the person declined, that wasn't added in time, or whose request was stopped refuses "
+            + "the step with no new card; one recorded as added without its sealed answer counts as neither")
+    void addEnded() {
+        addStep(QUOTE, args("symbols", "GM,F,TM"), "GM", "F", "TM");
+        StoredHold gm = addRow("GM");
+        StoredHold f = addRow("F");
+        StoredHold tm = addRow("TM");
+        store.set(gm.id(), HoldStatus.REJECTED, null);
+        HoldOutcome declined = addStep(QUOTE, args("symbol", "GM"), "GM");
+        assertThat(declined.result()).isEqualTo(HoldOutcome.Result.ADD_DECLINED);
+        assertThat(declined.holdId()).isEqualTo(gm.id());
+        assertThat(declined.waiting()).isFalse();
+        assertThat(declined.detail()).isEqualTo(String.format(HoldService.ADD_DECLINED, gm.id()));
+
+        store.set(f.id(), HoldStatus.PENDING, Instant.now().minusSeconds(1));
+        HoldOutcome late = addStep(QUOTE, args("symbol", "F"), "F");
+        assertThat(late.result()).isEqualTo(HoldOutcome.Result.ADD_EXPIRED);
+        assertThat(store.rows.get(f.id()).status()).as("ended now").isEqualTo(HoldStatus.EXPIRED);
+
+        store.set(tm.id(), HoldStatus.APPROVED, null);
+        store.forgedAdds.add(tm.id());
+        assertThat(addStep(QUOTE, args("symbol", "TM"), "TM").result()).isEqualTo(HoldOutcome.Result.ADD_EXPIRED);
+        assertThat(store.created).hasSize(3);
+    }
+
+    @Test
+    @DisplayName("step 69: when every value a step needs was added while it was checked, nothing is kept and the step "
+            + "can be tried again")
+    void addRetry() {
+        HoldOutcome o = addStep(QUOTE, args("symbol", "GM"), "GM");
+        store.set(o.holdId(), HoldStatus.APPROVED, null);
+        HoldOutcome again = addStep(QUOTE, args("symbol", "GM", "n", 2), "GM");
+        assertThat(again.result()).isEqualTo(HoldOutcome.Result.ADD_RETRY);
+        assertThat(again.waiting()).isFalse();
+        assertThat(store.created).hasSize(1);
+        assertThat(state.addedCount()).as("noted for the allowance").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("step 69: with another reason to ask the step gets its exact action's own card, which lists Add last and "
+            + "adds nothing; the allowance alone with it still asks to add")
+    void addWithAnotherReason() {
+        HoldOutcome withRule = addStep(service, CapabilityType.TOOL, QUOTE, args("symbol", "GM"), List.of("GM"),
+                facts(IntentFacts.ADD_OFFERED), IntentRules.ADD_OFFERED, "ask-rule");
+        assertThat(withRule.result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(lastCreated().kind()).isEqualTo(HoldKind.CALL);
+        assertThat(lastCreated().card()).isEqualTo(HoldCard.POLICY);
+        assertThat(lastCreated().asks()).containsExactly("POLICY", "ADD");
+        assertThat(lastCreated().addKey()).isNull();
+
+        HoldOutcome withSend = addStep(service, CapabilityType.TOOL, QUOTE, args("symbol", "F"), List.of("F"),
+                facts(IntentFacts.ADD_OFFERED, IntentFacts.ANY_SEND), IntentRules.ADD_OFFERED, IntentRules.ANY_SEND);
+        assertThat(withSend.result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(lastCreated().asks()).containsExactly("SEND", "ADD");
+
+        HoldOutcome withBudget = addStep(service, CapabilityType.TOOL, QUOTE, args("symbol", "TM"), List.of("TM"),
+                facts(IntentFacts.ADD_OFFERED, IntentFacts.BUDGET_REACHED), IntentRules.ADD_OFFERED,
+                IntentRules.CALL_BUDGET);
+        assertThat(withBudget.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        assertThat(lastCreated().kind()).isEqualTo(HoldKind.ADD);
+        assertThat(lastCreated().askedBy()).contains(IntentRules.CALL_BUDGET, IntentRules.ADD_OFFERED);
+    }
+
+    @Test
+    @DisplayName("step 69: only the add rule's ask makes the Add card")
+    void onlyAddMatrix() {
+        Map<String, Object> offered = facts(IntentFacts.ADD_OFFERED);
+        assertThat(HoldService.onlyAdd(offered, List.of(IntentRules.ADD_OFFERED), List.of(HoldCard.ADD))).isTrue();
+        assertThat(HoldService.onlyAdd(offered, List.of(IntentRules.ADD_OFFERED, IntentRules.CALL_BUDGET),
+                List.of(HoldCard.ADD))).isTrue();
+        assertThat(HoldService.onlyAdd(offered, List.of("ask-rule"), List.of(HoldCard.ADD))).isFalse();
+        assertThat(HoldService.onlyAdd(offered, List.of(IntentRules.ADD_OFFERED),
+                List.of(HoldCard.POLICY, HoldCard.ADD))).isFalse();
+        assertThat(HoldService.onlyAdd(facts(), List.of(IntentRules.ADD_OFFERED), List.of(HoldCard.ADD))).isFalse();
+    }
+
+    @Test
+    @DisplayName("step 69: a step that isn't a tool call is never kept: it is asked about, and steps that use the value "
+            + "run once it is added")
+    void addFromAStep() {
+        HoldOutcome o = addStep(service, CapabilityType.SKILL, "news.sentiment", args("input", "GM"), List.of("GM"),
+                facts(IntentFacts.ADD_OFFERED));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        assertThat(o.detail()).isEqualTo(String.format(HoldService.ADD_ASKED_STEP, o.holdId()));
+        assertThat(lastCreated().argsJson()).isNull();
+        assertThat(lastCreated().addNeeds()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("step 69: Add runs the read once: the waiting call is ready only when every value it needs is added, "
+            + "is claimed once, and an answer given again changes nothing")
+    void addRunsOnce() {
+        addStep(QUOTE, args("symbols", "GM,F"), "GM", "F");
+        StoredHold gm = addRow("GM");
+        StoredHold f = addRow("F");
+        Instant now = Instant.now();
+        assertThat(service.addValue(store.verify(gm.id()), state, now, null)).isEqualTo(HoldService.Claim.WON);
+        assertThat(store.rows.get(gm.id()).status()).isEqualTo(HoldStatus.APPROVED);
+        assertThat(service.readyAddedRuns(taskId, now)).as("F not added yet").isEmpty();
+        assertThat(service.addValue(store.verify(gm.id()), state, now, null)).as("again")
+                .isEqualTo(HoldService.Claim.LOST);
+        assertThat(service.addValue(store.verify(f.id()), state, now, null)).isEqualTo(HoldService.Claim.WON);
+        assertThat(state.addedCount()).isEqualTo(2);
+
+        List<HoldCheck> ready = service.readyAddedRuns(taskId, now);
+        assertThat(ready).hasSize(1);
+        UUID carrier = ready.get(0).hold().id();
+        assertThat(store.rows.get(carrier).envelope().call()).isNotNull();
+        assertThat(service.claimAddedRun(ready.get(0), state, now)).isEqualTo(HoldService.Claim.WON);
+        assertThat(store.rows.get(carrier).status()).isEqualTo(HoldStatus.EXECUTING);
+        assertThat(service.claimAddedRun(store.verify(carrier), state, now)).as("once")
+                .isEqualTo(HoldService.Claim.LOST);
+        assertThat(service.readyAddedRuns(taskId, now)).isEmpty();
+        UUID other = carrier.equals(gm.id()) ? f.id() : gm.id();
+        assertThat(service.claimAddedRun(store.verify(other), state, now)).as("keeps no call")
+                .isEqualTo(HoldService.Claim.LOST);
+    }
+
+    @Test
+    @DisplayName("step 69: the waiting call never runs while a value it needs is declined, unsealed or past its expiry, "
+            + "nor once the request is stopped; a call card or a question is never added")
+    void addRunRefused() {
+        addStep(QUOTE, args("symbols", "GM,F"), "GM", "F");
+        StoredHold gm = addRow("GM");
+        StoredHold f = addRow("F");
+        Instant now = Instant.now();
+        service.addValue(store.verify(gm.id()), state, now, null);
+        store.set(f.id(), HoldStatus.REJECTED, null);
+        assertThat(service.readyAddedRuns(taskId, now)).isEmpty();
+        StoredHold carrier = store.rows.values().stream().filter(r -> r.kind() == HoldKind.ADD
+                && r.envelope().call() != null).findFirst().orElseThrow();
+        assertThat(service.claimAddedRun(store.verify(carrier.id()), state, now)).isNotEqualTo(HoldService.Claim.WON);
+
+        newTask();
+        addStep(QUOTE, args("symbol", "TM"), "TM");
+        StoredHold tm = addRow("TM");
+        service.addValue(store.verify(tm.id()), state, now, null);
+        store.forgedAdds.add(tm.id());
+        assertThat(service.readyAddedRuns(taskId, now)).as("unsealed").isEmpty();
+        store.forgedAdds.remove(tm.id());
+        assertThat(service.readyAddedRuns(taskId, now.plus(Duration.ofHours(2)))).as("past its expiry").isEmpty();
+        state.markStopped("stopped");
+        assertThat(service.claimAddedRun(store.verify(tm.id()), state, now)).isEqualTo(HoldService.Claim.STOPPED);
+        assertThat(store.rows.get(tm.id()).status()).isEqualTo(HoldStatus.APPROVED);
+
+        newTask();
+        HoldOutcome call = holdTool(ORDER, args("symbol", "F"), IntentFacts.CHANGE_NOT_CONFIRMED);
+        assertThat(service.addValue(store.verify(call.holdId()), state, now, null)).isEqualTo(HoldService.Claim.LOST);
+        assertThat(store.rows.get(call.holdId()).status()).isEqualTo(HoldStatus.PENDING);
+    }
+
+    @Test
+    @DisplayName("step 69: a waiting call runs as answered by every rule that asked except the add rule, so its run is "
+            + "checked again for the values it uses")
+    void addedRunAskedBy() {
+        assertThat(HoldService.addedRunAskedBy(List.of(IntentRules.CALL_BUDGET, IntentRules.ADD_OFFERED)))
+                .containsExactly(IntentRules.CALL_BUDGET);
+        assertThat(HoldService.addedRunAskedBy(List.of(IntentRules.ADD_OFFERED))).isEmpty();
+        assertThat(HoldService.addedRunAskedBy(null)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("step 69: another gateway copy asked about the same value a moment ago: this step waits on its card")
+    void addRaceAcrossCopies() {
+        java.util.concurrent.atomic.AtomicBoolean blind = new java.util.concurrent.atomic.AtomicBoolean();
+        FakeHoldStore racing = new FakeHoldStore(props) {
+            @Override
+            public AddLedger addLedger(UUID t) {
+                return blind.getAndSet(false) ? AddLedger.EMPTY : super.addLedger(t);
+            }
+        };
+        HoldService copy = new HoldService(props, racing, keys, registry, labels, audit);
+        copy.setKinds(TestKinds.financeEverywhere());
+        HoldOutcome first = addStep(copy, CapabilityType.TOOL, QUOTE, args("symbol", "GM"), List.of("GM"),
+                facts(IntentFacts.ADD_OFFERED));
+        assertThat(first.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        blind.set(true);
+        HoldOutcome second = addStep(copy, CapabilityType.TOOL, QUOTE, args("symbol", "GM", "n", 2), List.of("GM"),
+                facts(IntentFacts.ADD_OFFERED));
+        assertThat(second.result()).isEqualTo(HoldOutcome.Result.ADD_WAITING);
+        assertThat(second.holdId()).isEqualTo(first.holdId());
+        assertThat(racing.rows).hasSize(1);
     }
 }

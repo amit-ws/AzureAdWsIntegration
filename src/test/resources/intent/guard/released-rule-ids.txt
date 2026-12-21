@@ -14,3 +14,4 @@ intent-change-not-confirmed
 intent-any-send
 intent-call-budget
 intent-question-or-condition
+intent-add-offered

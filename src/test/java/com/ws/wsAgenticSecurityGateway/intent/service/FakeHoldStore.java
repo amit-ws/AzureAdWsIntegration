@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
@@ -10,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -47,6 +49,15 @@ public class FakeHoldStore extends HoldStore {
             throw failCreate;
         }
         HoldStore.validate(h);
+        if (h.hasAdd()) {
+            // Like the real table's rule (build order step 69): one row per value to add per task.
+            Optional<StoredHold> same = rows.values().stream().filter(r -> r.taskId().equals(h.taskId())
+                    && r.envelope() != null && r.envelope().add() != null
+                    && h.addKey().equals(r.envelope().add().key())).findFirst();
+            if (same.isPresent()) {
+                return new Created(same.get(), false);
+            }
+        }
         if (h.hasCall()) {
             Optional<StoredHold> same = rows.values().stream()
                     .filter(r -> r.taskId().equals(h.taskId()) && h.callMac().equals(r.callMac())).findFirst();
@@ -61,10 +72,96 @@ public class FakeHoldStore extends HoldStore {
             }
         }
         created.add(h);
-        StoredHold s = new StoredHold(UUID.randomUUID(), h.kind(), h.card(), HoldStatus.PENDING, h.taskId(),
-                h.callMac(), h.publicName(), h.tenant(), now.plus(properties.getApprovalTtl()), null);
+        UUID id = UUID.randomUUID();
+        Instant exp = now.plus(properties.getApprovalTtl());
+        HoldEnvelope env = h.hasAdd() ? addEnvelope(id, h, now, exp) : null;
+        StoredHold s = new StoredHold(id, h.kind(), h.card(), HoldStatus.PENDING, h.taskId(),
+                h.callMac(), h.publicName(), h.tenant(), exp, env);
         rows.put(s.id(), s);
+        if (h.hasAdd()) {
+            addValues.put(id, h.addValueJson());
+            if (h.hasAddCall()) {
+                addArgs.put(id, h.argsJson());
+            }
+        }
         return new Created(s, true);
+    }
+
+    // ── Values to add (build order step 69): the real store's rules, without the sealing ────────────────
+
+    /** Each value-to-add row's value, as the real store keeps it encrypted. */
+    private final Map<UUID, String> addValues = new ConcurrentHashMap<>();
+    /** The waiting tool call a value-to-add row keeps, as the real store keeps it encrypted. */
+    private final Map<UUID, String> addArgs = new ConcurrentHashMap<>();
+    /** Added rows whose answer a test marked as not matching its seal: they count as not added. */
+    public final Set<UUID> forgedAdds = ConcurrentHashMap.newKeySet();
+
+    private static HoldEnvelope addEnvelope(UUID id, NewHold h, Instant now, Instant exp) {
+        return new HoldEnvelope(HoldStore.FORMAT_VERSION, id.toString(), h.tenant(),
+                new HoldEnvelope.Task(h.taskId().toString(), h.taskS256()),
+                new HoldEnvelope.Owner(h.ownerSub(), h.ownerIdp()), h.kind().name(), h.card().name(),
+                List.copyOf(h.asks()), h.askedBy().stream().sorted().toList(), h.reason(),
+                new HoldEnvelope.Capability(h.capabilityType(), h.publicName(), h.serverName(), h.originalName(),
+                        h.protocol()),
+                new HoldEnvelope.Actor(h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials()),
+                h.hasAddCall() ? new HoldEnvelope.Call(null, "args-mac", "pdp-mac") : null, h.flags(), h.label(),
+                h.retypeArg(), h.correlationId(), h.traceIdHint(),
+                new HoldEnvelope.Add(h.addKey(), "value-mac", h.addNeeds() == null ? List.of()
+                        : List.copyOf(h.addNeeds())), now.getEpochSecond(), exp.getEpochSecond());
+    }
+
+    @Override
+    public AddLedger addLedger(UUID taskId) {
+        if (failFind != null) {
+            throw failFind;
+        }
+        Map<String, AddAnswer> answers = new LinkedHashMap<>();
+        List<StoredHold> mine = rows.values().stream().filter(r -> r.taskId().equals(taskId)
+                && r.kind() == HoldKind.ADD).sorted(java.util.Comparator.comparing(r -> r.envelope().iat())).toList();
+        for (StoredHold r : mine) {
+            boolean added = r.status().isAdded() && !forgedAdds.contains(r.id());
+            answers.put(r.envelope().add().key(), new AddAnswer(r, added));
+        }
+        return new AddLedger(Collections.unmodifiableMap(answers), mine.size());
+    }
+
+    @Override
+    public Optional<String> addValueJson(HoldCheck check) {
+        return check == null || check.hold() == null ? Optional.empty()
+                : Optional.ofNullable(addValues.get(check.hold().id()));
+    }
+
+    @Override
+    public Optional<String> argsJson(HoldCheck check) {
+        if (check != null && check.hold() != null && addArgs.containsKey(check.hold().id())) {
+            return Optional.of(addArgs.get(check.hold().id()));
+        }
+        return super.argsJson(check);
+    }
+
+    /** Like the real update: only a waiting value to add before its expiry, to APPROVED. */
+    @Override
+    public synchronized boolean markAdded(HoldCheck check, String reason, Instant now) {
+        StoredHold r = check != null && check.hold() != null ? rows.get(check.hold().id()) : null;
+        if (r != null && r.kind() != HoldKind.ADD) {
+            return false;
+        }
+        return move(check, HoldStatus.APPROVED, now);
+    }
+
+    /** Like the real update: only an added value that keeps a waiting call, before its expiry, to EXECUTING. */
+    @Override
+    public synchronized boolean startAddedRun(HoldCheck check, String reason, Instant now) {
+        if (failChange != null) {
+            throw failChange;
+        }
+        StoredHold r = check != null && check.hold() != null ? rows.get(check.hold().id()) : null;
+        if (r == null || r.kind() != HoldKind.ADD || r.status() != HoldStatus.APPROVED || !addArgs.containsKey(r.id())
+                || !now.isBefore(r.expiresAt())) {
+            return false;
+        }
+        rows.put(r.id(), with(r, HoldStatus.EXECUTING, r.expiresAt()));
+        return true;
     }
 
     @Override
@@ -149,6 +246,10 @@ public class FakeHoldStore extends HoldStore {
 
     @Override
     public synchronized boolean startExecuting(HoldCheck check, String reason, Instant now) {
+        StoredHold r = check != null && check.hold() != null ? rows.get(check.hold().id()) : null;
+        if (r != null && r.kind() == HoldKind.ADD) {
+            return false; // a value to add runs its waiting call only once added (build order step 69)
+        }
         return move(check, HoldStatus.EXECUTING, now);
     }
 

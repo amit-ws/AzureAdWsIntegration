@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.model;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -31,9 +32,11 @@ public final class TaskState {
     private final AtomicBoolean outsideContentRead;
     private final AtomicReference<String> outsideContentSource = new AtomicReference<>();
     private final ConcurrentHashMap<String, AtomicInteger> sentCounts = new ConcurrentHashMap<>();
-    private final Set<String> distinctTargets = new HashSet<>();
-    /** Targets held by steps still being decided or sent, with how many steps hold each. Guarded by distinctTargets. */
-    private final Map<String, Integer> heldTargets = new HashMap<>();
+    /**
+     * The values the person added to this request (build order step 69), by their identity in it, as this gateway last
+     * read them: the database decides, and each check that needs them reads them again.
+     */
+    private final Set<String> addedValues = ConcurrentHashMap.newKeySet();
     private final AtomicInteger stepsUsed = new AtomicInteger();
     private final AtomicInteger allowanceGrants = new AtomicInteger();
     /** The task's waiting "continue?" question, mirrored from the database (which decides). */
@@ -109,104 +112,28 @@ public final class TaskState {
         return n == null ? 0 : n.get();
     }
 
-    /**
-     * Admits a target for an open task, in one atomic step: true if it was already admitted or there is still room
-     * under {@code limit}, false if it would be one too many. Targets are compared trimmed and in upper case; a blank
-     * target names no one and is always admitted without counting.
-     */
-    public boolean admitTarget(String target, int limit) {
-        return admitTargets(target == null ? List.of() : List.of(target), limit);
-    }
+    // ── Values the person added (build order step 69) ──────────────────────────────────────────────────────
 
     /**
-     * Admits all of a call's targets for an open task, all or nothing, in one atomic step: true if every target was
-     * already admitted or there is room for all the new ones under {@code limit}; false otherwise, and then nothing
-     * is admitted, so a refused call uses up no room. Targets are compared trimmed and in upper case; blank targets
-     * name no one and don't count.
+     * Notes values the person added to this request, by their identities in it (read from the database, or answered in
+     * this gateway). An added value stays added, so nothing is ever taken away here.
      */
-    public boolean admitTargets(Collection<String> targets, int limit) {
-        Set<String> held = reserveTargets(targets, limit);
-        if (held == null) {
-            return false;
-        }
-        commitTargets(held);
-        return true;
-    }
-
-    /**
-     * Holds room for a step's targets while it is decided and sent, all or nothing (piece 7): returns the targets this
-     * step now holds (those not yet counted for good; empty if every one already was), or null when they don't fit
-     * under {@code limit}, in which case nothing is held. The count is the targets already admitted plus those held by
-     * other steps in flight, so parallel steps can't all slip under the limit. A held target is later committed (the
-     * step was sent) or released (it wasn't). Targets are compared trimmed and in upper case; blanks don't count.
-     */
-    public Set<String> reserveTargets(Collection<String> targets, int limit) {
-        Set<String> wanted = normalise(targets);
-        synchronized (distinctTargets) {
-            Set<String> fresh = new HashSet<>(wanted);
-            fresh.removeAll(distinctTargets);
-            Set<String> taken = new HashSet<>(distinctTargets);
-            taken.addAll(heldTargets.keySet());
-            Set<String> added = new HashSet<>(fresh);
-            added.removeAll(taken);
-            if (taken.size() + added.size() > limit) {
-                return null;
-            }
-            for (String t : fresh) {
-                heldTargets.merge(t, 1, Integer::sum);
-            }
-            return Set.copyOf(fresh);
-        }
-    }
-
-    /**
-     * Whether {@link #reserveTargets} would admit these targets now, without holding anything: for a label in preview
-     * (build order step 42), which is only worked out, never reserved.
-     */
-    public boolean wouldFitTargets(Collection<String> targets, int limit) {
-        Set<String> wanted = normalise(targets);
-        synchronized (distinctTargets) {
-            Set<String> taken = new HashSet<>(distinctTargets);
-            taken.addAll(heldTargets.keySet());
-            Set<String> added = new HashSet<>(wanted);
-            added.removeAll(taken);
-            return taken.size() + added.size() <= limit;
-        }
-    }
-
-    /** The step that held these targets was sent: they now count for good. */
-    public void commitTargets(Collection<String> held) {
-        synchronized (distinctTargets) {
-            for (String t : held) {
-                distinctTargets.add(t);
-                unhold(t);
+    public void noteAdded(Collection<String> addKeys) {
+        if (addKeys != null) {
+            for (String k : addKeys) {
+                if (k != null && !k.isBlank()) {
+                    addedValues.add(k);
+                }
             }
         }
     }
 
-    /** The step that held these targets wasn't sent: give the room back (another step may still hold them). */
-    public void releaseTargets(Collection<String> held) {
-        synchronized (distinctTargets) {
-            for (String t : held) {
-                unhold(t);
-            }
-        }
-    }
-
-    /** How many distinct targets were admitted so far. */
-    public int distinctTargetCount() {
-        synchronized (distinctTargets) {
-            return distinctTargets.size();
-        }
-    }
-
-    /** How many distinct targets are counted now: admitted plus held by steps in flight. */
-    public int targetsInUse() {
-        synchronized (distinctTargets) {
-            Set<String> all = new HashSet<>(distinctTargets);
-            all.addAll(heldTargets.keySet());
-            return all.size();
-        }
+    /**
+     * How many values the person added to this request, as far as this gateway knows: they count for its step
+     * allowance as values the request names do.
+     */
+    public int addedCount() {
+        return addedValues.size();
     }
 
     // ── Steps and the allowance (piece 7; Continue and the question belong to pieces 8 and 9) ──────────────
@@ -357,6 +284,45 @@ public final class TaskState {
         watchWithdrawDone.set(false);
     }
 
+    /**
+     * The values this task's Watch only steps would have asked the person to add (build order step 69), each keyed as
+     * its "Add these?" row is, for the task's life. No one is asked in Watch only, so no row is made: On would have
+     * asked about them, so this task's later Watch only steps count them as asked and waiting, as On's rows would be.
+     * Never read by On. At most {@link #MAX_WATCH_SENT} are kept.
+     */
+    private final Set<String> watchAsked = ConcurrentHashMap.newKeySet();
+    /** Set once a value couldn't be kept because {@link #MAX_WATCH_SENT} were already kept. */
+    private final AtomicBoolean watchAskedOverflow = new AtomicBoolean();
+
+    /**
+     * A Watch only step would have asked the person to add these values (keyed as their rows would be). Returns false
+     * when one of them couldn't be kept: the task already keeps {@link #MAX_WATCH_SENT}.
+     */
+    public boolean noteWatchAsked(Collection<String> addIds) {
+        boolean kept = true;
+        for (String id : addIds == null ? List.<String>of() : addIds) {
+            if (id == null || watchAsked.contains(id)) {
+                continue;
+            }
+            if (watchAsked.size() >= MAX_WATCH_SENT) {
+                kept = false;
+                continue;
+            }
+            watchAsked.add(id);
+        }
+        return kept;
+    }
+
+    /** True for exactly one caller: the first value to ask about this task couldn't keep (so it is logged once). */
+    public boolean firstWatchAskedOverflow() {
+        return watchAskedOverflow.compareAndSet(false, true);
+    }
+
+    /** The values this task's Watch only steps would have asked the person to add, keyed as their rows would be. */
+    public Set<String> watchAsked() {
+        return Collections.unmodifiableSet(watchAsked);
+    }
+
     /** Whether this gateway already noted in the store that an On step uses this task. */
     private final AtomicBoolean enforcedNoted = new AtomicBoolean();
 
@@ -466,22 +432,5 @@ public final class TaskState {
         synchronized (stepLog) {
             return stepRowsDropped;
         }
-    }
-
-    private void unhold(String t) {
-        heldTargets.computeIfPresent(t, (k, n) -> n > 1 ? n - 1 : null);
-    }
-
-    private static Set<String> normalise(Collection<String> targets) {
-        Set<String> wanted = new HashSet<>();
-        if (targets != null) {
-            for (String target : targets) {
-                String t = target == null ? "" : target.trim().toUpperCase(Locale.ROOT);
-                if (!t.isEmpty()) {
-                    wanted.add(t);
-                }
-            }
-        }
-        return wanted;
     }
 }

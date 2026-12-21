@@ -17,7 +17,11 @@ import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentHoldRepository;
 import jakarta.annotation.PostConstruct;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityManagerFactory;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.orm.jpa.EntityManagerFactoryUtils;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -27,6 +31,8 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -50,12 +56,17 @@ import java.util.regex.Pattern;
 @Service
 public class HoldStore {
 
-    /** The sealed format written now: 2 since build order step 35 (it records the label a step was checked with). */
-    static final int FORMAT_VERSION = 2;
-    /** The format written before: read the same way, with no label recorded. */
+    /** The sealed format written now: 3 since build order step 69 (a hold may be a value to add). */
+    static final int FORMAT_VERSION = 3;
+    /** The format of build order step 35 (it records the label a step was checked with): read with no value to add. */
+    static final int SECOND_FORMAT = 2;
+    /** The first format: read the same way, with no label and no value to add. */
     static final int FIRST_FORMAT = 1;
     static final String ARGS_WRAPPER = "args:";
     static final String PDP_WRAPPER = "pdp:";
+    static final String ADD_WRAPPER = "add:";
+    /** The longest value to add a hold keeps, as canonical JSON (build order step 69). */
+    static final int MAX_ADD_VALUE = 1024;
     static final int MAX_REASON = 256;
     static final int MAX_POLICIES = 512;
     static final int MAX_ASKED_BY = 32;
@@ -80,6 +91,7 @@ public class HoldStore {
     private final SecretCryptoService crypto;
     private final HoldKeys keys;
     private final IntentProperties properties;
+    private EntityManagerFactory entityManagers;
 
     /** A stored hold, and whether this call created it (false: an existing one won). */
     public record Created(StoredHold hold, boolean created) {
@@ -94,24 +106,35 @@ public class HoldStore {
     }
 
     /**
-     * The two unique keys that make holds race-free must exist, or the gateway doesn't start (Hibernate only logs a
+     * Where a web request keeps the rows it has read until it ends (open-in-view), so a status change can drop that
+     * request's copy of the row it changed. Always there in the gateway, whose hold records are kept through it; not
+     * set in unit tests or in a context started without a database (the wiring tests), where no copies are kept.
+     */
+    @Autowired(required = false)
+    public void setEntityManagers(EntityManagerFactory entityManagers) {
+        this.entityManagers = entityManagers;
+    }
+
+    /**
+     * The three unique keys that make holds race-free must exist, or the gateway doesn't start (Hibernate only logs a
      * warning when it can't create them). Checked in every state: a step may run in On whatever state the gateway
      * started in.
      */
     @PostConstruct
     void checkConstraints() {
         long found = repository.countHoldConstraints();
-        if (found != 2) {
+        if (found != 3) {
             throw new IllegalStateException("The intent_hold table is missing its unique keys (found " + found
-                    + " of 2: uk_intent_hold_call, uk_intent_hold_budget); holds can't be stored safely");
+                    + " of 3: uk_intent_hold_call, uk_intent_hold_budget, uk_intent_hold_add); holds can't be stored "
+                    + "safely");
         }
     }
 
     // ── Creating ─────────────────────────────────────────────────────────────────────────────────────────
 
     /**
-     * Stores a new hold, or returns the one that already exists for the same call (or the task's waiting "continue?")
-     * when a parallel step stored it first.
+     * Stores a new hold, or returns the one that already exists for the same call (the task's waiting "continue?", or
+     * the same value to add) when a parallel step stored it first.
      */
     public Created create(NewHold h, Instant now) {
         validate(h);
@@ -121,9 +144,15 @@ public class HoldStore {
 
         // Sealed, fingerprinted and encrypted with one key, the tenant's active one, which the hold names (step 55).
         String keyId = keys.keyIdFor(h.tenant());
-        HoldEnvelope.Call call = h.hasCall()
+        boolean copies = h.hasCall() || h.hasAddCall();
+        HoldEnvelope.Call call = copies
                 ? new HoldEnvelope.Call(h.callMac(), keys.argsId(keyId, id, h.argsJson()),
                         keys.pdpId(keyId, id, h.pdpRequestJson()))
+                : null;
+        // A value to add (build order step 69): its identity in the request, and its encrypted copy bound to this hold.
+        HoldEnvelope.Add add = h.hasAdd()
+                ? new HoldEnvelope.Add(h.addKey(), keys.addValueId(keyId, id, h.addValueJson()),
+                        h.addNeeds() == null ? List.of() : List.copyOf(h.addNeeds()))
                 : null;
         List<String> askedBy = h.askedBy().stream().sorted().toList();
         String reason = cut(h.reason(), MAX_REASON);
@@ -136,7 +165,7 @@ public class HoldStore {
                 new HoldEnvelope.Capability(h.capabilityType(), h.publicName(), h.serverName(), h.originalName(),
                         h.protocol()),
                 new HoldEnvelope.Actor(h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials()),
-                call, h.flags(), h.label(), h.retypeArg(), correlationId, traceId, iat, exp);
+                call, h.flags(), h.label(), h.retypeArg(), correlationId, traceId, add, iat, exp);
         String holdJson = new String(CanonicalJson.bytes(envelope), StandardCharsets.UTF_8);
 
         IntentHoldEntity row = IntentHoldEntity.builder()
@@ -156,8 +185,10 @@ public class HoldStore {
                 .actorKey(h.actorKey())
                 .callMac(h.callMac())
                 .budgetSlot(h.kind() == HoldKind.BUDGET ? 1 : null)
-                .argsEnc(h.hasCall() ? crypto.encryptWith(keyId, h.tenant(), ARGS_WRAPPER + h.argsJson()) : null)
-                .pdpRequestEnc(h.hasCall()
+                .addKey(h.hasAdd() ? h.addKey() : null)
+                .addValueEnc(h.hasAdd() ? crypto.encryptWith(keyId, h.tenant(), ADD_WRAPPER + h.addValueJson()) : null)
+                .argsEnc(copies ? crypto.encryptWith(keyId, h.tenant(), ARGS_WRAPPER + h.argsJson()) : null)
+                .pdpRequestEnc(copies
                         ? crypto.encryptWith(keyId, h.tenant(), PDP_WRAPPER + h.pdpRequestJson()) : null)
                 .holdJson(holdJson)
                 .holdMac(keys.seal(keyId, holdJson))
@@ -179,6 +210,9 @@ public class HoldStore {
             if (winner.isEmpty() && h.kind() == HoldKind.BUDGET) {
                 winner = repository.findByTaskIdAndBudgetSlot(h.taskId(), 1);
             }
+            if (winner.isEmpty() && h.hasAdd()) {
+                winner = repository.findByTaskIdAndAddKey(h.taskId(), h.addKey());
+            }
             if (winner.isPresent()) {
                 return new Created(view(winner.get()), false);
             }
@@ -197,6 +231,63 @@ public class HoldStore {
         }
         return repository.findByTaskIdAndCallMac(taskId, callMac).map(HoldStore::view);
     }
+
+    /**
+     * Where one value to add stands (build order step 69), as a decision may use it: the hold, verified, and whether the
+     * person really added it (its status says so and its answer's keyed fingerprint matches). A status that says added
+     * without a matching fingerprint was edited in the database: the value counts as not added, and never as waiting.
+     */
+    public record AddAnswer(StoredHold hold, boolean added) {
+
+        /** Whether the value still waits for the person's answer now. */
+        public boolean waitingAt(Instant now) {
+            return !added && hold.pendingAt(now);
+        }
+    }
+
+    /**
+     * A task's values to add, each checked as a decision checks it (build order step 69), by its identity in the
+     * request, oldest first, and how many it has asked for in all ({@code asked}, every row, so a row that doesn't verify still
+     * counts against the most a request may ask for). A row that doesn't verify is left out of {@code answers}: its
+     * value never counts as added.
+     */
+    public record AddLedger(Map<String, AddAnswer> answers, int asked) {
+
+        public static final AddLedger EMPTY = new AddLedger(Map.of(), 0);
+
+        /** How many values the person added. */
+        public int added() {
+            return (int) answers.values().stream().filter(AddAnswer::added).count();
+        }
+    }
+
+    /** A task's values to add, read fresh and checked (build order step 69). */
+    public AddLedger addLedger(UUID taskId) {
+        if (taskId == null) {
+            return AddLedger.EMPTY;
+        }
+        List<IntentHoldEntity> rows = repository.findByTaskIdAndKindOrderByCreatedAtAsc(taskId, HoldKind.ADD.name());
+        Map<String, AddAnswer> out = new LinkedHashMap<>(); // oldest first
+        for (IntentHoldEntity row : rows) {
+            HoldCheck c = check(row, false);
+            if (!c.isValid() || c.hold().envelope().add() == null || !taskId.equals(c.hold().taskId())) {
+                continue;
+            }
+            StoredHold h = c.hold();
+            boolean granted = false;
+            if (h.status().isAdded()) {
+                granted = row.getAddGrantMac() != null
+                        && HoldKeys.same(keys.addGrantId(row.getKeyId(), h.id()), row.getAddGrantMac());
+                if (!granted) {
+                    log.warn("Hold {} says its value was added, but the answer doesn't match its seal; it counts as "
+                            + "not added", h.id());
+                }
+            }
+            out.put(h.envelope().add().key(), new AddAnswer(h, granted));
+        }
+        return new AddLedger(Collections.unmodifiableMap(out), rows.size());
+    }
+
 
     /** The task's waiting "continue?" question, if any, even if it's already past its expiry. */
     public Optional<StoredHold> pendingQuestion(UUID taskId) {
@@ -405,6 +496,57 @@ public class HoldStore {
         return repository.findById(check.hold().id()).flatMap(row -> decryptedFrom(check, row, args, false));
     }
 
+    /**
+     * The value a verified ADD hold asks to add (build order step 69), as canonical JSON, only if its encrypted copy is
+     * intact and bound to this hold.
+     */
+    public Optional<String> addValueJson(HoldCheck check) {
+        if (check == null || !check.isValid() || check.hold().envelope() == null
+                || check.hold().envelope().add() == null) {
+            return Optional.empty();
+        }
+        return repository.findById(check.hold().id()).flatMap(row -> addValueFrom(check, row, false));
+    }
+
+    /** As {@link #addValueJson(HoldCheck)}, from a hold already read and checked (lists). */
+    Optional<String> addValueJsonFrom(HoldCheck check, IntentHoldEntity row) {
+        if (check == null || !check.isValid() || check.hold().envelope() == null
+                || check.hold().envelope().add() == null || row == null
+                || !Objects.equals(row.getId(), check.hold().id())) {
+            return Optional.empty();
+        }
+        return addValueFrom(check, row, true);
+    }
+
+    private Optional<String> addValueFrom(HoldCheck check, IntentHoldEntity row, boolean quiet) {
+        UUID id = check.hold().id();
+        String enc = row.getAddValueEnc();
+        if (enc == null || !crypto.isEncryptedValue(enc)) {
+            problem(quiet, "Hold {} has a value to add that isn't encrypted; not using it", id);
+            return Optional.empty();
+        }
+        if (!Objects.equals(SecretCryptoService.keyIdOf(enc), row.getKeyId() == null ? KeyRing.OLD_KEY : row.getKeyId())) {
+            problem(quiet, "Hold {} has a value to add sealed with another key; not using it", id);
+            return Optional.empty();
+        }
+        try {
+            String plain = crypto.decryptIfEncrypted(row.getWsTenantName(), enc);
+            if (plain == null || !plain.startsWith(ADD_WRAPPER)) {
+                problem(quiet, "Hold {} has a value to add in an unexpected form; not using it", id);
+                return Optional.empty();
+            }
+            String value = plain.substring(ADD_WRAPPER.length());
+            if (!HoldKeys.same(keys.addValueId(row.getKeyId(), id, value), check.hold().envelope().add().valueMac())) {
+                problem(quiet, "Hold {} has a value to add that doesn't match its seal; not using it", id);
+                return Optional.empty();
+            }
+            return Optional.of(value);
+        } catch (RuntimeException e) {
+            problem(quiet, "Hold {} has a value to add that can't be decrypted", id);
+            return Optional.empty();
+        }
+    }
+
     /** The held call's exact arguments from a hold already read and checked (lists, plan step 12); only if intact. */
     Optional<String> argsJsonFrom(HoldCheck check, IntentHoldEntity row) {
         if (check == null || !check.isValid() || check.hold().envelope() == null
@@ -454,8 +596,49 @@ public class HoldStore {
     /** PENDING to EXECUTING for a verified hold, only before its sealed expiry. True for the one caller that may run it. */
     public boolean startExecuting(HoldCheck check, String reason, Instant now) {
         StoredHold h = verified(check);
-        return repository.markExecuting(h.id(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
-                utc(h.envelope().exp())) == 1;
+        try {
+            return repository.markExecuting(h.id(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
+                    utc(h.envelope().exp())) == 1;
+        } finally {
+            forget(h.id());
+        }
+    }
+
+    /**
+     * A verified value to add, added by the person: PENDING to APPROVED, only before its sealed expiry (build order step
+     * 69). True for the one caller that added it.
+     */
+    public boolean markAdded(HoldCheck check, String reason, Instant now) {
+        StoredHold h = verified(check);
+        if (h.kind() != HoldKind.ADD) {
+            throw new IllegalArgumentException("Only a value to add is added");
+        }
+        // The answer's fingerprint uses the hold's own key, as its seal does.
+        String keyId = repository.findById(h.id()).map(IntentHoldEntity::getKeyId)
+                .orElseThrow(() -> new IllegalArgumentException("No such hold"));
+        try {
+            return repository.markAdded(h.id(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
+                    utc(h.envelope().exp()), keys.addGrantId(keyId, h.id())) == 1;
+        } finally {
+            forget(h.id());
+        }
+    }
+
+    /**
+     * The waiting call of a verified, added value: APPROVED to EXECUTING, only before its sealed expiry (build order
+     * step 69). True for the one caller that may run it.
+     */
+    public boolean startAddedRun(HoldCheck check, String reason, Instant now) {
+        StoredHold h = verified(check);
+        if (h.kind() != HoldKind.ADD || h.envelope().call() == null) {
+            throw new IllegalArgumentException("Only an added value that carries a call runs it");
+        }
+        try {
+            return repository.markAddedRunning(h.id(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
+                    utc(h.envelope().exp())) == 1;
+        } finally {
+            forget(h.id());
+        }
     }
 
     /** EXECUTING to DONE, FAILED or OUTCOME_UNKNOWN. */
@@ -463,7 +646,11 @@ public class HoldStore {
         if (status == null || !status.isRunResult()) {
             throw new IllegalArgumentException("A run finishes as DONE, FAILED or OUTCOME_UNKNOWN");
         }
-        return repository.markFinished(id, status.name(), cut(reason, MAX_REASON), utc(now.getEpochSecond())) == 1;
+        try {
+            return repository.markFinished(id, status.name(), cut(reason, MAX_REASON), utc(now.getEpochSecond())) == 1;
+        } finally {
+            forget(id);
+        }
     }
 
     /** PENDING to REJECTED or CANCELLED for a verified hold, only before its sealed expiry. */
@@ -472,8 +659,12 @@ public class HoldStore {
             throw new IllegalArgumentException("A waiting hold is closed as REJECTED or CANCELLED");
         }
         StoredHold h = verified(check);
-        return repository.markClosed(h.id(), status.name(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
-                utc(h.envelope().exp())) == 1;
+        try {
+            return repository.markClosed(h.id(), status.name(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
+                    utc(h.envelope().exp())) == 1;
+        } finally {
+            forget(h.id());
+        }
     }
 
     /**
@@ -485,13 +676,21 @@ public class HoldStore {
         if (h.kind() != HoldKind.BUDGET || h.envelope().call() != null) {
             throw new IllegalArgumentException("Only a \"continue?\" question with no call is answered without running");
         }
-        return repository.markContinued(h.id(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
-                utc(h.envelope().exp())) == 1;
+        try {
+            return repository.markContinued(h.id(), cut(reason, MAX_REASON), utc(now.getEpochSecond()),
+                    utc(h.envelope().exp())) == 1;
+        } finally {
+            forget(h.id());
+        }
     }
 
     /** PENDING to EXPIRED, only once actually past its expiry. True for the one caller that expired it. */
     public boolean expire(UUID id, String reason, Instant now) {
-        return repository.markExpired(id, cut(reason, MAX_REASON), utc(now.getEpochSecond())) == 1;
+        try {
+            return repository.markExpired(id, cut(reason, MAX_REASON), utc(now.getEpochSecond())) == 1;
+        } finally {
+            forget(id);
+        }
     }
 
     /**
@@ -499,17 +698,25 @@ public class HoldStore {
      * True for the one caller that withdrew it.
      */
     public boolean withdraw(UUID id, String code, Instant now) {
-        return repository.markWithdrawn(id, cut(code, MAX_REASON), utc(now.getEpochSecond())) == 1;
+        try {
+            return repository.markWithdrawn(id, cut(code, MAX_REASON), utc(now.getEpochSecond())) == 1;
+        } finally {
+            forget(id);
+        }
     }
 
     /** Every waiting hold of a task to CANCELLED. Returns how many. */
     public int cancelPendingForTask(UUID taskId, String reason, Instant now) {
-        return repository.markCancelledForTask(taskId, cut(reason, MAX_REASON), utc(now.getEpochSecond()));
+        try {
+            return repository.markCancelledForTask(taskId, cut(reason, MAX_REASON), utc(now.getEpochSecond()));
+        } finally {
+            forgetTask(taskId);
+        }
     }
 
     /**
      * Holds whose run started before this boot and never finished become OUTCOME_UNKNOWN (whether they ran is
-     * unknown). Returns how many. For startup, before the gateway takes calls.
+     * unknown). Returns how many. For startup, before the gateway takes calls (so no request has a copy to drop).
      */
     public int markUnknownAfterRestart(String reason, Instant now, Instant bootedAt) {
         return repository.markUnknownAfterRestart(cut(reason, MAX_REASON), utc(now.getEpochSecond()),
@@ -517,6 +724,51 @@ public class HoldStore {
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Each status change above is written straight to the table, but a web request keeps every row it has read until
+     * it ends (open-in-view), so its next read would get the old copy: a value just added would still read as waiting,
+     * and the step waiting on it would never run. So after each change, that request's copy of the changed row is
+     * dropped and the next read gets the row as it now is. Only that row: nothing else the request has read is
+     * touched. With no request or transaction in progress there is no kept copy. Never fails the change.
+     */
+    private void forget(UUID id) {
+        EntityManager kept = keptRows();
+        if (kept == null || id == null) {
+            return;
+        }
+        try {
+            kept.detach(kept.getReference(IntentHoldEntity.class, id));
+        } catch (RuntimeException e) {
+            log.warn("Hold {}: couldn't drop this request's copy after a change ({}); a later read in the same request "
+                    + "may show it as it was", id, e.getClass().getSimpleName());
+        }
+    }
+
+    /** As {@link #forget(UUID)}, for every hold of a task (a change made to all of them at once). */
+    private void forgetTask(UUID taskId) {
+        if (taskId == null || keptRows() == null) {
+            return;
+        }
+        try {
+            repository.findIdsByTaskId(taskId).forEach(this::forget);
+        } catch (RuntimeException e) {
+            log.warn("Task {}: couldn't drop this request's copies of its holds after a change ({}); a later read in "
+                    + "the same request may show them as they were", taskId, e.getClass().getSimpleName());
+        }
+    }
+
+    /** Where this thread's request or transaction keeps the rows it has read, or null when nothing keeps them. */
+    private EntityManager keptRows() {
+        if (entityManagers == null) {
+            return null;
+        }
+        try {
+            return EntityManagerFactoryUtils.getTransactionalEntityManager(entityManagers);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
 
     private static StoredHold verified(HoldCheck check) {
         if (check == null || !check.isValid() || check.hold() == null || check.hold().envelope() == null) {
@@ -534,17 +786,24 @@ public class HoldStore {
     }
 
     /**
-     * The sealed record, read strictly. A format 1 hold (made before build order step 35) has no label field: it is
-     * read as one with no label recorded, and every other field is read as strictly as ever.
+     * The sealed record, read strictly. A format 1 hold (made before build order step 35) has no label field, and a
+     * format 1 or 2 hold (made before build order step 69) no value to add: each is read as one with none recorded,
+     * and every other field is read as strictly as ever.
      */
     static HoldEnvelope read(String json) throws java.io.IOException {
         com.fasterxml.jackson.databind.JsonNode tree = READER.readTree(json);
         if (tree instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.path("v").isInt()
-                && o.get("v").intValue() == FIRST_FORMAT) {
-            if (o.has("label")) {
-                throw new java.io.IOException("a format 1 hold never records a label");
+                && (o.get("v").intValue() == FIRST_FORMAT || o.get("v").intValue() == SECOND_FORMAT)) {
+            if (o.get("v").intValue() == FIRST_FORMAT) {
+                if (o.has("label")) {
+                    throw new java.io.IOException("a format 1 hold never records a label");
+                }
+                o.putNull("label");
             }
-            o.putNull("label");
+            if (o.has("add")) {
+                throw new java.io.IOException("a format 1 or 2 hold never records a value to add");
+            }
+            o.putNull("add");
             return READER.treeToValue(o, HoldEnvelope.class);
         }
         return READER.readValue(json, HoldEnvelope.class);
@@ -552,12 +811,13 @@ public class HoldStore {
 
     /**
      * The verified view: every field from the sealed bytes, which must be complete and consistent (a lifetime no
-     * longer than the approval time allows, a "continue?" card only on a question, a held call only on a tool);
-     * throws otherwise.
+     * longer than the approval time allows, a "continue?" card only on a question, a value to add only on its own
+     * card, a held call only on a tool); throws otherwise.
      */
     private static StoredHold sealedView(UUID id, HoldEnvelope env, HoldStatus status, String statusReason,
                                          long approvalTtlSeconds) {
-        if ((env.v() != FORMAT_VERSION && env.v() != FIRST_FORMAT) || !id.toString().equals(env.id())) {
+        if ((env.v() != FORMAT_VERSION && env.v() != SECOND_FORMAT && env.v() != FIRST_FORMAT)
+                || !id.toString().equals(env.id())) {
             throw new IllegalArgumentException("not this hold");
         }
         if (env.label() != null && (env.v() == FIRST_FORMAT || !isUuid(env.label().id())
@@ -577,13 +837,28 @@ public class HoldStore {
         if ((kind == HoldKind.BUDGET) != (card == HoldCard.BUDGET)) {
             throw new IllegalArgumentException("a card that doesn't fit the hold");
         }
+        // A value to add (build order step 69) has its own card, and only it; its call has no identity.
+        boolean adds = kind == HoldKind.ADD;
+        if (adds != (card == HoldCard.ADD && env.add() != null) || (!adds && env.add() != null)) {
+            throw new IllegalArgumentException("a value to add that doesn't fit the hold");
+        }
         HoldEnvelope.Call call = env.call();
         if (call != null && !"TOOL".equals(env.capability().type())) {
             throw new IllegalArgumentException("a held call that isn't a tool call");
         }
-        if (call != null && !(isFingerprint(call.mac()) && isFingerprint(call.argsMac())
+        if (call != null && !((adds ? call.mac() == null : isFingerprint(call.mac())) && isFingerprint(call.argsMac())
                 && isFingerprint(call.pdpMac()))) {
             throw new IllegalArgumentException("incomplete call");
+        }
+        if (adds) {
+            HoldEnvelope.Add add = env.add();
+            List<String> needs = add.needs();
+            if (!isFingerprint(add.key()) || !isFingerprint(add.valueMac()) || needs == null
+                    || needs.stream().anyMatch(n -> !isFingerprint(n))
+                    || (call != null) != !needs.isEmpty() || (call != null && !needs.contains(add.key()))
+                    || !needs.equals(needs.stream().distinct().sorted().toList())) {
+                throw new IllegalArgumentException("incomplete value to add");
+            }
         }
         if (kind == HoldKind.CALL && call == null) {
             throw new IllegalArgumentException("a held call without its call");
@@ -610,6 +885,9 @@ public class HoldStore {
                 && Objects.equals(row.getProtocol(), c.protocol())
                 && Objects.equals(row.getActorKey(), env.actor().key())
                 && Objects.equals(row.getCallMac(), env.call() != null ? env.call().mac() : null)
+                && Objects.equals(row.getAddKey(), env.add() != null ? env.add().key() : null)
+                && (env.add() == null) == (row.getAddValueEnc() == null)
+                && (env.call() == null) == (row.getArgsEnc() == null)
                 && Objects.equals(row.getAskPolicies(), askPolicies(env.askedBy()))
                 && Objects.equals(row.getReason(), env.reason())
                 && Objects.equals(row.getCorrelationId(), env.correlationId())
@@ -689,6 +967,14 @@ public class HoldStore {
         optionalText(h.serverName(), "server", 512);
         optionalText(h.originalName(), "original name", 512);
         optionalText(h.protocol(), "protocol", 16);
+        if (h.kind() == HoldKind.ADD) {
+            validateAdd(h);
+            return;
+        }
+        if (h.card() == HoldCard.ADD || h.addKey() != null || h.addValueJson() != null
+                || (h.addNeeds() != null && !h.addNeeds().isEmpty())) {
+            throw new IllegalArgumentException("Only a value to add has a value to add");
+        }
         boolean anyCall = h.callMac() != null || h.argsJson() != null || h.pdpRequestJson() != null;
         boolean allCall = h.callMac() != null && h.argsJson() != null && h.pdpRequestJson() != null;
         if (anyCall && !allCall) {
@@ -699,6 +985,41 @@ public class HoldStore {
         }
         if (h.kind() == HoldKind.CALL && !allCall) {
             throw new IllegalArgumentException("A CALL hold needs the call");
+        }
+        if (h.flags() == null) {
+            throw new IllegalArgumentException("A hold needs its flags");
+        }
+    }
+
+    /**
+     * What a value to add must have (build order step 69): its own card, its identity and value, no call identity, and
+     * a waiting call only with both copies, on a tool, and with the identities of every value it needs (its own among
+     * them, sorted, each once).
+     */
+    private static void validateAdd(NewHold h) {
+        if (h.card() != HoldCard.ADD) {
+            throw new IllegalArgumentException("A value to add has its own card");
+        }
+        requireFingerprint(h.addKey(), "value identity");
+        if (h.addValueJson() == null || h.addValueJson().isBlank() || h.addValueJson().length() > MAX_ADD_VALUE) {
+            throw new IllegalArgumentException("A value to add needs its value (at most " + MAX_ADD_VALUE + ")");
+        }
+        if (h.callMac() != null) {
+            throw new IllegalArgumentException("A value to add carries no call identity");
+        }
+        boolean anyCopy = h.argsJson() != null || h.pdpRequestJson() != null;
+        boolean bothCopies = h.argsJson() != null && h.pdpRequestJson() != null;
+        if (anyCopy && !bothCopies) {
+            throw new IllegalArgumentException("A waiting call needs its arguments and policy request");
+        }
+        if (bothCopies && !"TOOL".equals(h.capabilityType())) {
+            throw new IllegalArgumentException("Only a tool call waits on a value to add");
+        }
+        List<String> needs = h.addNeeds() == null ? List.of() : h.addNeeds();
+        if (bothCopies != !needs.isEmpty() || (bothCopies && !needs.contains(h.addKey()))
+                || needs.stream().anyMatch(n -> !isFingerprint(n))
+                || !needs.equals(needs.stream().distinct().sorted().toList())) {
+            throw new IllegalArgumentException("A waiting call needs the values it waits on, its own among them");
         }
         if (h.flags() == null) {
             throw new IllegalArgumentException("A hold needs its flags");

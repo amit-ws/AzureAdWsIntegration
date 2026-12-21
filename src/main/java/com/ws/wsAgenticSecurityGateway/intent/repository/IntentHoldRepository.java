@@ -32,6 +32,12 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
     /** How many holds of a kind a task has had in all, whatever their status. */
     long countByTaskIdAndKind(UUID taskId, String kind);
 
+    /** The value to add with this identity in this task, whatever its status (unique; build order step 69). */
+    Optional<IntentHoldEntity> findByTaskIdAndAddKey(UUID taskId, String addKey);
+
+    /** A task's holds of one kind, oldest first (build order step 69: its values to add, at most a handful). */
+    List<IntentHoldEntity> findByTaskIdAndKindOrderByCreatedAtAsc(UUID taskId, String kind);
+
     /** Waiting holds past their expiry, oldest first (for the sweep). */
     List<IntentHoldEntity> findTop200ByStatusAndExpiresAtLessThanEqualOrderByExpiresAtAsc(String status,
                                                                                         LocalDateTime now);
@@ -52,12 +58,41 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
     List<IntentHoldEntity> findTop20ByWsTenantNameAndOwnerSubAndStatusChangedAtAfterOrderByStatusChangedAtDesc(
             String tenant, String ownerSub, LocalDateTime after);
 
-    /** PENDING to EXECUTING, only before the verified expiry: the one approval that may run it (piece 9). */
+    /**
+     * A value to add, added by the person: PENDING to APPROVED with the answer's keyed fingerprint, only for an ADD hold
+     * and only before the verified expiry (build order step 69).
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'APPROVED', h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.addGrantMac = :grant, h.version = h.version + 1 "
+            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.kind = 'ADD' AND h.expiresAt = :exp AND h.expiresAt > :at")
+    int markAdded(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at,
+                  @Param("exp") LocalDateTime exp, @Param("grant") String grant);
+
+    /**
+     * The waiting call of a value that was added: APPROVED to EXECUTING, only for an ADD hold that carries a call and
+     * only before the verified expiry (build order step 69): the one run of that call.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'EXECUTING', h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.version = h.version + 1 "
+            + "WHERE h.id = :id AND h.status = 'APPROVED' AND h.kind = 'ADD' AND h.argsEnc IS NOT NULL "
+            + "AND h.expiresAt = :exp AND h.expiresAt > :at")
+    int markAddedRunning(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at,
+                         @Param("exp") LocalDateTime exp);
+
+    /**
+     * PENDING to EXECUTING, only before the verified expiry: the one approval that may run it (piece 9). Never a value
+     * to add, which is added first (build order step 69).
+     */
     @Modifying
     @Transactional
     @Query("UPDATE IntentHoldEntity h SET h.status = 'EXECUTING', h.statusReason = :reason, h.statusChangedAt = :at, "
             + "h.budgetSlot = NULL, h.version = h.version + 1 "
-            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.expiresAt = :exp AND h.expiresAt > :at")
+            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.kind <> 'ADD' AND h.expiresAt = :exp "
+            + "AND h.expiresAt > :at")
     int markExecuting(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at,
                       @Param("exp") LocalDateTime exp);
 
@@ -130,9 +165,13 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
     int markUnknownAfterRestart(@Param("reason") String reason, @Param("at") LocalDateTime at,
                                 @Param("bootedAt") LocalDateTime bootedAt);
 
-    /** How many of the two unique keys exist (2 when the table was created correctly). */
-    @Query(value = "select count(*) from pg_constraint where conname in ('uk_intent_hold_call','uk_intent_hold_budget') "
-            + "and conrelid = to_regclass('ws_agentic_security.intent_hold')", nativeQuery = true)
+    /** How many of the three unique keys exist (3 when the table was created correctly). */
+    /** The ids of a task's holds, read without the rows themselves (so the asking request keeps no copy of them). */
+    @Query("select h.id from IntentHoldEntity h where h.taskId = :taskId")
+    List<UUID> findIdsByTaskId(@Param("taskId") UUID taskId);
+
+    @Query(value = "select count(*) from pg_constraint where conname in ('uk_intent_hold_call','uk_intent_hold_budget',"
+            + "'uk_intent_hold_add') and conrelid = to_regclass('ws_agentic_security.intent_hold')", nativeQuery = true)
     long countHoldConstraints();
 
     // ── The admin's view of the tenant's cards (plan step 12) ───────────────────────────────────────────────────
