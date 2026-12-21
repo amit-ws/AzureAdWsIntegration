@@ -2646,8 +2646,13 @@ public class GatewayAuditService {
                 persistStamped(GatewayAuditLog.builder()
                                 .eventType(type)
                                 .module(AuditModule.INTENT)
-                                .status(AuditStatus.DENIED)
-                                .severity(type == AuditEventType.INTENT_HOLD_REUSED ? AuditSeverity.INFO : AuditSeverity.WARN)
+                                // A served step got its answer (build order step 71); every other hold record is a
+                                // step not run.
+                                .status(type == AuditEventType.INTENT_HOLD_SERVED ? AuditStatus.SUCCESS
+                                                : AuditStatus.DENIED)
+                                .severity(type == AuditEventType.INTENT_HOLD_REUSED
+                                                || type == AuditEventType.INTENT_HOLD_SERVED ? AuditSeverity.INFO
+                                                : AuditSeverity.WARN)
                                 .wsTenantName(tenant)
                                 .traceId(traceId)
                                 .correlationId(correlationId != null ? correlationId : generateCorrelationId())

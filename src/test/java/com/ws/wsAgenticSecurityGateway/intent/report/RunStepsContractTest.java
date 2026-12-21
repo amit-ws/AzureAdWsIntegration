@@ -194,8 +194,8 @@ class RunStepsContractTest {
         assertThat(RunTexts.decidedBy(List.of())).isNull();
 
         JsonNode hold = l.get("hold");
-        assertThat(hold).hasSize(3);
-        for (String event : List.of("new", "same", "refused")) {
+        assertThat(hold).hasSize(4);
+        for (String event : List.of("new", "same", "refused", "served")) {
             assertThat(hold.get(event).asText()).as(event)
                     .isEqualTo(RunTexts.hold(new RunSteps.Hold(event, null, null, null, null)));
         }

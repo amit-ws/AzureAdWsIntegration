@@ -27,7 +27,8 @@ import java.util.Set;
 public class AuditStepReasons {
 
     private static final Set<AuditEventType> HOLD_EVENTS = Set.of(AuditEventType.INTENT_HOLD_CREATED,
-            AuditEventType.INTENT_HOLD_REUSED, AuditEventType.INTENT_HOLD_REFUSED);
+            AuditEventType.INTENT_HOLD_REUSED, AuditEventType.INTENT_HOLD_REFUSED,
+            AuditEventType.INTENT_HOLD_SERVED); // build order step 71: a step that got an approved call's kept answer
 
     private final WordingRenderer wording;
 

@@ -24,8 +24,16 @@ import java.util.UUID;
 @Service
 public class RunStore {
 
-    /** A run as a step needs it. */
-    public record RunRow(UUID id, boolean offSeen, UUID taskId) {
+    /**
+     * A run as a step needs it.
+     *
+     * @param finishTaskId the earlier request the run's turn finishes (build order step 71), or null
+     */
+    public record RunRow(UUID id, boolean offSeen, UUID taskId, UUID finishTaskId) {
+
+        public RunRow(UUID id, boolean offSeen, UUID taskId) {
+            this(id, offSeen, taskId, null);
+        }
     }
 
     /**
@@ -89,7 +97,7 @@ public class RunStore {
                 key.turnId(), at, mode);
         IntentRunEntity row = runs.findByWsTenantNameAndOwnerSubAndFrontDoorAzpAndTurnId(key.tenant(), key.sub(),
                 key.azp(), key.turnId()).orElseThrow(() -> new IllegalStateException("the run wasn't stored"));
-        return new RunRow(row.getId(), row.getOffSeenAt() != null, row.getTaskId());
+        return new RunRow(row.getId(), row.getOffSeenAt() != null, row.getTaskId(), row.getFinishTaskId());
     }
 
     /** Notes activity on a run named in a token, and reads it. Empty when the run doesn't exist in this tenant. */
@@ -99,7 +107,7 @@ public class RunStore {
             return Optional.empty();
         }
         return runs.findByIdAndWsTenantName(runId, tenant)
-                .map(r -> new RunRow(r.getId(), r.getOffSeenAt() != null, r.getTaskId()));
+                .map(r -> new RunRow(r.getId(), r.getOffSeenAt() != null, r.getTaskId(), r.getFinishTaskId()));
     }
 
     /**
@@ -117,7 +125,8 @@ public class RunStore {
         if (first) {
             row.setOffSeenAt(utc(now)); // written when the transaction commits
         }
-        UUID taskId = row.getTaskId();
+        // The request the run uses: its own, or the one its turn finishes (build order step 71).
+        UUID taskId = row.getTaskId() != null ? row.getTaskId() : row.getFinishTaskId();
         boolean stopped = taskId != null && tasks.stop(taskId, TaskStore.STOP_INTENT_OFF, now);
         return new OffMark(true, first, taskId, stopped);
     }
@@ -133,7 +142,8 @@ public class RunStore {
             return new LinkResult(Link.NO_RUN, false);
         }
         IntentRunEntity row = found.get();
-        if (row.getTaskId() != null && !row.getTaskId().equals(taskId)) {
+        if ((row.getTaskId() != null && !row.getTaskId().equals(taskId)) || row.getFinishTaskId() != null) {
+            // A run has one request; a run that finishes an earlier one never takes one of its own (step 71).
             return new LinkResult(Link.CONFLICT, false);
         }
         if (row.getTaskId() == null) {
@@ -144,6 +154,45 @@ public class RunStore {
             return new LinkResult(Link.OFF_SEEN, stopped);
         }
         return new LinkResult(Link.LINKED, false);
+    }
+
+    /**
+     * Build order step 71: links the earlier request a run's turn finishes, under the run's lock. A run that has a
+     * request of its own, or finishes another one, can't; a run that already took a step while task checks were off
+     * stops the request in the same transaction, as {@link #linkTask} does.
+     *
+     * @param finishesRunId the run of the turn it finishes, or null when that turn has none on record
+     */
+    @Transactional(timeout = 2)
+    public LinkResult linkFinish(UUID runId, String tenant, UUID taskId, UUID finishesRunId, Instant now) {
+        Optional<IntentRunEntity> found = runs.lockForUpdate(runId, tenant);
+        if (found.isEmpty()) {
+            return new LinkResult(Link.NO_RUN, false);
+        }
+        IntentRunEntity row = found.get();
+        if (row.getTaskId() != null
+                || (row.getFinishTaskId() != null && !row.getFinishTaskId().equals(taskId))
+                || runId.equals(finishesRunId)) {
+            return new LinkResult(Link.CONFLICT, false);
+        }
+        if (row.getFinishTaskId() == null) {
+            row.setFinishTaskId(taskId);
+            row.setFinishesRunId(finishesRunId);
+        }
+        if (row.getOffSeenAt() != null) {
+            boolean stopped = tasks.stop(taskId, TaskStore.STOP_INTENT_OFF, now);
+            return new LinkResult(Link.OFF_SEEN, stopped);
+        }
+        return new LinkResult(Link.LINKED, false);
+    }
+
+    /** Build order step 71: the runs that finished a run's request, oldest first; none for a run of another tenant. */
+    @Transactional(readOnly = true, timeout = 2)
+    public java.util.List<IntentRunEntity> finishing(String tenant, UUID runId) {
+        if (tenant == null || runId == null) {
+            return java.util.List.of();
+        }
+        return runs.findFinishing(tenant, runId);
     }
 
     /** Stops a task because its run took a step while task checks were off. True when this call stopped it. */

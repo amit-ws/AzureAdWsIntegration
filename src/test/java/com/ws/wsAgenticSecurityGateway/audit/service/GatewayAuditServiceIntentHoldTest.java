@@ -90,6 +90,15 @@ class GatewayAuditServiceIntentHoldTest {
     }
 
     @Test
+    @DisplayName("build order step 71: a step answered with the approved result is a success, information only")
+    void served() {
+        GatewayAuditLog row = write(AuditEventType.INTENT_HOLD_SERVED, "corr-2", "MCP");
+        assertThat(row.getStatus()).isEqualTo(com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus.SUCCESS);
+        assertThat(row.getSeverity()).isEqualTo(AuditSeverity.INFO);
+        assertThat(row.getEventType()).isEqualTo(AuditEventType.INTENT_HOLD_SERVED);
+    }
+
+    @Test
     @DisplayName("piece 9: the person's answer is one INTENT row naming who answered, in the hold's tenant and trace, "
             + "with ids and codes only")
     void approval() {

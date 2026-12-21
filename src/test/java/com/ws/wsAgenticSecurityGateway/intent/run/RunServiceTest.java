@@ -636,6 +636,97 @@ class RunServiceTest {
     }
 
     @Nested
+    @DisplayName("a turn that finishes a request's answer (build order step 71)")
+    class Finishing {
+
+        private Hop onStep(UUID runId) {
+            Hop h = hop(consoleAttrs(), IntentMode.ON);
+            h.setRun(runId, RunOrigin.CONSOLE);
+            return h;
+        }
+
+        @Test
+        @DisplayName("linked: the turn's run finishes the request, known from memory after, with no read per step")
+        void linked() {
+            UUID runId = UUID.randomUUID();
+            UUID taskId = UUID.randomUUID();
+            UUID original = UUID.randomUUID();
+            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(runId));
+            Hop step = hop(consoleAttrs(), IntentMode.ON);
+            runs.resolve(step, TENANT, NOW);
+            when(store.linkFinish(runId, TENANT, taskId, original, NOW))
+                    .thenReturn(new RunStore.LinkResult(RunStore.Link.LINKED, false));
+            assertThat(runs.linkFinish(step, taskId, original, NOW)).isEqualTo(RunService.TaskLink.LINKED);
+            assertThat(runs.finishTaskOf(step)).isEqualTo(taskId);
+            verify(store, never()).find(any(), any());
+            verify(store, never()).linkTask(any(), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("an ordinary turn's run, once known, finishes nothing: no read per step")
+        void ordinaryRunFromMemory() {
+            when(store.findOrCreate(any(), any(), any(), any(), any())).thenReturn(row(UUID.randomUUID()));
+            Hop step = hop(consoleAttrs(), IntentMode.ON);
+            runs.resolve(step, TENANT, NOW);
+            UUID runId = step.runId();
+            assertThat(runId).isNotNull();
+            assertThat(runs.finishTaskOf(step)).isNull();
+            verify(store, never()).find(any(), any());
+        }
+
+        @Test
+        @DisplayName("not known here: read from the store, in the step's tenant only; a failed read finishes nothing")
+        void fromTheStore() {
+            UUID runId = UUID.randomUUID();
+            UUID taskId = UUID.randomUUID();
+            Hop step = onStep(runId);
+            when(store.find(runId, TENANT)).thenReturn(Optional.of(com.ws.wsAgenticSecurityGateway.intent.run
+                    .IntentRunEntity.builder().id(runId)
+                    .wsTenantName(TENANT).finishTaskId(taskId).build()));
+            assertThat(runs.finishTaskOf(step)).isEqualTo(taskId);
+            when(store.find(runId, TENANT)).thenThrow(new IllegalStateException("db down"));
+            assertThat(runs.finishTaskOf(step)).isNull();
+            assertThat(runs.finishTaskOf(hop(consoleAttrs(), IntentMode.ON))).as("no run").isNull();
+        }
+
+        @Test
+        @DisplayName("a run already used for another request, or a link that can't be written: the turn can't use it")
+        void conflictOrFailure() {
+            UUID runId = UUID.randomUUID();
+            UUID taskId = UUID.randomUUID();
+            when(store.linkFinish(runId, TENANT, taskId, null, NOW))
+                    .thenReturn(new RunStore.LinkResult(RunStore.Link.CONFLICT, false));
+            assertThat(runs.linkFinish(onStep(runId), taskId, null, NOW)).isEqualTo(RunService.TaskLink.FAILED);
+            when(store.linkFinish(runId, TENANT, taskId, null, NOW)).thenThrow(new IllegalStateException("db"));
+            assertThat(runs.linkFinish(onStep(runId), taskId, null, NOW)).isEqualTo(RunService.TaskLink.FAILED);
+            assertThat(runs.linkFinish(hop(consoleAttrs(), IntentMode.ON), taskId, null, NOW))
+                    .isEqualTo(RunService.TaskLink.NO_RUN);
+        }
+
+        @Test
+        @DisplayName("the turn's run already took a step with checks off: the request is stopped, its cards withdrawn")
+        void offSeen() {
+            UUID runId = UUID.randomUUID();
+            UUID taskId = UUID.randomUUID();
+            when(store.linkFinish(runId, TENANT, taskId, null, NOW))
+                    .thenReturn(new RunStore.LinkResult(RunStore.Link.OFF_SEEN, true));
+            assertThat(runs.linkFinish(onStep(runId), taskId, null, NOW)).isEqualTo(RunService.TaskLink.OFF_SEEN);
+            verify(holds).withdrawForRun(taskId, runId, TENANT, StoredHold.WITHDRAWN_INTENT_OFF, NOW, "ON");
+        }
+
+        @Test
+        @DisplayName("the run a request belongs to; none when it can't be read")
+        void runOfARequest() {
+            UUID taskId = UUID.randomUUID();
+            UUID runId = UUID.randomUUID();
+            when(store.runIdForTask(TENANT, taskId)).thenReturn(Optional.of(runId));
+            assertThat(runs.runIdForTask(TENANT, taskId)).isEqualTo(runId);
+            when(store.runIdForTask(TENANT, taskId)).thenThrow(new IllegalStateException("db"));
+            assertThat(runs.runIdForTask(TENANT, taskId)).isNull();
+        }
+    }
+
+    @Nested
     @DisplayName("why a message got no request (build order step 19)")
     class NoRequestNote {
 

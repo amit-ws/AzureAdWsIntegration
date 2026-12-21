@@ -84,6 +84,12 @@ public final class RequestAttributeKeys {
     public static final String TURN_ID = "intentTurnId";
 
     /**
+     * Build order step 71: the console's earlier turn this call's turn finishes ("Finish the answer"), when it sent a
+     * well-formed one. Read only by the front-door binder; never put into policy context, arguments or audit.
+     */
+    public static final String FINISHES_TURN = "intentFinishesTurn";
+
+    /**
      * The tenant the door decided for this request from its verified sign-in (M0b, step 4; TenantResolver). The
      * step reads it first, so every record of the step is filed under the tenant the sign-in belongs to.
      */

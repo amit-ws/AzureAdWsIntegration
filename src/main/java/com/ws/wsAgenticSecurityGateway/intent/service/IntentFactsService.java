@@ -6,6 +6,8 @@ import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
+import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
+import com.ws.wsAgenticSecurityGateway.intent.run.RunService;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Reason;
 import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
@@ -46,6 +48,7 @@ import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.ValueShapes;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsService;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
@@ -156,6 +159,20 @@ public class IntentFactsService {
     @Autowired(required = false)
     public void setHoldService(HoldService holdService) {
         this.holdService = holdService;
+    }
+
+    /** Build order step 71: which runs finish a request, and how long its approved results are kept. For tests: none. */
+    private volatile RunService runs;
+    private volatile RequestResultStore results;
+
+    @Autowired(required = false)
+    public void setRunService(RunService runs) {
+        this.runs = runs;
+    }
+
+    @Autowired(required = false)
+    public void setResultStore(RequestResultStore results) {
+        this.results = results;
     }
 
     /**
@@ -457,7 +474,7 @@ public class IntentFactsService {
                 case ALREADY_HANDLED, DECLINED, EXPIRED, CANCELLED, NOT_HOLDABLE, CAP_REACHED, HOLD_LIMIT, TOO_LARGE,
                      DENY_FACT, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT, ADD_RECORD_CHANGED -> true;
                 case OFF, HELD, SAME, BUDGET_ASKED, BUDGET_WAITING, NOT_HELD, NO_TASK, NOT_CHECKED, ADD_ASKED,
-                     ADD_WAITING, ADD_RETRY -> false;
+                     ADD_WAITING, ADD_RETRY, SERVED -> false;
             };
         }
         return "DENY".equalsIgnoreCase(hop.policyDecision()) && !"EVAL_ERROR".equals(hop.decidedBy());
@@ -620,8 +637,21 @@ public class IntentFactsService {
         if (ref == null) {
             return invalid(hop, TaskCheck.Result.NONE.name(), noTaskReason(hop), null);
         }
-        TaskCheck check = taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, Instant.now(),
+        Instant checkedAt = Instant.now();
+        TaskCheck check = taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt,
                 executingApproval);
+        // Build order step 71: a step of a turn that finishes this request's answer may use it until the time its
+        // approved results are kept ends, and may get those results instead of running their calls again.
+        if (finishes(hop, ref.id())) {
+            hop.markFinishes(ref.id());
+            if (check != null && check.result() == TaskCheck.Result.EXPIRED) {
+                Optional<RequestResultStore.Window> window = keptWindow(ref.id(), tenant, checkedAt);
+                if (window.isPresent()) {
+                    check = taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt,
+                            executingApproval, window.get().until());
+                }
+            }
+        }
         if (check == null || !check.isValid() || check.task() == null || check.task().envelope() == null) {
             TaskCheck.Result result = check != null && check.result() != null ? check.result() : TaskCheck.Result.NONE;
             if (result == TaskCheck.Result.EXPIRED && check.task() != null && check.task().envelope() != null) {
@@ -655,6 +685,12 @@ public class IntentFactsService {
         Map<String, String> named = named(spec, kinds);
 
         TaskState state = states.get(ref.id(), Instant.ofEpochSecond(envelope.exp()));
+        if (hop.finishes() != null && ref.id().equals(hop.finishes())) {
+            // Build order step 71: kept while the answer may be finished, and as long as a card raised meanwhile may
+            // wait and run (the same margin a request's own cards get).
+            keptWindow(ref.id(), tenant, checkedAt).ifPresent(w -> state.keepUntil(w.until()
+                    .plus(properties.getApprovalTtl()).plusSeconds(StsService.TOKEN_SECONDS)));
+        }
         // The person's answers about values to add (build order step 69): read only if this step reads a value the
         // request doesn't name, and shared with a label in preview. A Watch only step also counts the values earlier
         // Watch only steps would have asked about, as On would have asked the person.
@@ -1622,6 +1658,31 @@ public class IntentFactsService {
 
     // ── The repeat count's key ──────────────────────────────────────────────────────────────────────────────
 
+    /** Build order step 71: whether the step's run is one that finishes this request's answer. Never throws. */
+    private boolean finishes(Hop hop, UUID taskId) {
+        if (taskId.equals(hop.finishes())) {
+            return true;
+        }
+        RunService r = runs;
+        try {
+            return r != null && hop.runId() != null && taskId.equals(r.finishTaskOf(hop));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Build order step 71: until when the request's approved results are kept, if any are. Never throws. */
+    private Optional<RequestResultStore.Window> keptWindow(UUID taskId, String tenant, Instant now) {
+        RequestResultStore r = results;
+        try {
+            return r != null ? r.window(taskId, tenant, now) : Optional.empty();
+        } catch (RuntimeException e) {
+            log.warn("Intent facts: couldn't read how long request {}'s approved results are kept ({})", taskId,
+                    e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
     /**
      * Same agent, same capability, same call. A tool call is compared the way a hold compares it (piece 12): only the
      * inputs its schema declares, with companies, the buy/sell side, an amount and a recipient compared the way the
@@ -1643,7 +1704,10 @@ public class IntentFactsService {
         } else {
             args = hop.arguments() != null ? hop.arguments() : Map.of();
         }
-        return actorKey(chain) + "|" + hop.capabilityType() + "|" + hop.publicName() + "|"
+        // Build order step 71: a turn that finishes a request's answer counts its own repeats, apart from the turn
+        // that asked; every other step counts across its whole request, as before.
+        String run = hop.finishes() != null && hop.runId() != null ? "run:" + hop.runId() + "|" : "";
+        return run + actorKey(chain) + "|" + hop.capabilityType() + "|" + hop.publicName() + "|"
                 + CanonicalJson.s256(CanonicalJson.bytes(normalise(args)));
     }
 

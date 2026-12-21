@@ -220,8 +220,12 @@ class IntentRulesOrchestrationTest {
         holdService.setKinds(TestKinds.financeEverywhere());
         hopOrchestrator.setHoldService(holdService);
         facts.setHoldService(holdService); // what the person added counts (build order step 69)
+        this.holdService = holdService;
         return store;
     }
+
+    /** The hold service {@link #holds()} made last. */
+    private HoldService holdService;
 
     private void tool(String name, String original, ToolEffect effect) {
         when(registryService.lookupByPublicName(name)).thenReturn(Optional.of(CapabilityDescriptor.builder()
@@ -313,6 +317,57 @@ class IntentRulesOrchestrationTest {
         assertThat(store.created.get(0).kind()).isEqualTo(HoldKind.CALL);
         assertThat(store.created.get(0).card()).isEqualTo(HoldCard.CHANGE_IN_RESEARCH);
         assertThat(store.created.get(0).askedBy()).containsExactly(IntentRules.CHANGE_IN_RESEARCH);
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("build order step 71: finishing the answer, the approved order asked again by the same agent gets the "
+            + "result the person's approval produced: no second card, no second call to the tool; another order still "
+            + "gets its own card")
+    void finishingServesTheApprovedResult() {
+        start(true);
+        FakeHoldStore store = holds();
+        Map<String, Object> order = Map.of("symbol", "TSLA", "side", "BUY", "quantity", 1000);
+        assertThat(text(orchestrator.orchestrate(exchange, ORDER, order))).startsWith("[-33020]");
+        UUID holdId = store.rows.keySet().iterator().next();
+        store.set(holdId, com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus.DONE, null); // approved, and it ran
+
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer kept =
+                new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(
+                        List.of(new McpSchema.TextContent("Order placed: 1000 TSLA")), false, Map.of("orderId", "o-1"));
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+        when(results.serveOnce(eq(holdId), eq(TASK_ID), eq(TENANT), any(), any())).thenAnswer(i -> once.compareAndSet(
+                false, true) ? Optional.of(new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Served(
+                holdId, "DONE", kept)) : Optional.empty());
+        holdService.setResultStore(results);
+
+        // The turn that finishes the answer: the same request, its steps marked as finishing it.
+        FrontDoorTaskBinder finishing = mock(FrontDoorTaskBinder.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            Hop h = inv.getArgument(0);
+            h.setTaskRef(new TaskRef(TASK_ID, TASK_S256));
+            h.markFinishes(TASK_ID);
+            return null;
+        }).when(finishing).bind(any(), any(), any());
+        hopOrchestrator.setFrontDoorTaskBinder(finishing);
+
+        McpSchema.CallToolResult served = orchestrator.orchestrate(exchange, ORDER, order);
+        assertThat(served.isError()).isFalse();
+        assertThat(text(served)).isEqualTo("Order placed: 1000 TSLA");
+        assertThat(served.structuredContent()).isEqualTo(Map.of("orderId", "o-1"));
+        assertThat(store.created).as("no second card").hasSize(1);
+        verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
+        verify(auditService).auditIntentHold(eq(com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType
+                .INTENT_HOLD_SERVED), eq(TENANT), any(), any(), any(), any(), eq(ORDER), any(), any(), any(), eq(null),
+                any(), any(), any(), any(), any());
+
+        assertThat(text(orchestrator.orchestrate(exchange, ORDER, order))).as("only once").startsWith("[-33003]");
+        assertThat(text(orchestrator.orchestrate(exchange, ORDER,
+                Map.of("symbol", "TSLA", "side", "BUY", "quantity", 500)))).as("a new order: its own card")
+                .startsWith("[-33020]");
+        assertThat(store.created).hasSize(2);
         verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 

@@ -28,7 +28,7 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class TaskState {
 
     private final boolean known;
-    private final Instant evictAt;
+    private volatile Instant evictAt;
     private final AtomicBoolean outsideContentRead;
     private final AtomicReference<String> outsideContentSource = new AtomicReference<>();
     private final ConcurrentHashMap<String, AtomicInteger> sentCounts = new ConcurrentHashMap<>();
@@ -69,6 +69,16 @@ public final class TaskState {
     /** When this state may be dropped from memory. */
     public Instant evictAt() {
         return evictAt;
+    }
+
+    /**
+     * Build order step 71: keeps the state in memory at least until then, while the request's answer may still be
+     * finished. Only ever later, never earlier.
+     */
+    public synchronized void keepUntil(Instant until) {
+        if (until != null && (evictAt == null || until.isAfter(evictAt))) {
+            evictAt = until;
+        }
     }
 
     /** True once any step of the task has read outside content (or when the state is unknown). */

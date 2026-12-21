@@ -48,6 +48,11 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
     @Query("select r.id from IntentRunEntity r where r.wsTenantName = :tenant and r.taskId = :taskId")
     Optional<UUID> findIdByTask(@Param("tenant") String tenant, @Param("taskId") UUID taskId);
 
+    /** Build order step 71: the runs that finished this run's request, oldest first (a few at most). */
+    @Query("select r from IntentRunEntity r where r.wsTenantName = :tenant and r.finishesRunId = :runId "
+            + "order by r.startedAt asc, r.id asc")
+    List<IntentRunEntity> findFinishing(@Param("tenant") String tenant, @Param("runId") UUID runId);
+
     /** Build order step 19: why the run's console message got no request. The first note stays. 1 when written. */
     @Modifying
     @Query(value = "update ws_agentic_security.intent_run set no_task_cause = :cause, no_task_mode = :mode, "

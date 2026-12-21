@@ -163,6 +163,154 @@ class FrontDoorTaskBinderTest {
         return h.wordsOutcome();
     }
 
+    // ── Finishing the answer (build order step 71) ─────────────────────────────────────────────────────────
+
+    private static final String ORIGINAL = "7c1e4a2b-3d5f-4e6a-9b8c-0d1e2f3a4b5c";
+
+    /** A finish turn: a new turn id, the original message's words, and the turn it finishes. */
+    private Map<String, Object> finishAttrs(String finishes) {
+        Map<String, Object> a = consoleAttrs();
+        a.put(RequestAttributeKeys.FINISHES_TURN, finishes);
+        return a;
+    }
+
+    private record Finish(RunService runs, com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results,
+                          TaskRef ref, UUID originalRun) {
+    }
+
+    /** The original request, with {@code kept} approved results of which {@code served} were already used. */
+    private Finish finishable(int kept, int served) {
+        TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
+        when(store.findForTurn("amitdev.local", SUB, "agent-console", ORIGINAL, WORDS)).thenReturn(Optional.of(ref));
+        RunService runs = mock(RunService.class);
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        when(results.window(eq(ref.id()), eq("amitdev.local"), any())).thenReturn(kept == 0 ? Optional.empty()
+                : Optional.of(new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
+                java.time.Instant.now().plusSeconds(120), kept, served)));
+        UUID originalRun = UUID.randomUUID();
+        when(runs.runIdForTask("amitdev.local", ref.id())).thenReturn(originalRun);
+        when(runs.linkFinish(any(), eq(ref.id()), eq(originalRun), any())).thenReturn(RunService.TaskLink.LINKED);
+        binder.setRunService(runs);
+        binder.setResultStore(results);
+        return new Finish(runs, results, ref, originalRun);
+    }
+
+    @Test
+    @DisplayName("step 71: a finish turn uses the original request, linked to its run, with nothing captured")
+    void finishUsesTheOriginalRequest() {
+        Finish f = finishable(1, 0);
+        Hop h = hop(finishAttrs(ORIGINAL));
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
+        assertThat(h.wordsOutcome().detail()).isEqualTo("finishing the answer");
+        assertThat(h.taskRef()).isEqualTo(f.ref());
+        assertThat(h.finishes()).isEqualTo(f.ref().id());
+        verify(f.runs()).linkFinish(eq(h), eq(f.ref().id()), eq(f.originalRun()), any());
+        verify(f.runs(), never()).linkTask(any(), any(), any());
+        verify(capture, never()).capture(anyString(), any(), any(), anyInt());
+        verify(store, never()).createTask(any(), any());
+    }
+
+    @Test
+    @DisplayName("step 71: later calls of the same finish turn go on once its results are used")
+    void finishTurnGoesOn() {
+        Finish f = finishable(1, 1);
+        Hop first = hop(finishAttrs(ORIGINAL));
+        binder.bind(first, humanRoot(SUB, true), "amitdev.local");
+        assertThat(first.wordsOutcome().outcome()).as("every result used, not this turn's")
+                .isEqualTo(WordsOutcome.Outcome.REFUSED);
+
+        when(f.runs().finishTaskOf(any())).thenReturn(f.ref().id()); // this turn's run already finishes it
+        Hop later = hop(finishAttrs(ORIGINAL));
+        binder.bind(later, humanRoot(SUB, true), "amitdev.local");
+        assertThat(later.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
+        assertThat(later.finishes()).isEqualTo(f.ref().id());
+    }
+
+    @Test
+    @DisplayName("step 71: nothing to finish (no request for that turn, no kept result, all used, a turn naming "
+            + "itself) gets no request, and the person is told why")
+    void nothingToFinish() {
+        for (String c : List.of("none", "empty", "used", "self")) {
+            setUp();
+            Finish f = finishable(c.equals("empty") ? 0 : 1, c.equals("used") ? 1 : 0);
+            if (c.equals("none")) {
+                when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+            }
+            if (c.equals("self")) {
+                // The turn's own id has a request with an unused kept result: only the self check refuses it.
+                when(store.findForTurn("amitdev.local", SUB, "agent-console", TURN, WORDS))
+                        .thenReturn(Optional.of(f.ref()));
+                when(f.runs().runIdForTask("amitdev.local", f.ref().id())).thenReturn(f.originalRun());
+            }
+            Hop h = hop(finishAttrs(c.equals("self") ? TURN : ORIGINAL));
+            binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+            assertThat(h.wordsOutcome().outcome()).as(c).isEqualTo(WordsOutcome.Outcome.REFUSED);
+            if (c.equals("self")) {
+                assertThat(h.wordsOutcome().detail()).isEqualTo("a turn can't finish itself");
+            }
+            assertThat(h.taskRef()).as(c).isNull();
+            assertThat(h.finishes()).as(c).isNull();
+            verify(f.runs()).noteNoTask(eq(h), eq("amitdev.local"),
+                    eq(com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses.NOTHING_TO_FINISH), any());
+            verify(f.runs(), never()).linkFinish(any(), any(), any(), any());
+            verify(capture, never()).capture(anyString(), any(), any(), anyInt());
+        }
+    }
+
+    @Test
+    @DisplayName("step 71: a finish turn with words other than the turn it finishes is refused")
+    void finishWithOtherWords() {
+        Finish f = finishable(1, 0);
+        when(store.findForTurn(any(), any(), any(), any(), any()))
+                .thenThrow(new TaskStore.TaskConflictException("different words"));
+        Hop h = hop(finishAttrs(ORIGINAL));
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.CONFLICT);
+        assertThat(h.taskRef()).isNull();
+        verify(f.runs(), never()).linkFinish(any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("step 71: a finish turn whose run already took a step with checks off, or can't be linked, doesn't "
+            + "use the request; a store failure is a stored-error outcome")
+    void finishLinkFailures() {
+        Finish f = finishable(1, 0);
+        when(f.runs().linkFinish(any(), any(), any(), any())).thenReturn(RunService.TaskLink.OFF_SEEN);
+        Hop off = hop(finishAttrs(ORIGINAL));
+        binder.bind(off, humanRoot(SUB, true), "amitdev.local");
+        assertThat(off.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.STARTED_OFF);
+        assertThat(off.finishes()).isNull();
+
+        when(f.runs().linkFinish(any(), any(), any(), any())).thenReturn(RunService.TaskLink.FAILED);
+        Hop failed = hop(finishAttrs(ORIGINAL));
+        binder.bind(failed, humanRoot(SUB, true), "amitdev.local");
+        assertThat(failed.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.STORE_ERROR);
+        assertThat(failed.taskRef()).isNull();
+
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("db down"));
+        Hop broken = hop(finishAttrs(ORIGINAL));
+        binder.bind(broken, humanRoot(SUB, true), "amitdev.local");
+        assertThat(broken.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.STORE_ERROR);
+        verify(f.runs()).noteNoTask(eq(broken), eq("amitdev.local"),
+                eq(com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses.NOT_SAVED), any());
+    }
+
+    @Test
+    @DisplayName("step 71: only the console's own sign-in can finish an answer, like any message's words")
+    void finishOnlyFromTheConsole() {
+        Finish f = finishable(1, 0);
+        Map<String, Object> a = finishAttrs(ORIGINAL);
+        raw(a).put("azp", "some-agent");
+        Hop h = hop(a);
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+        assertThat(h.finishes()).isNull();
+        assertThat(h.taskRef()).isNull();
+        verify(f.runs(), never()).linkFinish(any(), any(), any(), any());
+    }
+
     // ── The happy paths ──────────────────────────────────────────────────────────────────────────────
 
     @Test

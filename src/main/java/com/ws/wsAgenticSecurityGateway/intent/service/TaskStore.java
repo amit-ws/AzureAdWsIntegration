@@ -319,6 +319,18 @@ public class TaskStore implements TaskKeyIds {
      */
     public TaskCheck check(UUID taskId, String tokenS256, String ownerSub, String ownerIdp, String tenant,
                            Instant now, boolean executingApproval) {
+        return check(taskId, tokenS256, ownerSub, ownerIdp, tenant, now, executingApproval, null);
+    }
+
+    /**
+     * As {@link #check(UUID, String, String, String, String, Instant, boolean)}, for a step of a turn that finishes the
+     * task's answer (build order step 71): the task stays usable past its own lifetime until {@code usableUntil}, the
+     * end of the time its approved results are kept. Everything else is checked as always.
+     *
+     * @param usableUntil until when the task may be used past its own expiry, or null for its own expiry only
+     */
+    public TaskCheck check(UUID taskId, String tokenS256, String ownerSub, String ownerIdp, String tenant,
+                           Instant now, boolean executingApproval, Instant usableUntil) {
         if (taskId == null) {
             return TaskCheck.of(TaskCheck.Result.NONE);
         }
@@ -389,7 +401,8 @@ public class TaskStore implements TaskKeyIds {
             return new TaskCheck(REVOKED.equals(row.getStatus())
                     ? TaskCheck.Result.REVOKED : TaskCheck.Result.STOPPED, task);
         }
-        if (!executingApproval && now.getEpochSecond() >= env.exp()) {
+        long until = usableUntil != null ? Math.max(env.exp(), usableUntil.getEpochSecond()) : env.exp();
+        if (!executingApproval && now.getEpochSecond() >= until) {
             return new TaskCheck(TaskCheck.Result.EXPIRED, task);
         }
         return new TaskCheck(TaskCheck.Result.VALID, task);

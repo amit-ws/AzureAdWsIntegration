@@ -47,6 +47,15 @@ final class A2aRequestContextFactory {
      */
     static RequestContext from(HttpServletRequest request, ClientAddress addresses, Message message,
                                WorkloadIdentity identity, TurnWords turnWords, String turnId) {
+        return from(request, addresses, message, identity, turnWords, turnId, null);
+    }
+
+    /**
+     * As {@link #from(HttpServletRequest, ClientAddress, Message, WorkloadIdentity, TurnWords, String)}, also carrying
+     * the console's earlier turn this turn finishes, when it is well-formed (build order step 71).
+     */
+    static RequestContext from(HttpServletRequest request, ClientAddress addresses, Message message,
+                               WorkloadIdentity identity, TurnWords turnWords, String turnId, String finishesTurn) {
         if (request == null) {
             return RequestContext.empty();
         }
@@ -78,6 +87,9 @@ final class A2aRequestContextFactory {
         }
         if (TurnWords.validTurnId(turnId)) {
             attrs.put(RequestAttributeKeys.TURN_ID, turnId);
+        }
+        if (TurnWords.validTurnId(finishesTurn)) {
+            attrs.put(RequestAttributeKeys.FINISHES_TURN, finishesTurn);
         }
 
         // Multi-hop: carry the inbound token's raw claims (its act_chain / act) so the spine's ActChainBuilder

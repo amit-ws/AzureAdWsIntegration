@@ -1,0 +1,270 @@
+package com.ws.wsAgenticSecurityGateway.intent.result;
+
+import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
+import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
+import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldKeys;
+import com.ws.wsAgenticSecurityGateway.intent.service.TestHoldKeys;
+import io.modelcontextprotocol.spec.McpSchema;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Build order step 71: the results of approved calls, kept so the person can finish the answer. Kept encrypted and
+ * bound to their hold, request, outcome and keep time; handed over once, only while kept; anything changed outside the
+ * gateway is never used.
+ */
+class RequestResultStoreTest {
+
+    private static final String TENANT = "amitdev.local";
+    private static final Instant EXP = Instant.parse("2026-12-21T10:10:00Z"); // the card's own expiry
+    private static final Instant RAN = Instant.parse("2026-12-21T10:07:00Z"); // approved at minute 7
+
+    private final Map<UUID, IntentRequestResultEntity> rows = new LinkedHashMap<>();
+    private final IntentRequestResultRepository repository = mock(IntentRequestResultRepository.class);
+    private final SecretCryptoService crypto = TestCrypto.crypto();
+    private final HoldKeys keys = TestHoldKeys.of(crypto, TENANT);
+    private final IntentProperties properties = new IntentProperties();
+    private RequestResultStore store;
+
+    private final UUID hold = UUID.randomUUID();
+    private final UUID task = UUID.randomUUID();
+    private final UUID run = UUID.randomUUID();
+
+    @BeforeEach
+    void setUp() {
+        when(repository.insertIfAbsent(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(i -> {
+                    UUID id = i.getArgument(0);
+                    if (rows.containsKey(id)) {
+                        return 0;
+                    }
+                    rows.put(id, IntentRequestResultEntity.builder().id(id).wsTenantName(i.getArgument(1))
+                            .taskId(i.getArgument(2)).outcome(i.getArgument(3)).resultEnc(i.getArgument(4))
+                            .resultMac(i.getArgument(5)).keyId(i.getArgument(6)).storedAt(i.getArgument(7))
+                            .keepUntil(i.getArgument(8)).build());
+                    return 1;
+                });
+        when(repository.findById(any())).thenAnswer(i -> Optional.ofNullable(rows.get((UUID) i.getArgument(0))));
+        when(repository.findByTaskIdAndWsTenantName(any(), any())).thenAnswer(i -> {
+            List<IntentRequestResultEntity> out = new ArrayList<>();
+            for (IntentRequestResultEntity r : rows.values()) {
+                if (r.getTaskId().equals(i.getArgument(0)) && r.getWsTenantName().equals(i.getArgument(1))) {
+                    out.add(r);
+                }
+            }
+            return out;
+        });
+        when(repository.markServed(any(), any(), any(), any())).thenAnswer(i -> {
+            IntentRequestResultEntity r = rows.get((UUID) i.getArgument(0));
+            LocalDateTime at = i.getArgument(3);
+            if (r == null || !r.getWsTenantName().equals(i.getArgument(1)) || r.getServedAt() != null
+                    || !r.getKeepUntil().isAfter(at)) {
+                return 0;
+            }
+            r.setServedAt(at);
+            r.setServedRunId(i.getArgument(2));
+            return 1;
+        });
+        store = new RequestResultStore(repository, crypto, keys, properties);
+    }
+
+    private static List<McpSchema.Content> answer(String text) {
+        return List.of(new McpSchema.TextContent(text));
+    }
+
+    private boolean keep(UUID holdId, Object content, boolean toolError, Map<String, Object> structured) {
+        return store.keep(holdId, task, TENANT, RequestResultStore.DONE, EXP, content, toolError, structured, RAN);
+    }
+
+    @Test
+    @DisplayName("an approved call's whole answer is kept until its card's expiry plus two minutes, then handed to the "
+            + "agent finishing the answer exactly as it came, and only once")
+    void keptThenServedOnce() {
+        Map<String, Object> structured = Map.of("orderId", "ord-1", "filled", 10);
+        assertThat(keep(hold, answer("Order placed: 10 shares"), false, structured)).isTrue();
+
+        Optional<RequestResultStore.Window> window = store.window(task, TENANT, RAN.plusSeconds(60));
+        assertThat(window).isPresent();
+        assertThat(window.get().until()).isEqualTo(EXP.plus(Duration.ofMinutes(2)));
+        assertThat(window.get().kept()).isEqualTo(1);
+        assertThat(window.get().served()).isZero();
+
+        Optional<RequestResultStore.Served> served = store.serveOnce(hold, task, TENANT, run, RAN.plusSeconds(60));
+        assertThat(served).isPresent();
+        assertThat(served.get().outcome()).isEqualTo(RequestResultStore.DONE);
+        McpSchema.CallToolResult back = served.get().answer().toolResult();
+        assertThat(back.content()).hasSize(1);
+        assertThat(((McpSchema.TextContent) back.content().get(0)).text()).isEqualTo("Order placed: 10 shares");
+        assertThat(back.structuredContent()).isEqualTo(structured);
+        assertThat(back.isError()).isFalse();
+        assertThat(rows.get(hold).getServedRunId()).isEqualTo(run);
+
+        assertThat(store.serveOnce(hold, task, TENANT, run, RAN.plusSeconds(61))).as("only once").isEmpty();
+        assertThat(store.window(task, TENANT, RAN.plusSeconds(62)).get().served()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("the stored answer is encrypted: none of its words are in the row")
+    void storedEncrypted() {
+        keep(hold, answer("Order placed: 10 shares of TSLA"), false, Map.of("symbol", "TSLA"));
+        IntentRequestResultEntity row = rows.get(hold);
+        assertThat(crypto.isEncryptedValue(row.getResultEnc())).isTrue();
+        assertThat(row.getResultEnc()).doesNotContain("TSLA").doesNotContain("Order placed");
+        assertThat(row.getKeyId()).isEqualTo(SecretCryptoService.keyIdOf(row.getResultEnc()));
+    }
+
+    @Test
+    @DisplayName("the tool's own failure is kept and handed back as one")
+    void toolFailureKept() {
+        store.keep(hold, task, TENANT, RequestResultStore.FAILED, EXP, answer("Market closed"), true, null, RAN);
+        Optional<RequestResultStore.Served> served = store.serveOnce(hold, task, TENANT, run, RAN.plusSeconds(5));
+        assertThat(served).isPresent();
+        assertThat(served.get().outcome()).isEqualTo(RequestResultStore.FAILED);
+        assertThat(served.get().answer().toolError()).isTrue();
+        assertThat(served.get().answer().toolResult().isError()).isTrue();
+    }
+
+    @Test
+    @DisplayName("nothing is kept past its time: after the card's expiry plus two minutes there is no window and "
+            + "nothing to hand over")
+    void notPastItsTime() {
+        keep(hold, answer("ok"), false, null);
+        Instant end = EXP.plus(Duration.ofMinutes(2));
+        assertThat(store.window(task, TENANT, end.minusSeconds(1))).isPresent();
+        assertThat(store.window(task, TENANT, end)).isEmpty();
+        assertThat(store.serveOnce(hold, task, TENANT, run, end)).isEmpty();
+        assertThat(rows.get(hold).getServedAt()).isNull();
+    }
+
+    @Test
+    @DisplayName("an answer is not kept when the card's time is already up, when it isn't a tool's answer, when it is "
+            + "larger than allowed, or for an outcome other than ran or failed")
+    void notKept() {
+        assertThat(store.keep(hold, task, TENANT, RequestResultStore.DONE, EXP, answer("late"), false, null,
+                EXP.plus(Duration.ofMinutes(2)))).isFalse();
+        assertThat(keep(hold, "not blocks", false, null)).isFalse();
+        assertThat(keep(hold, List.of("not a content block"), false, null)).isFalse();
+        assertThat(store.keep(hold, task, TENANT, "OUTCOME_UNKNOWN", EXP, answer("maybe"), false, null, RAN))
+                .isFalse();
+        properties.setMaxKeptResultBytes(64);
+        assertThat(keep(hold, answer("x".repeat(200)), false, null)).isFalse();
+        assertThat(rows).isEmpty();
+        verify(repository, never()).insertIfAbsent(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a hold's result is kept once: a second keep doesn't replace it")
+    void keptOnce() {
+        assertThat(keep(hold, answer("first"), false, null)).isTrue();
+        assertThat(keep(hold, answer("second"), false, null)).isFalse();
+        Optional<RequestResultStore.Served> served = store.serveOnce(hold, task, TENANT, run, RAN);
+        assertThat(((McpSchema.TextContent) served.get().answer().content().get(0)).text()).isEqualTo("first");
+    }
+
+    @Test
+    @DisplayName("a row changed outside the gateway is never used: a longer life, another outcome, another request, "
+            + "another hold's answer, or a missing key")
+    void changedRowsNotUsed() {
+        UUID other = UUID.randomUUID();
+        keep(hold, answer("approved order"), false, null);
+        keep(other, answer("another order"), false, null);
+
+        rows.get(hold).setKeepUntil(rows.get(hold).getKeepUntil().plusHours(1)); // a longer life
+        assertThat(store.serveOnce(hold, task, TENANT, run, RAN)).isEmpty();
+        assertThat(store.window(task, TENANT, RAN).get().kept()).as("only the intact one counts").isEqualTo(1);
+        rows.get(hold).setKeepUntil(rows.get(hold).getKeepUntil().minusHours(1));
+        assertThat(store.window(task, TENANT, RAN).get().kept()).isEqualTo(2);
+
+        rows.get(hold).setOutcome(RequestResultStore.FAILED); // another outcome
+        assertThat(store.serveOnce(hold, task, TENANT, run, RAN)).isEmpty();
+        rows.get(hold).setOutcome(RequestResultStore.DONE);
+
+        String mine = rows.get(hold).getResultEnc();
+        rows.get(hold).setResultEnc(rows.get(other).getResultEnc()); // another hold's answer
+        assertThat(store.serveOnce(hold, task, TENANT, run, RAN)).isEmpty();
+        rows.get(hold).setResultEnc(mine);
+
+        UUID otherTask = UUID.randomUUID();
+        rows.get(hold).setTaskId(otherTask); // moved to another request
+        assertThat(store.serveOnce(hold, otherTask, TENANT, run, RAN)).isEmpty();
+        rows.get(hold).setTaskId(task);
+
+        rows.get(hold).setKeyId("another-key"); // sealed with a key it doesn't name
+        assertThat(store.serveOnce(hold, task, TENANT, run, RAN)).isEmpty();
+        assertThat(rows.get(hold).getServedAt()).as("never marked handed over").isNull();
+    }
+
+    @Test
+    @DisplayName("only for its own request and tenant")
+    void ownRequestAndTenantOnly() {
+        keep(hold, answer("ok"), false, null);
+        assertThat(store.serveOnce(hold, UUID.randomUUID(), TENANT, run, RAN)).isEmpty();
+        assertThat(store.serveOnce(hold, task, "other.tenant", run, RAN)).isEmpty();
+        assertThat(store.window(task, "other.tenant", RAN)).isEmpty();
+        assertThat(store.serveOnce(hold, task, TENANT, run, RAN)).isPresent();
+    }
+
+    @Test
+    @DisplayName("a kept answer never shows its content in logs")
+    void neverPrinted() {
+        KeptAnswer a = new KeptAnswer(answer("secret order details"), false, Map.of("k", "v"));
+        assertThat(a.toString()).doesNotContain("secret").doesNotContain("v");
+    }
+
+    @Test
+    @DisplayName("the stored form reads back exactly, and anything else isn't read as a kept answer")
+    void storedForm() {
+        KeptAnswer a = new KeptAnswer(List.of(new McpSchema.TextContent("one"), new McpSchema.TextContent("two")), true,
+                Map.of("n", 2));
+        KeptAnswer back = KeptAnswer.fromJson(a.toJson());
+        assertThat(back.content()).hasSize(2);
+        assertThat(back.toolError()).isTrue();
+        assertThat(back.structured()).containsEntry("n", 2);
+        for (String bad : List.of("{}", "[]", "{\"v\":2,\"content\":[],\"isError\":false}",
+                "{\"v\":1,\"content\":{},\"isError\":false}", "{\"v\":1,\"content\":[],\"isError\":\"no\"}", "nope")) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> KeptAnswer.fromJson(bad)).as(bad)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    @DisplayName("results whose time is up are deleted by the clean-up, only on a gateway that runs the background jobs")
+    void sweep() {
+        when(repository.deleteKeptUntil(any())).thenReturn(3);
+        properties.setBackgroundJobs(false);
+        store.sweep();
+        verify(repository, never()).deleteKeptUntil(any());
+        properties.setBackgroundJobs(true);
+        store.sweep();
+        verify(repository).deleteKeptUntil(any());
+        assertThat(store.deleteEnded(Instant.now())).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("times are stored in UTC")
+    void utc() {
+        keep(hold, answer("ok"), false, null);
+        assertThat(rows.get(hold).getKeepUntil())
+                .isEqualTo(LocalDateTime.ofInstant(EXP.plus(Duration.ofMinutes(2)), ZoneOffset.UTC));
+    }
+}

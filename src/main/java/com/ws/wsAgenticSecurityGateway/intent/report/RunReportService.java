@@ -386,7 +386,10 @@ public class RunReportService {
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("format", FORMAT);
-        out.put("run", runHeader(run, lastStep));
+        Map<String, Object> header = runHeader(run, lastStep);
+        header.put("finishes", finishes(run, tenant));
+        header.put("finishedIn", finishedIn(run, tenant));
+        out.put("run", header);
         String state = RunTexts.stateOfRun(run.getModeAtStart());
         out.put("heading", "off".equals(state) ? RunTexts.OFF_HEADING : null);
         Map<String, Object> requestSection = requestView(run, request);
@@ -467,6 +470,39 @@ public class RunReportService {
         m.put("stateAtStartLabel", RunTexts.state(state));
         m.put("offSeen", run.getOffSeenAt() != null);
         return m;
+    }
+
+    /**
+     * Build order step 71: the earlier run whose answer this run's turn finished ("Finish the answer"), with a line
+     * saying so; null for a run that finishes none.
+     */
+    private Map<String, Object> finishes(IntentRunEntity run, String tenant) {
+        if (run.getFinishTaskId() == null) {
+            return null;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("runId", run.getFinishesRunId() != null ? run.getFinishesRunId().toString() : null);
+        m.put("text", run.getFinishesRunId() != null ? RunTexts.FINISHES : RunTexts.FINISHES_UNKNOWN_RUN);
+        return m;
+    }
+
+    /**
+     * Build order step 71: the later runs whose turns finished this run's answer, oldest first, each with when it
+     * started. Empty when none did, or when they can't be read.
+     */
+    private List<Map<String, Object>> finishedIn(IntentRunEntity run, String tenant) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        try {
+            for (IntentRunEntity r : runs.findFinishing(tenant, run.getId())) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("runId", r.getId().toString());
+                m.put("startedAt", r.getStartedAt().toInstant(ZoneOffset.UTC).toString());
+                out.add(m);
+            }
+        } catch (RuntimeException e) {
+            out.clear(); // shown as none: the report stays readable
+        }
+        return out;
     }
 
     /**

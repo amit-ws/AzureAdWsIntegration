@@ -90,7 +90,22 @@ public record HoldOutcome(Result result, UUID holdId, boolean waiting, String de
          * The request's record of the person's answers about values to add doesn't check out (build order step 70): no
          * value it doesn't name is used, and none is offered to the person again.
          */
-        ADD_RECORD_CHANGED
+        ADD_RECORD_CHANGED,
+        /**
+         * Build order step 71: this exact call was approved and ran, and the person is finishing the answer with it:
+         * the agent that asked for it gets the call's kept answer, once, and nothing is sent again.
+         */
+        SERVED
+    }
+
+    /** Build order step 71: the call's kept answer was handed to the agent finishing the answer; nothing was sent. */
+    public static HoldOutcome served(UUID holdId) {
+        return new HoldOutcome(Result.SERVED, holdId, false, null);
+    }
+
+    /** Whether the step got the kept answer of a call the person approved (build order step 71). */
+    public boolean served() {
+        return result == Result.SERVED;
     }
 
     /** Intent off: the unchanged reply. */

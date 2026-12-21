@@ -31,6 +31,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.WouldHave;
+import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
@@ -178,6 +179,17 @@ public class HoldService {
     @Autowired(required = false)
     public void setRunStore(RunStore runs) {
         this.runs = runs;
+    }
+
+    /**
+     * Build order step 71: approved calls' kept answers, handed to the agent finishing the answer. Optional, for tests:
+     * without it a handled call is refused as before.
+     */
+    private volatile RequestResultStore results;
+
+    @Autowired(required = false)
+    public void setResultStore(RequestResultStore results) {
+        this.results = results;
     }
 
     /** The admins' own reasons on ask policies, for the card a policy raises (build order step 20). Optional, for tests. */
@@ -623,6 +635,10 @@ public class HoldService {
                 return refusedRef(HoldOutcome.Result.EXPIRED, h.id(), EXPIRED);
             }
             case EXECUTING, DONE, FAILED, OUTCOME_UNKNOWN -> {
+                Optional<HoldOutcome> served = serveKept(q, h, now);
+                if (served.isPresent()) {
+                    return served.get();
+                }
                 return refusedRef(HoldOutcome.Result.ALREADY_HANDLED, h.id(), ALREADY_HANDLED);
             }
             case REJECTED -> {
@@ -639,6 +655,41 @@ public class HoldService {
                 return refused(HoldOutcome.Result.NOT_HELD, NOT_HELD);
             }
         }
+    }
+
+    /**
+     * Build order step 71: a call the person approved and that ran, asked again while the person finishes the answer.
+     * The agent that asked for it gets its kept answer instead of a second run: only in a turn that finishes this very
+     * request, only the agent named in the card's sealed record (engine plan section 12: "the same agent, once"), only
+     * while the answer is kept, and only once. Every other case is refused as already handled, as before. Never sends
+     * anything.
+     */
+    private Optional<HoldOutcome> serveKept(HoldRequest q, StoredHold h, Instant now) {
+        RequestResultStore r = results;
+        Hop hop = q != null ? q.hop() : null;
+        if (r == null || hop == null || hop.capabilityType() != CapabilityType.TOOL || h.taskId() == null
+                || !h.taskId().equals(hop.finishes())
+                || (h.status() != HoldStatus.DONE && h.status() != HoldStatus.FAILED)) {
+            return Optional.empty();
+        }
+        HoldCheck check = store.verify(h.id());
+        HoldEnvelope env = check.isValid() && check.hold() != null ? check.hold().envelope() : null;
+        if (env == null || env.actor() == null || env.actor().key() == null) {
+            log.warn("Intent hold [{}]: hold {} couldn't be verified, so its kept answer isn't used", q.correlationId(),
+                    h.id());
+            return Optional.empty();
+        }
+        if (!env.actor().key().equals(IntentFactsService.actorKey(q.chain()))) {
+            log.info("Intent hold [{}]: hold {}'s kept answer goes only to the agent that asked for it; refused here",
+                    q.correlationId(), h.id());
+            return Optional.empty();
+        }
+        Optional<RequestResultStore.Served> served = r.serveOnce(h.id(), h.taskId(), q.tenant(), hop.runId(), now);
+        if (served.isEmpty()) {
+            return Optional.empty();
+        }
+        hop.serveKept(served.get().answer());
+        return Optional.of(HoldOutcome.served(h.id()));
     }
 
     private static HoldOutcome budgetWaiting(StoredHold question, Wording words) {
@@ -1729,6 +1780,7 @@ public class HoldService {
             AuditEventType type = switch (o.result()) {
                 case HELD, BUDGET_ASKED, ADD_ASKED -> AuditEventType.INTENT_HOLD_CREATED;
                 case SAME -> AuditEventType.INTENT_HOLD_REUSED;
+                case SERVED -> AuditEventType.INTENT_HOLD_SERVED;
                 default -> AuditEventType.INTENT_HOLD_REFUSED;
             };
             Map<String, Object> payload = new LinkedHashMap<>();
@@ -1749,7 +1801,13 @@ public class HoldService {
                 }
                 payload.put("adds", adds);
             }
-            int code = o.waiting() ? GatewayErrorCode.APPROVAL_REQUIRED.getCode() : GatewayErrorCode.PDP_DENIED.getCode();
+            if (o.served() && hop != null && hop.keptAnswer() != null) {
+                // Build order step 71: whether the kept answer was the tool's own failure, for the run's report.
+                payload.put("toolError", hop.keptAnswer().toolError());
+            }
+            // A served step got its answer (build order step 71): no error code.
+            Integer code = o.served() ? null : o.waiting() ? GatewayErrorCode.APPROVAL_REQUIRED.getCode()
+                    : GatewayErrorCode.PDP_DENIED.getCode();
             audit.auditIntentHold(type, q != null ? q.tenant() : null, hop != null ? hop.traceId() : null,
                     q != null ? q.correlationId() : null, q != null ? q.sessionId() : null,
                     q != null ? q.clientName() : null, publicName,

@@ -33,6 +33,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.EMAIL;
@@ -185,6 +186,35 @@ class MyRequestsServiceTest {
     }
 
     @Test
+    @DisplayName("step 71: a turn that finished an earlier message's answer shows the request it finished, verified as "
+            + "the person's own, with that message's turn; one whose request can't be verified is left out")
+    void finishingTurnShowsItsRequest() {
+        // The page comes newest first, as the store gives it.
+        StoredTask original = openTask("turn-first");
+        UUID other = UUID.randomUUID();
+        IntentRunEntity notOwn = run("turn-other", 0, "ON", null);
+        notOwn.setFinishTaskId(other);
+        when(tasks.findInTenant(TENANT, other)).thenReturn(Optional.empty());
+        IntentRunEntity finishing = run("turn-finish", 1, "ON", null);
+        finishing.setFinishTaskId(original.id());
+        steps(finishing, 2, 0, 0, 0, 0);
+        when(tasks.findInTenant(TENANT, original.id())).thenReturn(Optional.of(original));
+        run("turn-first", 6, "ON", original.id());
+
+        List<Map<String, Object>> list = items(reply(null));
+
+        assertThat(list).extracting(m -> m.get("turnId")).containsExactly("turn-finish", "turn-first");
+        Map<String, Object> f = list.get(0);
+        assertThat(f.get("finishes")).isEqualTo("turn-first");
+        assertThat(map(f.get("request"))).containsEntry("line", "Information on TSLA").containsEntry("status", "active");
+        assertThat(f.get("checks")).isEqualTo("on");
+        assertThat(f.get("noRequest")).isNull();
+        assertThat(f.get("steps")).isEqualTo(Map.of("checked", 2L, "refused", 0L, "asked", 0L));
+        assertThat(list.get(1).get("finishes")).isNull();
+        verify(tasks).findOwnTurns(TENANT, SUB, IDP, FRONT_DOOR, List.of("turn-other", "turn-finish", "turn-first"));
+    }
+
+    @Test
     @DisplayName("the person's own requests, newest first: the request as every screen words it, where it stands, its "
             + "step counts, its cards and the outcome; read for this person, through the console's door, for 7 days")
     void listsOwnRequests() {
@@ -203,8 +233,9 @@ class MyRequestsServiceTest {
         List<Map<String, Object>> list = items(r);
         assertThat(list).extracting(m -> m.get("turnId")).containsExactly("turn-new", "turn-old");
         Map<String, Object> first = list.get(0);
-        assertThat(first).containsOnlyKeys("turnId", "at", "request", "checks", "noRequest", "steps", "cards",
-                "outcome");
+        assertThat(first).containsOnlyKeys("turnId", "at", "finishes", "request", "checks", "noRequest", "steps",
+                "cards", "outcome");
+        assertThat(first.get("finishes")).isNull();
         assertThat(first.get("at")).isEqualTo(NOW.minus(Duration.ofMinutes(2)).toString());
         Map<String, Object> request = map(first.get("request"));
         assertThat(request).containsEntry("kind", "read").containsEntry("named", List.of("TSLA"))

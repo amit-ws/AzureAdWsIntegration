@@ -88,6 +88,18 @@ public class IntentRunEntity {
     private UUID taskId;
 
     /**
+     * Build order step 71: the earlier request this run's turn finishes ("Finish the answer"), set once. A run that
+     * finishes a request has no request of its own ({@link #taskId} stays null), so a request still has one run of its
+     * own; its steps use the request it finishes, with their repeats counted per run.
+     */
+    @Column(name = "finish_task_id")
+    private UUID finishTaskId;
+
+    /** Build order step 71: the run of the turn this run finishes, set with {@link #finishTaskId}. */
+    @Column(name = "finishes_run_id")
+    private UUID finishesRunId;
+
+    /**
      * Build order step 19: why the run's console message got no request ({@code too-many-messages},
      * {@code checks-off} or {@code not-saved}, see ReaderCauses), set once by the first step that found it. Null when
      * the message got a request, or nothing kept it from getting one.

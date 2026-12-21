@@ -21,12 +21,14 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
     static final String USER_UTTERANCE_HEADER = "X-WS-User-Utterance";
     /** The console's turn id (intent-authZ). */
     static final String TURN_ID_HEADER = "X-WS-Turn-Id";
+    /** The console's earlier turn this turn finishes (build order step 71, "Finish the answer"). */
+    static final String FINISHES_TURN_HEADER = "X-WS-Finishes-Turn";
 
     private static final Set<String> EXCLUDED_HEADERS = Set.of(
             "authorization", "cookie", "set-cookie",
             "proxy-authorization", "www-authenticate",
             // The person's words never go into the headers bag that policies and audit can read.
-            "x-ws-user-utterance", "x-ws-turn-id"
+            "x-ws-user-utterance", "x-ws-turn-id", "x-ws-finishes-turn"
     );
 
     private final ClientAddress clientAddress;
@@ -90,6 +92,11 @@ public class McpGatewayContextExtractor implements McpTransportContextExtractor<
         String turnId = request.getHeader(TURN_ID_HEADER);
         if (TurnWords.validTurnId(turnId)) {
             ctx.put(RequestAttributeKeys.TURN_ID, turnId);
+        }
+        // The earlier turn this one finishes (build order step 71): only a well-formed turn id is carried.
+        String finishes = request.getHeader(FINISHES_TURN_HEADER);
+        if (TurnWords.validTurnId(finishes)) {
+            ctx.put(RequestAttributeKeys.FINISHES_TURN, finishes);
         }
 
         Map<String, String> httpHeaders = captureHttpHeaders(request);

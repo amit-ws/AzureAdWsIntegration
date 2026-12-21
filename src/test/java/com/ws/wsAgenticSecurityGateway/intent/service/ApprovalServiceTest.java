@@ -436,6 +436,79 @@ class ApprovalServiceTest {
         return HoldStatus.valueOf(rows.get(id).getStatus());
     }
 
+    // ── Finishing the answer (build order step 71) ─────────────────────────────────────────────────────────
+
+    /** The orchestrator runs: claims, then sends, with this run code. */
+    private void runsWithCode(ApprovedRun.Outcome outcome, String code, CapabilityResult result) {
+        doAnswer(inv -> {
+            BooleanSupplier claim = inv.getArgument(2);
+            Hop hop = inv.getArgument(1);
+            if (!claim.getAsBoolean()) {
+                return ApprovedRun.notClaimed("corr-run", "trace-held");
+            }
+            hop.markDispatched();
+            return new ApprovedRun(outcome, code, "what happened", false, result, "corr-run", "trace-held");
+        }).when(orchestrator).runApproved(any(), any(), any());
+    }
+
+    private static CapabilityResult toolAnswer(String text) {
+        return CapabilityResult.ok(List.of(new io.modelcontextprotocol.spec.McpSchema.TextContent(text)), "summary",
+                text, 1, "TEXT").withStructured(Map.of("price", 250));
+    }
+
+    @Test
+    @DisplayName("step 71: an approved call that ran keeps the tool's whole answer for finishing the answer, until "
+            + "the card's own end plus the extra time; the tool's own failure is kept as one")
+    void approvedAnswerKept() {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        service.setResultStore(results);
+        UUID ran = quoteHold("K1");
+        HoldEnvelope env = store.verify(ran).hold().envelope();
+        UUID task = store.verify(ran).hold().taskId();
+        CapabilityResult answer = toolAnswer("Quote: 250");
+        runsWithCode(ApprovedRun.Outcome.DONE, "DONE", answer);
+        assertThat(approve(ran).status()).isEqualTo(200);
+        verify(results).keep(eq(ran), eq(task), eq(TENANT),
+                eq(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.DONE),
+                eq(Instant.ofEpochSecond(env.exp())), eq(answer.payload()), eq(false), eq(Map.of("price", 250)),
+                any());
+
+        UUID failed = quoteHold("K2");
+        CapabilityResult toolSaidNo = toolAnswer("Market closed").withDownstreamFailed(true);
+        runsWithCode(ApprovedRun.Outcome.FAILED, "TOOL_ERROR", toolSaidNo);
+        assertThat(approve(failed).status()).isEqualTo(200);
+        verify(results).keep(eq(failed), any(), eq(TENANT),
+                eq(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.FAILED), any(),
+                eq(toolSaidNo.payload()), eq(true), any(), any());
+    }
+
+    @Test
+    @DisplayName("step 71: nothing is kept for a call that wasn't sent, may or may not have run, or failed at the "
+            + "gateway, nor for a \"continue?\" question; a store that fails doesn't change the person's answer")
+    void nothingKeptOtherwise() {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        service.setResultStore(results);
+        UUID notSent = quoteHold("N1");
+        runsWithCode(ApprovedRun.Outcome.FAILED, "NOT_SENT", toolAnswer("not connected"));
+        assertThat(approve(notSent).status()).isEqualTo(200);
+        UUID unknown = quoteHold("N2");
+        runsWithCode(ApprovedRun.Outcome.OUTCOME_UNKNOWN, "UNKNOWN", toolAnswer("?"));
+        assertThat(approve(unknown).status()).isEqualTo(200);
+        UUID gatewayError = quoteHold("N3");
+        runsWithCode(ApprovedRun.Outcome.FAILED, "TOOL_ERROR", CapabilityResult.error("the tool said no"));
+        assertThat(approve(gatewayError).status()).isEqualTo(200);
+        verify(results, never()).keep(any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+
+        UUID ok = quoteHold("N4");
+        when(results.keep(any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+                .thenThrow(new IllegalStateException("db down"));
+        runsWithCode(ApprovedRun.Outcome.DONE, "DONE", toolAnswer("Quote: 250"));
+        assertThat(approve(ok).status()).isEqualTo(200);
+        assertThat(status(ok)).isEqualTo(HoldStatus.DONE);
+    }
+
     /** The orchestrator runs: claims, then sends (DONE with the result text). */
     private void runs(ApprovedRun.Outcome outcome, CapabilityResult result) {
         doAnswer(inv -> {
@@ -881,6 +954,38 @@ class ApprovalServiceTest {
         assertThat(service.continueRequest(person, q2.toString(), null, Instant.now()).status()).isEqualTo(410);
         assertThat(status(q2)).isEqualTo(HoldStatus.PENDING);
         assertThat(state.allowanceGrants()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("step 71: a question asked while finishing the answer can still be continued after the request's own "
+            + "time while a result the person approved is kept for it, and not once that time is over")
+    void continueWhileFinishing() {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        service.setResultStore(results);
+        Instant until = Instant.now().plusSeconds(90);
+        when(results.window(eq(taskId), eq(TENANT), any())).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(until, 1, 1)));
+        StoredTask task = new StoredTask(taskId, envelope, "ACTIVE", "trace");
+        when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), eq(false), eq(until)))
+                .thenReturn(new TaskCheck(TaskCheck.Result.VALID, task));
+        UUID q = question();
+        taskIs(TaskCheck.Result.EXPIRED);
+
+        ApprovalService.Reply r = service.continueRequest(person, q.toString(), null, Instant.now());
+        assertThat(r.status()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("outcome", "continued");
+        assertThat(status(q)).isEqualTo(HoldStatus.DONE);
+
+        UUID q2 = question();
+        taskIs(TaskCheck.Result.EXPIRED);
+        when(results.window(eq(taskId), eq(TENANT), any())).thenReturn(Optional.empty());
+        assertThat(service.continueRequest(person, q2.toString(), null, Instant.now()).status()).isEqualTo(410);
+        assertThat(status(q2)).isEqualTo(HoldStatus.PENDING);
+
+        when(results.window(eq(taskId), eq(TENANT), any())).thenThrow(new IllegalStateException("down"));
+        assertThat(service.continueRequest(person, q2.toString(), null, Instant.now()).status())
+                .as("kept results that can't be read allow nothing more").isEqualTo(410);
     }
 
     @Test

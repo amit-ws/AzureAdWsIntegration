@@ -98,6 +98,17 @@ public class HoldKeys {
                 (holdId + "\u0000" + pdpJson).getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Build order step 71: the fingerprint binding an approved call's kept result to its hold and request, with the
+     * hold's key. It covers the encrypted result as stored, how the call ended and until when the result is kept, so a
+     * result moved to another hold, given a longer life or swapped in the database doesn't verify.
+     */
+    public String resultId(String keyId, UUID holdId, UUID taskId, String outcome, long keepUntil, String resultEnc) {
+        return hmac(crypto.purposeKey(keyId, FINGERPRINT_PURPOSE), "result",
+                (holdId + "\u0000" + taskId + "\u0000" + outcome + "\u0000" + keepUntil + "\u0000" + resultEnc)
+                        .getBytes(StandardCharsets.UTF_8));
+    }
+
     /** Whether two seals or fingerprints are equal, compared in constant time. */
     public static boolean same(String a, String b) {
         return a != null && b != null

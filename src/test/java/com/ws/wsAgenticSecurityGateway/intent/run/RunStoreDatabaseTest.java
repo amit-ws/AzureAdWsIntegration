@@ -226,6 +226,67 @@ class RunStoreDatabaseTest {
     }
 
     @Test
+    @DisplayName("build order step 71: a turn's run that finishes an earlier request is linked to it and to its run, "
+            + "and is found from that run; it never takes a request of its own")
+    void finishLink() {
+        Instant at = now();
+        UUID asked = run("turn-asked", at).id();
+        TaskRef ref = task("turn-asked", at);
+        store.linkTask(asked, tenant, ref.id(), at);
+        UUID finishing = run("turn-finish", at.plusSeconds(420)).id();
+
+        assertThat(store.linkFinish(finishing, tenant, ref.id(), asked, at.plusSeconds(420)))
+                .isEqualTo(new RunStore.LinkResult(RunStore.Link.LINKED, false));
+        assertThat(store.linkFinish(finishing, tenant, ref.id(), asked, at.plusSeconds(421)).link())
+                .as("again: the same").isEqualTo(RunStore.Link.LINKED);
+        IntentRunEntity row = store.find(finishing, tenant).orElseThrow();
+        assertThat(row.getFinishTaskId()).isEqualTo(ref.id());
+        assertThat(row.getFinishesRunId()).isEqualTo(asked);
+        assertThat(row.getTaskId()).as("no request of its own").isNull();
+        assertThat(store.runIdForTask(tenant, ref.id())).as("the request's own run").contains(asked);
+        assertThat(store.finishing(tenant, asked)).extracting(IntentRunEntity::getId).containsExactly(finishing);
+        assertThat(store.finishing(tenant + "-other", asked)).isEmpty();
+        assertThat(store.find(finishing, tenant).orElseThrow().getFinishTaskId()).isEqualTo(ref.id());
+
+        TaskRef other = task("turn-other-finish", at);
+        assertThat(store.linkFinish(finishing, tenant, other.id(), null, at).link()).as("another request")
+                .isEqualTo(RunStore.Link.CONFLICT);
+        assertThat(store.linkFinish(asked, tenant, ref.id(), null, at).link()).as("a run with its own request")
+                .isEqualTo(RunStore.Link.CONFLICT);
+        UUID self = run("turn-self", at).id();
+        assertThat(store.linkFinish(self, tenant, ref.id(), self, at).link()).as("its own run")
+                .isEqualTo(RunStore.Link.CONFLICT);
+        assertThat(store.linkFinish(finishing, tenant + "-other", ref.id(), asked, at).link())
+                .isEqualTo(RunStore.Link.NO_RUN);
+        assertThat(store.linkTask(finishing, tenant, other.id(), at).link()).as("never a request of its own")
+                .isEqualTo(RunStore.Link.CONFLICT);
+    }
+
+    @Test
+    @DisplayName("build order step 71: a finishing turn that already took a step with checks off stops the request as "
+            + "it's linked; an Off step after the link stops it too")
+    void finishLinkAndOff() {
+        Instant at = now();
+        UUID asked = run("turn-asked-off", at).id();
+        TaskRef ref = task("turn-asked-off", at);
+        store.linkTask(asked, tenant, ref.id(), at);
+        UUID finishing = run("turn-finish-off", at).id();
+        store.markOffStep(finishing, tenant, at);
+        assertThat(store.linkFinish(finishing, tenant, ref.id(), asked, at.plusSeconds(1)))
+                .isEqualTo(new RunStore.LinkResult(RunStore.Link.OFF_SEEN, true));
+        assertThat(check(ref, at.plusSeconds(2)).result()).isEqualTo(TaskCheck.Result.STOPPED);
+
+        UUID asked2 = run("turn-asked-off-2", at).id();
+        TaskRef ref2 = task("turn-asked-off-2", at);
+        store.linkTask(asked2, tenant, ref2.id(), at);
+        UUID finishing2 = run("turn-finish-off-2", at).id();
+        store.linkFinish(finishing2, tenant, ref2.id(), asked2, at);
+        RunStore.OffMark mark = store.markOffStep(finishing2, tenant, at.plusSeconds(1));
+        assertThat(mark.stoppedTask()).isTrue();
+        assertThat(check(ref2, at.plusSeconds(2)).result()).isEqualTo(TaskCheck.Result.STOPPED);
+    }
+
+    @Test
     @DisplayName("nothing crosses tenants: another tenant can't read, mark or link a run")
     void tenants() {
         Instant at = now();

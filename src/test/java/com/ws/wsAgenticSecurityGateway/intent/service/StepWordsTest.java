@@ -229,6 +229,22 @@ class StepWordsTest {
     }
 
     @Test
+    @DisplayName("step 71: a step answered with the result of the call the person approved is done, says nothing was "
+            + "sent again, and keeps its card's reference")
+    void served() {
+        for (Wording w : List.of(Wording.NEUTRAL, FinanceWording.get())) {
+            StepWords.Outcome o = StepWords.held(HoldOutcome.served(HOLD), CapabilityType.TOOL, w);
+            assertThat(o.status()).isEqualTo(TaskStep.Status.DONE);
+            assertThat(o.text()).isEqualTo("it used the result of the action you approved, so nothing was sent again");
+            assertThat(o.code()).isEqualTo(ReasonCode.RESULT_SERVED);
+            assertThat(o.holdId()).isEqualTo(HOLD);
+        }
+        assertThat(HoldOutcome.served(HOLD).waiting()).isFalse();
+        assertThat(HoldOutcome.served(HOLD).served()).isTrue();
+        assertThat(HoldOutcome.served(HOLD).detail()).isNull();
+    }
+
+    @Test
     @DisplayName("no outcome's words name a rule, a policy reason, a fact or the engine")
     void plainWordsOnly() {
         List<String> all = new ArrayList<>();

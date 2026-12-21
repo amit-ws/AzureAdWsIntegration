@@ -67,6 +67,19 @@ public class IntentProperties {
     private Duration approvalTtl = Duration.ofMinutes(10);
 
     /**
+     * Build order step 71: how long past its card's own expiry the result of an approved call is kept, encrypted, so
+     * the person can finish the answer with it ("Finish the answer"). Cards wait {@link #approvalTtl}, outcomes this
+     * much more; the request stays usable for finishing until then.
+     */
+    private Duration resultKeep = Duration.ofMinutes(2);
+
+    /**
+     * Build order step 71: the largest approved result kept for finishing the answer, in bytes of its stored form; a
+     * larger one shows on the person's card only, and finishing then answers without it.
+     */
+    private int maxKeptResultBytes = 262144;
+
+    /**
      * The default door (build order step 44): the client id ({@code azp}) of the console whose sign-in may carry the
      * person's words in every tenant, before any admin sets up other doors. Words on a call from an app that isn't a
      * door taking words are "from the wrong place".

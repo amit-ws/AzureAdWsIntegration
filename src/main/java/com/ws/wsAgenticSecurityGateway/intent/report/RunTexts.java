@@ -79,17 +79,21 @@ final class RunTexts {
             "REQUIRE_APPROVAL", "Asked the person");
     static final Map<String, String> WOULD = Map.of("ALLOW", "Would have allowed", "DENY", "Would have stopped",
             "REQUIRE_APPROVAL", "Would have asked the person", "ERROR", "The check couldn't finish");
-    static final Map<String, String> OUTCOMES = Map.of(
-            "sent", "Sent",
-            "sent, the tool reported a failure", "Sent; the tool reported a failure",
-            "sent, no clear answer came back", "Sent; no clear answer came back",
-            "sent, the other agent reported a problem", "Sent; the other agent reported a problem",
-            "sent (its tool-call record is missing)", "Sent (its tool-call record is missing)",
-            "held", "Waiting for the person",
-            "refused", "Refused",
-            "no decision recorded", "No decision recorded",
-            "not sent", "Not sent",
-            "unknown", "Unknown");
+    static final Map<String, String> OUTCOMES = Map.ofEntries(
+            Map.entry("sent", "Sent"),
+            Map.entry("sent, the tool reported a failure", "Sent; the tool reported a failure"),
+            Map.entry("sent, no clear answer came back", "Sent; no clear answer came back"),
+            Map.entry("sent, the other agent reported a problem", "Sent; the other agent reported a problem"),
+            Map.entry("sent (its tool-call record is missing)", "Sent (its tool-call record is missing)"),
+            Map.entry("held", "Waiting for the person"),
+            Map.entry("refused", "Refused"),
+            Map.entry("no decision recorded", "No decision recorded"),
+            Map.entry("not sent", "Not sent"),
+            // Build order step 71: the person finished the answer with the result of a call they approved.
+            Map.entry(RunSteps.SERVED, "Answered with the approved result; not sent again"),
+            Map.entry(RunSteps.SERVED_TOOL_FAILURE, "Answered with the approved result; the tool had reported a "
+                    + "failure"),
+            Map.entry("unknown", "Unknown"));
     /** What a step does, as its records say it (an unreviewed tool counts as a change and a send, M1). */
     static final Map<String, String> EFFECTS = Map.of("READ", "Reads information", "WRITE",
             "Changes something", "SEND", "Sends something", "HANDOVER", "Hands work to another agent", "UNKNOWN",
@@ -342,6 +346,13 @@ final class RunTexts {
             Map.entry("NOT_CHECKED", "Refused: it couldn't be checked against the person's earlier answers about "
                     + "it"));
 
+    /** Build order step 71: the line on a run whose turn finished an earlier run's answer. */
+    static final String FINISHES = "This turn finished the answer of an earlier run, with the result of an action the "
+            + "person approved there.";
+    /** The same, when the earlier run isn't on record. */
+    static final String FINISHES_UNKNOWN_RUN = "This turn finished the answer of an earlier request, with the result "
+            + "of an action the person approved there.";
+
     /** A hold, in a line. */
     static String hold(RunSteps.Hold hold) {
         if (hold == null) {
@@ -351,6 +362,8 @@ final class RunTexts {
         return switch (hold.event() == null ? "" : hold.event()) {
             case "new" -> "Held for the person's answer" + ref;
             case "same" -> "The same call was already waiting for the person" + ref;
+            case "served" -> "Answered with the kept result of the call the person approved; nothing was sent again"
+                    + ref;
             case "refused" -> HOLD_REFUSED.getOrDefault(hold.outcome() == null ? "" : hold.outcome(),
                     "Couldn't be held for the person, so it was refused") + ref;
             default -> "Held" + ref;

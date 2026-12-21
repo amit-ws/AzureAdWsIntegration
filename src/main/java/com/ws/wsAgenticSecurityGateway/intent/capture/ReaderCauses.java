@@ -45,9 +45,14 @@ public final class ReaderCauses {
     public static final String CHECKS_OFF = "checks-off";
     /** The request couldn't be saved. */
     public static final String NOT_SAVED = "not-saved";
+    /**
+     * Build order step 71: the person asked to finish an answer, but no result of an action they approved is kept for
+     * that request any more (its time ran out, or the answer was already finished with it).
+     */
+    public static final String NOTHING_TO_FINISH = "nothing-to-finish";
 
     /** The reasons a message can get no request, as stored with its run. */
-    public static final List<String> NO_REQUEST = List.of(TOO_MANY_MESSAGES, CHECKS_OFF, NOT_SAVED);
+    public static final List<String> NO_REQUEST = List.of(TOO_MANY_MESSAGES, CHECKS_OFF, NOT_SAVED, NOTHING_TO_FINISH);
 
     /** An admin's reason for a fallback: a stable code and its plain label. */
     public record Reason(String code, String label) {

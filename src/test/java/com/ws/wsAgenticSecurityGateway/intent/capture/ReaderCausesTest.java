@@ -67,6 +67,6 @@ class ReaderCausesTest {
     @DisplayName("the reasons a message can get no request are exactly the three the person is told about")
     void noRequestReasons() {
         assertThat(ReaderCauses.NO_REQUEST).containsExactly(ReaderCauses.TOO_MANY_MESSAGES, ReaderCauses.CHECKS_OFF,
-                ReaderCauses.NOT_SAVED);
+                ReaderCauses.NOT_SAVED, ReaderCauses.NOTHING_TO_FINISH);
     }
 }

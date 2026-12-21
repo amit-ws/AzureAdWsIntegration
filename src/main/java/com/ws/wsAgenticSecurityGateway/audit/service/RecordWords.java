@@ -38,6 +38,7 @@ final class RecordWords {
             case "INTENT_HOLD_ANSWERED" -> "An approval answer";
             case "INTENT_HOLD_ANSWER_REFUSED" -> "An approval answer that wasn't used";
             case "INTENT_HOLD_RUN" -> "An approved step's run";
+            case "INTENT_HOLD_SERVED" -> "An approved step's result used to finish the answer";
             case "INTENT_HOLD_WITHDRAWN" -> "A withdrawn approval";
             case "INTENT_TASK_CREATED" -> "A new request";
             case "INTENT_TASK_STOPPED" -> "A request's stop";

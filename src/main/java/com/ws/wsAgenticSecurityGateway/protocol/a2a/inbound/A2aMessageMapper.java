@@ -47,6 +47,8 @@ final class A2aMessageMapper {
     static final String USER_UTTERANCE_KEY = "userUtterance";
     /** Message-metadata key carrying the console's turn id (intent-authZ). */
     static final String TURN_ID_KEY = "turnId";
+    /** Message-metadata key carrying the console's earlier turn this turn finishes (build order step 71). */
+    static final String FINISHES_TURN_KEY = "finishesTurn";
 
     /** Turns a data part's value into the plain maps, lists and values the SDK writes. */
     private static final ObjectMapper DATA_JSON = new ObjectMapper();
@@ -79,6 +81,16 @@ final class A2aMessageMapper {
     static String turnId(MessageSendParams params) {
         Map<String, Object> messageMeta = params.message() != null ? params.message().metadata() : null;
         Object value = metaValue(messageMeta, TURN_ID_KEY);
+        return value instanceof String s && TurnWords.validTurnId(s) ? s : null;
+    }
+
+    /**
+     * Build order step 71: the console's earlier turn this turn finishes ("Finish the answer"), from the message
+     * metadata, when it is well-formed. Null otherwise. Never added to the skill arguments.
+     */
+    static String finishesTurn(MessageSendParams params) {
+        Map<String, Object> messageMeta = params.message() != null ? params.message().metadata() : null;
+        Object value = metaValue(messageMeta, FINISHES_TURN_KEY);
         return value instanceof String s && TurnWords.validTurnId(s) ? s : null;
     }
 

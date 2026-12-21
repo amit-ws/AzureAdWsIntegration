@@ -76,7 +76,8 @@ public class PersonTrailService {
     private static final Set<Integer> CARD_CODES = Set.of(GatewayErrorCode.AGENT_CARD_NOT_READ.getCode(),
             GatewayErrorCode.AGENT_CARD_SIGNATURE_BAD.getCode());
     private static final Set<AuditEventType> HOLD_EVENTS = Set.of(AuditEventType.INTENT_HOLD_CREATED,
-            AuditEventType.INTENT_HOLD_REUSED, AuditEventType.INTENT_HOLD_REFUSED);
+            AuditEventType.INTENT_HOLD_REUSED, AuditEventType.INTENT_HOLD_REFUSED,
+            AuditEventType.INTENT_HOLD_SERVED); // build order step 71: a step that got an approved call's kept answer
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final AuditQueryService audit;

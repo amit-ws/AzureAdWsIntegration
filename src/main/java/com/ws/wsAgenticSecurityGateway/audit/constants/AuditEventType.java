@@ -124,6 +124,10 @@ public enum AuditEventType {
     INTENT_HOLD_ANSWER_REFUSED,
     INTENT_HOLD_RUN,
 
+    // Build order step 71: a step that got the kept answer of a call the person approved, while they finished the
+    // answer (nothing was sent again)
+    INTENT_HOLD_SERVED,
+
     // Intent-authZ MVP, piece 13: a person's request was captured (its safe summary, for the dashboard's task card)
     INTENT_TASK_CREATED,
 

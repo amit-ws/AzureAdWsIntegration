@@ -149,6 +149,14 @@ public class McpAdapter implements ProtocolAdapter {
     }
 
     /**
+     * Build order step 71: a tool's answer kept from an approved call, as the spine hands it back when the person
+     * finishes the answer: exactly as {@link #callTool} would have.
+     */
+    public static CapabilityResult answerOf(McpSchema.CallToolResult answer) {
+        return whole(answer);
+    }
+
+    /**
      * A tool's whole answer for the spine (M2 Stage 6): every content block, the structured part and the tool's own
      * error flag go back to the agent as they came; the egress check reads the text of all of them (McpResultText).
      */

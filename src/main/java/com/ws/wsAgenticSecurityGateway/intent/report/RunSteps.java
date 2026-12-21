@@ -54,7 +54,14 @@ public final class RunSteps {
     private static final Map<AuditEventType, String> HOLD_EVENTS = Map.of(
             AuditEventType.INTENT_HOLD_CREATED, "new",
             AuditEventType.INTENT_HOLD_REUSED, "same",
-            AuditEventType.INTENT_HOLD_REFUSED, "refused");
+            AuditEventType.INTENT_HOLD_REFUSED, "refused",
+            AuditEventType.INTENT_HOLD_SERVED, "served");
+    /**
+     * Build order step 71: a step that got the kept result of a call the person approved, while they finished the
+     * answer. Nothing was sent again; the tool may have reported its own failure when the approved call ran.
+     */
+    static final String SERVED = "answered with the approved result";
+    static final String SERVED_TOOL_FAILURE = "answered with the approved result, the tool had reported a failure";
     /**
      * How a held step ended when the person answered its card (build order step 68): approved, declined, the request
      * stopped, or let go on past its allowance. The answer is recorded on the run, naming the card, not among the held
@@ -269,7 +276,13 @@ public final class RunSteps {
             step.holdId = holdId(holds.get(holds.size() - 1));
             step.addIds.addAll(addIds(holds.get(holds.size() - 1)));
         }
-        if (notSent) {
+        if (step.hold != null && "served".equals(step.hold.event())) {
+            // Build order step 71: answered from the approved call's kept result; nothing left the gateway.
+            JsonNode p = holds.get(holds.size() - 1).getRequestPayload();
+            boolean toolError = p != null && p.isObject() && p.path("toolError").asBoolean(false);
+            step.sentTo.clear();
+            step.outcome = toolError ? SERVED_TOOL_FAILURE : SERVED;
+        } else if (notSent) {
             // The gateway knows nothing left it (the server couldn't be reached, or the session was gone before the
             // send): the failed attempt's tool-call record doesn't make it sent (found in build order step 69's live
             // check, where such a step read "Sent").

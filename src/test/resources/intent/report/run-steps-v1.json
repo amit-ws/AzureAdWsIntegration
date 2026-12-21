@@ -36,6 +36,8 @@
       "refused": "Refused",
       "no decision recorded": "No decision recorded",
       "not sent": "Not sent",
+      "answered with the approved result": "Answered with the approved result; not sent again",
+      "answered with the approved result, the tool had reported a failure": "Answered with the approved result; the tool had reported a failure",
       "unknown": "Unknown"
     },
     "outcomeOther": "Unknown",
@@ -78,7 +80,8 @@
     "hold": {
       "new": "Held for the person's answer",
       "same": "The same call was already waiting for the person",
-      "refused": "Couldn't be held for the person, so it was refused"
+      "refused": "Couldn't be held for the person, so it was refused",
+      "served": "Answered with the kept result of the call the person approved; nothing was sent again"
     },
     "holdRefused": {
       "ADD_WAITING": "Waited on the card already asking the person to add the values it uses",
@@ -3233,6 +3236,139 @@
         "outcomeLabel": "Refused",
         "hold": "Refused without asking again: the person chose not to add a value it uses (reference 7d2c4e19)",
         "effect": "Reads information"
+      }
+    },
+    {
+      "name": "finish-order-answered-from-approved-result",
+      "about": "On, finishing the answer (build order step 71): the person approved the held order at minute 7 of a 5-minute request and pressed Finish the answer. In that new turn the assistant asks for the same order again; the same rule asks the person again, but the order already ran once, so the step gets the kept result of that run and nothing is sent again. No error record follows, and no card.",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:28:10.100",
+        "eventSequence": 4,
+        "correlationId": "corr-24-finish-served",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "place_order",
+        "serverName": "demo-broker",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "place_order",
+          "resourceType": "TOOL",
+          "serverName": "demo-broker",
+          "arguments": {
+            "symbol": "TSLA",
+            "side": "BUY",
+            "quantity": 1000
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "your request was research-only",
+            "intentEffect": "WRITE"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:28:10.100",
+          "eventSequence": 4,
+          "correlationId": "corr-24-finish-served",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "place_order",
+          "serverName": "demo-broker",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "place_order",
+            "resourceType": "TOOL",
+            "serverName": "demo-broker",
+            "arguments": {
+              "symbol": "TSLA",
+              "side": "BUY",
+              "quantity": 1000
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "your request was research-only",
+              "intentEffect": "WRITE"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "DENIED",
+          "timestamp": "2026-12-13T05:28:10.110",
+          "eventSequence": 5,
+          "correlationId": "corr-24-finish-served",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "REQUIRE_APPROVAL",
+          "pdpPolicyId": "intent-change-in-research",
+          "responsePayload": null
+        },
+        {
+          "eventType": "INTENT_HOLD_SERVED",
+          "module": "INTENT",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:28:10.120",
+          "eventSequence": 6,
+          "correlationId": "corr-24-finish-served",
+          "protocolMethod": "intent/hold",
+          "requestPayload": {
+            "holdId": "243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01",
+            "outcome": "SERVED",
+            "kind": null,
+            "taskId": "2b8f6c1e-0d4a-4e7b-9f35-6c1a8e2d7b90",
+            "toolError": false
+          }
+        }
+      ],
+      "expect": {
+        "correlation": "corr-24-finish-served",
+        "agent": "demo-advisor",
+        "resource": "place_order",
+        "kind": "tool",
+        "server": "demo-broker",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "effect": "WRITE",
+        "decision": "REQUIRE_APPROVAL",
+        "policy": [
+          "intent-change-in-research"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "answered with the approved result",
+        "sent": false,
+        "sentTo": [],
+        "holdEvent": "served",
+        "holdCode": null,
+        "holdOutcome": "SERVED",
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Asked the person",
+        "decidedBy": "Intent rule: A change in a request for information",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Answered with the approved result; not sent again",
+        "hold": "Answered with the kept result of the call the person approved; nothing was sent again (reference 243de31d)",
+        "effect": "Changes something"
       }
     }
   ]

@@ -622,6 +622,26 @@ class TaskStoreTest {
         }
 
         @Test
+        @DisplayName("step 71: a turn finishing the answer may use the request past its end until the given time, "
+                + "never shorter than its own life")
+        void usableUntil() {
+            TaskRef ref = store.create(newTask("turn-1"), NOW);
+            Instant exp = NOW.plusSeconds(900);
+            String idp = "https://idp.example/realms/r";
+            Instant until = exp.plusSeconds(120);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", idp, "tenant-a", exp.plusSeconds(119), false, until)
+                    .result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", idp, "tenant-a", until, false, until).result())
+                    .isEqualTo(TaskCheck.Result.EXPIRED);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", idp, "tenant-a", exp, false, NOW.plusSeconds(10))
+                    .result()).as("an earlier time doesn't shorten it").isEqualTo(TaskCheck.Result.EXPIRED);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", idp, "tenant-a", exp.minusSeconds(1), false,
+                    NOW.plusSeconds(10)).result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(store.check(ref.id(), ref.s256(), "sub-1", idp, "tenant-a", exp, false, null).result())
+                    .isEqualTo(TaskCheck.Result.EXPIRED);
+        }
+
+        @Test
         @DisplayName("expiry is read from the fingerprinted bytes: editing the plain expiry column extends nothing")
         void expiryFromBytes() {
             TaskRef ref = store.create(newTask("turn-1"), NOW);

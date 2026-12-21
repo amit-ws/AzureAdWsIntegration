@@ -199,6 +199,11 @@ public enum ReasonCode {
     MORE_CALLS_WAITING(Group.HOLD, "more {calls} needed your OK"),
     /** This exact action was already handled for the request. */
     ALREADY_HANDLED(Group.HOLD, "this exact action was already handled for this request"),
+    /**
+     * Build order step 71: the step got the result of this exact action, which the person approved and which already
+     * ran, so nothing was sent again while the answer was finished.
+     */
+    RESULT_SERVED(Group.HOLD, "it used the result of the action you approved, so nothing was sent again"),
     /** The person declined this exact action earlier. */
     DECLINED_EARLIER(Group.HOLD, "you declined this exact action earlier"),
     /** Nobody approved this exact action in time. */

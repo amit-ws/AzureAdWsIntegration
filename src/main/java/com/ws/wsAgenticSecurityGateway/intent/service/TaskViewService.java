@@ -15,6 +15,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunKey;
+import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,6 +62,11 @@ public class TaskViewService {
     static final String NEXT_NARROW = "narrow-request";
     /** Step 13: an administrator ended the request, so the person asks them before sending it again. */
     static final String NEXT_ASK_ADMIN = "ask-admin";
+    /** Build order step 71: an action the person approved ran, so they finish the answer with its result. */
+    static final String NEXT_FINISH = "finish-answer";
+    /** Build order step 71: the box's words while the answer may be finished. */
+    static final String FINISH_NOTE = "The action you approved has run. Finish the answer to get the agent's reply "
+            + "with its result.";
 
     private final TaskStore tasks;
     private final TaskStateRegistry states;
@@ -114,6 +120,14 @@ public class TaskViewService {
     @Autowired(required = false)
     public void setWording(WordingRenderer wording) {
         this.wording = wording != null ? wording : WordingRenderer.NEUTRAL;
+    }
+
+    /** Build order step 71: approved results kept for finishing the answer. Absent in unit tests: never offered. */
+    private volatile RequestResultStore results;
+
+    @Autowired(required = false)
+    public void setResultStore(RequestResultStore results) {
+        this.results = results;
     }
 
     /** The door the person's turns are at: the app they signed in to (build order step 44), the console by default. */
@@ -177,10 +191,35 @@ public class TaskViewService {
         body.put("steps", steps);
         body.put("stepsDropped", state.map(TaskState::stepRowsDropped).orElse(0));
         List<Map<String, Object>> approvals = approvals(p, t, now);
-        task.put("nextStep", nextStep(status, cause, approvals));
+        Map<String, Object> finish = finish(t, status, now);
+        task.put("nextStep", nextStep(status, cause, approvals, Boolean.TRUE.equals(finish.get("available"))));
         body.put("approvals", approvals);
         body.put("values", values(p, t));
+        body.put("finish", finish);
         return new ApprovalService.Reply(200, body, null);
+    }
+
+    /**
+     * Build order step 71: whether the person can finish the answer now ("Finish the answer"): a result of an action
+     * they approved is kept for the request and hasn't been used yet, and the request wasn't stopped. {@code until}
+     * is when that time ends.
+     */
+    private Map<String, Object> finish(StoredTask t, String status, Instant now) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        Optional<RequestResultStore.Window> w = Optional.empty();
+        RequestResultStore r = results;
+        if (r != null && !"stopped".equals(status)) {
+            try {
+                w = r.window(t.id(), t.envelope().tenant(), now);
+            } catch (RuntimeException e) {
+                log.warn("Task view: couldn't read the request's kept results ({})", e.getClass().getSimpleName());
+            }
+        }
+        boolean available = w.isPresent() && w.get().served() < w.get().kept();
+        out.put("available", available);
+        out.put("until", available ? w.get().until().toString() : null);
+        out.put("note", available ? FINISH_NOTE : null);
+        return out;
     }
 
     /** Build order step 70: the box's words when the request's record of answers can't be relied on. */
@@ -237,9 +276,17 @@ public class TaskViewService {
      * anything else that stopped or ended, sent again.
      */
     static String nextStep(String status, StopCause cause, List<Map<String, Object>> approvals) {
+        return nextStep(status, cause, approvals, false);
+    }
+
+    /** As {@link #nextStep(String, StopCause, List)}; an answer that can be finished comes next (build order step 71). */
+    static String nextStep(String status, StopCause cause, List<Map<String, Object>> approvals, boolean finishable) {
         boolean waiting = approvals != null && approvals.stream().anyMatch(a -> "waiting".equals(a.get("status")));
         if (!"stopped".equals(status) && waiting) {
             return NEXT_ANSWER;
+        }
+        if (!"stopped".equals(status) && finishable) {
+            return NEXT_FINISH;
         }
         if ("active".equals(status)) {
             return null;

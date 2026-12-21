@@ -110,4 +110,20 @@ class A2aMessageMapperTurnWordsTest {
         assertThat(A2aMessageMapper.turnId(params(meta("skillId", "a.b"), meta("turnId", TURN)))).isNull();
         assertThat(A2aMessageMapper.turnId(params(null, null))).isNull();
     }
+
+    @Test
+    @DisplayName("build order step 71: the turn a message finishes is read from the message metadata when well formed; "
+            + "never from elsewhere, and never a skill argument")
+    void finishesTurn() {
+        String earlier = "7c1e4a2b-3d5f-4e6a-9b8c-0d1e2f3a4b5c";
+        MessageSendParams p = params(meta("skillId", "a.b", "turnId", TURN, "finishesTurn", earlier), null);
+        assertThat(A2aMessageMapper.finishesTurn(p)).isEqualTo(earlier);
+        assertThat(A2aMessageMapper.toArguments(p)).doesNotContainKey("finishesTurn");
+        assertThat(A2aMessageMapper.finishesTurn(params(meta("skillId", "a.b", "finishesTurn", "has space"), null)))
+                .isNull();
+        assertThat(A2aMessageMapper.finishesTurn(params(meta("skillId", "a.b", "finishesTurn", 42), null))).isNull();
+        assertThat(A2aMessageMapper.finishesTurn(params(meta("skillId", "a.b"), meta("finishesTurn", earlier))))
+                .isNull();
+        assertThat(A2aMessageMapper.finishesTurn(params(null, null))).isNull();
+    }
 }

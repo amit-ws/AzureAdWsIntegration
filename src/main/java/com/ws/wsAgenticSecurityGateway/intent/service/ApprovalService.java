@@ -25,6 +25,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -281,6 +282,14 @@ public class ApprovalService {
     @Autowired(required = false)
     public void setRunStore(RunStore runs) {
         this.runs = runs;
+    }
+
+    /** Build order step 71: where approved calls' results are kept for finishing the answer. Absent in unit tests. */
+    private volatile RequestResultStore results;
+
+    @Autowired(required = false)
+    public void setResultStore(RequestResultStore results) {
+        this.results = results;
     }
 
     /** The run of the request a card belongs to, for its records; null when it isn't known. Never throws. */
@@ -666,6 +675,13 @@ public class ApprovalService {
         String answer = "CONTINUE";
         TaskCheck t = tasks.check(o.hold().taskId(), o.env().task().s256(), o.env().owner().sub(),
                 o.env().owner().idp(), o.env().tenant(), now, false);
+        Instant finishing = t != null && t.result() == TaskCheck.Result.EXPIRED ? finishingUntil(o, now) : null;
+        if (finishing != null) {
+            // Build order step 71: a turn finishing the answer may still take steps after the request's own time,
+            // while a result the person approved is kept for it, so more of them can still be allowed until then.
+            t = tasks.check(o.hold().taskId(), o.env().task().s256(), o.env().owner().sub(), o.env().owner().idp(),
+                    o.env().tenant(), now, false, finishing);
+        }
         if (t == null || !t.isValid()) {
             TaskCheck.Result result = t != null ? t.result() : TaskCheck.Result.NONE;
             if (result == TaskCheck.Result.EXPIRED) {
@@ -1015,9 +1031,37 @@ public class ApprovalService {
             status = HoldStatus.FAILED;
             reason = "approved, but not sent: the run failed before sending";
         }
-        finishQuietly(o.hold().id(), status, reason, Instant.now());
+        Instant now = Instant.now();
+        finishQuietly(o.hold().id(), status, reason, now);
+        keepResult(o, run, status, now);
         ranRecord(o, status.name(), run);
         return status;
+    }
+
+    /**
+     * Build order step 71: keeps the answer of an approved call that ran (or whose tool reported its own failure), so
+     * the person can finish the answer with it. Only a call a later step can find again (one with a call identity) has
+     * its answer kept; one whose call may or may not have run has none. Never throws.
+     */
+    private void keepResult(Owned o, ApprovedRun run, HoldStatus status, Instant now) {
+        RequestResultStore r = results;
+        CapabilityResult result = run != null && run.claimed() ? run.result() : null;
+        // Only an answer from the tool itself: it ran, or it reported its own failure. A call that was never sent
+        // (no token, the service not connected) has no answer to keep.
+        boolean answered = run != null && ("DONE".equals(run.code()) || "TOOL_ERROR".equals(run.code()));
+        if (r == null || result == null || result.error() || !answered || o.hold().callMac() == null
+                || (status != HoldStatus.DONE && status != HoldStatus.FAILED)) {
+            return;
+        }
+        try {
+            r.keep(o.hold().id(), o.hold().taskId(), o.env().tenant(),
+                    status == HoldStatus.DONE ? RequestResultStore.DONE : RequestResultStore.FAILED,
+                    Instant.ofEpochSecond(o.env().exp()), result.payload(), result.downstreamFailed(),
+                    result.structured(), now);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: hold {}'s answer couldn't be kept ({})", o.hold().id(),
+                    e.getClass().getSimpleName());
+        }
     }
 
     private void finishQuietly(UUID holdId, HoldStatus status, String reason, Instant now) {
@@ -1248,6 +1292,26 @@ public class ApprovalService {
                     off ? WITHDRAWN_OFF : StopCause.personAnswerRefused(StopCause.ofCard(reason)));
         }
         return refusedWaiting(p, o, answer, 409, "REQUEST_ENDED", NOT_CHECKED);
+    }
+
+    /**
+     * Build order step 71: until when a turn finishing this request's answer may still take steps after the request's
+     * own time (the end of the time a result the person approved is kept for it), or null when none is kept or it
+     * can't be read.
+     */
+    private Instant finishingUntil(Owned o, Instant now) {
+        RequestResultStore r = results;
+        if (r == null || o.hold().taskId() == null) {
+            return null;
+        }
+        try {
+            return r.window(o.hold().taskId(), o.env().tenant(), now).map(RequestResultStore.Window::until)
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: the kept results of request {} couldn't be read ({})", o.hold().taskId(),
+                    e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     /**

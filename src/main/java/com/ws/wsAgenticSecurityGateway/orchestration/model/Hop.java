@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
+import com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import org.slf4j.Logger;
@@ -54,6 +55,8 @@ public final class Hop {
     private volatile String decidedBy;                // ...and the rule ids or basis that decided it
     private volatile HoldOutcome holdOutcome;         // intent: what an approval hold made of this step (piece 13)
     private volatile boolean approvedRun;             // this is the one run of a call the person approved (piece 9)
+    private volatile UUID finishes;                   // the request this step's turn finishes (build order step 71)
+    private volatile KeptAnswer keptAnswer;           // the approved call's kept answer it got (build order step 71)
     private volatile boolean notSentAfterAll;         // handed on, but it failed before anything left the gateway
     private volatile boolean recordNotSaved;          // refused: its decision record couldn't be saved (step 56)
     private volatile boolean stoppedTheRequest;       // intent: settling this step stopped its request (M1)
@@ -202,6 +205,21 @@ public final class Hop {
 
     /** Set by the spine when a hold decided this step. */
     public void noteHoldOutcome(HoldOutcome outcome) { this.holdOutcome = outcome; }
+
+    /**
+     * Build order step 71: the request this step's turn finishes ("Finish the answer"), when its run is one that
+     * finishes the step's own request; null otherwise.
+     */
+    public UUID finishes() { return finishes; }
+
+    /** Set by the intent checks when the step's run finishes the step's own request. */
+    public void markFinishes(UUID taskId) { this.finishes = taskId; }
+
+    /** Build order step 71: the kept answer of the approved call this step got instead of sending it, or null. */
+    public KeptAnswer keptAnswer() { return keptAnswer; }
+
+    /** Set by the hold check when the step gets the kept answer of a call the person approved. */
+    public void serveKept(KeptAnswer answer) { this.keptAnswer = answer; }
 
     /** Whether this is the one run of a call the person approved (its hold shows how it went). */
     public boolean approvedRun() { return approvedRun; }

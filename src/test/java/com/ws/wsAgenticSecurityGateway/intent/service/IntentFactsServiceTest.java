@@ -1877,21 +1877,123 @@ class IntentFactsServiceTest {
                 org.mockito.Mockito.mock(com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService.class);
         service.setAuditService(audit);
         when(store.stop(any(), any(), any())).thenReturn(true, false);
-        for (int i = 0; i < 5; i++) {
-            sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
-        }
+        // Every step of the request is under its run: repeats are counted per run (build order step 71).
         UUID run = UUID.randomUUID();
+        for (int i = 0; i < 5; i++) {
+            Hop h = tool(QUOTE, args("symbol", "TSLA"));
+            h.setRun(run, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
+            sent(h, "advisor");
+        }
         Hop sixth = Steps.stamp(tool(QUOTE, args("symbol", "TSLA")), IntentMode.ON, TENANT);
         sixth.setRun(run, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
         facts(sixth);
         service.finish(sixth);
         Hop seventh = Steps.stamp(tool(QUOTE, args("symbol", "TSLA")), IntentMode.ON, TENANT);
+        seventh.setRun(run, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
         facts(seventh);
         service.finish(seventh);
 
         verify(audit, times(1)).auditIntentTaskStopped(eq(TENANT), eq(taskId), eq(TaskStore.STOP_LOOP), eq(5),
                 eq(new com.ws.wsAgenticSecurityGateway.audit.service.RunStamp(run, "ON")), any());
     }
+    // ── Finishing the answer (build order step 71) ───────────────────────────────────────────────────────
+
+    private com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore keptUntil(Instant until) {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r =
+                org.mockito.Mockito.mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        when(r.window(eq(taskId), eq(TENANT), any())).thenReturn(until == null ? java.util.Optional.empty()
+                : java.util.Optional.of(new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
+                until, 1, 0)));
+        service.setResultStore(r);
+        return r;
+    }
+
+    /** The request ran out of time: its check says expired, until a later time is allowed. */
+    private void givenExpiredTask(Instant usableUntil) {
+        givenTask(research("TSLA"));
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-1", "w", research("TSLA"),
+                exp - 900, exp);
+        StoredTask task = new StoredTask(taskId, env, "ACTIVE", "trace");
+        when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.EXPIRED, task));
+        when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), anyBoolean(), eq(usableUntil)))
+                .thenReturn(new TaskCheck(TaskCheck.Result.VALID, task));
+    }
+
+    private Hop finishing(Hop h) {
+        h.markFinishes(taskId);
+        h.setRun(UUID.randomUUID(), com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CARRIED);
+        return h;
+    }
+
+    @Test
+    @DisplayName("step 71: a turn finishing the answer may use its request past the request's end, until its approved "
+            + "results stop being kept; any other turn may not")
+    void finishingUsesTheRequestWhileResultsAreKept() {
+        Instant until = Instant.now().plusSeconds(90);
+        givenExpiredTask(until);
+        keptUntil(until);
+
+        assertThat(facts(finishing(tool(QUOTE, args("symbol", "TSLA"))))).containsEntry(IntentFacts.TASK_VALID, true);
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).as("not finishing")
+                .containsEntry(IntentFacts.TASK_VALID, false)
+                .containsEntry(IntentFacts.TASK_STATUS, TaskCheck.Result.EXPIRED.name());
+
+        keptUntil(null); // nothing kept any more
+        assertThat(facts(finishing(tool(QUOTE, args("symbol", "TSLA")))))
+                .containsEntry(IntentFacts.TASK_VALID, false)
+                .containsEntry(IntentFacts.TASK_STATUS, TaskCheck.Result.EXPIRED.name());
+    }
+
+    @Test
+    @DisplayName("step 71: a turn found finishing through its run (an agent's later step) is marked as finishing")
+    void finishingFoundThroughTheRun() {
+        givenTask(research("TSLA"));
+        keptUntil(Instant.now().plusSeconds(90));
+        com.ws.wsAgenticSecurityGateway.intent.run.RunService runs =
+                org.mockito.Mockito.mock(com.ws.wsAgenticSecurityGateway.intent.run.RunService.class);
+        service.setRunService(runs);
+        Hop agentStep = tool(QUOTE, args("symbol", "TSLA"));
+        agentStep.setRun(UUID.randomUUID(), com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CARRIED);
+        when(runs.finishTaskOf(agentStep)).thenReturn(taskId);
+        facts(agentStep);
+        assertThat(agentStep.finishes()).isEqualTo(taskId);
+
+        Hop other = tool(QUOTE, args("symbol", "TSLA"));
+        other.setRun(UUID.randomUUID(), com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CARRIED);
+        when(runs.finishTaskOf(other)).thenThrow(new IllegalStateException("db down"));
+        facts(other);
+        assertThat(other.finishes()).as("never throws; not finishing").isNull();
+    }
+
+    @Test
+    @DisplayName("step 71: repeats in the turn that asked don't count against the turn finishing the answer, which "
+            + "counts its own")
+    void finishingCountsItsOwnRepeats() {
+        givenTask(research("TSLA"));
+        keptUntil(Instant.now().plusSeconds(90));
+        for (int i = 0; i < 5; i++) {
+            sent(tool(QUOTE, args("symbol", "TSLA")), "advisor");
+        }
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).as("the asking turn's sixth")
+                .containsEntry(IntentFacts.LOOP, true);
+        Hop first = finishing(tool(QUOTE, args("symbol", "TSLA")));
+        assertThat(facts(first)).containsEntry(IntentFacts.LOOP, false).containsEntry(IntentFacts.LOOP_COUNT, 1L);
+    }
+
+    @Test
+    @DisplayName("step 71: the request's state is kept while its answer may be finished and a card raised then may "
+            + "still run")
+    void stateKeptWhileFinishing() {
+        givenTask(research("TSLA"));
+        Instant until = Instant.ofEpochSecond(exp).plus(java.time.Duration.ofHours(1));
+        keptUntil(until);
+        facts(finishing(tool(QUOTE, args("symbol", "TSLA"))));
+        assertThat(state().evictAt()).isEqualTo(until.plus(props.getApprovalTtl())
+                .plusSeconds(com.ws.wsAgenticSecurityGateway.sts.service.StsService.TOKEN_SECONDS));
+    }
+
     // ── Watch only (M0b step 7) ─────────────────────────────────────────────────────────────────────────
 
     private Hop watch(String name, Map<String, Object> args) {

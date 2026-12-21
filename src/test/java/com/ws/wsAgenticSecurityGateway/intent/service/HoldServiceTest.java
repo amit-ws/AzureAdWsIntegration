@@ -449,6 +449,145 @@ class HoldServiceTest {
         });
     }
 
+    // ── Finishing the answer (build order step 71) ─────────────────────────────────────────────────────────
+
+    /** A kept-results store whose one result, for {@code hold}, can be handed over once. */
+    private com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore keptOnce(UUID hold,
+            com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer answer) {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        java.util.concurrent.atomic.AtomicBoolean served = new java.util.concurrent.atomic.AtomicBoolean();
+        when(r.serveOnce(eq(hold), eq(taskId), eq(TENANT), any(), any())).thenAnswer(i -> served.compareAndSet(false,
+                true) ? Optional.of(new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Served(hold,
+                "DONE", answer)) : Optional.empty());
+        return r;
+    }
+
+    private Hop finishing(String name, Map<String, Object> args) {
+        Hop h = hop(CapabilityType.TOOL, name, args);
+        h.markFinishes(taskId);
+        h.setRun(UUID.randomUUID(), com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CARRIED);
+        return h;
+    }
+
+    @Test
+    @DisplayName("finishing the answer: the approved call asked again by the agent that asked for it gets its kept "
+            + "result, once; nothing is held or sent, and the step is recorded as served")
+    void finishingGetsKeptResultOnce() {
+        HoldOutcome first = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
+                IntentFacts.CHANGE_IN_RESEARCH);
+        store.set(first.holdId(), HoldStatus.DONE, null);
+        com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer kept =
+                new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(
+                        List.of(new io.modelcontextprotocol.spec.McpSchema.TextContent("Order placed")), false, null);
+        service.setResultStore(keptOnce(first.holdId(), kept));
+        int created = store.created.size();
+
+        Hop again = finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10));
+        HoldOutcome o = service.hold(request(again, facts(IntentFacts.CHANGE_IN_RESEARCH)));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.SERVED);
+        assertThat(o.served()).isTrue();
+        assertThat(o.waiting()).isFalse();
+        assertThat(o.holdId()).isEqualTo(first.holdId());
+        assertThat(again.keptAnswer()).isSameAs(kept);
+        assertThat(store.created).as("no new card").hasSize(created);
+        verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_SERVED), eq(TENANT), any(), any(), any(), any(),
+                eq(ORDER), any(), any(), any(), eq(null), any(), any(), any(), any(), any());
+
+        Hop third = finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10));
+        HoldOutcome o3 = service.hold(request(third, facts(IntentFacts.CHANGE_IN_RESEARCH)));
+        assertThat(o3.result()).as("only once").isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
+        assertThat(third.keptAnswer()).isNull();
+    }
+
+    @Test
+    @DisplayName("finishing the answer: an allowed call the person approved earlier is served the same way")
+    void finishingAllowedCallServed() {
+        HoldOutcome first = holdTool(QUOTE, args("symbol", "TSLA"));
+        store.set(first.holdId(), HoldStatus.DONE, null);
+        com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer kept =
+                new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(
+                        List.of(new io.modelcontextprotocol.spec.McpSchema.TextContent("Quote: 250")), false, null);
+        service.setResultStore(keptOnce(first.holdId(), kept));
+        Hop again = finishing(QUOTE, args("symbol", "TSLA"));
+        Optional<HoldOutcome> prior = service.priorHold(allowed(again));
+        assertThat(prior).isPresent();
+        assertThat(prior.get().result()).isEqualTo(HoldOutcome.Result.SERVED);
+        assertThat(again.keptAnswer()).isSameAs(kept);
+    }
+
+    @Test
+    @DisplayName("finishing the answer: the kept result goes only to the agent that asked for the call; another agent "
+            + "is refused as already handled")
+    void keptResultOnlyForSameAgent() {
+        HoldOutcome first = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
+                IntentFacts.CHANGE_IN_RESEARCH);
+        store.set(first.holdId(), HoldStatus.DONE, null);
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r = keptOnce(first.holdId(),
+                new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(List.of(), false, null));
+        service.setResultStore(r);
+        Hop other = finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10));
+        HoldOutcome o = service.hold(request(other, facts(IntentFacts.CHANGE_IN_RESEARCH), chain("fundamentals"),
+                false));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
+        assertThat(other.keptAnswer()).isNull();
+        verify(r, never()).serveOnce(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("outside a turn that finishes the request, a handled call stays handled: no result is handed over")
+    void notFinishingStaysHandled() {
+        HoldOutcome first = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
+                IntentFacts.CHANGE_IN_RESEARCH);
+        store.set(first.holdId(), HoldStatus.DONE, null);
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r = keptOnce(first.holdId(),
+                new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(List.of(), false, null));
+        service.setResultStore(r);
+        HoldOutcome o = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
+                IntentFacts.CHANGE_IN_RESEARCH);
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
+
+        Hop otherRequest = finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10));
+        otherRequest.markFinishes(UUID.randomUUID()); // finishing another request
+        assertThat(service.hold(request(otherRequest, facts(IntentFacts.CHANGE_IN_RESEARCH))).result())
+                .isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
+        verify(r, never()).serveOnce(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("finishing the answer: a call that may or may not have run, or is still running, is never served")
+    void onlyRanOrFailedServed() {
+        for (HoldStatus status : List.of(HoldStatus.EXECUTING, HoldStatus.OUTCOME_UNKNOWN)) {
+            newTask();
+            HoldOutcome first = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
+                    IntentFacts.CHANGE_IN_RESEARCH);
+            store.set(first.holdId(), status, null);
+            com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r = keptOnce(first.holdId(),
+                    new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(List.of(), false, null));
+            service.setResultStore(r);
+            HoldOutcome o = service.hold(request(finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity",
+                    10)), facts(IntentFacts.CHANGE_IN_RESEARCH)));
+            assertThat(o.result()).as(status.name()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
+            verify(r, never()).serveOnce(any(), any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    @DisplayName("finishing the answer: a hold whose sealed record doesn't verify is never served")
+    void unverifiedHoldNotServed() {
+        HoldOutcome first = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
+                IntentFacts.CHANGE_IN_RESEARCH);
+        store.set(first.holdId(), HoldStatus.DONE, null);
+        store.edited.add(first.holdId());
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r = keptOnce(first.holdId(),
+                new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(List.of(), false, null));
+        service.setResultStore(r);
+        HoldOutcome o = service.hold(request(finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10)),
+                facts(IntentFacts.CHANGE_IN_RESEARCH)));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
+        verify(r, never()).serveOnce(any(), any(), any(), any(), any());
+    }
+
     @Test
     @DisplayName("the same call while its hold is past its expiry: expired now, and refused")
     void pendingPastExpiry() {

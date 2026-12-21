@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.orchestration;
 
+import com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer;
 import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -11,6 +12,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.orchestration.adapter.McpAdapter;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.AgentCardStates;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.NotSentException;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.SessionMissingException;
@@ -789,6 +791,19 @@ public class HopOrchestrator {
         }
     }
 
+    /**
+     * Build order step 71: a tool call the person approved and that already ran, asked again by the agent that asked for
+     * it while the person finishes the answer. The agent gets the call's kept answer exactly as the approved run got it
+     * (its blocks, its structured part and the tool's own error flag), and nothing is sent again. The hold check
+     * recorded it; the answer was checked for what it carries when the approved call ran.
+     */
+    private CapabilityResult servedAnswer(Hop hop, HoldOutcome held, String correlationId, String publicName) {
+        KeptAnswer kept = hop.keptAnswer();
+        log.info("[{}] Intent: tool='{}' got the kept answer of approved hold {}; nothing was sent again",
+                correlationId, publicName, held.holdId());
+        return McpAdapter.answerOf(kept.toolResult());
+    }
+
     /** -33020 only while a card is really waiting for the person; any other refusal is -33003. */
     static GatewayErrorCode approvalCode(HoldOutcome held) {
         return held.waiting() ? GatewayErrorCode.APPROVAL_REQUIRED : GatewayErrorCode.PDP_DENIED;
@@ -1359,6 +1374,9 @@ public class HopOrchestrator {
                     HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
                             agentIdForAccess, correlationId, clientName, pdpRequest, pdpResult, ++seq,
                             descriptor.getInputSchema());
+                    if (held.served() && hop.keptAnswer() != null) {
+                        return servedAnswer(hop, held, correlationId, publicName);
+                    }
                     return buildErrorResult(approvalCode(held), publicName, serverName, approvalDetail(held));
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', tool='{}', reason='{}'",
@@ -1376,6 +1394,9 @@ public class HopOrchestrator {
             HoldOutcome prior = priorHold(hop, actChain, sessionId, descriptor.getProtocol(), agentIdForAccess,
                     correlationId, clientName, pdpRequest, pdpResult, seq + 1, descriptor.getInputSchema());
             if (prior != null) {
+                if (prior.served() && hop.keptAnswer() != null) {
+                    return servedAnswer(hop, prior, correlationId, publicName);
+                }
                 log.warn("[{}] Intent: tool='{}' already has a hold in this request ({}); not run here",
                         correlationId, publicName, prior.result());
                 return buildErrorResult(approvalCode(prior), publicName, serverName, approvalDetail(prior));

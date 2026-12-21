@@ -217,6 +217,7 @@ public class RunService {
             return failed(hop, key.tenant(), now, e);
         }
         Cached fresh = new Cached(key.tenant(), row.taskId(), row.offSeen(), now, now);
+        fresh.finishTaskId = row.finishTaskId();
         synchronized (lock) {
             byKey.put(key, row.id());
             byId.put(row.id(), fresh);
@@ -295,6 +296,9 @@ public class RunService {
                 if (row.get().taskId() != null) {
                     c.taskId = row.get().taskId();
                 }
+                if (row.get().finishTaskId() != null) {
+                    c.finishTaskId = row.get().finishTaskId();
+                }
             } else {
                 log.warn("Run {} named in the gateway's token isn't stored for its tenant; the step keeps it", id);
             }
@@ -331,6 +335,10 @@ public class RunService {
             if (c != null && c.taskId != null) {
                 states.find(c.taskId).ifPresent(s -> s.markStopped(TaskStore.STOP_INTENT_OFF));
             }
+            if (c != null && c.finishTaskId != null) {
+                // The request the run's turn finishes (build order step 71) can't go on either.
+                states.find(c.finishTaskId).ifPresent(s -> s.markStopped(TaskStore.STOP_INTENT_OFF));
+            }
             writeOffMark(id, tenant, at, hop.stepMode().mode().name());
         } catch (RuntimeException e) {
             log.warn("Run: couldn't note a step that ran with task checks off ({})", e.getClass().getSimpleName());
@@ -366,7 +374,7 @@ public class RunService {
         }
         if (c != null) {
             c.offSeenInStore = true;
-            if (mark.taskId() != null) {
+            if (mark.taskId() != null && c.taskId == null && !mark.taskId().equals(c.finishTaskId)) {
                 c.taskId = mark.taskId();
             }
         }
@@ -587,6 +595,99 @@ public class RunService {
         }
     }
 
+    /**
+     * Build order step 71: links the earlier request this step's turn finishes ("Finish the answer") to the step's run,
+     * under the run's lock, before the step uses it. The run has no request of its own; its steps use the one it
+     * finishes. A run that already took a step while task checks were off stops that request then and there, as
+     * {@link #linkTask} does. Never throws.
+     *
+     * @param finishesRunId the run of the turn it finishes, or null when that turn has none on record
+     */
+    public TaskLink linkFinish(Hop hop, UUID taskId, UUID finishesRunId, Instant at) {
+        UUID runId = hop != null ? hop.runId() : null;
+        if (runId == null || taskId == null) {
+            return TaskLink.NO_RUN;
+        }
+        String tenant = hop.stepMode().tenant();
+        String mode = hop.stepMode().mode().name();
+        boolean offInMemory = offSeenHere(runId);
+        RunStore.LinkResult r;
+        try {
+            r = store.linkFinish(runId, tenant, taskId, finishesRunId, at);
+        } catch (RuntimeException e) {
+            log.warn("Run {}: couldn't link the request {} it finishes ({})", runId, taskId,
+                    e.getClass().getSimpleName());
+            if (offInMemory) {
+                stopUnlinked(taskId, runId, tenant, at, mode);
+                return TaskLink.OFF_SEEN;
+            }
+            return TaskLink.FAILED;
+        }
+        switch (r.link()) {
+            case LINKED -> {
+                synchronized (lock) {
+                    Cached c = byId.get(runId);
+                    if (c != null) {
+                        c.finishTaskId = taskId;
+                    }
+                }
+                if (offInMemory) {
+                    stopUnlinked(taskId, runId, tenant, at, mode);
+                    return TaskLink.OFF_SEEN;
+                }
+                return TaskLink.LINKED;
+            }
+            case OFF_SEEN -> {
+                stoppedForOff(taskId, runId, tenant, r.stoppedTask(), at, mode);
+                return TaskLink.OFF_SEEN;
+            }
+            default -> {
+                log.warn("Run {}: the request {} it finishes couldn't be linked ({})", runId, taskId, r.link());
+                if (offInMemory) {
+                    stopUnlinked(taskId, runId, tenant, at, mode);
+                    return TaskLink.OFF_SEEN;
+                }
+                return TaskLink.FAILED;
+            }
+        }
+    }
+
+    /** Build order step 71: the run a request belongs to, or null when it has none on record (or can't be read). */
+    public UUID runIdForTask(String tenant, UUID taskId) {
+        try {
+            return store.runIdForTask(tenant, taskId).orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Run: couldn't read the run of request {} ({})", taskId, e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /**
+     * Build order step 71: the earlier request this step's run finishes ("Finish the answer"), or null when its run
+     * finishes none (or can't be read). From memory, else from the store; only in the step's tenant.
+     */
+    public UUID finishTaskOf(Hop hop) {
+        UUID runId = hop != null ? hop.runId() : null;
+        String tenant = hop != null ? hop.stepMode().tenant() : null;
+        if (runId == null || tenant == null) {
+            return null;
+        }
+        synchronized (lock) {
+            Cached c = byId.get(runId);
+            if (c != null && c.tenant.equals(tenant)) {
+                // Read with the run and kept current when it's linked here: a run that finishes a request is linked
+                // by the console's first call, before any agent's step carries it, so no read is needed per step.
+                return c.finishTaskId;
+            }
+        }
+        try {
+            return store.find(runId, tenant).map(IntentRunEntity::getFinishTaskId).orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Run {}: couldn't read the request it finishes ({})", runId, e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
     /** A task of a run marked in memory only (its mark not yet saved): stopped here, so it can't be used. */
     private void stopUnlinked(UUID taskId, UUID runId, String tenant, Instant at, String mode) {
         boolean stopped = false;
@@ -657,6 +758,8 @@ public class RunService {
     private static final class Cached {
         final String tenant;
         volatile UUID taskId;
+        /** The earlier request the run's turn finishes (build order step 71), or null. */
+        volatile UUID finishTaskId;
         volatile boolean offSeenInStore;
         volatile Instant touchedAt;
         volatile Instant usedAt;

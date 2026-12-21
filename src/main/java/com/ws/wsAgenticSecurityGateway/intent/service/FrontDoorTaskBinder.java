@@ -8,6 +8,7 @@ import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
+import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
@@ -100,6 +101,17 @@ public class FrontDoorTaskBinder {
     @Autowired(required = false)
     public void setPackStore(PackStore packs) {
         this.packs = packs;
+    }
+
+    /**
+     * Build order step 71: approved results kept for finishing an answer. Optional, so tests can leave it out: without
+     * it no turn finishes a request.
+     */
+    private volatile RequestResultStore results;
+
+    @Autowired(required = false)
+    public void setResultStore(RequestResultStore results) {
+        this.results = results;
     }
 
     /** M0b: the step's run, for the Off mark and the task's link. Optional, so tests can leave it out. */
@@ -219,6 +231,12 @@ public class FrontDoorTaskBinder {
         Map<?, ?> raw = (Map<?, ?>) attrs.get(RequestAttributeKeys.RAW_JWT_CLAIMS);
         String azp = str(raw.get("azp"));
 
+        String finishes = str(attrs.get(RequestAttributeKeys.FINISHES_TURN));
+        if (finishes != null) {
+            bindFinish(hop, tenant, sub, azp, words, finishes);
+            return;
+        }
+
         try {
             Optional<TaskRef> existing = taskStore.findForTurn(tenant, sub, azp, words.turnId(), words.words());
             if (existing.isPresent()) {
@@ -294,6 +312,77 @@ public class FrontDoorTaskBinder {
             hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STORE_ERROR, e.getClass().getSimpleName()));
             log.warn("Front door: storing the task for turn {} failed ({})", words.turnId(),
                     e.getClass().getSimpleName());
+            noteNoTask(hop, tenant, ReaderCauses.NOT_SAVED);
+        }
+    }
+
+    /**
+     * Build order step 71: a turn that finishes an earlier turn's request ("Finish the answer"): a new turn, under a fresh
+     * delegation, on the same request. Nothing new is captured: the step uses the request of the turn it finishes, made
+     * by the same person through the same door for the same words, while a result of an action the person approved is
+     * still kept for it and hasn't been used yet. The turn's run is linked as finishing that request (it has no request
+     * of its own, so its repeats are counted apart from the first turn's). Any other case gets no request, with the
+     * reason noted for the person. Never throws.
+     */
+    private void bindFinish(Hop hop, String tenant, String sub, String azp, TurnWords words, String finishes) {
+        if (finishes.equals(words.turnId())) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.REFUSED, "a turn can't finish itself"));
+            log.warn("Front door: turn {} names itself as the turn it finishes; no task", words.turnId());
+            noteNoTask(hop, tenant, ReaderCauses.NOTHING_TO_FINISH);
+            return;
+        }
+        try {
+            Optional<TaskRef> original = taskStore.findForTurn(tenant, sub, azp, finishes, words.words());
+            RunService rs = runs;
+            // A later call of a turn already finishing this request (each of the console's own tool calls comes
+            // through the door) goes on with it: whether the request may still be used is checked at every step.
+            boolean started = original.isPresent() && rs != null
+                    && original.get().id().equals(rs.finishTaskOf(hop));
+            if (!started) {
+                RequestResultStore r = results;
+                Optional<RequestResultStore.Window> window = original.isPresent() && r != null
+                        ? r.window(original.get().id(), tenant, Instant.now()) : Optional.empty();
+                if (original.isEmpty() || window.isEmpty() || window.get().served() >= window.get().kept()) {
+                    hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.REFUSED, "nothing left to finish"));
+                    log.info("Front door: turn {} asks to finish turn {}, but no approved result is kept for it; "
+                            + "no task", words.turnId(), finishes);
+                    noteNoTask(hop, tenant, ReaderCauses.NOTHING_TO_FINISH);
+                    return;
+                }
+            }
+            TaskRef ref = original.get();
+            if (rs != null) {
+                RunService.TaskLink link = rs.linkFinish(hop, ref.id(), rs.runIdForTask(tenant, ref.id()),
+                        Instant.now());
+                if (link == RunService.TaskLink.OFF_SEEN) {
+                    hop.markRunOffSeen();
+                    hop.setWordsOutcome(new WordsOutcome(WordsOutcome.Outcome.STARTED_OFF, null, ref.id()));
+                    log.info("Front door: turn {} already ran a step with task checks off; task {} stopped",
+                            words.turnId(), ref.id());
+                    return;
+                }
+                if (link == RunService.TaskLink.FAILED) {
+                    hop.setWordsOutcome(new WordsOutcome(WordsOutcome.Outcome.STORE_ERROR, "the request's run couldn't "
+                            + "be linked", ref.id()));
+                    log.warn("Front door: turn {} couldn't be linked as finishing task {}; no task", words.turnId(),
+                            ref.id());
+                    return;
+                }
+            }
+            hop.setTaskRef(ref);
+            hop.markFinishes(ref.id());
+            hop.setWordsOutcome(new WordsOutcome(WordsOutcome.Outcome.REUSED, "finishing the answer", ref.id()));
+            log.info("Front door: turn {} finishes task {} (turn {}); nothing captured", words.turnId(), ref.id(),
+                    finishes);
+        } catch (TaskStore.TaskConflictException e) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.CONFLICT,
+                    "different words from the turn it finishes"));
+            log.warn("Front door: turn {} asks to finish turn {} with different words; no task", words.turnId(),
+                    finishes);
+            noteNoTask(hop, tenant, ReaderCauses.NOTHING_TO_FINISH);
+        } catch (RuntimeException e) {
+            hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.STORE_ERROR, e.getClass().getSimpleName()));
+            log.warn("Front door: finishing turn {} failed ({})", finishes, e.getClass().getSimpleName());
             noteNoTask(hop, tenant, ReaderCauses.NOT_SAVED);
         }
     }

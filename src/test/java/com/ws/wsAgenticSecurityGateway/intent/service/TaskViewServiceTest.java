@@ -198,7 +198,8 @@ class TaskViewServiceTest {
         ApprovalService.Reply r = reply(DURING);
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.retryAfter()).isNull();
-        assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals", "values");
+        assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals", "values",
+                "finish");
         Map<String, Object> values = map(r.body().get("values"));
         assertThat(values.keySet()).containsExactly("added", "notAdded", "record", "note");
         assertThat(values).containsEntry("added", List.of()).containsEntry("notAdded", List.of())
@@ -824,6 +825,48 @@ class TaskViewServiceTest {
         assertThat(TaskViewService.nextStep("stopped", StopCause.ADMIN, none)).isEqualTo("ask-admin");
         assertThat(TaskViewService.nextStep("stopped", StopCause.ADMIN, waiting))
                 .as("its cards were withdrawn").isEqualTo("ask-admin");
+    }
+
+    @Test
+    @DisplayName("step 71: after an approved action ran, the next step is to finish the answer, while its result is "
+            + "kept and unused; anything still waiting comes first, and a stopped request has none")
+    void finishTheAnswer() {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        Instant until = Instant.ofEpochSecond(EXP + 420);
+        when(results.window(org.mockito.ArgumentMatchers.eq(taskId), org.mockito.ArgumentMatchers.eq(TENANT), any()))
+                .thenReturn(Optional.of(new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
+                        until, 1, 0)));
+        given(research("TSLA").build());
+        Map<String, Object> noStore = map(reply(Instant.ofEpochSecond(EXP + 120)).body().get("finish"));
+        assertThat(noStore).containsEntry("available", false).containsEntry("until", null).containsEntry("note", null);
+
+        view.setResultStore(results);
+        ApprovalService.Reply r = reply(Instant.ofEpochSecond(EXP + 120)); // minute 7 of a 5-minute request
+        assertThat(map(r.body().get("finish"))).containsEntry("available", true)
+                .containsEntry("until", until.toString()).containsEntry("note", TaskViewService.FINISH_NOTE);
+        assertThat(map(r.body().get("task"))).containsEntry("status", "ended")
+                .containsEntry("nextStep", "finish-answer");
+
+        when(results.window(any(), any(), any())).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(until, 1, 1)));
+        assertThat(map(reply(Instant.ofEpochSecond(EXP + 130)).body().get("finish"))).as("already used")
+                .containsEntry("available", false);
+
+        when(results.window(any(), any(), any())).thenThrow(new IllegalStateException("db down"));
+        assertThat(map(reply(Instant.ofEpochSecond(EXP + 140)).body().get("finish"))).as("never throws")
+                .containsEntry("available", false);
+
+        given(research("TSLA").build(), STOPPED);
+        org.mockito.Mockito.reset(results);
+        assertThat(map(reply(Instant.ofEpochSecond(EXP + 150)).body().get("finish"))).containsEntry("available", false);
+        verifyNoInteractions(results);
+
+        List<Map<String, Object>> waiting = List.of(Map.of("status", "waiting"));
+        assertThat(TaskViewService.nextStep("ended", null, waiting, true)).isEqualTo("answer-waiting");
+        assertThat(TaskViewService.nextStep("active", null, List.of(), true)).isEqualTo("finish-answer");
+        assertThat(TaskViewService.nextStep("stopped", StopCause.PERSON, List.of(), true)).isEqualTo("send-again");
+        assertThat(TaskViewService.nextStep("ended", null, List.of(), false)).isEqualTo("send-again");
     }
 
     @Test

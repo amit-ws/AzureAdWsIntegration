@@ -181,6 +181,48 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("build order step 71: a run that finished an earlier run's answer says so and links it; the earlier run "
+            + "lists the turns that finished it; a step answered with the approved result says so")
+    void linkedTurns() throws IOException {
+        UUID earlier = UUID.randomUUID();
+        IntentRunEntity finishing = run("ON");
+        finishing.setTaskId(null);
+        finishing.setFinishTaskId(TASK);
+        finishing.setFinishesRunId(earlier);
+        given(finishing, stored("finish-order-answered-from-approved-result"));
+        when(runs.findFinishing(TENANT, RUN)).thenReturn(List.of());
+        Map<String, Object> report = service.report(finishing);
+        Map<?, ?> header = (Map<?, ?>) report.get("run");
+        assertThat(header.get("finishes")).isEqualTo(Map.of("runId", earlier.toString(),
+                "text", "This turn finished the answer of an earlier run, with the result of an action the person "
+                        + "approved there."));
+        assertThat(header.get("finishedIn")).isEqualTo(List.of());
+        Map<String, Object> served = step(report, "corr-24-finish-served");
+        assertThat(served.get("outcomeLabel")).isEqualTo("Answered with the approved result; not sent again");
+        assertThat(served.get("hold")).isEqualTo("Answered with the kept result of the call the person approved; "
+                + "nothing was sent again (reference 243de31d)");
+
+        finishing.setFinishesRunId(null);
+        assertThat(((Map<?, ?>) ((Map<?, ?>) service.report(finishing).get("run")).get("finishes")).get("text"))
+                .isEqualTo("This turn finished the answer of an earlier request, with the result of an action the "
+                        + "person approved there.");
+
+        IntentRunEntity asked = run("ON");
+        IntentRunEntity later = run("ON");
+        later.setId(UUID.randomUUID());
+        later.setStartedAt(LocalDateTime.parse("2026-12-12T23:57:00"));
+        given(asked, stored("on-order-held"));
+        when(runs.findFinishing(TENANT, RUN)).thenReturn(List.of(later));
+        Map<?, ?> askedHeader = (Map<?, ?>) service.report(asked).get("run");
+        assertThat(askedHeader.get("finishes")).isNull();
+        assertThat(askedHeader.get("finishedIn")).isEqualTo(List.of(Map.of("runId", later.getId().toString(),
+                "startedAt", "2026-12-12T23:57:00Z")));
+        when(runs.findFinishing(TENANT, RUN)).thenThrow(new IllegalStateException("db down"));
+        assertThat(((Map<?, ?>) service.report(asked).get("run")).get("finishedIn")).as("still readable")
+                .isEqualTo(List.of());
+    }
+
+    @Test
     @DisplayName("steps come out as the contract says, through the tenant's records: a decision only in the ledger, and "
             + "holds written without the run, found by the step's correlation id")
     void stepsAsTheContractSays() throws IOException {

@@ -74,7 +74,8 @@ public class FakeHoldStore extends HoldStore {
         created.add(h);
         UUID id = UUID.randomUUID();
         Instant exp = now.plus(properties.getApprovalTtl());
-        HoldEnvelope env = h.hasAdd() ? addEnvelope(id, h, now, exp) : null;
+        // Like the real store, every hold is sealed with who asked and for what (the call's identity included).
+        HoldEnvelope env = h.hasAdd() ? addEnvelope(id, h, now, exp) : envelope(id, h, now, exp);
         StoredHold s = new StoredHold(id, h.kind(), h.card(), HoldStatus.PENDING, h.taskId(),
                 h.callMac(), h.publicName(), h.tenant(), exp, env);
         rows.put(s.id(), s);
@@ -100,6 +101,18 @@ public class FakeHoldStore extends HoldStore {
      * add is refused and a value left out isn't kept in it.
      */
     public final Set<UUID> changedChains = ConcurrentHashMap.newKeySet();
+
+    private static HoldEnvelope envelope(UUID id, NewHold h, Instant now, Instant exp) {
+        return new HoldEnvelope(HoldStore.FORMAT_VERSION, id.toString(), h.tenant(),
+                new HoldEnvelope.Task(h.taskId().toString(), h.taskS256()),
+                new HoldEnvelope.Owner(h.ownerSub(), h.ownerIdp()), h.kind().name(), h.card().name(),
+                List.copyOf(h.asks()), h.askedBy().stream().sorted().toList(), h.reason(),
+                new HoldEnvelope.Capability(h.capabilityType(), h.publicName(), h.serverName(), h.originalName(),
+                        h.protocol()),
+                new HoldEnvelope.Actor(h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials()),
+                h.hasCall() ? new HoldEnvelope.Call(h.callMac(), "args-mac", "pdp-mac") : null, h.flags(), h.label(),
+                h.retypeArg(), h.correlationId(), h.traceIdHint(), null, now.getEpochSecond(), exp.getEpochSecond());
+    }
 
     private static HoldEnvelope addEnvelope(UUID id, NewHold h, Instant now, Instant exp) {
         return new HoldEnvelope(HoldStore.FORMAT_VERSION, id.toString(), h.tenant(),

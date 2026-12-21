@@ -90,4 +90,30 @@ class McpGatewayContextExtractorTurnWordsTest {
         assertThat(extractor.extract(new MockHttpServletRequest("POST", "/mcp")).get(RequestAttributeKeys.TURN_ID))
                 .isNull();
     }
+
+    @Test
+    @DisplayName("build order step 71: the turn a message finishes is read from its own header when well formed, and "
+            + "never reaches the headers bag")
+    void finishesTurn() {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/mcp");
+        req.addHeader("X-WS-Turn-Id", TURN);
+        req.addHeader("X-WS-Finishes-Turn", "7c1e4a2b-3d5f-4e6a-9b8c-0d1e2f3a4b5c");
+        req.addHeader("X-Other", "kept");
+        McpTransportContext ctx = extractor.extract(req);
+        assertThat(ctx.get(RequestAttributeKeys.FINISHES_TURN)).isEqualTo("7c1e4a2b-3d5f-4e6a-9b8c-0d1e2f3a4b5c");
+        @SuppressWarnings("unchecked")
+        Map<String, String> bag = (Map<String, String>) ctx.get(RequestAttributeKeys.HTTP_HEADERS);
+        assertThat(bag.keySet()).noneMatch(k -> k.equalsIgnoreCase("X-WS-Finishes-Turn"));
+
+        MockHttpServletRequest bad = new MockHttpServletRequest("POST", "/mcp");
+        bad.addHeader("x-ws-finishes-turn", "has space");
+        bad.addHeader("X-Other", "kept");
+        McpTransportContext badCtx = extractor.extract(bad);
+        assertThat(badCtx.get(RequestAttributeKeys.FINISHES_TURN)).isNull();
+        @SuppressWarnings("unchecked")
+        Map<String, String> badBag = (Map<String, String>) badCtx.get(RequestAttributeKeys.HTTP_HEADERS);
+        assertThat(badBag.keySet()).noneMatch(k -> k.equalsIgnoreCase("X-WS-Finishes-Turn"));
+        assertThat(extractor.extract(new MockHttpServletRequest("POST", "/mcp")).get(RequestAttributeKeys.FINISHES_TURN))
+                .isNull();
+    }
 }

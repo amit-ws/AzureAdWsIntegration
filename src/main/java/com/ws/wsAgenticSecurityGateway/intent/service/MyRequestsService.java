@@ -118,8 +118,23 @@ public class MyRequestsService {
 
         // Each request's task, verified as the person's own at the door it came through.
         Map<String, List<String>> turnsByDoor = new LinkedHashMap<>();
+        // Build order step 71: a turn that finished an earlier message's answer has no request of its own; it shows
+        // the request it finished, found by the turn that request was made for and verified as the person's own the
+        // same way.
+        Map<UUID, String> finishedTurns = new HashMap<>();
         for (IntentRunEntity run : shown) {
-            turnsByDoor.computeIfAbsent(run.getFrontDoorAzp(), d -> new ArrayList<>()).add(run.getTurnId());
+            List<String> turns = turnsByDoor.computeIfAbsent(run.getFrontDoorAzp(), d -> new ArrayList<>());
+            if (!turns.contains(run.getTurnId())) {
+                turns.add(run.getTurnId());
+            }
+            if (finishes(run) && !finishedTurns.containsKey(run.getFinishTaskId())) {
+                String turn = tasks.findInTenant(p.tenant(), run.getFinishTaskId())
+                        .map(st -> st.envelope().turnId()).orElse(null);
+                finishedTurns.put(run.getFinishTaskId(), turn);
+                if (turn != null && !turns.contains(turn)) {
+                    turns.add(turn);
+                }
+            }
         }
         Map<String, StoredTask> own = new HashMap<>();
         turnsByDoor.forEach((door, turns) -> tasks.findOwnTurns(p.tenant(), p.sub(), p.iss(), door, turns)
@@ -136,11 +151,13 @@ public class MyRequestsService {
 
         List<Map<String, Object>> items = new ArrayList<>();
         for (IntentRunEntity run : shown) {
-            StoredTask t = own.get(turnKey(run.getFrontDoorAzp(), run.getTurnId()));
-            if (run.getTaskId() != null && (t == null || !run.getTaskId().equals(t.id()))) {
+            String finished = finishes(run) ? finishedTurns.get(run.getFinishTaskId()) : null;
+            StoredTask t = own.get(turnKey(run.getFrontDoorAzp(), finished != null ? finished : run.getTurnId()));
+            UUID expected = finishes(run) ? run.getFinishTaskId() : run.getTaskId();
+            if (expected != null && (t == null || !expected.equals(t.id()))) {
                 continue; // its request can't be verified as this person's: left out, never guessed at
             }
-            items.add(item(p, run, t, counts.getOrDefault(run.getId(), new long[3]), cards, now));
+            items.add(item(p, run, t, counts.getOrDefault(run.getId(), new long[3]), cards, now, finished));
         }
 
         Map<String, Object> body = new LinkedHashMap<>();
@@ -189,11 +206,18 @@ public class MyRequestsService {
         return out;
     }
 
+    /** Whether this run is a turn that finished an earlier message's answer (build order step 71). */
+    private static boolean finishes(IntentRunEntity run) {
+        return run.getTaskId() == null && run.getFinishTaskId() != null;
+    }
+
     private Map<String, Object> item(ApprovalGuard.Person p, IntentRunEntity run, StoredTask t, long[] c,
-                                     Map<UUID, List<HoldCheck>> cards, Instant now) {
+                                     Map<UUID, List<HoldCheck>> cards, Instant now, String finished) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("turnId", run.getTurnId());
         m.put("at", run.getStartedAt().toInstant(ZoneOffset.UTC).toString());
+        // Build order step 71: the turn of the message whose answer this turn finished, or null for any other turn.
+        m.put("finishes", finished);
         Map<String, Object> steps = new LinkedHashMap<>();
         steps.put("checked", c[0]);
         steps.put("refused", c[1]);
