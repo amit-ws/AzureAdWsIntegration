@@ -117,13 +117,26 @@ final class RunTexts {
         return OUTCOMES.getOrDefault(outcome, "Unknown");
     }
 
-    /** The outcome, saying how a held step ended when its records show it ended without an answer. */
+    /** The outcome, saying how a held step ended: without an answer, or with the person's answer to its card. */
     static String outcome(String outcome, String holdEnd) {
         if ("held".equals(outcome) && "expired".equals(holdEnd)) {
             return "Not sent: nobody answered in time";
         }
         if ("held".equals(outcome) && "withdrawn".equals(holdEnd)) {
             return "Not sent: the question was withdrawn";
+        }
+        // Build order step 68: how the person answered the card. An approved call runs once as its own step.
+        if ("held".equals(outcome) && "approved".equals(holdEnd)) {
+            return "Approved by the person";
+        }
+        if ("held".equals(outcome) && "declined".equals(holdEnd)) {
+            return "Not sent: the person declined";
+        }
+        if ("held".equals(outcome) && "stopped".equals(holdEnd)) {
+            return "Not sent: the person stopped the request";
+        }
+        if ("held".equals(outcome) && "continued".equals(holdEnd)) {
+            return "The person let the request go on";
         }
         return outcome(outcome);
     }

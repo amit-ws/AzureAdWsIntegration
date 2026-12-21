@@ -54,6 +54,13 @@ public final class RunSteps {
             AuditEventType.INTENT_HOLD_CREATED, "new",
             AuditEventType.INTENT_HOLD_REUSED, "same",
             AuditEventType.INTENT_HOLD_REFUSED, "refused");
+    /**
+     * How a held step ended when the person answered its card (build order step 68): approved, declined, the request
+     * stopped, or let go on past its allowance. The answer is recorded on the run, naming the card, not among the held
+     * step's own records.
+     */
+    private static final Map<String, String> ANSWER_ENDS = Map.of("APPROVE", "approved", "REJECT", "declined",
+            "STOP", "stopped", "CONTINUE", "continued");
 
     /** Where a step's call went: the server, the tool, and whether its tool-call record says it succeeded. */
     public record SentTo(String server, String tool, boolean ok) {
@@ -93,6 +100,8 @@ public final class RunSteps {
         private String reasonCode;
         private String effect;
         private String holdEnd;
+        /** The full reference of the card the step was held on, to find the person's answer by. */
+        private String holdId;
         private boolean receipt;
         private UUID labelId;
         private Integer labelVersion;
@@ -131,6 +140,7 @@ public final class RunSteps {
         /** How a held step ended without an answer on its own records: "expired" or "withdrawn"; null otherwise.
          *  Shown only; not part of the compared contract. */
         public String holdEnd() { return holdEnd; }
+        public String holdId() { return holdId; }
         /** Whether a delegation token was issued for this step, so its token receipt can be opened (step 22). */
         public boolean receipt() { return receipt; }
         /** The label that decided the step (build order step 35), or null when none applied or its records don't
@@ -236,6 +246,7 @@ public final class RunSteps {
         }
         if (!holds.isEmpty()) {
             step.hold = hold(holds.get(holds.size() - 1));
+            step.holdId = holdId(holds.get(holds.size() - 1));
         }
         if (!step.sentTo.isEmpty()) {
             step.sent = true;
@@ -379,6 +390,30 @@ public final class RunSteps {
         String raw = row.getWouldPolicyId();
         return new Would(decision != null ? decision : NOT_SHOWN, raw != null && hasPolicy(raw) ? raw : null,
                 wordText(row.getWouldHold()), wordText(row.getWouldCard()), added);
+    }
+
+    /**
+     * The person's answer to the card a step was held on, as how the step ended (build order step 68). A step that isn't
+     * waiting, or whose card already ended another way (expired, withdrawn), keeps its end; an answer of another shape
+     * is ignored.
+     */
+    public static void answered(Step step, String answer) {
+        String end = answer == null ? null : ANSWER_ENDS.get(answer);
+        if (end != null && "held".equals(step.outcome) && step.holdEnd == null) {
+            step.holdEnd = end;
+        }
+    }
+
+    /** Whether a held step's card was answered by the person. */
+    public static boolean answeredEnd(String holdEnd) {
+        return holdEnd != null && ANSWER_ENDS.containsValue(holdEnd);
+    }
+
+    private static String holdId(GatewayAuditLog row) {
+        JsonNode payload = row.getRequestPayload() != null && row.getRequestPayload().isObject()
+                ? row.getRequestPayload() : null;
+        String id = payload != null && payload.path("holdId").isTextual() ? payload.get("holdId").asText() : null;
+        return id != null && REF.matcher(id).matches() ? id : null;
     }
 
     private static Hold hold(GatewayAuditLog row) {

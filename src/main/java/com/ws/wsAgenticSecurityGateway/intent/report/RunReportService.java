@@ -369,6 +369,7 @@ public class RunReportService {
         }
         steps.sort(Comparator.comparing((RunSteps.Step s) -> s.at(), Comparator.nullsFirst(Comparator.naturalOrder()))
                 .thenComparing(s -> s.correlation() != null ? s.correlation() : ""));
+        answers(byRun, steps);
 
         // The request as read, from the record written when it was read; the capture time from the task.
         JsonNode request = byRun.stream().filter(r -> r.getEventType() == AuditEventType.INTENT_TASK_CREATED)
@@ -848,6 +849,29 @@ public class RunReportService {
         return m;
     }
 
+    /**
+     * How each held step ended when the person answered its card (build order step 68): the answer is recorded on the
+     * run, naming the card, so every step held on that card shows it; the last answer counts.
+     */
+    static void answers(List<GatewayAuditLog> byRun, List<RunSteps.Step> steps) {
+        Map<String, String> byCard = new HashMap<>();
+        byRun.stream().filter(r -> r.getEventType() == AuditEventType.INTENT_HOLD_ANSWERED
+                        && r.getRequestPayload() != null && r.getRequestPayload().isObject())
+                .sorted(Comparator.comparing(GatewayAuditLog::getTimestamp,
+                        Comparator.nullsFirst(Comparator.naturalOrder())))
+                .forEach(r -> {
+                    JsonNode p = r.getRequestPayload();
+                    if (p.path("holdId").isTextual() && p.path("answer").isTextual()) {
+                        byCard.put(p.get("holdId").asText(), p.get("answer").asText());
+                    }
+                });
+        for (RunSteps.Step step : steps) {
+            if (step.holdId() != null && byCard.containsKey(step.holdId())) {
+                RunSteps.answered(step, byCard.get(step.holdId()));
+            }
+        }
+    }
+
     private static Map<String, Object> counts(List<RunSteps.Step> steps) {
         Map<String, Object> n = new LinkedHashMap<>();
         n.put("steps", steps.size());
@@ -857,7 +881,9 @@ public class RunReportService {
         // when the step was held, so it isn't counted twice (build order step 17).
         n.put("asked", steps.stream().filter(s -> !s.approvedRun() && "REQUIRE_APPROVAL".equals(s.decision()))
                 .count());
-        n.put("held", steps.stream().filter(s -> "held".equals(s.outcome())).count());
+        // Waiting, or ended without an answer; a card the person answered isn't counted (build order step 68).
+        n.put("held", steps.stream().filter(s -> "held".equals(s.outcome()) && !RunSteps.answeredEnd(s.holdEnd()))
+                .count());
         n.put("wouldStop", steps.stream().filter(s -> s.would() != null && "DENY".equals(s.would().decision()))
                 .count());
         n.put("wouldAsk", steps.stream()

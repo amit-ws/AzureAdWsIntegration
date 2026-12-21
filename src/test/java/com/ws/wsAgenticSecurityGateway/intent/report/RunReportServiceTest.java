@@ -202,6 +202,56 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("a held step says how the person answered its card (build order step 68): every step held on that card "
+            + "shows the last answer, a card that expired keeps its end, and an answered card isn't counted as waiting")
+    @SuppressWarnings("unchecked")
+    void heldStepsShowTheAnswer() throws IOException {
+        String card = "7f3e9a10-2b4c-4d5e-8f60-718293a4b5c6";
+        Object[][] cases = {
+                {"APPROVE", "Approved by the person", 0L},
+                {"REJECT", "Not sent: the person declined", 0L},
+                {"STOP", "Not sent: the person stopped the request", 0L},
+                {"CONTINUE", "The person let the request go on", 0L},
+                {"SOMETHING", "Waiting for the person", 1L}};
+        for (Object[] c : cases) {
+            given(run("ON"), stored("support-refund-same-hold"), answer(card, (String) c[0], "2026-12-13T05:21:30"));
+            Map<String, Object> report = service.report(run("ON"));
+            Map<String, Object> held = step(report, "corr-07-refund");
+            assertThat(held.get("outcomeLabel")).as((String) c[0]).isEqualTo(c[1]);
+            assertThat((Map<String, Object>) report.get("counts")).as((String) c[0]).containsEntry("held", c[2]);
+            // the shared contract keeps the step's own outcome
+            assertThat(records(held).get("outcome").asText()).isEqualTo("held");
+        }
+        // the last answer counts; an answer for another card, or naming no card, changes nothing
+        given(run("ON"), stored("support-refund-same-hold"), answer(card, "REJECT", "2026-12-13T05:21:30"),
+                answer(card, "APPROVE", "2026-12-13T05:21:40"),
+                answer("00000000-2b4c-4d5e-8f60-718293a4b5c6", "REJECT", "2026-12-13T05:21:50"),
+                answer(null, "REJECT", "2026-12-13T05:21:55"));
+        assertThat(step(service.report(run("ON")), "corr-07-refund").get("outcomeLabel"))
+                .isEqualTo("Approved by the person");
+        given(run("ON"), stored("support-refund-same-hold"), answer(card, "APPROVE", "2026-12-13T05:21:40"),
+                answer(card, "REJECT", "2026-12-13T05:21:30"));
+        assertThat(step(service.report(run("ON")), "corr-07-refund").get("outcomeLabel"))
+                .isEqualTo("Approved by the person");
+        // a card that expired keeps its end
+        given(run("ON"), stored("on-order-held"),
+                answer("243de31d-7c1a-4c55-9a0e-0d4f2a1b9c01", "APPROVE", "2026-12-13T05:30:00"));
+        assertThat(step(service.report(run("ON")), "corr-02-order").get("outcomeLabel"))
+                .isEqualTo("Not sent: nobody answered in time");
+    }
+
+    private static GatewayAuditLog answer(String holdId, String answer, String at) {
+        ObjectNode p = JSON.createObjectNode();
+        if (holdId != null) {
+            p.put("holdId", holdId);
+        }
+        p.put("answer", answer);
+        return GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_HOLD_ANSWERED).module(AuditModule.INTENT).runId(RUN)
+                .correlationId("corr-answer").requestPayload(p).timestamp(LocalDateTime.parse(at)).build();
+    }
+
+    @Test
     @DisplayName("each step's reason shows its code beside it (build order step 52): the code decides whether the reason "
             + "is the step's own; anything but a code, and records from before codes, go by the words and show none")
     void reasonCodes() throws IOException {
