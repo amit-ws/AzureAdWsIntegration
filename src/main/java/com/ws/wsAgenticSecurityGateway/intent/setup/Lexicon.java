@@ -52,7 +52,9 @@ public final class Lexicon {
 
     /** The role word lists, in the file's order. */
     public enum RoleWords {
-        RECIPIENT, DESTINATION, QUANTITY, NEW_VALUE, TARGET, WEAK_TARGET, SCOPE, QUERY, PAYLOAD, PAGE_SIZE, FORMAT
+        RECIPIENT, DESTINATION, QUANTITY, NEW_VALUE, TARGET, WEAK_TARGET, SCOPE, QUERY, PAYLOAD, PAGE_SIZE, FORMAT,
+        /** Build order step 84: a group a send's server tells ("audience", "crew"). */
+        AUDIENCE
     }
 
     private static final Pattern WORD = Pattern.compile("[a-z][a-z']{0,39}");
@@ -73,7 +75,7 @@ public final class Lexicon {
 
     record RawRoles(List<String> recipient, List<String> destination, List<String> quantity, List<String> newValue,
                     List<String> target, List<String> weakTarget, List<String> scope, List<String> query,
-                    List<String> payload, List<String> pageSize, List<String> format) {
+                    List<String> payload, List<String> pageSize, List<String> format, List<String> audience) {
     }
 
     record RawFile(Integer format, String language, String about, RawVerbs verbs, RawVerbs descriptionVerbs,
@@ -245,6 +247,7 @@ public final class Lexicon {
             roles.put(RoleWords.PAYLOAD, roleForms(r.payload(), "roles.payload", problems));
             roles.put(RoleWords.PAGE_SIZE, roleForms(r.pageSize(), "roles.pageSize", problems));
             roles.put(RoleWords.FORMAT, roleForms(r.format(), "roles.format", problems));
+            roles.put(RoleWords.AUDIENCE, roleForms(r.audience(), "roles.audience", problems));
         }
         List<List<String>> preambles = phrases(file.preambles(), "preambles", problems);
         List<List<String>> polite = phrases(file.politeOpenings(), "politeOpenings", problems);

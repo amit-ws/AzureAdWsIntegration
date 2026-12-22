@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 
@@ -72,10 +73,13 @@ public record LabelDraft(
 
     /**
      * What an input holds, strictest first (section 8, labelling step 4: recipient or destination, amount, new value,
-     * target, scope, query, payload; quantity, action, page size and format are labels v2's, M14).
+     * target, scope, query, payload; quantity, action, page size and format are labels v2's, M14). Build order step 84
+     * adds the group a send's server tells for what it acts on ("crew", "passengers"), next to who receives it: the
+     * request must name that group, so it is stricter than a scope, whose approved values pass unnamed.
      */
     public enum Role {
-        RECIPIENT, DESTINATION, AMOUNT, QUANTITY, NEW_VALUE, ACTION, TARGET, SCOPE, QUERY, PAYLOAD, PAGE_SIZE, FORMAT
+        RECIPIENT, DESTINATION, AUDIENCE, AMOUNT, QUANTITY, NEW_VALUE, ACTION, TARGET, SCOPE, QUERY, PAYLOAD, PAGE_SIZE,
+        FORMAT
     }
 
     /**
@@ -85,8 +89,28 @@ public record LabelDraft(
      * @param role     its role, or null when no signal names one
      * @param required whether the tool requires it
      * @param why      in plain words, what gave it this role
+     * @param values   build order step 84: for a scope input, the values proposed as the ones a call may give it with
+     *                 no question: those the label written for this exact version approved, or else those the tool's
+     *                 own schema lists for it (the only ones it takes); empty otherwise
+     * @param any      build order step 84: whether that label approved any value for this scope input (then values is
+     *                 empty); written only when true
      */
-    public record InputRole(String input, Role role, boolean required, String why) {
+    public record InputRole(String input, Role role, boolean required, String why, List<String> values,
+                            @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean any) {
+
+        public InputRole {
+            values = values == null || any ? List.of() : List.copyOf(values);
+        }
+
+        /** A role with these values proposed, and not any value. */
+        public InputRole(String input, Role role, boolean required, String why, List<String> values) {
+            this(input, role, required, why, values, false);
+        }
+
+        /** A role with no values proposed. */
+        public InputRole(String input, Role role, boolean required, String why) {
+            this(input, role, required, why, List.of(), false);
+        }
     }
 
     /**

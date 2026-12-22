@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
+import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import org.junit.jupiter.api.DisplayName;
@@ -78,7 +79,8 @@ class ReviewRulesTest {
                 "symbol", "quantity", null), ORDER_INPUTS)).containsExactly(
                 "A tool that sends something is high risk.",
                 "'symbol' can play only one role.",
-                "A tool that sends something must name the input saying who receives it.",
+                "A tool that sends something must name the input saying who receives it, or the input it acts on and "
+                        + "the input naming the group its server tells.",
                 "A tool that sends something can't name which way or how much.");
         assertThat(ReviewRules.problems(CapabilityType.SKILL, label(ToolEffect.READ, LabelRiskTier.NONE, "symbol",
                 null, null, null), Set.of("symbol"))).containsExactly(
@@ -163,7 +165,8 @@ class ReviewRulesTest {
                 tool ? "place_order" : "analyze", tool ? "broker_place_order" : publicSkill(),
                 tool ? "mcp.tool/1" : "a2a.skill/1", PIN, p.effect(), p.targetArg(), p.targetIsList(), p.actionArg(),
                 p.quantityArg(), p.recipientArg(), p.outsideContent(), p.riskTier(), p.note(),
-                p.inputs().isEmpty() ? null : p.inputs(), p.pinned().isEmpty() ? null : p.pinned());
+                p.inputs().isEmpty() ? null : p.inputs(), p.pinned().isEmpty() ? null : p.pinned(),
+                p.scopes().isEmpty() ? null : p.scopes());
     }
 
     private static String publicSkill() {
@@ -211,5 +214,64 @@ class ReviewRulesTest {
                 null)).as("the label in force hands work over").containsExactly("hands work to another agent");
         assertThat(SetupReviewService.secondAdminWhy(read, null, new ReviewRules.Proposed(ToolEffect.HANDOVER, null,
                 false, null, null, null, false, LabelRiskTier.LOW, null))).containsExactly("hands work to another agent");
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a scope input may list the values approved for it, or take any value; each "
+            + "problem in plain words")
+    void scopes() {
+        Set<String> inputs = Set.of("symbol", "range", "notes");
+        ReviewRules.Proposed read = label(ToolEffect.READ, LabelRiskTier.NONE, "symbol", null, null, null);
+        Map<String, LabelRole> roles = Map.of("range", LabelRole.SCOPE, "notes", LabelRole.QUERY);
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, read.withInputs(roles, Map.of(),
+                Map.of("range", ScopeSet.of(List.of("1y", "5y")))), inputs)).isEmpty();
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, read.withInputs(roles, Map.of(),
+                Map.of("range", ScopeSet.ANY)), inputs)).isEmpty();
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, read.withInputs(roles, Map.of(),
+                Map.of("notes", ScopeSet.of(List.of("x")))), inputs))
+                .containsExactly("Values can be approved only for an input that sets a scope: 'notes' doesn't.");
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, read.withInputs(roles, Map.of(),
+                Map.of("range", new ScopeSet(true, List.of("1y")))), inputs))
+                .containsExactly("The scope of 'range' takes any value, so it lists none.");
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, read.withInputs(roles, Map.of(),
+                Map.of("range", new ScopeSet(false, List.of()))), inputs))
+                .containsExactly("List at least one value for the scope of 'range', or approve any value.");
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < 51; i++) {
+            many.add("v" + i);
+        }
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, read.withInputs(roles, Map.of(),
+                Map.of("range", new ScopeSet(false, many))), inputs))
+                .containsExactly("The scope of 'range' can list at most 50 values.");
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, read.withInputs(roles, Map.of(),
+                Map.of("range", new ScopeSet(false, List.of("x".repeat(101))))), inputs))
+                .containsExactly("Each value of the scope of 'range' is plain text of 1 to 100 characters.");
+        assertThat(ReviewRules.draftedScopes("[{\"input\":\"range\",\"role\":\"SCOPE\",\"values\":[\"5y\",\" 1y\"]},"
+                + "{\"input\":\"q\",\"role\":\"QUERY\",\"values\":[\"a\"]},{\"input\":\"x\",\"role\":\"SCOPE\","
+                + "\"values\":[]},{\"input\":\"y\",\"role\":\"SCOPE\",\"values\":[7]}]"))
+                .containsExactlyEntriesOf(Map.of("range", ScopeSet.of(List.of("1y", "5y"))));
+        assertThat(ReviewRules.draftedScopes("not json")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a send may name what it is about and the input naming the group its server "
+            + "tells, instead of who receives it; a config pack's rules agree")
+    void audienceSends() {
+        Set<String> inputs = Set.of("flight", "audience", "message");
+        ReviewRules.Proposed notice = new ReviewRules.Proposed(ToolEffect.SEND, "flight", false, null, null, null,
+                false, LabelRiskTier.HIGH, null).withInputs(Map.of("audience", LabelRole.AUDIENCE, "message",
+                LabelRole.PAYLOAD), Map.of());
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, notice, inputs)).isEmpty();
+        assertThat(LabelPack.check(raw(CapabilityType.TOOL, notice))).isEmpty();
+        ReviewRules.Proposed noTarget = new ReviewRules.Proposed(ToolEffect.SEND, null, false, null, null, null,
+                false, LabelRiskTier.HIGH, null).withInputs(Map.of("audience", LabelRole.AUDIENCE), Map.of());
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, noTarget, inputs)).containsExactly(
+                "A tool that sends something must name the input saying who receives it, or the input it acts on and "
+                        + "the input naming the group its server tells.");
+        assertThat(LabelPack.check(raw(CapabilityType.TOOL, noTarget))).isNotEmpty();
+        ReviewRules.Proposed noGroup = new ReviewRules.Proposed(ToolEffect.SEND, "flight", false, null, null, null,
+                false, LabelRiskTier.HIGH, null);
+        assertThat(ReviewRules.problems(CapabilityType.TOOL, noGroup, inputs)).isNotEmpty();
+        assertThat(LabelPack.check(raw(CapabilityType.TOOL, noGroup))).isNotEmpty();
     }
 }

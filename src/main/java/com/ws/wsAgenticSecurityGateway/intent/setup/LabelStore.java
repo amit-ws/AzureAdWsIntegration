@@ -9,6 +9,7 @@ import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
@@ -803,7 +804,9 @@ public class LabelStore {
     /**
      * Build order step 83: what a label's other inputs are for, as stored beside it (canonical JSON), with no roles
      * written as none: a label stored without this was written before inputs had roles, and its tool is drafted for
-     * them (SetupService.INPUTS).
+     * them (SetupService.INPUTS). Build order step 84: the values approved for its scope inputs, written even when
+     * there are none, so a label stored without them was approved before scopes had sets (see {@link
+     * #withStoredInputs}).
      */
     static String inputRolesJson(ToolLabel l) {
         // Written even with no roles (build order step 83): a label without them was written before inputs had roles.
@@ -814,12 +817,27 @@ public class LabelStore {
         if (!l.pinned().isEmpty()) {
             m.put("pinned", new LinkedHashMap<>(l.pinned()));
         }
+        m.put(SCOPES, scopesJson(l.scopes()));
         return new String(CanonicalJson.bytes(m), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** Where a label's approved scope values are kept beside its roles (build order step 84). */
+    static final String SCOPES = "scopes";
+
+    /** Approved scope values as stored and as files carry them: {"any":true} or {"values":[...]} per input. */
+    static Map<String, Object> scopesJson(Map<String, ScopeSet> sets) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        sets.forEach((input, set) -> out.put(input, set.any() ? Map.of("any", true) : Map.of("values", set.values())));
+        return out;
     }
 
     /**
      * The label with the roles stored beside it. Roles that can't be read make the whole row unreadable (it then
      * decides nothing, the stricter answer), never a label that understands less or more than was approved.
+     *
+     * <p>Build order step 84: a label stored before scope inputs had sets of approved values was approved when a scope
+     * took any value (build order step 83), so its scope inputs keep taking any value, as approved; its next review
+     * shows them. A label stored since keeps exactly the sets stored with it.
      */
     static ToolLabel withStoredInputs(ToolLabel label, String json) {
         if (json == null || json.isBlank()) {
@@ -861,7 +879,50 @@ public class LabelStore {
                 throw new IllegalArgumentException("input roles"); // a pinned input with no value would allow none
             }
         }
-        return label.withInputs(roles, pinned);
+        Map<String, ScopeSet> sets = new LinkedHashMap<>();
+        JsonNode sc = n.path(SCOPES);
+        if (sc.isMissingNode()) {
+            roles.forEach((input, role) -> {
+                if (role == LabelRole.SCOPE) {
+                    sets.put(input, ScopeSet.ANY); // approved before scopes had sets, when any value was understood
+                }
+            });
+        } else {
+            sets.putAll(scopeSets(sc));
+        }
+        return label.withInputs(roles, pinned, sets);
+    }
+
+    /** Approved scope values as {@link #scopesJson} writes them; anything else can't be read. */
+    static Map<String, ScopeSet> scopeSets(JsonNode sc) {
+        if (!sc.isObject()) {
+            throw new IllegalArgumentException("input roles");
+        }
+        Map<String, ScopeSet> sets = new LinkedHashMap<>();
+        for (Iterator<Map.Entry<String, JsonNode>> it = sc.fields(); it.hasNext(); ) {
+            Map.Entry<String, JsonNode> f = it.next();
+            JsonNode set = f.getValue();
+            if (!set.isObject()) {
+                throw new IllegalArgumentException("input roles");
+            }
+            if (set.path("any").asBoolean(false) && set.path("any").isBoolean()) {
+                sets.put(f.getKey(), ScopeSet.ANY);
+                continue;
+            }
+            JsonNode values = set.path("values");
+            if (!values.isArray()) {
+                throw new IllegalArgumentException("input roles");
+            }
+            List<String> kept = new ArrayList<>();
+            for (JsonNode v : values) {
+                if (!v.isTextual()) {
+                    throw new IllegalArgumentException("input roles");
+                }
+                kept.add(v.asText());
+            }
+            sets.put(f.getKey(), ScopeSet.of(kept));
+        }
+        return sets;
     }
 
     /** Sets the label's content from a pack label: what the checks read, its risk tier, note and version written for. */

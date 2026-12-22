@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
+import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelDraft.Confidence;
@@ -39,11 +41,11 @@ import java.util.regex.Pattern;
  *
  * <p><b>What it does.</b> Each source of signals gives at most one effect, its strictest: the tool's name (its first
  * listed verb, or a delete flag), its description (the first word of each sentence, after any lead-in words such as
- * 'This tool' or 'Also'), a skill's examples and tags, the server's hints, and a config pack's label written for this
- * exact version of this tool of this server or agent. The draft takes the strictest effect of all (read, then change,
- * then send). Absent hints are no signal; a present hint only tightens: the server's read-only hint can agree with a
- * read but never makes a tool one by itself. When sources disagree, or nothing says what the tool does, a person has to
- * answer before approving.
+ * 'This tool' or 'Also', and the first word after a short heading ending in a colon), a skill's examples and tags,
+ * the server's hints, and a config pack's label written for this exact version of this tool of this server or agent.
+ * The draft takes the strictest effect of all (read, then change, then send). Absent hints are no signal; a present
+ * hint only tightens: the server's read-only hint can agree with a read but never makes a tool one by itself. When
+ * sources disagree, or nothing says what the tool does, a person has to answer before approving.
  *
  * <p><b>Inputs.</b> Each input gets a role from its name, type, format, listed values and examples; when signals point
  * to several roles, the strictest wins (recipient or destination, amount, new value, target, scope, query, payload).
@@ -67,8 +69,11 @@ import java.util.regex.Pattern;
  */
 public final class LabelDrafter {
 
-    /** Raised whenever drafting changes, so kept drafts are written again (2: handovers and trusted servers). */
-    public static final int VERSION = 2;
+    /**
+     * Raised whenever drafting changes, so kept drafts are written again (2: handovers and trusted servers; 3, build
+     * order step 84: a send's audience input, and the values a scope input's schema lists).
+     */
+    public static final int VERSION = 3;
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -398,21 +403,19 @@ public final class LabelDrafter {
                 if (!counts) {
                     continue;
                 }
-                List<String> ws = sentenceWords(sentence);
-                Optional<String> lead = leadingVerb(ws, Place.DESCRIPTION);
+                List<String> leads = new ArrayList<>();
+                leadingVerb(sentenceWords(sentence), Place.DESCRIPTION).ifPresent(leads::add);
                 int colon = colonWithin(sentence, 6);
                 if (colon >= 0) {
-                    Optional<String> afterHeading = leadingVerb(sentenceWords(sentence.substring(colon + 1)),
-                            Place.DESCRIPTION);
-                    if (lead.isEmpty()) {
-                        lead = afterHeading;
-                    }
+                    // Build order step 84: a short heading's word ("Test tool: notify the crew") never hides the verb
+                    // after it; both count and the stricter wins, as across sentences.
+                    leadingVerb(sentenceWords(sentence.substring(colon + 1)), Place.DESCRIPTION).ifPresent(leads::add);
                 }
-                if (lead.isPresent()) {
-                    ToolEffect e = effectOf(words.verb(lead.get(), Place.DESCRIPTION).orElseThrow());
+                for (String lead : leads) {
+                    ToolEffect e = effectOf(words.verb(lead, Place.DESCRIPTION).orElseThrow());
                     if (strictest == null || rank(e) > rank(strictest)) {
                         strictest = e;
-                        word = lead.get();
+                        word = lead;
                     }
                 }
             }
@@ -635,7 +638,8 @@ public final class LabelDrafter {
             }
             for (Map.Entry<String, Pick> e : picks.entrySet()) {
                 Pick p = e.getValue();
-                roles.add(new InputRole(e.getKey(), p.role, required.contains(e.getKey()), p.why));
+                roles.add(new InputRole(e.getKey(), p.role, required.contains(e.getKey()), p.why,
+                        p.role == Role.SCOPE ? listedValues(inputs.get(e.getKey())) : List.of()));
                 if (p.role != null) {
                     evidence("ROLE", p.role.name(), e.getKey(), "input '" + e.getKey() + "': " + p.why, true);
                 }
@@ -747,6 +751,12 @@ public final class LabelDrafter {
             }
             if (format != null && TIME_FORMATS.contains(format)) {
                 strong.add(new Pick(Role.SCOPE, true, "a date or time"));
+            }
+            if (effect == ToolEffect.SEND && any(parts, RoleWords.AUDIENCE) && !any(parts, RoleWords.RECIPIENT)
+                    && !any(parts, RoleWords.TARGET)) {
+                // Build order step 84: a group its server picks for what the send acts on ("the crew"); an input
+                // named as an identifier ("team_id") names one record instead.
+                strong.add(new Pick(Role.AUDIENCE, true, "its name says which group its server tells"));
             }
             if (effect == ToolEffect.SEND) {
                 if (any(parts, RoleWords.RECIPIENT) || "email".equals(format)
@@ -942,6 +952,14 @@ public final class LabelDrafter {
             actionArg = pick(actionArg, l.sideArg(), "which way a change goes");
             quantityArg = pick(quantityArg, l.quantityArg(), "how much a change is");
             recipientArg = pick(recipientArg, l.recipientArg(), "who or where a send goes");
+            // Build order step 84: a scope input both mark keeps the values that label approved for it, any included.
+            for (int i = 0; i < roles.size(); i++) {
+                InputRole r = roles.get(i);
+                ScopeSet set = l.scopes().get(r.input());
+                if (r.role() == Role.SCOPE && l.inputs().get(r.input()) == LabelRole.SCOPE && set != null) {
+                    roles.set(i, new InputRole(r.input(), r.role(), r.required(), r.why(), set.values(), set.any()));
+                }
+            }
         }
 
         String pick(String drafted, String referenced, String role) {
@@ -1161,6 +1179,29 @@ public final class LabelDrafter {
         }
         String t = type(schema);
         return "string".equals(t) || ("array".equals(t) && "string".equals(type(schema.get("items"))));
+    }
+
+    /**
+     * Build order step 84: the values an input's schema lists for it (an enum of plain text), the only ones it takes;
+     * empty when it lists none, lists something else, or lists more than a scope may hold.
+     */
+    static List<String> listedValues(JsonNode schema) {
+        JsonNode e = schema == null ? null : schema.get("enum");
+        if (e == null && schema != null && schema.get("items") != null) {
+            e = schema.get("items").get("enum");
+        }
+        if (e == null || !e.isArray() || e.isEmpty() || e.size() > com.ws.wsAgenticSecurityGateway.intent.model
+                .ScopeSet.MOST_VALUES) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (JsonNode v : e) {
+            if (!v.isTextual() || !ReviewRules.scopeValueOk(v.asText())) {
+                return List.of();
+            }
+            out.add(v.asText().strip());
+        }
+        return out;
     }
 
     /** Whether the input takes one of a few listed values (an enum, or values the text lists rather than shows). */

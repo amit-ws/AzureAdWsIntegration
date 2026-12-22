@@ -687,8 +687,27 @@ public final class MessageScanner {
      */
     static Set<String> find(ValueKind kind, String text, ZoneId zone) {
         Set<String> keys = new LinkedHashSet<>();
-        if (text == null || text.isEmpty()) {
-            return keys;
+        for (Place p : places(kind, text, zone)) {
+            keys.add(p.key());
+        }
+        return keys;
+    }
+
+    /**
+     * Build order step 84: one value of a kind found in a text, where it is (start inclusive, end exclusive), with its
+     * key and how the kind shows it.
+     */
+    public record Place(int start, int end, String key, String shown) {
+    }
+
+    /**
+     * Each value of a kind in a text, where it is, in text order, read as {@link #find} reads them: the longest reading
+     * first, never two readings over one word, a word that reads as no value read again in its pieces.
+     */
+    public static List<Place> places(ValueKind kind, String text, ZoneId zone) {
+        List<Place> out = new ArrayList<>();
+        if (kind == null || text == null || text.isEmpty()) {
+            return out;
         }
         List<int[]> words = words(text, 0, text.length(), false);
         int i = 0;
@@ -706,7 +725,7 @@ public final class MessageScanner {
                 }
                 Optional<ValueKind.Read> read = kind.read(text.substring(from, to), zone);
                 if (read.isPresent()) {
-                    keys.add(read.get().key());
+                    out.add(new Place(from, to, read.get().key(), read.get().shown()));
                     taken = j - i + 1;
                     break;
                 }
@@ -715,13 +734,14 @@ public final class MessageScanner {
                 int[] w = words.get(i);
                 for (int[] piece : words(text, w[0], w[1], true)) {
                     if (piece[1] - piece[0] <= ValueKind.MAX_VALUE && (piece[0] != w[0] || piece[1] != w[1])) {
-                        kind.read(text.substring(piece[0], piece[1]), zone).ifPresent(r -> keys.add(r.key()));
+                        kind.read(text.substring(piece[0], piece[1]), zone).ifPresent(r ->
+                                out.add(new Place(piece[0], piece[1], r.key(), r.shown())));
                     }
                 }
             }
             i += Math.max(1, taken);
         }
-        return keys;
+        return out;
     }
 
     /**

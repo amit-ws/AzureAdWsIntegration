@@ -147,7 +147,7 @@ class PackFileTest {
         assertThat(shipped.all()).extracting(PackFile::name).containsExactly("finance");
         assertThat(shipped.find("support-desk")).isEmpty();
         assertThat(PackFiles.load("classpath*:intent/testpacks/*/pack.json")).extracting(PackFile::name)
-                .containsExactly("support-desk", "travel-desk");
+                .containsExactlyInAnyOrder("airline-desk", "support-desk", "travel-desk");
         assertThatThrownBy(() -> PackFiles.load("classpath*:intent/testpacks-misnamed/*/pack.json"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("The shipped config pack in \"helpdesk\" is named \"support-desk\": a pack's folder must "

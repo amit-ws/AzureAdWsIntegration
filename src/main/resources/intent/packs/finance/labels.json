@@ -1,8 +1,8 @@
 {
-  "version" : 3,
+  "version" : 4,
   "pack" : "finance",
   "packVersion" : 4,
-  "about" : "The finance setup, version 4, reviewed on the Intent setup page. Tool and skill labels exported from the gateway on 2026-12-20, with what every input of each tool is for added on 2026-12-22: 16 labels. Importing the file drafts each one for review; nothing changes until an admin approves it.",
+  "about" : "The finance setup, version 4, reviewed on the Intent setup page. Tool and skill labels exported from the gateway on 2026-12-20, with what every input of each tool is for, and the values each scope input may take, added on 2026-12-22: 16 labels. Importing the file drafts each one for review; nothing changes until an admin approves it.",
   "labels" : [ {
     "type" : "SKILL",
     "protocol" : "A2A",
@@ -80,6 +80,11 @@
       "datatype" : "IGNORABLE",
       "entitlement" : "SCOPE",
       "return_full_data" : "IGNORABLE"
+    },
+    "scopes" : {
+      "entitlement" : {
+        "values" : [ "delayed", "realtime" ]
+      }
     }
   }, {
     "type" : "TOOL",
@@ -102,6 +107,20 @@
       "time_from" : "SCOPE",
       "time_to" : "SCOPE",
       "topics" : "SCOPE"
+    },
+    "scopes" : {
+      "sort" : {
+        "values" : [ "EARLIEST", "LATEST", "RELEVANCE" ]
+      },
+      "time_from" : {
+        "any" : true
+      },
+      "time_to" : {
+        "any" : true
+      },
+      "topics" : {
+        "any" : true
+      }
     }
   }, {
     "type" : "TOOL",
@@ -121,6 +140,14 @@
       "entitlement" : "SCOPE",
       "outputsize" : "SCOPE",
       "return_full_data" : "IGNORABLE"
+    },
+    "scopes" : {
+      "entitlement" : {
+        "values" : [ "delayed", "realtime" ]
+      },
+      "outputsize" : {
+        "values" : [ "compact", "full" ]
+      }
     }
   }, {
     "type" : "TOOL",
@@ -144,6 +171,20 @@
       "month" : "SCOPE",
       "outputsize" : "SCOPE",
       "return_full_data" : "IGNORABLE"
+    },
+    "scopes" : {
+      "entitlement" : {
+        "values" : [ "delayed", "realtime" ]
+      },
+      "interval" : {
+        "values" : [ "15min", "1min", "30min", "5min", "60min" ]
+      },
+      "month" : {
+        "any" : true
+      },
+      "outputsize" : {
+        "values" : [ "compact", "full" ]
+      }
     }
   }, {
     "type" : "TOOL",
@@ -160,6 +201,11 @@
     "inputs" : {
       "entitlement" : "SCOPE",
       "return_full_data" : "IGNORABLE"
+    },
+    "scopes" : {
+      "entitlement" : {
+        "values" : [ "delayed", "realtime" ]
+      }
     }
   }, {
     "type" : "TOOL",
@@ -177,6 +223,11 @@
     "inputs" : {
       "function" : "SCOPE",
       "params" : "PAYLOAD"
+    },
+    "scopes" : {
+      "function" : {
+        "values" : [ "BALANCE_SHEET", "COMPANY_OVERVIEW", "EARNINGS", "GLOBAL_QUOTE", "TIME_SERIES_DAILY", "TIME_SERIES_INTRADAY", "TOP_GAINERS_LOSERS" ]
+      }
     }
   }, {
     "type" : "TOOL",

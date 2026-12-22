@@ -364,9 +364,10 @@ class FinanceSetupDbTest {
     /** The pack label as the page would send it. */
     private static SetupReviewService.LabelInput input(LabelPack.PackLabel p) {
         ToolLabel l = p.label();
+        // Build order step 84: the values its scope inputs may take, as the admin enters them on the page.
         return new SetupReviewService.LabelInput(l.effect().name().toLowerCase(Locale.ROOT), l.targetArg(),
                 l.targetIsList(), l.sideArg(), l.quantityArg(), l.recipientArg(), l.outsideContent(),
-                p.riskTier().name().toLowerCase(Locale.ROOT), l.note());
+                p.riskTier().name().toLowerCase(Locale.ROOT), l.note(), l.scopes());
     }
 
     private List<IntentLabelDraftEntity> open(String tenant) {

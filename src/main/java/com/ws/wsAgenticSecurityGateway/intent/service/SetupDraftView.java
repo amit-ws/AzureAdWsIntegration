@@ -406,6 +406,9 @@ public class SetupDraftView {
         m.put("closedWhy", d.getClosedWhy());
         m.put("closedAt", instant(d.getClosedAt()));
         m.put("roles", read(d.getRolesJson(), ROWS));
+        // Build order step 84: the values the draft proposes for each scope input, as an approval keeps them unless the
+        // admin changes them (the values its schema lists; none when it lists none).
+        m.put("scopes", ReviewRules.asDrafted(d).scopes());
         m.put("evidence", read(d.getEvidenceJson(), ROWS));
         m.put("questions", read(d.getQuestionsJson(), STRINGS));
         m.put("referenceSource", d.getReferenceSource() == null ? null : LabelPack.displayName(d.getReferenceSource()));
@@ -774,17 +777,17 @@ public class SetupDraftView {
         return utc == null ? null : utc.toInstant(java.time.ZoneOffset.UTC).toString();
     }
 
-    /** A kept draft's label fields, as the strictness check reads them. */
     /**
      * Where approving the draft as it stands would loosen the label in force, its proposed input roles included (build
-     * order step 83).
+     * order step 83) and the values it proposes for its scope inputs (build order step 84).
      */
     private static List<String> looser(StoredLabel inForce, IntentLabelDraftEntity d) {
         ReviewRules.Proposed drafted = ReviewRules.asDrafted(d);
         return LabelStrictness.looser(inForce.label(), inForce.riskTier(), asDraft(d), drafted.inputs(),
-                drafted.pinned());
+                drafted.pinned(), drafted.scopes());
     }
 
+    /** A kept draft's label fields, as the strictness check reads them. */
     static LabelDraft asDraft(IntentLabelDraftEntity d) {
         return new LabelDraft(d.getEffect() == null ? null : ToolEffect.valueOf(d.getEffect()), d.getTargetArg(),
                 d.isTargetIsList(), d.getActionArg(), d.getQuantityArg(), d.getRecipientArg(), d.isOutsideContent(),

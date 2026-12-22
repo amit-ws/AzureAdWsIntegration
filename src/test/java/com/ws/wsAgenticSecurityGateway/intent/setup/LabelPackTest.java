@@ -311,6 +311,48 @@ class LabelPackTest {
                     .isInstanceOf(IllegalStateException.class);
         }
 
+        private String format4(String labels) {
+            return file(labels).replace("\"version\": 2", "\"version\": 4");
+        }
+
+        @Test
+        @DisplayName("Build order step 84: format 4 reads the values approved for each scope input into the label and "
+                + "its content; a scope input of an older format takes any value, as it did")
+        void scopes() {
+            LabelPack.PackLabel l = parse(format4(withInputs("\"inputs\":{\"range\":\"SCOPE\",\"month\":"
+                    + "\"SCOPE\"},\"scopes\":{\"range\":{\"values\":[\"5y\",\"1y\"]},\"month\":{\"any\":true}}")))
+                    .labels().get(0);
+            assertThat(l.label().scopes()).containsExactlyInAnyOrderEntriesOf(Map.of("range",
+                    com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet.of(List.of("1y", "5y")), "month",
+                    com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet.ANY));
+            assertThat(l.contentJson()).contains("\"scopes\":{\"month\":{\"any\":true},\"range\":{\"values\":"
+                    + "[\"1y\",\"5y\"]}}");
+            LabelPack.PackLabel old = parse(format3(withInputs("\"inputs\":{\"range\":\"SCOPE\"}"))).labels().get(0);
+            assertThat(old.label().scopes()).containsExactlyEntriesOf(Map.of("range",
+                    com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet.ANY));
+            assertThat(old.contentJson()).as("what it means, in its content")
+                    .contains("\"scopes\":{\"range\":{\"any\":true}}");
+            assertThat(parse(format3(withInputs("\"inputs\":{\"limit\":\"PAGE_SIZE\"}"))).labels().get(0)
+                    .contentJson()).as("no scope input: the content it always had").doesNotContain("scopes");
+            LabelPack.PackLabel none = parse(format4(withInputs("\"inputs\":{\"range\":\"SCOPE\"}"))).labels()
+                    .get(0);
+            assertThat(none.label().scopes()).as("format 4 with no values: every value asks").isEmpty();
+
+            assertThatThrownBy(() -> parse(format3(withInputs("\"inputs\":{\"range\":\"SCOPE\"},\"scopes\":"
+                    + "{\"range\":{\"any\":true}}")))).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("scopes need format 4");
+            for (String[] bad : new String[][]{
+                    {"{\"limit\":{\"any\":true}}", "which inputs doesn't mark SCOPE"},
+                    {"{\"range\":{}}", "must list at least one value or take any value"},
+                    {"{\"range\":{\"values\":[]}}", "must list at least one value or take any value"},
+                    {"{\"range\":{\"any\":true,\"values\":[\"1y\"]}}", "takes any value, so it lists none"},
+                    {"{\"range\":{\"values\":[\"" + "x".repeat(101) + "\"]}}", "must be plain text of 1 to 100"}}) {
+                assertThatThrownBy(() -> parse(format4(withInputs("\"inputs\":{\"range\":\"SCOPE\",\"limit\":"
+                        + "\"PAGE_SIZE\"},\"scopes\":" + bad[0])))).as(bad[0])
+                        .isInstanceOf(IllegalStateException.class).hasMessageContaining(bad[1]);
+            }
+        }
+
         @Test
         @DisplayName("a fixed input needs its one value, and only a fixed input has one: plain, short, no spaces around")
         void pinned() {
@@ -415,11 +457,11 @@ class LabelPackTest {
         @DisplayName("wrong or missing format version, a bad pack id or version, or no labels → refused")
         void fileFields() {
             assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"version\": 2", "\"version\": 1")))
-                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 3 or 2");
-            assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"version\": 2", "\"version\": 4")))
-                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 3 or 2");
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 4, 3 or 2");
+            assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"version\": 2", "\"version\": 5")))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 4, 3 or 2");
             assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"version\": 2, ", "")))
-                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 3 or 2");
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("version must be 4, 3 or 2");
             assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"pack\": \"test\"", "\"pack\": \"Test Pack\"")))
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("pack must be a short id");
             assertThatThrownBy(() -> parse(file(GOOD_READ).replace("\"pack\": \"test\", ", "")))

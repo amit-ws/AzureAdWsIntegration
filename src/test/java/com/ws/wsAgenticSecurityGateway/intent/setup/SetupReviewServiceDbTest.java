@@ -161,8 +161,14 @@ class SetupReviewServiceDbTest {
         StoredLabel after = label(tenant, "alphavantage", "GLOBAL_QUOTE");
         assertThat(after.label().inputs()).containsEntry("datatype", LabelRole.IGNORABLE)
                 .containsEntry("entitlement", LabelRole.SCOPE).containsEntry("return_full_data", LabelRole.IGNORABLE);
-        assertThat(after.label().uncovered(Map.of("symbol", "MSFT", "datatype", "csv", "entitlement", "delayed",
-                "return_full_data", true))).isEmpty();
+        assertThat(after.label().uncovered(Map.of("symbol", "MSFT", "datatype", "csv", "return_full_data", true)))
+                .isEmpty();
+        assertThat(after.label().uncovered(Map.of("symbol", "MSFT", "entitlement", "delayed")))
+                .as("build order step 84: the tool lists no values for its scope and none were approved, so a value "
+                        + "the request didn't name asks")
+                .containsExactly("entitlement");
+        assertThat(after.label().uncovered(Map.of("symbol", "MSFT", "entitlement", "delayed"), List.of("delayed")))
+                .as("one the request names passes").isEmpty();
         assertThat(labelRows.findById(before.id()).orElseThrow().getInputRoles()).isNotNull();
         SetupService.Result done = setup.reconcile(tenant, "MCP", "alphavantage", Instant.now());
         assertThat(done.drafted()).isZero();

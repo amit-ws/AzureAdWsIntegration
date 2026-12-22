@@ -38,7 +38,8 @@ class LexiconTest {
                 + "\"contact\":[\"phone\"]},\"outside\":[\"web\"],"
                 + "\"roles\":{\"recipient\":[\"to\"],\"destination\":[\"url\"],\"quantity\":[\"qty\"],"
                 + "\"newValue\":[\"status\"],\"target\":[\"id\"],\"weakTarget\":[\"name\"],\"scope\":[\"date\"],"
-                + "\"query\":[\"query\"],\"payload\":[\"body\"],\"pageSize\":[\"limit\"],\"format\":[\"format\"]}}";
+                + "\"query\":[\"query\"],\"payload\":[\"body\"],\"pageSize\":[\"limit\"],\"format\":[\"format\"],"
+                + "\"audience\":[\"crew\"]}}";
     }
 
     @Test

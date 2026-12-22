@@ -144,8 +144,8 @@ class LabelTransferTest {
                 + label("o", "k", "\"WRITE\"", "LOW") + "]}";
         LabelTransfer.Imported r = transfer.importFile("acme", wrong.getBytes(StandardCharsets.UTF_8), NOW);
         assertThat(r.refusal()).isEqualTo(LabelTransfer.UNREADABLE);
-        assertThat(r.body()).extractingByKey("problems").asInstanceOf(LIST).contains("version must be 3 or 2 (found 1)",
-                "packVersion must be 1 or more");
+        assertThat(r.body()).extractingByKey("problems").asInstanceOf(LIST).contains(
+                "version must be 4, 3 or 2 (found 1)", "packVersion must be 1 or more");
         assertThat(String.valueOf(r.body())).contains("only an admin can mark a change LOW");
 
         for (String raw : List.of("not json", "{\"version\":2} {\"x\":1}", "{\"x\":1}", "{\"version\":\"two\"}")) {

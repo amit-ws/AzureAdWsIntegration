@@ -533,6 +533,12 @@
       "include",
       "expand",
       "sort"
+    ],
+    "audience": [
+      "audience",
+      "crew",
+      "group",
+      "team"
     ]
   }
 }

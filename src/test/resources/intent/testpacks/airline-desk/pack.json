@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "pack": "airline-desk",
+  "packVersion": 1,
+  "about": "A made-up airline desk, for tests only (build order step 84): people look up flights they name, move a flight to a gate they name, and tell a flight's crew or passengers about it. Each change names its own new gate and each notice its own group, so a step is checked against the one part of the request it belongs to.",
+  "items": [
+    {
+      "section": "KIND",
+      "key": "flight",
+      "title": "A flight",
+      "body": {
+        "plural": "flights",
+        "shape": "^[A-Z]{2}[0-9]{1,4}$",
+        "capitals": true,
+        "separators": " -",
+        "words": [
+          "flight",
+          "flights"
+        ]
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "gate",
+      "title": "A gate",
+      "body": {
+        "plural": "gates",
+        "shape": "^[A-Z][0-9]{1,2}$",
+        "capitals": true,
+        "words": [
+          "gate",
+          "gates"
+        ]
+      }
+    },
+    {
+      "section": "KIND",
+      "key": "crew-group",
+      "title": "A group told about a flight",
+      "body": {
+        "plural": "groups told about a flight",
+        "format": "choice",
+        "choices": {
+          "CREW": [
+            "cabin crew"
+          ],
+          "PASSENGERS": [
+            "travellers"
+          ]
+        }
+      }
+    },
+    {
+      "section": "ACTION",
+      "key": "look-up",
+      "title": "Look up flights",
+      "body": {
+        "effect": "READ"
+      }
+    },
+    {
+      "section": "ACTION",
+      "key": "move-gate",
+      "title": "Move a flight to another gate",
+      "body": {
+        "effect": "CHANGE",
+        "words": [
+          "move",
+          "switch",
+          "reassign"
+        ]
+      }
+    },
+    {
+      "section": "ACTION",
+      "key": "notify",
+      "title": "Tell a group about a flight",
+      "body": {
+        "effect": "SEND",
+        "words": [
+          "tell",
+          "notify",
+          "inform",
+          "alert"
+        ]
+      }
+    },
+    {
+      "section": "FORM",
+      "key": "flights",
+      "title": "Flights to look up",
+      "body": {
+        "part": "read",
+        "action": "look-up",
+        "slots": [
+          {
+            "role": "target",
+            "kind": "flight",
+            "rule": "is",
+            "most": 5
+          }
+        ]
+      }
+    },
+    {
+      "section": "FORM",
+      "key": "gate-change",
+      "title": "A gate change",
+      "body": {
+        "part": "change",
+        "action": "move-gate",
+        "slots": [
+          {
+            "role": "target",
+            "kind": "flight",
+            "rule": "is"
+          },
+          {
+            "role": "new-value",
+            "kind": "gate",
+            "rule": "exactly"
+          }
+        ]
+      }
+    },
+    {
+      "section": "FORM",
+      "key": "crew-notice",
+      "title": "A notice to a flight's crew or passengers",
+      "body": {
+        "part": "send",
+        "action": "notify",
+        "slots": [
+          {
+            "role": "target",
+            "kind": "flight",
+            "rule": "is"
+          },
+          {
+            "role": "audience",
+            "kind": "crew-group",
+            "rule": "is"
+          }
+        ]
+      }
+    }
+  ]
+}

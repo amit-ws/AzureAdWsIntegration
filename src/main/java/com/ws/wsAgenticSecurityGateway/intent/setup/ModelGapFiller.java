@@ -87,8 +87,8 @@ public class ModelGapFiller {
     static final String NO_SUCH_INPUT = "The tool has no input by that name.";
 
     static final Set<String> EFFECTS = Set.of("READ", "WRITE", "SEND");
-    static final Set<String> ROLES = Set.of("RECIPIENT", "DESTINATION", "AMOUNT", "QUANTITY", "NEW_VALUE", "ACTION",
-            "TARGET", "SCOPE", "QUERY", "PAYLOAD", "PAGE_SIZE", "FORMAT");
+    static final Set<String> ROLES = Set.of("RECIPIENT", "AUDIENCE", "DESTINATION", "AMOUNT", "QUANTITY", "NEW_VALUE",
+            "ACTION", "TARGET", "SCOPE", "QUERY", "PAYLOAD", "PAGE_SIZE", "FORMAT");
 
     private static final ObjectMapper JSON = new ObjectMapper();
 

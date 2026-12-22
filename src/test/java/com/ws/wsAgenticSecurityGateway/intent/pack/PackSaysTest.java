@@ -16,7 +16,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class PackSaysTest {
 
     static final PackFile FINANCE = PackFiles.load("classpath*:intent/packs/*/pack.json").get(0);
-    static final PackFile SUPPORT = PackFiles.load("classpath*:intent/testpacks/*/pack.json").get(0);
+    static final PackFile SUPPORT = testPack("support-desk");
+    static final PackFile AIRLINE = testPack("airline-desk");
+
+    static PackFile testPack(String name) {
+        return PackFiles.load("classpath*:intent/testpacks/*/pack.json").stream().filter(p -> p.name().equals(name))
+                .findFirst().orElseThrow();
+    }
 
     static List<String> says(PackFile p, String section, String key) {
         Map<String, String> titles = new HashMap<>();
@@ -75,6 +81,15 @@ class PackSaysTest {
                 "The part of a request that sends something out, through the action Send a report.",
                 "It keeps the recipient, an email address, exactly as typed.");
         assertThat(says(SUPPORT, "FORM", "refund")).contains("It keeps the amount, a sum of money, no more than asked.");
+        // Build order step 84: the value a change sets and the group a send tells.
+        assertThat(says(AIRLINE, "FORM", "gate-change")).containsExactly(
+                "The part of a request that changes something, through the action Move a flight to another gate.",
+                "It keeps the target, a flight, as the request names it.",
+                "It keeps the new value, a gate, exactly as asked.");
+        assertThat(says(AIRLINE, "FORM", "crew-notice")).containsExactly(
+                "The part of a request that sends something out, through the action Tell a group about a flight.",
+                "It keeps the target, a flight, as the request names it.",
+                "It keeps the audience, a group told about a flight, as the request names it.");
     }
 
     @Test

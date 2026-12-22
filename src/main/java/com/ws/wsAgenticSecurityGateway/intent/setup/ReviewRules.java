@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
+import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
@@ -44,23 +45,39 @@ public final class ReviewRules {
      * @param note           a note for people, or null
      * @param inputs         build order step 83: what the tool's other inputs are for, as the draft proposed them
      * @param pinned         the one value of each pinned input
+     * @param scopes         build order step 84: the values each scope input may take with no question
      */
     public record Proposed(ToolEffect effect, String targetArg, boolean targetIsList, String actionArg,
                            String quantityArg, String recipientArg, boolean outsideContent, LabelRiskTier riskTier,
-                           String note, Map<String, LabelRole> inputs, Map<String, String> pinned) {
+                           String note, Map<String, LabelRole> inputs, Map<String, String> pinned,
+                           Map<String, ScopeSet> scopes) {
 
         /** A proposal that gives the tool's other inputs no roles. */
         public Proposed(ToolEffect effect, String targetArg, boolean targetIsList, String actionArg,
                         String quantityArg, String recipientArg, boolean outsideContent, LabelRiskTier riskTier,
                         String note) {
             this(effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg, outsideContent, riskTier, note,
-                    Map.of(), Map.of());
+                    Map.of(), Map.of(), Map.of());
         }
 
-        /** This proposal with these roles for the tool's other inputs. */
+        /** A proposal with these roles and fixed values, and no approved values for its scope inputs. */
+        public Proposed(ToolEffect effect, String targetArg, boolean targetIsList, String actionArg,
+                        String quantityArg, String recipientArg, boolean outsideContent, LabelRiskTier riskTier,
+                        String note, Map<String, LabelRole> inputs, Map<String, String> pinned) {
+            this(effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg, outsideContent, riskTier, note,
+                    inputs, pinned, Map.of());
+        }
+
+        /** This proposal with these roles for the tool's other inputs, keeping its scope values. */
         public Proposed withInputs(Map<String, LabelRole> roles, Map<String, String> fixed) {
+            return withInputs(roles, fixed, scopes);
+        }
+
+        /** This proposal with these roles for the tool's other inputs and these values for its scope inputs. */
+        public Proposed withInputs(Map<String, LabelRole> roles, Map<String, String> fixed,
+                                   Map<String, ScopeSet> sets) {
             return new Proposed(effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg, outsideContent,
-                    riskTier, note, roles, fixed);
+                    riskTier, note, roles, fixed, sets);
         }
 
         public Proposed {
@@ -71,6 +88,15 @@ public final class ReviewRules {
             note = blankToNull(note);
             inputs = inputs == null ? Map.of() : Map.copyOf(inputs);
             pinned = pinned == null ? Map.of() : Map.copyOf(pinned);
+            Map<String, ScopeSet> sets = new LinkedHashMap<>();
+            if (scopes != null) {
+                scopes.forEach((input, set) -> {
+                    if (input != null && set != null) {
+                        sets.put(input, set);
+                    }
+                });
+            }
+            scopes = Map.copyOf(sets);
         }
 
         /** As the strictness check reads a draft. */
@@ -82,7 +108,7 @@ public final class ReviewRules {
         /** As a label of this kind, published under this name. */
         ToolLabel asLabel(CapabilityType type, String publishedName) {
             return new ToolLabel(type, publishedName, effect, targetArg, targetIsList, actionArg, quantityArg,
-                    recipientArg, outsideContent, note, inputs, pinned);
+                    recipientArg, outsideContent, note, inputs, pinned, scopes);
         }
     }
 
@@ -95,7 +121,85 @@ public final class ReviewRules {
                 d.isTargetIsList(), d.getActionArg(), d.getQuantityArg(), d.getRecipientArg(), d.isOutsideContent(),
                 d.getRiskTier() == null ? null : LabelRiskTier.valueOf(d.getRiskTier()),
                 d.getNote() == null || d.getNote().isBlank() ? null : d.getNote(), draftedRoles(d.getRolesJson()),
-                Map.of());
+                Map.of(), draftedScopes(d.getRolesJson()));
+    }
+
+    /**
+     * Build order step 84: the values a draft proposed for each scope input: those the label written for this exact
+     * version approved (any value included), or else the values the tool's own schema lists for it (an enum), the only
+     * ones the tool accepts. A scope input with neither gets none, so a call that gives it a value asks the person until
+     * an admin approves some. Values that can't be read give none.
+     */
+    static Map<String, ScopeSet> draftedScopes(String rolesJson) {
+        if (rolesJson == null || rolesJson.isBlank()) {
+            return Map.of();
+        }
+        Map<String, ScopeSet> out = new LinkedHashMap<>();
+        try {
+            JsonNode roles = JSON.readTree(rolesJson);
+            if (roles == null || !roles.isArray()) {
+                return Map.of();
+            }
+            for (JsonNode r : roles) {
+                String input = r.path("input").asText(null);
+                JsonNode values = r.path("values");
+                if (input != null && "SCOPE".equals(r.path("role").asText(null)) && r.path("any").asBoolean(false)) {
+                    out.put(input, ScopeSet.ANY);
+                    continue;
+                }
+                if (input == null || !"SCOPE".equals(r.path("role").asText(null)) || !values.isArray()
+                        || values.isEmpty() || values.size() > ScopeSet.MOST_VALUES) {
+                    continue;
+                }
+                List<String> kept = new ArrayList<>();
+                boolean plain = true;
+                for (JsonNode v : values) {
+                    plain &= v.isTextual() && scopeValueOk(v.asText());
+                    kept.add(v.asText());
+                }
+                if (plain) {
+                    out.put(input, ScopeSet.of(kept));
+                }
+            }
+        } catch (Exception e) {
+            return Map.of();
+        }
+        return out;
+    }
+
+    /** Whether a scope value is plain text a set may hold: 1 to {@link ScopeSet#MOST_CHARS} characters, no control. */
+    static boolean scopeValueOk(String v) {
+        return v != null && !v.isBlank() && v.strip().length() <= ScopeSet.MOST_CHARS
+                && v.chars().noneMatch(Character::isISOControl);
+    }
+
+    /**
+     * Build order step 84: every reason the values given for a label's scope inputs can't be approved, in plain words.
+     * Values only for an input whose role is a scope; each set lists 1 to {@link ScopeSet#MOST_VALUES} values of plain
+     * text, or takes any value and lists none.
+     */
+    static List<String> scopeProblems(Map<String, LabelRole> inputs, Map<String, ScopeSet> scopes) {
+        List<String> out = new ArrayList<>();
+        if (scopes == null) {
+            return out;
+        }
+        for (Map.Entry<String, ScopeSet> e : new java.util.TreeMap<>(scopes).entrySet()) {
+            String input = e.getKey();
+            ScopeSet set = e.getValue();
+            if (inputs == null || inputs.get(input) != LabelRole.SCOPE) {
+                out.add("Values can be approved only for an input that sets a scope: '" + input + "' doesn't.");
+            } else if (set.any() && !set.values().isEmpty()) {
+                out.add("The scope of '" + input + "' takes any value, so it lists none.");
+            } else if (set.empty()) {
+                out.add("List at least one value for the scope of '" + input + "', or approve any value.");
+            } else if (set.values().size() > ScopeSet.MOST_VALUES) {
+                out.add("The scope of '" + input + "' can list at most " + ScopeSet.MOST_VALUES + " values.");
+            } else if (!set.values().stream().allMatch(ReviewRules::scopeValueOk)) {
+                out.add("Each value of the scope of '" + input + "' is plain text of 1 to " + ScopeSet.MOST_CHARS
+                        + " characters.");
+            }
+        }
+        return out;
     }
 
     /**
@@ -228,8 +332,11 @@ public final class ReviewRules {
                     }
                 }
                 case SEND -> {
-                    if (p.recipientArg() == null) {
-                        out.add("A tool that sends something must name the input saying who receives it.");
+                    // Build order step 84: or a group its server picks for what it acts on ("the crew of AI 202").
+                    if (p.recipientArg() == null && !(p.targetArg() != null
+                            && p.inputs().containsValue(LabelRole.AUDIENCE))) {
+                        out.add("A tool that sends something must name the input saying who receives it, or the "
+                                + "input it acts on and the input naming the group its server tells.");
                     }
                     if (p.actionArg() != null || p.quantityArg() != null) {
                         out.add("A tool that sends something can't name which way or how much.");
@@ -242,6 +349,8 @@ public final class ReviewRules {
         } else if (type != CapabilityType.TOOL && type != CapabilityType.SKILL) {
             out.add("Only tools and skills get labels.");
         }
+
+        out.addAll(scopeProblems(p.inputs(), p.scopes()));
 
         if (p.note() != null) {
             if (p.note().length() > MAX_NOTE) {
@@ -263,7 +372,8 @@ public final class ReviewRules {
             "action", "the input saying which way the change goes",
             "amount", "the input with the amount",
             "recipient", "the input naming who receives it",
-            "inputs", "what its other inputs are for");
+            "inputs", "what its other inputs are for",
+            "scope", "which values its scope inputs may take");
 
     /** The parts in words, joined: "its risk and the input it acts on". */
     static String words(List<String> parts) {

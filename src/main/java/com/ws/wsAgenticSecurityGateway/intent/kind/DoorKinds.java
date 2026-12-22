@@ -37,6 +37,10 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
     public static final String AMOUNT = "amount";
     /** Who it goes to. */
     public static final String RECIPIENT = "recipient";
+    /** Build order step 84: what a change sets a value to ("move AI 202 to gate B12"). */
+    public static final String NEW_VALUE = "new-value";
+    /** Build order step 84: the group a send's server tells for what it acts on ("tell the crew of AI 202"). */
+    public static final String AUDIENCE = "audience";
 
     /** No kinds: values compare only when written the same. */
     public static final DoorKinds NONE = new DoorKinds(Map.of(), Map.of(), ZoneOffset.UTC, null);

@@ -310,6 +310,8 @@ public class LabelReviewView {
         // input may take; a call that gives a value to an input not listed here asks the person first.
         m.put("inputs", roleNames(l.inputs()));
         m.put("pinned", l.pinned());
+        // Build order step 84: the values each scope input may take with no question ({"any": true} for any value).
+        m.put("scopes", l.scopes());
         m.put("status", s.status().name());
         // While Stale, how the tool differs from the version the label was approved for (build order step 41): WORDING
         // keeps the label deciding (agents get the approved wording), and so does INPUT_ADDED (build order step 83: it

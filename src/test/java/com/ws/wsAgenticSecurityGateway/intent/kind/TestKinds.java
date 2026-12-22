@@ -30,6 +30,8 @@ public final class TestKinds {
     public static final String SUPPORT_DESK = "intent/testpacks/support-desk/pack.json";
     /** The travel desk test pack: a kind of every format. */
     public static final String TRAVEL_DESK = "intent/testpacks/travel-desk/pack.json";
+    /** The airline desk test pack (build order step 84): gate changes and notices to a flight's crew or passengers. */
+    public static final String AIRLINE_DESK = "intent/testpacks/airline-desk/pack.json";
 
     private TestKinds() {
     }
@@ -52,6 +54,11 @@ public final class TestKinds {
     /** The travel desk test pack's kinds. */
     public static DoorKinds travelDesk() {
         return of(TRAVEL_DESK);
+    }
+
+    /** The airline desk test pack's kinds. */
+    public static DoorKinds airlineDesk() {
+        return of(AIRLINE_DESK);
     }
 
     /** One kind of a pack on the class path, by key. */

@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.PinFormat;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
+import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
@@ -41,10 +42,14 @@ public final class LabelPack {
     public static final String FINANCE = "intent/packs/finance/labels.json";
 
     /**
-     * The pack format this gateway writes: 3 since build order step 83 (a tool's label may give its other inputs roles
-     * and fix a value for a pinned one). The loader also reads format 2, which has neither.
+     * The pack format this gateway writes: 4 since build order step 84 (a tool's label may list the values each of its
+     * scope inputs may take with no question); 3 added roles for a tool's other inputs and a fixed value for a pinned
+     * one (build order step 83). The loader also reads formats 3 and 2.
      */
-    static final int FORMAT_VERSION = 3;
+    static final int FORMAT_VERSION = 4;
+
+    /** The format before scope values: still read, without them. */
+    static final int FORMAT_WITHOUT_SCOPES = 3;
 
     /** The format before input roles: still read, without them. */
     static final int FORMAT_WITHOUT_INPUTS = 2;
@@ -194,6 +199,10 @@ public final class LabelPack {
         if (!label.pinned().isEmpty()) {
             m.put("pinned", new LinkedHashMap<>(label.pinned()));
         }
+        // Build order step 84: the values of its scope inputs, only when there are any, as above.
+        if (!label.scopes().isEmpty()) {
+            m.put("scopes", LabelStore.scopesJson(label.scopes()));
+        }
         return new String(CanonicalJson.bytes(m), java.nio.charset.StandardCharsets.UTF_8);
     }
 
@@ -217,6 +226,22 @@ public final class LabelPack {
         }
     }
 
+    /**
+     * Build order step 84: the scope values of a label written before scopes had values: any value for each scope
+     * input, as when it was written, the way a label approved then keeps reading (see {@link LabelStore}).
+     */
+    static Map<String, ScopeSet> anyScope(Map<String, LabelRole> inputs) {
+        Map<String, ScopeSet> out = new LinkedHashMap<>();
+        if (inputs != null) {
+            inputs.forEach((input, role) -> {
+                if (role == LabelRole.SCOPE) {
+                    out.put(input, ScopeSet.ANY);
+                }
+            });
+        }
+        return out;
+    }
+
     /** The file exactly as written. Boxed fields so a missing value can be told apart from false. */
     record RawFile(Integer version, String pack, Integer packVersion, String about, List<RawLabel> labels) {
     }
@@ -226,7 +251,7 @@ public final class LabelPack {
                     String targetArg, Boolean targetIsList,
                     String sideArg, String quantityArg, String recipientArg,
                     Boolean outsideContent, LabelRiskTier riskTier, String note,
-                    Map<String, LabelRole> inputs, Map<String, String> pinned) {
+                    Map<String, LabelRole> inputs, Map<String, String> pinned, Map<String, ScopeSet> scopes) {
     }
 
     /**
@@ -248,9 +273,10 @@ public final class LabelPack {
         }
 
         List<String> problems = new ArrayList<>();
-        if (file.version() == null || (file.version() != FORMAT_VERSION && file.version() != FORMAT_WITHOUT_INPUTS)) {
-            problems.add("version must be " + FORMAT_VERSION + " or " + FORMAT_WITHOUT_INPUTS + " (found "
-                    + file.version() + ")");
+        if (file.version() == null || (file.version() != FORMAT_VERSION && file.version() != FORMAT_WITHOUT_SCOPES
+                && file.version() != FORMAT_WITHOUT_INPUTS)) {
+            problems.add("version must be " + FORMAT_VERSION + ", " + FORMAT_WITHOUT_SCOPES + " or "
+                    + FORMAT_WITHOUT_INPUTS + " (found " + file.version() + ")");
         }
         if (file.pack() == null || !PACK_ID.matcher(file.pack()).matches()) {
             problems.add("pack must be a short id: lower-case letters, digits and '-', starting with a letter");
@@ -277,7 +303,11 @@ public final class LabelPack {
             if (file.version() != null && file.version() == FORMAT_WITHOUT_INPUTS
                     && (r.inputs() != null || r.pinned() != null)) {
                 own = new ArrayList<>(own);
-                own.add("inputs and pinned need format " + FORMAT_VERSION);
+                own.add("inputs and pinned need format " + FORMAT_WITHOUT_SCOPES + " or later");
+            }
+            if (file.version() != null && file.version() != FORMAT_VERSION && r.scopes() != null) {
+                own = new ArrayList<>(own);
+                own.add("scopes need format " + FORMAT_VERSION);
             }
             own.forEach(p -> problems.add(where + ": " + p));
             if (!own.isEmpty()) {
@@ -294,7 +324,8 @@ public final class LabelPack {
             out.add(new PackLabel(r.protocol(), r.owner(), r.key(), r.pinFormat(), r.pin(), r.riskTier(),
                     new ToolLabel(r.type(), r.name(), r.effect(), r.targetArg(), Boolean.TRUE.equals(r.targetIsList()),
                             r.sideArg(), r.quantityArg(), r.recipientArg(), r.outsideContent(), r.note(),
-                            r.inputs(), r.pinned())));
+                            r.inputs(), r.pinned(), Integer.valueOf(FORMAT_VERSION).equals(file.version())
+                            ? r.scopes() : anyScope(r.inputs()))));
         }
 
         if (!problems.isEmpty()) {
@@ -432,8 +463,11 @@ public final class LabelPack {
                     }
                 }
                 case SEND -> {
-                    if (r.recipientArg() == null) {
-                        p.add("a send must name its recipient (recipientArg)");
+                    // Build order step 84: or a group its server picks for what it acts on ("the crew of AI 202").
+                    if (r.recipientArg() == null && !(r.targetArg() != null && r.inputs() != null
+                            && r.inputs().containsValue(LabelRole.AUDIENCE))) {
+                        p.add("a send must name its recipient (recipientArg), or its target and an input whose role "
+                                + "is AUDIENCE");
                     }
                     if (r.sideArg() != null || r.quantityArg() != null) {
                         p.add("a send may not name a side or quantity");
@@ -455,9 +489,27 @@ public final class LabelPack {
     private static void checkInputs(List<String> p, RawLabel r, Set<String> fieldArgs) {
         Map<String, LabelRole> inputs = r.inputs() == null ? Map.of() : r.inputs();
         Map<String, String> pinned = r.pinned() == null ? Map.of() : r.pinned();
-        if (r.type() == CapabilityType.SKILL && (!inputs.isEmpty() || !pinned.isEmpty())) {
+        Map<String, ScopeSet> scopes = r.scopes() == null ? Map.of() : r.scopes();
+        if (r.type() == CapabilityType.SKILL && (!inputs.isEmpty() || !pinned.isEmpty() || !scopes.isEmpty())) {
             p.add("a skill carries only free text, so it can't give inputs roles");
             return;
+        }
+        // Build order step 84: the values of each scope input, only for an input marked SCOPE.
+        for (Map.Entry<String, ScopeSet> e : new java.util.TreeMap<>(scopes).entrySet()) {
+            String input = e.getKey();
+            ScopeSet set = e.getValue();
+            if (inputs.get(input) != LabelRole.SCOPE) {
+                p.add("scopes lists values for '" + input + "', which inputs doesn't mark SCOPE");
+            } else if (set == null || set.empty()) {
+                p.add("the scope of '" + input + "' must list at least one value or take any value");
+            } else if (set.any() && !set.values().isEmpty()) {
+                p.add("the scope of '" + input + "' takes any value, so it lists none");
+            } else if (set.values().size() > ScopeSet.MOST_VALUES) {
+                p.add("the scope of '" + input + "' may list at most " + ScopeSet.MOST_VALUES + " values");
+            } else if (!set.values().stream().allMatch(ReviewRules::scopeValueOk)) {
+                p.add("each value of the scope of '" + input + "' must be plain text of 1 to " + ScopeSet.MOST_CHARS
+                        + " characters");
+            }
         }
         if (inputs.size() > MAX_INPUTS) {
             p.add("inputs may give at most " + MAX_INPUTS + " inputs roles");

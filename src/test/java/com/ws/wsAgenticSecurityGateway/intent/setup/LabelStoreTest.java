@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import org.junit.jupiter.api.DisplayName;
@@ -251,16 +252,17 @@ class LabelStoreTest {
         ToolLabel plain = new ToolLabel(CapabilityType.TOOL, "alphavantage_GLOBAL_QUOTE", ToolEffect.READ, "symbol",
                 false, null, null, null, false, "n");
         assertThat(LabelStore.inputRolesJson(plain)).as("no roles: kept as none, so the label reads as reviewed for "
-                + "them").isEqualTo("{\"inputs\":{}}");
+                + "them; build order step 84: no scope values either, written out so the row reads as approved with "
+                + "scope values").isEqualTo("{\"inputs\":{},\"scopes\":{}}");
         assertThat(LabelStore.withStoredInputs(plain, "{\"inputs\":{}}").inputs()).isEmpty();
         ToolLabel roles = plain.withInputs(Map.of("entitlement", LabelRole.SCOPE, "datatype", LabelRole.PINNED,
                 "symbol", LabelRole.TARGET), Map.of("datatype", "json"));
         String kept = LabelStore.inputRolesJson(roles);
         assertThat(kept).as("the label's own check is never kept twice; names in order")
                 .isEqualTo("{\"inputs\":{\"datatype\":\"PINNED\",\"entitlement\":\"SCOPE\"},"
-                        + "\"pinned\":{\"datatype\":\"json\"}}");
+                        + "\"pinned\":{\"datatype\":\"json\"},\"scopes\":{}}");
         assertThat(LabelStore.inputRolesJson(plain.withInputs(Map.of("a", LabelRole.QUERY), Map.of())))
-                .isEqualTo("{\"inputs\":{\"a\":\"QUERY\"}}");
+                .isEqualTo("{\"inputs\":{\"a\":\"QUERY\"},\"scopes\":{}}");
         ToolLabel back = LabelStore.withStoredInputs(plain, kept);
         assertThat(back).isEqualTo(roles);
         assertThat(back.inputs()).containsExactlyInAnyOrderEntriesOf(Map.of("datatype", LabelRole.PINNED,
@@ -368,5 +370,28 @@ class LabelStoreTest {
                 .updatedAt(at)
                 .statusChangedAt(at)
                 .build();
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a scope input's approved values are kept with its role and read back; a label "
+            + "approved before scopes had values keeps any value for its scope inputs")
+    void scopeValues() {
+        ToolLabel plain = new ToolLabel(CapabilityType.TOOL, "alphavantage_TIME_SERIES_DAILY", ToolEffect.READ,
+                "symbol", false, null, null, null, false, "n");
+        ToolLabel scoped = plain.withInputs(Map.of("outputsize", LabelRole.SCOPE, "month", LabelRole.SCOPE), Map.of(),
+                Map.of("outputsize", ScopeSet.of(List.of("full", "compact")), "month", ScopeSet.ANY));
+        String kept = LabelStore.inputRolesJson(scoped);
+        assertThat(kept).isEqualTo("{\"inputs\":{\"month\":\"SCOPE\",\"outputsize\":\"SCOPE\"},"
+                + "\"scopes\":{\"month\":{\"any\":true},\"outputsize\":{\"values\":[\"compact\",\"full\"]}}}");
+        assertThat(LabelStore.withStoredInputs(plain, kept)).isEqualTo(scoped);
+        assertThat(LabelStore.withStoredInputs(plain, "{\"inputs\":{\"month\":\"SCOPE\"}}").scopes())
+                .as("kept before step 84").containsExactlyEntriesOf(Map.of("month", ScopeSet.ANY));
+        assertThat(LabelStore.withStoredInputs(plain, "{\"inputs\":{\"month\":\"SCOPE\"},\"scopes\":{}}").scopes())
+                .as("kept since, with none approved").isEmpty();
+        for (String bad : List.of("{\"inputs\":{},\"scopes\":[]}", "{\"inputs\":{},\"scopes\":{\"a\":1}}",
+                "{\"inputs\":{},\"scopes\":{\"a\":{\"values\":\"x\"}}}")) {
+            assertThatThrownBy(() -> LabelStore.withStoredInputs(plain, bad)).as(bad)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
     }
 }

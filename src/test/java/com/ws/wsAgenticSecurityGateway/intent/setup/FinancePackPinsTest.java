@@ -110,7 +110,9 @@ class FinancePackPinsTest {
             for (Iterator<String> it = tool.path("inputSchema").path("properties").fieldNames(); it.hasNext(); ) {
                 String input = it.next();
                 assertThat(label.role(input)).as("the role of %s's input %s", label.name(), input).isNotNull();
-                everything.put(input, "x");
+                // A scope input takes a value an admin approved for it (build order step 84).
+                com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet set = label.scopes().get(input);
+                everything.put(input, set != null && !set.any() ? set.values().get(0) : "x");
                 inputs++;
             }
             assertThat(label.uncovered(everything)).as("inputs of %s nobody reviewed", label.name()).isEmpty();

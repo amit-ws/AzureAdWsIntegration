@@ -41,6 +41,11 @@ import java.util.Set;
  * wrote them; and beside a part asked outright, each action asked about or on a condition is kept as a part of its own,
  * so a step doing it asks the person first. A condition never adds a part the reader didn't ask: a change the reader
  * read as a read stays one.
+ *
+ * <p>Since build order step 84 a change is written as one part for each value the words set and the targets it goes
+ * with ("move AI 202 to B12 and AI 305 to C4": two parts), and a send as one part for each group it tells and the
+ * targets it is for ({@link ValuePairs}), so a step must fit one part. The targets tied to no value keep a part of
+ * their own with none. Every part keeps the direction, the quantity and the recipient read for the whole request.
  */
 public final class ReadingMapper {
 
@@ -66,9 +71,23 @@ public final class ReadingMapper {
      * @param recipient who the send goes to, or null
      * @param offer     why the request may reach values it doesn't name
      * @param ceilings  the amounts of money the words name
+     * @param newValues build order step 84: each value the words set for a change, with the targets it goes with
+     * @param audiences build order step 84: each group the words tell for a send, with the targets it is for
      */
     public record Reading(TaskMode mode, List<TaskTarget> targets, TaskSlot direction, TaskSlot quantity,
-                          boolean sendAsked, TaskSlot recipient, Set<OfferCause> offer, List<Money> ceilings) {
+                          boolean sendAsked, TaskSlot recipient, Set<OfferCause> offer, List<Money> ceilings,
+                          List<ValuePairs.Pair> newValues, List<ValuePairs.Pair> audiences) {
+
+        public Reading {
+            newValues = newValues == null ? List.of() : newValues.stream().filter(Objects::nonNull).toList();
+            audiences = audiences == null ? List.of() : audiences.stream().filter(Objects::nonNull).toList();
+        }
+
+        /** A reading that ties no value to its targets: one part for each effect. */
+        public Reading(TaskMode mode, List<TaskTarget> targets, TaskSlot direction, TaskSlot quantity,
+                       boolean sendAsked, TaskSlot recipient, Set<OfferCause> offer, List<Money> ceilings) {
+            this(mode, targets, direction, quantity, sendAsked, recipient, offer, ceilings, List.of(), List.of());
+        }
     }
 
     private ReadingMapper() {
@@ -140,9 +159,24 @@ public final class ReadingMapper {
         every.addAll(readable);
         List<Clause> clauses = new ArrayList<>();
         if (changeAsked) {
-            clauses.add(new Clause(a.get(CHANGE), Clause.Effect.CHANGE, Clause.Polarity.DO, changeMood,
-                    asked, r.direction(), null, r.quantity(), null, List.of(), List.of(), null, null,
-                    changeMood == Clause.Mood.CONDITION ? kept(neg.conditionsOf(Clause.Effect.CHANGE)) : List.of()));
+            List<TaskSlot> on = changeMood == Clause.Mood.CONDITION ? kept(neg.conditionsOf(Clause.Effect.CHANGE))
+                    : List.of();
+            // Build order step 84: one part for each value the words set and the targets it goes with.
+            for (Tied t : tied(r.newValues(), asked)) {
+                List<Clause.NewValue> values = new ArrayList<>();
+                for (TaskTarget target : t.targets()) {
+                    values.add(new Clause.NewValue(target.value(), t.value().value(), t.value().start(),
+                            t.value().end()));
+                }
+                clauses.add(new Clause(a.get(CHANGE), Clause.Effect.CHANGE, Clause.Polarity.DO, changeMood,
+                        t.targets(), r.direction(), null, r.quantity(), null, List.copyOf(values), List.of(), null,
+                        null, on));
+            }
+            List<TaskTarget> alone = untied(r.newValues(), asked);
+            if (!alone.isEmpty() || clauses.isEmpty()) {
+                clauses.add(new Clause(a.get(CHANGE), Clause.Effect.CHANGE, Clause.Polarity.DO, changeMood,
+                        alone, r.direction(), null, r.quantity(), null, List.of(), List.of(), null, null, on));
+            }
             if (!readable.isEmpty()) {
                 clauses.add(read(a, readable));
             }
@@ -150,10 +184,21 @@ public final class ReadingMapper {
             clauses.add(read(a, every));
         }
         if (sendAsked) {
-            clauses.add(new Clause(a.get(SEND), Clause.Effect.SEND, Clause.Polarity.DO, sendMood, asked,
-                    null, null, null, null, List.of(),
-                    r.recipient() == null ? List.of() : List.of(r.recipient()), null, null,
-                    sendMood == Clause.Mood.CONDITION ? kept(neg.conditionsOf(Clause.Effect.SEND)) : List.of()));
+            List<TaskSlot> on = sendMood == Clause.Mood.CONDITION ? kept(neg.conditionsOf(Clause.Effect.SEND))
+                    : List.of();
+            List<TaskSlot> to = r.recipient() == null ? List.of() : List.of(r.recipient());
+            // Build order step 84: one part for each group the words tell and the targets it is for.
+            boolean anyTold = false;
+            for (Tied t : tied(r.audiences(), asked)) {
+                clauses.add(new Clause(a.get(SEND), Clause.Effect.SEND, Clause.Polarity.DO, sendMood, t.targets(),
+                        null, null, null, null, List.of(), to, t.value(), null, on));
+                anyTold = true;
+            }
+            List<TaskTarget> alone = untied(r.audiences(), asked);
+            if (!alone.isEmpty() || !anyTold) {
+                clauses.add(new Clause(a.get(SEND), Clause.Effect.SEND, Clause.Polarity.DO, sendMood, alone,
+                        null, null, null, null, List.of(), to, null, null, on));
+            }
         }
         List<Clause> moods = new ArrayList<>();
         moods.addAll(moodParts(neg, a, Clause.Effect.CHANGE, change, changeMood));
@@ -178,6 +223,34 @@ public final class ReadingMapper {
         return new TaskSpec(List.copyOf(clauses), List.copyOf(left),
                 r.ceilings() == null ? List.of() : r.ceilings().stream().filter(Objects::nonNull).toList(),
                 causes(r.offer()), capture);
+    }
+
+    /** One tie of a value to the asked targets it goes with. */
+    private record Tied(List<TaskTarget> targets, TaskSlot value) {
+    }
+
+    /**
+     * The ties to targets asked to be done (build order step 84), in the order the person wrote them: a tie keeps only
+     * its targets that are asked, and one left with none is dropped.
+     */
+    private static List<Tied> tied(List<ValuePairs.Pair> pairs, List<TaskTarget> asked) {
+        List<Tied> out = new ArrayList<>();
+        for (ValuePairs.Pair p : pairs) {
+            List<TaskTarget> mine = p.targets().stream().filter(asked::contains).toList();
+            if (!mine.isEmpty() && p.value() != null) {
+                out.add(new Tied(mine, p.value()));
+            }
+        }
+        return out;
+    }
+
+    /** The asked targets no tie takes, which keep a part with no value (build order step 84). */
+    private static List<TaskTarget> untied(List<ValuePairs.Pair> pairs, List<TaskTarget> asked) {
+        Set<TaskTarget> taken = new java.util.HashSet<>();
+        for (Tied t : tied(pairs, asked)) {
+            taken.addAll(t.targets());
+        }
+        return asked.stream().filter(t -> !taken.contains(t)).toList();
     }
 
     private static Clause read(Map<String, String> a, List<TaskTarget> targets) {

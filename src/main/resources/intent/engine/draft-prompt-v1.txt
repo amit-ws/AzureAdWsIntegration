@@ -10,6 +10,7 @@ Questions you may be asked:
 
 2. What a named input holds ("roles"):
    RECIPIENT: who a message or data goes to.
+   AUDIENCE: which group of people a message goes to, such as a team or a crew, when the tool itself knows who is in it.
    DESTINATION: where something is sent or written.
    AMOUNT: an amount of value.
    QUANTITY: how many units of something.

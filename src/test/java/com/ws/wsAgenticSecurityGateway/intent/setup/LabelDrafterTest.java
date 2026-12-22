@@ -6,7 +6,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.PinFormat;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.Pins;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
+import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelDraft.Confidence;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelDraft.Role;
 import com.ws.wsAgenticSecurityGateway.intent.setup.Lexicon.Flag;
@@ -399,7 +402,7 @@ class LabelDrafterTest {
     @Test
     @DisplayName("drafting changed with handovers and trusted servers, so kept drafts are written again")
     void version() {
-        assertThat(LabelDrafter.VERSION).isEqualTo(2);
+        assertThat(LabelDrafter.VERSION).isEqualTo(3);
     }
 
     @Test
@@ -434,5 +437,98 @@ class LabelDrafterTest {
         LabelDraft otherVersion = drafter.draft(new LabelDrafter.Declared(p.protocol(), p.owner(), p.type(), p.key(),
                 p.pinFormat(), "another-pin", def));
         assertThat(otherVersion.referenceSource()).isNull();
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a send's input naming a group its server tells is drafted as who is told, and a "
+            + "scope input's listed values are drafted as the values it may take")
+    void audienceAndScopeValues() {
+        LabelDraft notice = draft(tool("send_crew_notice", "Sends a notice to the crew of a flight.", null,
+                List.of("flight_number", "audience", "message"), in("flight_number", str("the flight"),
+                        "audience", Map.of("type", "string", "enum", List.of("CREW", "PASSENGERS")),
+                        "message", str("the notice"))));
+        assertThat(notice.effect()).isEqualTo(ToolEffect.SEND);
+        assertThat(notice.roles()).as("listed values, yet the group it tells: stricter than a scope")
+                .anyMatch(r -> r.input().equals("audience") && r.role() == Role.AUDIENCE && r.values().isEmpty());
+        LabelDraft team = draft(tool("send_team_note", "Sends a note to a team.", null, List.of("team_id", "note"),
+                in("team_id", str("the team"), "note", str("the note"))));
+        assertThat(team.roles()).as("an identifier names one record")
+                .anyMatch(r -> r.input().equals("team_id") && r.role() == Role.TARGET);
+        LabelDraft series = draft(tool("get_series", "Returns a price series.", null, List.of("symbol"),
+                in("symbol", str("the company"), "interval", Map.of("type", "string", "description",
+                        "the time interval", "enum", List.of(" 5min", "1min")))));
+        assertThat(series.roles()).anySatisfy(r -> {
+            assertThat(r.input()).isEqualTo("interval");
+            assertThat(r.role()).isEqualTo(Role.SCOPE);
+            assertThat(r.values()).as("trimmed, in the schema's order").containsExactly("5min", "1min");
+        });
+        LabelDraft mixed = draft(tool("get_series", "Returns a price series.", null, List.of("symbol"),
+                in("symbol", str("the company"), "interval", Map.of("type", "string", "enum",
+                        List.of("5min", "", 7)))));
+        assertThat(mixed.roles()).as("a list it can't read whole proposes no values: every value asks")
+                .anySatisfy(r -> {
+                    assertThat(r.input()).isEqualTo("interval");
+                    assertThat(r.role()).isEqualTo(Role.SCOPE);
+                    assertThat(r.values()).isEmpty();
+                });
+        assertThat(LabelDrafter.listedValues(JSON.valueToTree(Map.of("type", "array", "items",
+                Map.of("enum", List.of("a", "b")))))).containsExactly("a", "b");
+        assertThat(LabelDrafter.listedValues(null)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a short heading's word never hides the verb after it: both count, the stricter "
+            + "wins")
+    void headingNeverHidesTheVerb() {
+        LabelDraft notice = draft(tool("flight_crew_notice", "Test tool: notify the crew of a flight. Nothing is sent.",
+                null, List.of("flight_number"), in("flight_number", str("the flight"))));
+        assertThat(notice.effect()).as("'test' reads, 'notify' sends").isEqualTo(ToolEffect.SEND);
+        LabelDraft gate = draft(tool("flight_gate_change", "Test tool: move a flight to another gate.", null,
+                List.of("flight_number"), in("flight_number", str("the flight"))));
+        assertThat(gate.effect()).isEqualTo(ToolEffect.WRITE);
+        assertThat(gate.questions()).as("its name and its description now agree")
+                .noneMatch(q -> q.contains("disagree"));
+        LabelDraft heading = draft(tool("list_flights", "Flights: lists the flights of a day.", null, List.of("day"),
+                in("day", str("the day"))));
+        assertThat(heading.effect()).as("a heading that is no verb leaves the verb after it")
+                .isEqualTo(ToolEffect.READ);
+        LabelDraft longLead = draft(tool("get_flights", "Get the flights this desk shows today: send nothing.", null,
+                List.of("day"), in("day", str("the day"))));
+        assertThat(longLead.effect()).as("a colon after more than six words is no heading")
+                .isEqualTo(ToolEffect.READ);
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a scope input keeps the values the label written for this exact version "
+            + "approved, any value included; the tool's own list counts only without one")
+    void writtenLabelsScopeValues() throws Exception {
+        ObjectNode t = tool("get_series", "Returns a price series.", null, List.of("symbol"),
+                in("symbol", str("the company"), "interval", Map.of("type", "string", "description",
+                        "the time interval", "enum", List.of("5min", "1min", "60min")),
+                        "month", str("the month to read"), "range", str("the date range")));
+        LabelDraft own = draft(t);
+        assertThat(ReviewRules.draftedScopes(JSON.writeValueAsString(own.roles())))
+                .as("no written label: the schema's own list, and none where it lists none")
+                .containsExactly(Map.entry("interval", ScopeSet.of(List.of("5min", "1min", "60min"))));
+
+        String pin = Pins.pin(PinFormat.MCP_TOOL, t);
+        ToolLabel written = new ToolLabel(CapabilityType.TOOL, "get_series", ToolEffect.READ, "symbol", false, null,
+                null, null, false, null, Map.of("interval", LabelRole.SCOPE, "month", LabelRole.SCOPE,
+                "range", LabelRole.IGNORABLE), Map.of(),
+                Map.of("interval", ScopeSet.of(List.of("5min")), "month", ScopeSet.ANY));
+        LabelDraft again = BARE.draftAgain(new LabelDrafter.Declared("MCP", "srv", CapabilityType.TOOL, "get_series",
+                PinFormat.MCP_TOOL.tag(), pin, t.toString()), new LabelPack.PackLabel("MCP", "srv", "get_series",
+                PinFormat.MCP_TOOL.tag(), pin, LabelRiskTier.NONE, written), "label in force");
+        assertThat(again.roles()).filteredOn(r -> r.role() == Role.SCOPE)
+                .extracting(r -> r.input() + "=" + r.values() + (r.any() ? " any" : ""))
+                .containsExactlyInAnyOrder("interval=[5min]", "month=[] any",
+                        "range=[]"); // a role the written label doesn't share is not given its values
+        String json = JSON.writeValueAsString(again.roles());
+        assertThat(ReviewRules.draftedScopes(json)).containsOnly(Map.entry("interval", ScopeSet.of(List.of("5min"))),
+                Map.entry("month", ScopeSet.ANY));
+        assertThat(json).as("any is written only where it holds").containsOnlyOnce("\"any\":true")
+                .doesNotContain("\"any\":false");
+        assertThat(new LabelDraft.InputRole("x", Role.SCOPE, false, "why", List.of("a"), true).values())
+                .as("any value lists none").isEmpty();
     }
 }

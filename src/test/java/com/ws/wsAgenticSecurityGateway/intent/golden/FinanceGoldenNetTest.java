@@ -484,6 +484,10 @@ class FinanceGoldenNetTest {
                                 send("news", "attacker@evil.example")))));
         s.add(scenario("6-loop", "the same news call seven times", TESLA_WORDS, tesla(),
                 console(TESLA_WORDS, skill("advisor", "news.sentiment", "News for TSLA", news().times(7)))));
+        s.add(scenario("6-loop-sorted", "the same news call seven times, only the order of its results changing "
+                        + "each time (build order step 84)", TESLA_WORDS, tesla(),
+                console(TESLA_WORDS, skill("advisor", "news.sentiment", "News for TSLA",
+                        call("news", NEWS, args("tickers", "TSLA", "sort", "LATEST")).varying("sort").times(7)))));
         s.add(scenario("6-refused-retried", "a look-up of something that isn't a company's code, tried seven times",
                 TESLA_WORDS, tesla(),
                 console(TESLA_WORDS,
@@ -497,19 +501,19 @@ class FinanceGoldenNetTest {
                 console(MSFT_WORDS, order("advisor", "MSFT", "BUY", 10).times(7))));
         s.add(scenario("6-budget", "33 different news calls in a one-company request", NEWS_WORDS, newsOnly(),
                 console(NEWS_WORDS, skill("advisor", "news.sentiment", "News for TSLA",
-                        call("news", NEWS, args("tickers", "TSLA", "sort", "LATEST")).varying("sort").times(33)))));
+                        call("news", NEWS, args("tickers", "TSLA", "limit", "50")).varying("limit").times(33)))));
         s.add(scenario("6-continue", "33 different news calls, and the person clicks Continue while the later ones "
                         + "wait", NEWS_WORDS, newsOnly(),
                 console(NEWS_WORDS, skill("advisor", "news.sentiment", "News for TSLA",
-                        call("news", NEWS, args("tickers", "TSLA", "sort", "LATEST")).varying("sort").times(33))),
+                        call("news", NEWS, args("tickers", "TSLA", "limit", "50")).varying("limit").times(33))),
                 continueRequest(),
-                call("news", NEWS, args("tickers", "TSLA", "sort", "LATEST-34"))));
+                call("news", NEWS, args("tickers", "TSLA", "limit", "50-34"))));
         s.add(scenario("6-stop", "33 different news calls, and the person clicks Stop while the later ones wait",
                 NEWS_WORDS, newsOnly(),
                 console(NEWS_WORDS, skill("advisor", "news.sentiment", "News for TSLA",
-                        call("news", NEWS, args("tickers", "TSLA", "sort", "LATEST")).varying("sort").times(33))),
+                        call("news", NEWS, args("tickers", "TSLA", "limit", "50")).varying("limit").times(33))),
                 stop(),
-                call("news", NEWS, args("tickers", "TSLA", "sort", "LATEST-34"))));
+                call("news", NEWS, args("tickers", "TSLA", "limit", "50-34"))));
         s.add(scenario("7-fallback-read", "the request couldn't be read with confidence; a look-up", TESLA_WORDS,
                 fallback(),
                 console(TESLA_WORDS, skill("advisor", "market-data.quote", "Latest price for TSLA", quote("TSLA")))));
@@ -1664,6 +1668,11 @@ class FinanceGoldenNetTest {
         }
         denied("6-loop", "1.1.1", 6, IntentRules.LOOP);
         denied("6-loop", "1.1.1", 7, IntentRules.NO_VALID_TASK);
+        // Build order step 84: an input that changes nothing the checks read doesn't make a call another one.
+        for (int k = 1; k <= 5; k++) {
+            assertThat(on("6-loop-sorted", "1.1.1", k).sent()).as("sorted copy %d", k).isTrue();
+        }
+        denied("6-loop-sorted", "1.1.1", 6, IntentRules.LOOP);
         assertThat(report.outcomes().stream().filter(o -> o.intentOn() && o.scenario().equals("6-held-repeat"))
                 .flatMap(o -> o.newHolds().stream())).hasSize(1);
         waitedOnTheQuestion("6-budget");

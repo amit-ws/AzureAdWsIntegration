@@ -122,6 +122,29 @@ public enum ReasonCode {
     EXCLUDED_VALUE(Group.OUTSIDE, "the assistant tried to use {tried}, which your request left out"),
     /** A step doing what a part of the request asked not to be done (build order step 67). */
     ASKED_NOT_TO(Group.OUTSIDE, "your request asked for this not to be done"),
+    /**
+     * Build order step 84: a change acting together on values ({found}) the request asks to change in parts of their
+     * own ("move AI 202 to B12 and AI 305 to C4"), so no one part allows it.
+     */
+    PARTS_DIFFER(Group.OUTSIDE, "this step changes {found} together, which your request asks to change separately"),
+    /** Build order step 84: a change setting another value ({found}) than the one the request asked for ({asked}). */
+    NEW_VALUE_DIFFERS(Group.OUTSIDE, "the assistant tried to set {found}; your request asked for {asked}"),
+    /** Build order step 84: a send to a group its server picks that doesn't say what it is about. */
+    SEND_NAMES_NOTHING(Group.OUTSIDE, "this send doesn't say what it's about, so who it tells can't be checked"),
+    /** Build order step 84: a send that doesn't say, as one plain value, which group it tells. */
+    AUDIENCE_NOT_ONE(Group.OUTSIDE, "this send doesn't say which group it tells as one plain value"),
+    /** Build order step 84: a send telling a group ({found}) for something the request names no group for. */
+    AUDIENCE_NOT_NAMED(Group.OUTSIDE, "the assistant tried to tell {found}; your request didn't say who to tell"),
+    /** Build order step 84: a send telling another group ({found}) than the one the request named ({asked}). */
+    AUDIENCE_DIFFERS(Group.OUTSIDE, "the assistant tried to tell {found}; your request asked to tell {asked}"),
+    /**
+     * Build order step 84: a send about values ({found}) together that the request asks to send about in parts of their
+     * own ("tell the crew of AI 202 and the passengers of AI 305").
+     */
+    SEND_PARTS_DIFFER(Group.OUTSIDE, "this step sends about {found} together, which your request asks to send "
+            + "separately"),
+    /** Build order step 84: a change setting a value ({inputs}) the request didn't give, which the person confirms. */
+    NEW_VALUE_NOT_ASKED(Group.OUTSIDE, "this step sets {inputs} of the tool to a value your request didn't give"),
 
     /** The step's tool changed beyond its wording since it was reviewed. */
     TOOL_CHANGED(Group.TOOL, "this tool changed and needs an admin's approval"),
@@ -141,6 +164,8 @@ public enum ReasonCode {
     INPUT_NOT_REVIEWED(Group.TOOL, "this step uses {inputs} of the tool, which nobody has said what it's for"),
     /** A reviewed tool's step giving an input a value its review doesn't allow ({inputs}, by name; build order 83). */
     INPUT_NOT_ALLOWED(Group.TOOL, "this step gives {inputs} of the tool a value its review doesn't allow"),
+    /** Build order step 84: a scope input given a value ({inputs}) no admin approved and the request didn't name. */
+    SCOPE_NOT_APPROVED(Group.TOOL, "this step gives {inputs} of the tool a value nobody approved for it"),
     /** The same call was already tried the most times allowed ({count}). */
     SAME_CALL_REPEATED(Group.TOOL, "the same call was already tried {count} times"),
 

@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.capture;
 
 import com.ws.wsAgenticSecurityGateway.intent.kind.AmountReader;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
@@ -112,6 +113,9 @@ public final class CaptureValidator {
     private final int maxTargets;
     private final String baseCurrency;
     private final ClauseScanner scanner;
+    /** Build order step 84: the phrases that rule a value out, and those that only look like one, in small letters. */
+    private final List<String> negations;
+    private final List<String> notNegations;
 
     /** The fingerprint of the cue words the negation part reads with (build order step 67). */
     public String grammarDigest() {
@@ -136,6 +140,11 @@ public final class CaptureValidator {
         this.baseCurrency = baseCurrency;
         // The cue words are checked here, as the gateway starts: a broken file stops it starting.
         this.scanner = ClauseScanner.english();
+        Map<String, List<String>> cues = scanner.grammar().lists();
+        List<String> ruleOut = new ArrayList<>(cues.getOrDefault("negators", List.of()));
+        ruleOut.addAll(cues.getOrDefault("excluders", List.of()));
+        this.negations = List.copyOf(ruleOut);
+        this.notNegations = List.copyOf(cues.getOrDefault("notNegations", List.of()));
     }
 
     /**
@@ -198,12 +207,24 @@ public final class CaptureValidator {
         // neither counted as numbers nor read as the quantity (build order step 61).
         ValueKind targetKind = k.of(DoorKinds.TARGET).orElse(null);
         List<int[]> valuePlaces = valuePlaces(words, o.targets(), targetKind, k.zone());
+        // Build order step 84: the values a change sets ("gate B12") and the groups a send tells ("the crew"), found in
+        // the words by the kinds the door's form reads them as, never by the model. Their digits are the value's too.
+        List<MessageScanner.Place> newValuePlaces = kindPlaces(words, k, DoorKinds.NEW_VALUE, valuePlaces);
+        List<MessageScanner.Place> audiencePlaces = kindPlaces(words, k, DoorKinds.AUDIENCE, valuePlaces);
+        List<int[]> kindValuePlaces = new ArrayList<>();
+        for (MessageScanner.Place p : newValuePlaces) {
+            kindValuePlaces.add(new int[]{p.start(), p.end()});
+        }
+        for (MessageScanner.Place p : audiencePlaces) {
+            kindValuePlaces.add(new int[]{p.start(), p.end()});
+        }
 
         // The money amounts the words name (build order step 64), read once here to tell them from a quantity: a number
         // inside one ("$900") is an amount, never another change's quantity, and the limit word that makes it "at most"
         // ("at most $900", "900 dollars max") is the amount's, never the quantity's.
         String doorCurrency = k.of(DoorKinds.AMOUNT).map(ValueKind::currency).orElse(null);
         List<int[]> notAmounts = new ArrayList<>(valuePlaces);
+        notAmounts.addAll(kindValuePlaces);
         if (recipient != null) {
             notAmounts.add(new int[]{recipient.start(), recipient.end()});
         }
@@ -213,6 +234,7 @@ public final class CaptureValidator {
             amountPlaces.add(AmountReader.placeWithLimit(words, m));
         }
         List<int[]> notQuantities = new ArrayList<>(valuePlaces);
+        notQuantities.addAll(kindValuePlaces);
         notQuantities.addAll(amountPlaces);
         // The words read once before the change's slots (build order step 68), by the same scanner as below.
         ClauseScanner.Result early = earlyRead(words, o.targets(), targetKind, k.zone(), d);
@@ -339,6 +361,7 @@ public final class CaptureValidator {
         // The amounts of money the words name, read by code (build order step 64). Never inside another value: what
         // the request is about (as the door's kind writes it, or as quoted), how many, or who it goes to.
         List<int[]> otherValues = new ArrayList<>(valuePlaces);
+        otherValues.addAll(kindValuePlaces);
         targets.values().forEach(t -> otherValues.add(new int[]{t.start(), t.end()}));
         if (quantity != null) {
             otherValues.add(new int[]{quantity.start(), quantity.end()});
@@ -371,8 +394,31 @@ public final class CaptureValidator {
             return new Validated(null, "unsure", List.copyOf(drops));
         }
 
+        // Build order step 84: which value each change sets and which group each send tells, for which targets, read
+        // in the words beside every place the person typed each target (never inside another value, an amount or a
+        // condition), so a target named in two sentences is read in both.
+        List<int[]> notTied = new ArrayList<>(conditionPlaces);
+        notTied.addAll(amountPlaces);
+        if (quantity != null) {
+            notTied.add(new int[]{quantity.start(), quantity.end()});
+        }
+        if (recipient != null) {
+            notTied.add(new int[]{recipient.start(), recipient.end()});
+        }
+        Map<TaskTarget, TaskTarget> mentionOf = mentions(words, targets, quotes, targetKind, k.zone(), notTied);
+        Map<TaskTarget, String> mentionKeys = new LinkedHashMap<>();
+        mentionOf.forEach((m, t) -> {
+            mentionKeys.put(m, keys.get(t));
+            notTied.add(new int[]{m.start(), m.end()});
+        });
+        List<ValuePairs.Pair> newValues = asTargets(ValuePairs.pair(words, mentionOf.keySet(), mentionKeys,
+                outside(newValuePlaces, notTied), negations, notNegations, true), mentionOf);
+        List<ValuePairs.Pair> audiences = asTargets(ValuePairs.pair(words, mentionOf.keySet(), mentionKeys,
+                outside(audiencePlaces, notTied), negations, notNegations, false), mentionOf);
+
         TaskSpec spec = ReadingMapper.map(new ReadingMapper.Reading(mode, List.copyOf(targets.values()), direction,
-                quantity, sendAsked, recipient, offer, amounts.amounts()), actions, info, negation, keys)
+                quantity, sendAsked, recipient, offer, amounts.amounts(), newValues, audiences), actions, info,
+                negation, keys)
                 .withUnmatched(unmatched);
         return new Validated(spec, null, List.copyOf(drops));
     }
@@ -643,6 +689,98 @@ public final class CaptureValidator {
     /** As {@link #findNumber(String, String)}, skipping any place that overlaps one of the {@code taken} spans. */
     static int[] findNumber(String words, String quote, List<int[]> taken) {
         return findWith(words, quote, "(?<![\\p{L}\\p{N}.,])", "(?![\\p{L}\\p{N}]|[.,]\\p{N})", taken);
+    }
+
+    /**
+     * Build order step 84: every place the person typed each of the request's targets, each mapped to the target it
+     * names: the target's own place, the places the door's kind reads as that value ("AI-202" for AI 202), and the
+     * places the reader's quotes for it are typed as whole words ("the 7 am flight"). None inside a value of another
+     * part, an amount or a condition, and none overlapping another.
+     */
+    static Map<TaskTarget, TaskTarget> mentions(String words, Map<String, TaskTarget> targets,
+                                                Map<String, Set<String>> quotes, ValueKind kind, ZoneId zone,
+                                                List<int[]> notIn) {
+        Map<TaskTarget, TaskTarget> out = new LinkedHashMap<>();
+        List<int[]> taken = new ArrayList<>(notIn);
+        targets.values().forEach(t -> {
+            out.put(t, t);
+            taken.add(new int[]{t.start(), t.end()});
+        });
+        if (words == null) {
+            return out;
+        }
+        if (kind != null) {
+            for (MessageScanner.Place p : MessageScanner.places(kind, words, zone)) {
+                TaskTarget t = targets.get(p.key());
+                if (t != null && free(p.start(), p.end(), taken)) {
+                    out.put(new TaskTarget(t.value(), p.start(), p.end(), t.prov()), t);
+                    taken.add(new int[]{p.start(), p.end()});
+                }
+            }
+        }
+        targets.forEach((key, t) -> {
+            for (String q : quotes.getOrDefault(key, Set.of())) {
+                for (int[] at : ClauseScanner.wholeWords(words, q == null ? null : q.strip(), false)) {
+                    if (free(at[0], at[1], taken)) {
+                        out.put(new TaskTarget(t.value(), at[0], at[1], t.prov()), t);
+                        taken.add(at);
+                    }
+                }
+            }
+        });
+        return out;
+    }
+
+    private static boolean free(int start, int end, List<int[]> taken) {
+        for (int[] t : taken) {
+            if (start < t[1] && end > t[0]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The ties with each place a target was typed put back as the target it names, each once (build order step 84). */
+    static List<ValuePairs.Pair> asTargets(List<ValuePairs.Pair> pairs, Map<TaskTarget, TaskTarget> mentionOf) {
+        List<ValuePairs.Pair> out = new ArrayList<>();
+        for (ValuePairs.Pair p : pairs) {
+            List<TaskTarget> named = new ArrayList<>();
+            for (TaskTarget m : p.targets()) {
+                TaskTarget t = mentionOf.getOrDefault(m, m);
+                if (!named.contains(t)) {
+                    named.add(t);
+                }
+            }
+            out.add(new ValuePairs.Pair(named, p.value(), p.key()));
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * Build order step 84: the places of the values of the kind the door's form reads a part as ("new-value",
+     * "audience"), none inside a place of what the request is about. None when the door reads no such part.
+     */
+    static List<MessageScanner.Place> kindPlaces(String words, DoorKinds kinds, String role, List<int[]> notIn) {
+        Optional<ValueKind> kind = kinds.of(role);
+        if (kind.isEmpty() || words == null) {
+            return List.of();
+        }
+        return outside(MessageScanner.places(kind.get(), words, kinds.zone()), notIn);
+    }
+
+    /** The places that overlap none of these. */
+    static List<MessageScanner.Place> outside(List<MessageScanner.Place> places, List<int[]> taken) {
+        List<MessageScanner.Place> out = new ArrayList<>();
+        for (MessageScanner.Place p : places) {
+            boolean free = true;
+            for (int[] t : taken) {
+                free &= p.end() <= t[0] || p.start() >= t[1];
+            }
+            if (free) {
+                out.add(p);
+            }
+        }
+        return out;
     }
 
     /**

@@ -247,6 +247,9 @@ class IntentFactsServiceTest {
             case ORDER, CHANGE_SKILL -> ORDER_SCHEMA;
             case SEND, SEND_SKILL -> SEND_SCHEMA;
             case SEND_QUOTE -> "{\"properties\":{\"to\":{},\"symbol\":{}}}";
+            case GATE -> "{\"properties\":{\"flight_number\":{},\"new_gate\":{}}}";
+            case GATES -> "{\"properties\":{\"flights\":{},\"new_gate\":{}}}";
+            case NOTICE -> "{\"properties\":{\"flight_number\":{},\"audience\":{},\"message\":{}}}";
             default -> null;
         };
     }
@@ -1156,7 +1159,8 @@ class IntentFactsServiceTest {
                         + "said what it's for");
 
         fake.put(labels.get(NEWS).withInputs(Map.of("limit", LabelRole.PAGE_SIZE, "sort", LabelRole.IGNORABLE,
-                "region", LabelRole.SCOPE, "company", LabelRole.TARGET), Map.of()));
+                "region", LabelRole.SCOPE, "company", LabelRole.TARGET), Map.of(),
+                Map.of("region", com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet.ANY)));
         assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", "US", "limit", 5, "sort", "LATEST"))))
                 .containsEntry(IntentFacts.UNCOVERED_INPUT, false).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
         assertThat(facts(tool(NEWS, args("tickers", "TSLA", "company", "TSLA", "b", 1, "c", 2, "d", 3, "e", 4))))
@@ -3830,5 +3834,232 @@ class IntentFactsServiceTest {
         service.applyForApprovedRun(onToken("jti-1"), chain("advisor"), TENANT, plain, QUOTE_SCHEMA);
         assertThat(plain.getCustomAttributes()).as("any other approved run is held back")
                 .containsEntry(IntentFacts.TASK_STATUS, "AGENT_MOVED_ON");
+    }
+
+    // ── Build order step 84: a change or a send fits one part of the request ───────────────────────────────────────
+
+    private static final String GATE = "broker_flight_gate_change";
+    private static final String GATES = "broker_flights_gate_change";
+    private static final String NOTICE = "broker_flight_crew_notice";
+    private static final com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect CHANGE_PART =
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.CHANGE;
+    private static final com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect SEND_PART =
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.SEND;
+
+    /** The airline desk's tools: a gate change, one for several flights, and a notice to a flight's crew. */
+    private void airlineDesk() {
+        service.setKinds(ValueKinds.always(TestKinds.airlineDesk()));
+        fake.put(new ToolLabel(CapabilityType.TOOL, GATE, ToolEffect.WRITE, "flight_number", false, null, null, null,
+                false, "n").withInputs(Map.of("new_gate", LabelRole.NEW_VALUE), Map.of()));
+        fake.put(new ToolLabel(CapabilityType.TOOL, GATES, ToolEffect.WRITE, "flights", true, null, null, null,
+                false, "n").withInputs(Map.of("new_gate", LabelRole.NEW_VALUE), Map.of()));
+        fake.put(new ToolLabel(CapabilityType.TOOL, NOTICE, ToolEffect.SEND, "flight_number", false, null, null, null,
+                false, "n").withInputs(Map.of("audience", LabelRole.AUDIENCE, "message", LabelRole.PAYLOAD),
+                Map.of()));
+    }
+
+    /** One part of a request asked as plainly as can be, for these flights. */
+    private static com.ws.wsAgenticSecurityGateway.intent.model.Clause part(
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect effect, String gate, String told,
+            String... flights) {
+        List<TaskTarget> targets = new ArrayList<>();
+        List<com.ws.wsAgenticSecurityGateway.intent.model.Clause.NewValue> gates = new ArrayList<>();
+        for (String f : flights) {
+            targets.add(new TaskTarget(f, 0, f.length(), TaskTarget.Provenance.LITERAL));
+            if (gate != null) {
+                gates.add(new com.ws.wsAgenticSecurityGateway.intent.model.Clause.NewValue(f, gate, 0, 1));
+            }
+        }
+        return new com.ws.wsAgenticSecurityGateway.intent.model.Clause(null, effect,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.PLAIN, targets, null, null, null, null,
+                gates, effect == SEND_PART ? List.of(new TaskSlot("crew", 0, 1)) : List.of(),
+                told == null ? null : new TaskSlot(told, 0, 1), null);
+    }
+
+    @Test
+    @DisplayName("Build order step 84: 'move AI202 to B12 and AI305 to C4': each flight moves only to its own gate; "
+            + "the other gate, or one the request doesn't give, is refused in plain words")
+    void changeFitsItsOwnPart() {
+        airlineDesk();
+        givenTask(withParts(null, part(CHANGE_PART, "B12", null, "AI202"), part(CHANGE_PART, "C4", null, "AI305")));
+        assertThat(facts(tool(GATE, args("flight_number", "AI202", "new_gate", "B12"))))
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.UNCOVERED_INPUT, false)
+                .containsEntry(IntentFacts.REASON_CODE, "CHANGE_TO_CONFIRM");
+        assertThat(facts(tool(GATE, args("flight_number", "ai-202", "new_gate", " b12 "))))
+                .as("compared by the kinds of value, as typed").containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(GATE, args("flight_number", "AI202", "new_gate", "C4"))))
+                .as("the other part's gate").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "NEW_VALUE_DIFFERS")
+                .containsEntry(IntentFacts.REASON, "the assistant tried to set C4; your request asked for B12");
+        assertThat(facts(tool(GATE, args("flight_number", "AI305", "new_gate", "B12"))))
+                .containsEntry(IntentFacts.REASON, "the assistant tried to set B12; your request asked for C4");
+        assertThat(facts(tool(GATE, args("flight_number", "AI202", "new_gate", "Z99"))))
+                .as("a gate the request never names").containsEntry(IntentFacts.REASON_CODE, "NEW_VALUE_DIFFERS");
+        assertThat(facts(tool(GATE, args("flight_number", "AI202", "new_gate", List.of("B12")))))
+                .as("not one plain value").containsEntry(IntentFacts.REASON_CODE, "NOT_ONE_VALUE");
+        assertThat(facts(tool(GATE, args("flight_number", "AI202"))))
+                .as("a step that sets no gate fits").containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(GATE, args("flight_number", "BA117", "new_gate", "B12"))))
+                .as("a flight the request doesn't name, as before")
+                .containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED");
+        assertThat(facts(tool(GATES, args("flights", "AI202,AI305", "new_gate", "B12"))))
+                .as("both flights at once mixes the two parts").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "PARTS_DIFFER")
+                .containsEntry(IntentFacts.REASON, "this step changes AI202, AI305 together, which your request asks "
+                        + "to change separately");
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a change setting a value its part doesn't give asks the person first; flights "
+            + "joined to one gate move together")
+    void newValueNotAskedAsks() {
+        airlineDesk();
+        givenTask(withParts(null, part(CHANGE_PART, null, null, "AI202")));
+        Map<String, Object> f = facts(tool(GATE, args("flight_number", "AI202", "new_gate", "B12")));
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.UNCOVERED_INPUT, true)
+                .containsEntry(IntentFacts.REASON_CODE, "NEW_VALUE_NOT_ASKED")
+                .containsEntry(IntentFacts.REASON, "this step sets the input 'new_gate' of the tool to a value your "
+                        + "request didn't give");
+        assertThat(blocking(f)).contains(IntentRules.UNCOVERED_INPUT);
+
+        taskId = UUID.randomUUID();
+        givenTask(withParts(null, part(CHANGE_PART, "B12", null, "AI202", "AI305")));
+        assertThat(facts(tool(GATES, args("flights", "AI305,AI202", "new_gate", "B12"))))
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+        assertThat(facts(tool(GATES, args("flights", "AI202,AI305", "new_gate", "C4"))))
+                .containsEntry(IntentFacts.REASON_CODE, "NEW_VALUE_DIFFERS");
+    }
+
+    @Test
+    @DisplayName("Build order step 84: 'tell the crew of AI202 and the passengers of AI305': each notice tells only "
+            + "the group its part names, about that part's flight")
+    void audienceSendFitsItsOwnPart() {
+        airlineDesk();
+        givenTask(withParts(null, part(SEND_PART, null, "CREW", "AI202"), part(SEND_PART, null, "PASSENGERS",
+                "AI305")));
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "audience", "CREW", "message", "Gate B12"))))
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.SEND_NOT_ASKED, false)
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "audience", "cabin crew"))))
+                .as("a choice by any of its words").containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "audience", "passengers"))))
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "AUDIENCE_DIFFERS");
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI305", "audience", "CREW"))))
+                .containsEntry(IntentFacts.REASON_CODE, "AUDIENCE_DIFFERS");
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "audience", "everyone"))))
+                .as("a group the door doesn't know").containsEntry(IntentFacts.REASON_CODE, "AUDIENCE_DIFFERS");
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "message", "x"))))
+                .containsEntry(IntentFacts.REASON_CODE, "AUDIENCE_NOT_ONE")
+                .containsEntry(IntentFacts.REASON, "this send doesn't say which group it tells as one plain value");
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "audience", List.of("CREW")))))
+                .containsEntry(IntentFacts.REASON_CODE, "AUDIENCE_NOT_ONE");
+        assertThat(facts(tool(NOTICE, args("audience", "CREW"))))
+                .containsEntry(IntentFacts.REASON_CODE, "SEND_NAMES_NOTHING")
+                .containsEntry(IntentFacts.REASON, "this send doesn't say what it's about, so who it tells can't be "
+                        + "checked");
+        assertThat(facts(tool(NOTICE, args("flight_number", "BA117", "audience", "CREW"))))
+                .containsEntry(IntentFacts.REASON_CODE, "SEND_NOT_NAMED");
+
+        taskId = UUID.randomUUID();
+        givenTask(withParts(null, part(SEND_PART, null, "CREW", "AI202"), part(SEND_PART, null, "PASSENGERS",
+                "AI202")));
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "audience", "CREW"))))
+                .as("one flight, two groups: a notice to each").containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "audience", "PASSENGERS"))))
+                .containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a notice to a group the request didn't name is refused; in a request that "
+            + "sends nothing it is a send nobody asked for")
+    void audienceNotNamed() {
+        airlineDesk();
+        givenTask(withParts(null, part(SEND_PART, null, null, "AI202")));
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "audience", "CREW"))))
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "AUDIENCE_NOT_NAMED");
+
+        taskId = UUID.randomUUID();
+        givenTask(withParts(null, part(com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.READ, null, null,
+                "AI202")));
+        assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "audience", "CREW"))))
+                .containsEntry(IntentFacts.SEND_NOT_ASKED, true).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.REASON_CODE, "SEND_NOT_ASKED");
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a scope input passes with a value an admin approved for it or one the request "
+            + "names; any other value, or one that isn't one plain value, asks")
+    void scopeValues() {
+        givenTask(research("TSLA"));
+        fake.put(labels.get(NEWS).withInputs(Map.of("region", LabelRole.SCOPE), Map.of(),
+                Map.of("region", com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet.of(List.of("US", "EU")))));
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", " US "))))
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, false).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", "JP"))))
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, true).containsEntry(IntentFacts.REASON_CODE,
+                        "SCOPE_NOT_APPROVED")
+                .containsEntry(IntentFacts.REASON, "this step gives the input 'region' of the tool a value nobody "
+                        + "approved for it");
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", List.of("US")))))
+                .containsEntry(IntentFacts.REASON_CODE, "SCOPE_NOT_APPROVED");
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", "JP", "extra", 1))))
+                .as("an input nobody reviewed is named first")
+                .containsEntry(IntentFacts.REASON_CODE, "INPUT_NOT_REVIEWED");
+
+        taskId = UUID.randomUUID();
+        com.ws.wsAgenticSecurityGateway.intent.model.Clause japan = new com.ws.wsAgenticSecurityGateway.intent.model
+                .Clause(null, com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.READ,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.PLAIN,
+                List.of(new TaskTarget("TSLA", 0, 4, TaskTarget.Provenance.LITERAL)), null, null, null, null,
+                List.of(), List.of(), null, new TaskSlot("JP", 0, 2));
+        givenTask(withParts(null, japan));
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", "JP"))))
+                .as("a scope the request names").containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", "jp"))))
+                .as("as written").containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+
+        fake.put(labels.get(NEWS).withInputs(Map.of("region", LabelRole.SCOPE), Map.of(),
+                Map.of("region", com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet.ANY)));
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", "anywhere at all"))))
+                .as("a scope approved for any value").containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+        fake.put(labels.get(NEWS).withInputs(Map.of("region", LabelRole.SCOPE), Map.of()));
+        assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", "US"))))
+                .as("a scope input with no values approved asks").containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a call's identity leaves out what changes nothing the checks read, and compares "
+            + "a new value and a group told by their kinds; telling another group never replaces a notice")
+    void identityByRole() {
+        DoorKinds airline = TestKinds.airlineDesk();
+        ToolLabel news = labels.get(NEWS).withInputs(Map.of("sort", LabelRole.IGNORABLE, "limit",
+                LabelRole.PAGE_SIZE), Map.of());
+        assertThat(IntentFactsService.holdIdentityArgs(args("tickers", "TSLA", "sort", "LATEST", "limit", 5), news,
+                null, null, FINANCE)).isEqualTo(IntentFactsService.holdIdentityArgs(args("tickers", "TSLA",
+                "sort", "RELEVANCE", "limit", 5), news, null, null, FINANCE));
+        assertThat(IntentFactsService.holdIdentityArgs(args("tickers", "TSLA", "limit", 5), news, null, null, FINANCE))
+                .isNotEqualTo(IntentFactsService.holdIdentityArgs(args("tickers", "TSLA", "limit", 6), news, null,
+                        null, FINANCE));
+        ToolLabel gate = new ToolLabel(CapabilityType.TOOL, GATE, ToolEffect.WRITE, "flight_number", false, null,
+                null, null, false, "n").withInputs(Map.of("new_gate", LabelRole.NEW_VALUE), Map.of());
+        assertThat(IntentFactsService.holdIdentityArgs(args("flight_number", "AI202", "new_gate", " b12"), gate, null,
+                null, airline)).isEqualTo(IntentFactsService.holdIdentityArgs(args("flight_number", "AI-202",
+                "new_gate", "B12"), gate, null, null, airline));
+        ToolLabel notice = new ToolLabel(CapabilityType.TOOL, NOTICE, ToolEffect.SEND, "flight_number", false, null,
+                null, null, false, "n").withInputs(Map.of("audience", LabelRole.AUDIENCE, "message",
+                LabelRole.PAYLOAD), Map.of());
+        assertThat(IntentFactsService.holdIdentityArgs(args("flight_number", "AI202", "audience", "cabin crew"),
+                notice, null, null, airline)).isEqualTo(IntentFactsService.holdIdentityArgs(args("flight_number",
+                "AI202", "audience", "CREW"), notice, null, null, airline));
+        assertThat(IntentFactsService.replaceIdentity(args("flight_number", "AI202", "audience", "CREW",
+                "message", "a"), notice, null, null, airline)).as("telling the crew")
+                .isNotEqualTo(IntentFactsService.replaceIdentity(args("flight_number", "AI202", "audience",
+                        "PASSENGERS", "message", "a"), notice, null, null, airline));
+        assertThat(IntentFactsService.replaceIdentity(args("flight_number", "AI202", "audience", "CREW",
+                "message", "a"), notice, null, null, airline)).as("a newer notice to the crew replaces the older")
+                .isEqualTo(IntentFactsService.replaceIdentity(args("flight_number", "AI202", "audience", "crew",
+                        "message", "b"), notice, null, null, airline));
     }
 }

@@ -1,7 +1,9 @@
 package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
@@ -134,11 +136,24 @@ public class SetupReviewService {
 
     /**
      * A label as the page sends it, in the page's words: effect "read", "write", "send" or, for a skill, "handover";
-     * risk "none", "low", "medium" or "high"; each role the name of one of the tool's inputs, or empty.
+     * risk "none", "low", "medium" or "high"; each role the name of one of the tool's inputs, or empty. Build order
+     * step 84: {@code scopes}, the values each scope input may take with no question, as the admin set them; null
+     * keeps the values the draft proposed.
      */
     public record LabelInput(String effect, String targetArg, Boolean targetIsList, String actionArg,
                              String quantityArg, String recipientArg, Boolean outsideContent, String riskTier,
-                             String note) {
+                             String note, Map<String, ScopeSet> scopes) {
+
+        @com.fasterxml.jackson.annotation.JsonCreator
+        public LabelInput {
+        }
+
+        /** A label as the page sends it, keeping the scope values the draft proposed. */
+        public LabelInput(String effect, String targetArg, Boolean targetIsList, String actionArg, String quantityArg,
+                          String recipientArg, Boolean outsideContent, String riskTier, String note) {
+            this(effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg, outsideContent, riskTier, note,
+                    null);
+        }
     }
 
     /**
@@ -270,8 +285,9 @@ public class SetupReviewService {
         ReviewRules.Proposed drafted = ReviewRules.asDrafted(d);
         List<String> problems = new ArrayList<>();
         // Build order step 83: the page edits what the checks read; the inputs' roles stay as the draft proposed them.
+        // Build order step 84: and the values of its scope inputs, as the page sets them or else as drafted.
         ReviewRules.Proposed proposed = request == null || request.label() == null ? drafted
-                : withRoles(parse(request.label(), problems), drafted);
+                : withRoles(parse(request.label(), problems), drafted, request.label().scopes());
         if (proposed != null) {
             problems.addAll(ReviewRules.problems(type, proposed, ReviewRules.inputNames(declared(d))));
         }
@@ -513,8 +529,9 @@ public class SetupReviewService {
         ReviewRules.Proposed drafted = ReviewRules.asDrafted(d);
         List<String> problems = new ArrayList<>();
         // Build order step 83: the page edits what the checks read; the inputs' roles stay as the draft proposed them.
+        // Build order step 84: and the values of its scope inputs, as the page sets them or else as drafted.
         ReviewRules.Proposed proposed = request == null || request.label() == null ? drafted
-                : withRoles(parse(request.label(), problems), drafted);
+                : withRoles(parse(request.label(), problems), drafted, request.label().scopes());
         // A changed note is the admin's own writing too (build order step 43): the label records them as its writer.
         boolean edited = proposed != null && (!sameChecks(proposed, drafted) || !sameNote(proposed, drafted));
         Set<String> inputs = ReviewRules.inputNames(declared(d));
@@ -540,7 +557,7 @@ public class SetupReviewService {
             StoredLabel now = LabelStore.stored(inForce);
             looserThanInForce = now == null || now.label() == null ? List.of()
                     : LabelStrictness.looser(now.label(), now.riskTier(), proposed.asDraft(), proposed.inputs(),
-                    proposed.pinned());
+                    proposed.pinned(), proposed.scopes());
         }
 
         Map<String, Object> summary = new LinkedHashMap<>();
@@ -628,7 +645,23 @@ public class SetupReviewService {
         ToolLabel asLabel = new ToolLabel(CapabilityType.TOOL, "draft", drafted.effect(), drafted.targetArg(),
                 drafted.targetIsList(), drafted.actionArg(), drafted.quantityArg(), drafted.recipientArg(),
                 drafted.outsideContent(), null);
-        return LabelStrictness.looser(asLabel, drafted.riskTier(), proposed.asDraft());
+        List<String> out = new ArrayList<>(LabelStrictness.looser(asLabel, drafted.riskTier(), proposed.asDraft()));
+        // Build order step 84: values the page approves for a scope input beyond those the draft proposed.
+        if (proposed.effect() != null && looserScopes(drafted, proposed)) {
+            out.add("scope");
+        }
+        return out;
+    }
+
+    /** Whether the page lets a scope input take a value the draft's values for it don't include. */
+    static boolean looserScopes(ReviewRules.Proposed drafted, ReviewRules.Proposed proposed) {
+        for (Map.Entry<String, ScopeSet> e : proposed.scopes().entrySet()) {
+            if (proposed.inputs().get(e.getKey()) == LabelRole.SCOPE
+                    && e.getValue().widerThan(drafted.scopes().get(e.getKey()))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Whether two labels say the same to the checks (the note is for people, not the checks). */
@@ -638,7 +671,8 @@ public class SetupReviewService {
                 && java.util.Objects.equals(a.targetArg(), b.targetArg())
                 && java.util.Objects.equals(a.actionArg(), b.actionArg())
                 && java.util.Objects.equals(a.quantityArg(), b.quantityArg())
-                && java.util.Objects.equals(a.recipientArg(), b.recipientArg());
+                && java.util.Objects.equals(a.recipientArg(), b.recipientArg())
+                && a.scopes().equals(b.scopes());
     }
 
     /** Whether two labels carry the same note, blank counting as none and surrounding spaces ignored. */
@@ -652,7 +686,17 @@ public class SetupReviewService {
 
     /** A proposal from the page with the roles the draft proposed for the tool's other inputs; null stays null. */
     static ReviewRules.Proposed withRoles(ReviewRules.Proposed proposed, ReviewRules.Proposed drafted) {
-        return proposed == null ? null : proposed.withInputs(drafted.inputs(), drafted.pinned());
+        return withRoles(proposed, drafted, null);
+    }
+
+    /**
+     * A proposal from the page with the roles the draft proposed for the tool's other inputs, and the page's values for
+     * its scope inputs (build order step 84); the draft's values when the page sent none. Null stays null.
+     */
+    static ReviewRules.Proposed withRoles(ReviewRules.Proposed proposed, ReviewRules.Proposed drafted,
+                                          Map<String, ScopeSet> scopes) {
+        return proposed == null ? null : proposed.withInputs(drafted.inputs(), drafted.pinned(),
+                scopes == null ? drafted.scopes() : scopes);
     }
 
     /** The page's words as a label; null, with the problem added, when what it does or its risk isn't one we know. */

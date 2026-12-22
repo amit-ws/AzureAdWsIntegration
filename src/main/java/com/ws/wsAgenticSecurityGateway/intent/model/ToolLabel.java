@@ -21,7 +21,10 @@ import java.util.TreeMap;
  *
  * <p>Since build order step 83 a label also says what each of the tool's other inputs is for ({@link #inputs}): a
  * call that gives a value to an input the label doesn't understand waits for the person, and a value its label doesn't
- * allow is refused ({@link #uncovered}, {@link #notAllowed}).
+ * allow is refused ({@link #uncovered}, {@link #notAllowed}). Since build order step 84 the roles drive the checks: a
+ * change's new value is checked with its own target, a send to an audience (a group its server picks for a target,
+ * such as a flight's crew) with its target and the audience word the person typed, and a scope input passes only with
+ * a value an admin approved for it ({@link #scopes}) or one the request named.
  *
  * <p>Labels are loaded and checked by {@code ToolLabelCatalog}; this record itself does no checking, so it can also
  * be built directly in tests.
@@ -40,6 +43,9 @@ import java.util.TreeMap;
  * @param inputs        what each other input is for, by input name (build order step 83); the inputs above are left
  *                      out, since their checks say what they are for
  * @param pinned        for each {@link LabelRole#PINNED} input, the one value a call may give it
+ * @param scopes        for each {@link LabelRole#SCOPE} input, the values a call may give it with no question (build
+ *                      order step 84); a scope input with none asks whenever a call gives it a value the request
+ *                      didn't name
  */
 public record ToolLabel(
         CapabilityType type,
@@ -53,11 +59,13 @@ public record ToolLabel(
         boolean outsideContent,
         String note,
         Map<String, LabelRole> inputs,
-        Map<String, String> pinned) {
+        Map<String, String> pinned,
+        Map<String, ScopeSet> scopes) {
 
     /**
      * Keeps the roles in input-name order, without the inputs the label's own checks read (their checks say what they
-     * are for), blank names or missing roles; a fixed value only for an input whose role is {@link LabelRole#PINNED}.
+     * are for), blank names or missing roles; a fixed value only for an input whose role is {@link LabelRole#PINNED};
+     * approved values only for an input whose role is {@link LabelRole#SCOPE}, and only a set that allows a value.
      */
     public ToolLabel {
         List<String> checks = checkedOf(targetArg, sideArg, quantityArg, recipientArg);
@@ -77,21 +85,44 @@ public record ToolLabel(
                 }
             });
         }
+        TreeMap<String, ScopeSet> sets = new TreeMap<>();
+        if (scopes != null) {
+            scopes.forEach((input, set) -> {
+                if (set != null && !set.empty() && roles.get(input) == LabelRole.SCOPE) {
+                    sets.put(input, set);
+                }
+            });
+        }
         inputs = Collections.unmodifiableMap(roles);
         pinned = Collections.unmodifiableMap(fixed);
+        scopes = Collections.unmodifiableMap(sets);
+    }
+
+    /** A label with these roles and fixed values, and no approved values for its scope inputs. */
+    public ToolLabel(CapabilityType type, String name, ToolEffect effect, String targetArg, boolean targetIsList,
+                     String actionArg, String quantityArg, String recipientArg, boolean outsideContent, String note,
+                     Map<String, LabelRole> inputs, Map<String, String> pinned) {
+        this(type, name, effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg, outsideContent, note,
+                inputs, pinned, Map.of());
     }
 
     /** A label that says nothing about the tool's other inputs. */
     public ToolLabel(CapabilityType type, String name, ToolEffect effect, String targetArg, boolean targetIsList,
                      String actionArg, String quantityArg, String recipientArg, boolean outsideContent, String note) {
         this(type, name, effect, targetArg, targetIsList, actionArg, quantityArg, recipientArg, outsideContent, note,
-                Map.of(), Map.of());
+                Map.of(), Map.of(), Map.of());
     }
 
-    /** This label with these roles for its other inputs. */
+    /** This label with these roles for its other inputs, and no approved values for its scope inputs. */
     public ToolLabel withInputs(Map<String, LabelRole> roles, Map<String, String> fixed) {
+        return withInputs(roles, fixed, Map.of());
+    }
+
+    /** This label with these roles for its other inputs and these approved values for its scope inputs. */
+    public ToolLabel withInputs(Map<String, LabelRole> roles, Map<String, String> fixed,
+                                Map<String, ScopeSet> sets) {
         return new ToolLabel(type, name, effect, targetArg, targetIsList, sideArg, quantityArg, recipientArg,
-                outsideContent, note, roles, fixed);
+                outsideContent, note, roles, fixed, sets);
     }
 
     /**
@@ -119,11 +150,23 @@ public record ToolLabel(
 
     /**
      * The inputs this call gives a value that the label doesn't understand (build order step 83, rule 45), in name
-     * order: an input the label says nothing about, or one whose role no check reads yet (see {@link LabelRole}). An
-     * input the call leaves out, or gives null, never counts: a tool that gains an optional input keeps working for
-     * the calls that don't use it.
+     * order, as {@link #uncovered(Map, Collection)} reads them for a request that names no scope.
      */
     public List<String> uncovered(Map<String, Object> arguments) {
+        return uncovered(arguments, List.of());
+    }
+
+    /**
+     * The inputs this call gives a value that the label doesn't understand (build order step 83, rule 45), in name
+     * order: an input the label says nothing about, or one whose role no check reads (see {@link LabelRole}). An input
+     * the call leaves out, or gives null, never counts: a tool that gains an optional input keeps working for the calls
+     * that don't use it. Since build order step 84 a new value is read with its target by a change, and an audience
+     * with its target by a send; a scope input is understood only with a value an admin approved for it ({@link
+     * #scopes}) or one of the scopes the request named, as written.
+     *
+     * @param named the scopes the request named, as the person wrote them
+     */
+    public List<String> uncovered(Map<String, Object> arguments, Collection<String> named) {
         List<String> checks = labelledArguments();
         List<String> out = new ArrayList<>();
         for (String input : given(arguments)) {
@@ -131,11 +174,89 @@ public record ToolLabel(
                 continue;
             }
             LabelRole role = inputs.get(input);
-            if (role == null || !(role.understoodAlone() || role == LabelRole.PINNED || role == LabelRole.FORBIDDEN)) {
+            boolean understood = role != null && (role.understoodAlone() || role == LabelRole.PINNED
+                    || role == LabelRole.FORBIDDEN || readsWithTarget(role)
+                    || role == LabelRole.SCOPE && scopeAllows(input, arguments.get(input), named));
+            if (!understood) {
                 out.add(input);
             }
         }
         return List.copyOf(out);
+    }
+
+    /**
+     * Whether a check reads an input of this role with the call's target (build order step 84): a new value, by a
+     * change that names what it acts on; an audience, by a send that names it.
+     */
+    public boolean readsWithTarget(LabelRole role) {
+        return targetArg != null && (role == LabelRole.NEW_VALUE && effect == ToolEffect.WRITE
+                || role == LabelRole.AUDIENCE && effect == ToolEffect.SEND);
+    }
+
+    /**
+     * Whether a scope input may take this value with no question (build order step 84): one plain value that is one an
+     * admin approved for it, or one of the scopes the request named, as written and trimmed.
+     */
+    public boolean scopeAllows(String input, Object value, Collection<String> named) {
+        if (value == null || value instanceof Map<?, ?> || value instanceof Collection<?>
+                || value instanceof Object[]) {
+            return false;
+        }
+        String v = plainText(value);
+        if (v.isEmpty()) {
+            return false;
+        }
+        ScopeSet set = scopes.get(input);
+        if (set != null && set.allows(v)) {
+            return true;
+        }
+        if (named != null) {
+            for (String n : named) {
+                if (n != null && n.strip().equals(v)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The scope inputs this call gives a value no admin approved for it and the request didn't name (build order step
+     * 84), in name order: the uncovered inputs that set a scope, so a card can say why it asks.
+     */
+    public List<String> outsideScope(Map<String, Object> arguments, Collection<String> named) {
+        List<String> out = new ArrayList<>();
+        for (String input : uncovered(arguments, named)) {
+            if (inputs.get(input) == LabelRole.SCOPE) {
+                out.add(input);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /** The inputs the label gives this role, in name order. */
+    public List<String> inputsWith(LabelRole role) {
+        List<String> out = new ArrayList<>();
+        inputs.forEach((input, r) -> {
+            if (r == role) {
+                out.add(input);
+            }
+        });
+        return List.copyOf(out);
+    }
+
+    /** The value this call gives an input, as trimmed text; empty when it gives none or not one plain value. */
+    public static Optional<String> plainValue(Map<String, Object> arguments, String input) {
+        if (input == null || arguments == null) {
+            return Optional.empty();
+        }
+        Object value = arguments.get(input);
+        if (value == null || value instanceof Map<?, ?> || value instanceof Collection<?>
+                || value instanceof Object[]) {
+            return Optional.empty();
+        }
+        String s = plainText(value);
+        return s.isEmpty() ? Optional.empty() : Optional.of(s);
     }
 
     /**

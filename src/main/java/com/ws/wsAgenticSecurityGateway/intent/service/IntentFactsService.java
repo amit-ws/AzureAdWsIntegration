@@ -792,7 +792,8 @@ public class IntentFactsService {
                         boolean changeInReadOnly, boolean changeNotConfirmed, boolean anySend,
                         ValueScan.Result scan, boolean unlabelledValue, String loopKey, boolean marksOutsideContent,
                         MessageScanner.Result carried, Clause.Mood mood, boolean pastedValue,
-                        List<String> uncovered, List<String> notAllowed) {
+                        List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
+                        List<String> unasked) {
     }
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
@@ -850,14 +851,42 @@ public class IntentFactsService {
         // understand asks the person, and a value its label doesn't allow is refused. A broken label's roles can't be
         // trusted, and an unreviewed tool is asked about as a whole.
         boolean rolesApply = label != null && !broken && type == CapabilityType.TOOL;
-        List<String> uncovered = rolesApply ? label.uncovered(hop.arguments()) : List.of();
+        // Build order step 84: a scope input passes with a value an admin approved for it, or one of the scopes the
+        // request named; and a change setting a value its part of the request doesn't give asks the person too.
+        Set<String> scopes = rolesApply ? namedScopes(spec) : Set.of();
+        List<String> outsideScope = rolesApply ? label.outsideScope(hop.arguments(), scopes) : List.of();
+        List<String> unasked = rolesApply ? off.unasked() : List.of();
+        List<String> uncovered = List.of();
+        if (rolesApply) {
+            java.util.TreeSet<String> all = new java.util.TreeSet<>(label.uncovered(hop.arguments(), scopes));
+            all.addAll(unasked);
+            uncovered = List.copyOf(all);
+        }
         List<String> notAllowed = rolesApply ? label.notAllowed(hop.arguments()) : List.of();
         return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
                 sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ,
                 changes && spec.mode() == TaskMode.WRITE, sends, scan, unknownTool && scan.flagged(),
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
                 readByKind || unlabelled || label.outsideContent(), carried, mood, pastedValue, uncovered,
-                notAllowed);
+                notAllowed, outsideScope, unasked);
+    }
+
+    /**
+     * Build order step 84: the scopes the request's parts name ("this quarter"), as the person wrote them, trimmed: a
+     * scope input may take one of them with no question.
+     */
+    static Set<String> namedScopes(TaskSpec spec) {
+        Set<String> out = new LinkedHashSet<>();
+        if (spec == null || spec.clauses() == null) {
+            return out;
+        }
+        for (Clause c : spec.clauses()) {
+            if (c != null && c.polarity() == Clause.Polarity.DO && c.scope() != null && c.scope().value() != null
+                    && !c.scope().value().isBlank()) {
+                out.add(c.scope().value().strip());
+            }
+        }
+        return out;
     }
 
     /**
@@ -1024,7 +1053,8 @@ public class IntentFactsService {
         Reason reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.carried(), s.unlabelledValue(), s.scan(), s.changeInReadOnly(), s.changeNotConfirmed(),
-                s.anySend(), addWhy, budgetReached, s.mood(), s.uncovered(), s.notAllowed()), words);
+                s.anySend(), addWhy, budgetReached, s.mood(), s.uncovered(), s.notAllowed(), s.outsideScope(),
+                s.unasked()), words);
         putReason(facts, notReadWhy(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
@@ -1094,7 +1124,7 @@ public class IntentFactsService {
      * Off task and why, or the values a read reaches that the request doesn't name, which the person may add (build
      * order step 69), by their key in the door's kind with how the kind shows each.
      */
-    record OffTask(boolean off, Reason why, Map<String, String> toAdd, boolean earlier) {
+    record OffTask(boolean off, Reason why, Map<String, String> toAdd, boolean earlier, List<String> unasked) {
         static final OffTask ON = new OffTask(false, null, Map.of(), false);
         /**
          * Build order step 75: on task with values the person named only in an earlier message of the conversation,
@@ -1104,13 +1134,26 @@ public class IntentFactsService {
 
         /** A step off task offers nothing to add: a request is never widened for a step that is refused. */
         OffTask {
-            if (off && ((toAdd != null && !toAdd.isEmpty()) || earlier)) {
+            unasked = unasked == null ? List.of() : List.copyOf(unasked);
+            if (off && ((toAdd != null && !toAdd.isEmpty()) || earlier || !unasked.isEmpty())) {
                 throw new IllegalArgumentException("A step off task offers no values to add");
             }
         }
 
+        OffTask(boolean off, Reason why, Map<String, String> toAdd, boolean earlier) {
+            this(off, why, toAdd, earlier, List.of());
+        }
+
         OffTask(boolean off, Reason why, Map<String, String> toAdd) {
             this(off, why, toAdd, false);
+        }
+
+        /**
+         * Build order step 84: this step, on task, with the inputs whose value its part of the request doesn't give
+         * (a change's new value), which the person confirms first.
+         */
+        OffTask withUnasked(List<String> inputs) {
+            return new OffTask(off, why, toAdd, earlier, inputs);
         }
 
         static OffTask off(Reason why) {
@@ -1202,31 +1245,23 @@ public class IntentFactsService {
                 if (!unnamed.isEmpty() && !fromEarlier) {
                     return OffTask.off(unnamedReason(effect, unnamed, named, words));
                 }
-                if (spec.direction() != null && label.sideArg() != null) {
-                    String want = spec.direction().value();
-                    if (notOnePlainValue(args, label.sideArg())) {
-                        return OffTask.off(words.reason(ReasonCode.NOT_ONE_VALUE, fills("asked", want)));
-                    }
-                    Optional<String> way = label.action(args);
-                    if (way.isEmpty() || !way.get().equalsIgnoreCase(want)) {
-                        return OffTask.off(words.reason(ReasonCode.DIRECTION_DIFFERS,
-                                fills("found", directionText(way, kinds, words), "asked", want)));
-                    }
-                }
-                if (spec.quantity() != null && label.quantityArg() != null) {
-                    if (notOnePlainValue(args, label.quantityArg())) {
-                        return OffTask.off(words.reason(ReasonCode.NOT_ONE_VALUE,
-                                fills("asked", spec.quantity().value())));
-                    }
-                    Optional<String> quantity = label.quantity(args);
-                    if (!kinds.same(DoorKinds.QUANTITY, quantity.orElse(null), spec.quantity().value())) {
-                        return OffTask.off(words.reason(ReasonCode.QUANTITY_DIFFERS,
-                                fills("found", quantityText(quantity, kinds), "asked", spec.quantity().value())));
-                    }
-                }
-                return fromEarlier ? OffTask.EARLIER : OffTask.ON;
+                // Build order step 84: the change must fit one part of the request, its targets, way, size and new
+                // value all from that part.
+                return changeFits(label, args, mine(called, named), spec, words, kinds,
+                        fromEarlier ? OffTask.EARLIER : OffTask.ON);
             }
             case SEND -> {
+                if (label.recipientArg() == null) {
+                    // Build order step 84: a send to a group its server picks for what it is about.
+                    if (called.isEmpty()) {
+                        return OffTask.off(words.reason(ReasonCode.SEND_NAMES_NOTHING));
+                    }
+                    if (!unnamed.isEmpty() && !fromEarlier) {
+                        return OffTask.off(unnamedReason(effect, unnamed, named, words));
+                    }
+                    return audienceFits(label, args, mine(called, named), spec, words, kinds,
+                            fromEarlier ? OffTask.EARLIER : OffTask.ON);
+                }
                 if (notOnePlainValue(args, label.recipientArg())) {
                     return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_ONE));
                 }
@@ -1244,6 +1279,233 @@ public class IntentFactsService {
                 return OffTask.ON;
             }
         }
+    }
+
+    /**
+     * The step's values that the request names (build order step 84), by key with how the door's kind shows each, in
+     * the step's order.
+     */
+    static Map<String, String> mine(Map<String, String> called, Map<String, String> named) {
+        Map<String, String> out = new LinkedHashMap<>(called);
+        out.keySet().retainAll(named.keySet());
+        return out;
+    }
+
+    /** The parts of a request asked to be done, asked on a condition or only asked about, that have this effect. */
+    private static List<Clause> doParts(TaskSpec spec, Clause.Effect effect) {
+        List<Clause> out = new ArrayList<>();
+        if (spec == null || spec.clauses() == null) {
+            return out;
+        }
+        for (Clause c : spec.clauses()) {
+            if (c != null && c.effect() == effect && c.polarity() == Clause.Polarity.DO) {
+                out.add(c);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Build order step 84: whether a part holds every value a step names: a part naming no value holds any; otherwise
+     * each of the step's values is one of the part's, by key. A value of the part the door's kind no longer reads
+     * matches nothing.
+     */
+    static boolean holds(Clause part, Map<String, String> mine, DoorKinds kinds) {
+        if (part.targets() == null || part.targets().isEmpty()) {
+            return true;
+        }
+        Set<String> keys = new LinkedHashSet<>();
+        for (TaskTarget t : part.targets()) {
+            String key = t != null && t.value() != null ? kinds.key(DoorKinds.TARGET, t.value()) : null;
+            if (key != null) {
+                keys.add(key);
+            }
+        }
+        return keys.containsAll(mine.keySet());
+    }
+
+    /** One part's verdict on a change: why it differs (null when it fits), and the inputs it gives no value for. */
+    private record PartFit(Reason why, List<String> unasked) {
+    }
+
+    /**
+     * Build order step 84: whether a change fits one part of the request: a part asked to be done, asked on a condition
+     * or only asked about (how it was asked decides later whether the person is asked first) that holds every value the
+     * step names, and whose way, size and new value for each of them are the step's. A part that fits outright wins
+     * over one that gives no new value for the step, which the person confirms. With no part holding the step's values
+     * together it is refused; with each part that does differing, the first one says why. A request that asks for no
+     * change, only asks about one, is judged by its other checks, as a read.
+     */
+    static OffTask changeFits(ToolLabel label, Map<String, Object> args, Map<String, String> mine, TaskSpec spec,
+                              Wording words, DoorKinds kinds, OffTask fits) {
+        List<Clause> parts = doParts(spec, Clause.Effect.CHANGE);
+        if (parts.stream().noneMatch(Clause::asked)) {
+            return fits; // a request that only asks about a change is a read: whether it asks first is decided later
+        }
+        PartFit asking = null;
+        Reason first = null;
+        boolean anyHolds = false;
+        for (Clause part : parts) {
+            if (!holds(part, mine, kinds)) {
+                continue;
+            }
+            anyHolds = true;
+            PartFit f = changeFitsPart(part, label, args, mine, words, kinds);
+            if (f.why() == null && f.unasked().isEmpty()) {
+                return fits;
+            }
+            if (f.why() == null && asking == null) {
+                asking = f;
+            }
+            if (f.why() != null && first == null) {
+                first = f.why();
+            }
+        }
+        if (asking != null) {
+            return fits.withUnasked(asking.unasked());
+        }
+        if (!anyHolds) {
+            return OffTask.off(words.reason(ReasonCode.PARTS_DIFFER, fills("found", listed(mine, words))));
+        }
+        return OffTask.off(first);
+    }
+
+    /** Whether a change fits this one part: its way, its size, and the value it sets for each of the step's values. */
+    private static PartFit changeFitsPart(Clause part, ToolLabel label, Map<String, Object> args,
+                                          Map<String, String> mine, Wording words, DoorKinds kinds) {
+        if (part.direction() != null && part.direction().value() != null && label.sideArg() != null) {
+            String want = part.direction().value();
+            if (notOnePlainValue(args, label.sideArg())) {
+                return new PartFit(words.reason(ReasonCode.NOT_ONE_VALUE, fills("asked", want)), List.of());
+            }
+            Optional<String> way = label.action(args);
+            if (way.isEmpty() || !way.get().equalsIgnoreCase(want)) {
+                return new PartFit(words.reason(ReasonCode.DIRECTION_DIFFERS,
+                        fills("found", directionText(way, kinds, words), "asked", want)), List.of());
+            }
+        }
+        if (part.quantity() != null && part.quantity().value() != null && label.quantityArg() != null) {
+            if (notOnePlainValue(args, label.quantityArg())) {
+                return new PartFit(words.reason(ReasonCode.NOT_ONE_VALUE,
+                        fills("asked", part.quantity().value())), List.of());
+            }
+            Optional<String> quantity = label.quantity(args);
+            if (!kinds.same(DoorKinds.QUANTITY, quantity.orElse(null), part.quantity().value())) {
+                return new PartFit(words.reason(ReasonCode.QUANTITY_DIFFERS,
+                        fills("found", quantityText(quantity, kinds), "asked", part.quantity().value())), List.of());
+            }
+        }
+        List<String> unasked = new ArrayList<>();
+        if (!label.readsWithTarget(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.NEW_VALUE)) {
+            return new PartFit(null, unasked);
+        }
+        for (String input : label.inputsWith(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.NEW_VALUE)) {
+            if (args.get(input) == null) {
+                continue; // left out: the step sets nothing there
+            }
+            Optional<String> given = ToolLabel.plainValue(args, input);
+            boolean each = !mine.isEmpty();
+            for (String key : mine.keySet()) {
+                Clause.NewValue asked = newValueFor(part, key, kinds);
+                if (asked == null) {
+                    each = false;
+                    continue;
+                }
+                if (given.isEmpty()) {
+                    return new PartFit(words.reason(ReasonCode.NOT_ONE_VALUE, fills("asked", asked.value())),
+                            List.of());
+                }
+                if (!kinds.same(DoorKinds.NEW_VALUE, asked.value(), given.get())) {
+                    return new PartFit(words.reason(ReasonCode.NEW_VALUE_DIFFERS,
+                            fills("found", valueShown(kinds, DoorKinds.NEW_VALUE, given.get()), "asked",
+                                    asked.value())), List.of());
+                }
+            }
+            if (!each) {
+                unasked.add(input); // the part says nothing it sets for one of the step's values: the person confirms
+            }
+        }
+        return new PartFit(null, List.copyOf(unasked));
+    }
+
+    /** The new value a part asks for the value with this key, or null when it asks for none. */
+    private static Clause.NewValue newValueFor(Clause part, String key, DoorKinds kinds) {
+        if (part.newValues() == null) {
+            return null;
+        }
+        for (Clause.NewValue v : part.newValues()) {
+            if (v != null && v.target() != null && v.value() != null
+                    && key.equals(kinds.key(DoorKinds.TARGET, v.target()))) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Build order step 84: whether a send to a group its server picks fits one part of the request: a part that holds
+     * every value the step names and names the group the step tells, compared by the door's kind for who is told. Each
+     * input naming the group must give it as one plain value. With no part holding the step's values together it is
+     * refused, and so it is when the parts that do name no group, or another one. A request that asks for no send at
+     * all is left to the rule for a send nobody asked for.
+     */
+    static OffTask audienceFits(ToolLabel label, Map<String, Object> args, Map<String, String> mine, TaskSpec spec,
+                                Wording words, DoorKinds kinds, OffTask fits) {
+        List<String> inputs = label.inputsWith(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.AUDIENCE);
+        if (inputs.isEmpty()) {
+            return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_NAMED));
+        }
+        List<String> told = new ArrayList<>();
+        for (String input : inputs) {
+            Optional<String> given = ToolLabel.plainValue(args, input);
+            if (given.isEmpty()) {
+                return OffTask.off(words.reason(ReasonCode.AUDIENCE_NOT_ONE));
+            }
+            told.add(given.get());
+        }
+        String found = valueShown(kinds, DoorKinds.AUDIENCE, told.get(0));
+        List<Clause> parts = doParts(spec, Clause.Effect.SEND);
+        if (parts.isEmpty()) {
+            return fits; // a request that sends nothing: the send is refused as not asked, by its own rule
+        }
+        Clause differs = null;
+        boolean anyHolds = false;
+        for (Clause part : parts) {
+            if (!holds(part, mine, kinds)) {
+                continue;
+            }
+            anyHolds = true;
+            if (part.audience() == null || part.audience().value() == null) {
+                continue;
+            }
+            boolean same = true;
+            for (String t : told) {
+                same &= kinds.same(DoorKinds.AUDIENCE, part.audience().value(), t);
+            }
+            if (same) {
+                return fits;
+            }
+            if (differs == null) {
+                differs = part;
+            }
+        }
+        if (!anyHolds) {
+            return OffTask.off(words.reason(ReasonCode.SEND_PARTS_DIFFER, fills("found", listed(mine, words))));
+        }
+        if (differs != null) {
+            return OffTask.off(words.reason(ReasonCode.AUDIENCE_DIFFERS,
+                    fills("found", found, "asked", differs.audience().value())));
+        }
+        return OffTask.off(words.reason(ReasonCode.AUDIENCE_NOT_NAMED, fills("found", found)));
+    }
+
+    /** The most characters of a value an assistant gave that a reason shows. */
+    static final int MOST_SHOWN = 60;
+
+    /** A value as its kind shows it, else as given, trimmed and cut to {@link #MOST_SHOWN} characters. */
+    static String valueShown(DoorKinds kinds, String role, String raw) {
+        String shown = kinds.read(role, raw).map(ValueKind.Read::shown).orElse(raw.strip());
+        return shown.length() <= MOST_SHOWN ? shown : shown.substring(0, MOST_SHOWN - 1) + "\u2026";
     }
 
     /**
@@ -1458,7 +1720,8 @@ public class IntentFactsService {
                        boolean handover, boolean unmarked, MessageScanner.Result carried,
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInReadOnly,
                        boolean changeNotConfirmed, boolean anySend, Reason addWhy, boolean budgetReached,
-                       Clause.Mood mood, List<String> uncovered, List<String> notAllowed) {
+                       Clause.Mood mood, List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
+                       List<String> unasked) {
     }
 
     /**
@@ -1544,7 +1807,18 @@ public class IntentFactsService {
             return unreviewed;
         }
         if (!w.uncovered().isEmpty()) {
-            return words.reason(ReasonCode.INPUT_NOT_REVIEWED, fills("inputs", inputNames(w.uncovered())));
+            // Build order step 84: an input nobody said what it's for first, then a scope value nobody approved, then a
+            // new value the request didn't give: each asks the person, and the card says the plainest reason.
+            List<String> roleless = new ArrayList<>(w.uncovered());
+            roleless.removeAll(w.outsideScope());
+            roleless.removeAll(w.unasked());
+            if (!roleless.isEmpty()) {
+                return words.reason(ReasonCode.INPUT_NOT_REVIEWED, fills("inputs", inputNames(roleless)));
+            }
+            if (!w.outsideScope().isEmpty()) {
+                return words.reason(ReasonCode.SCOPE_NOT_APPROVED, fills("inputs", inputNames(w.outsideScope())));
+            }
+            return words.reason(ReasonCode.NEW_VALUE_NOT_ASKED, fills("inputs", inputNames(w.unasked())));
         }
         // What the request only asked about, or asked for only on a condition (build order step 68), as its card says.
         if (w.mood() == Clause.Mood.CONDITION) {
@@ -1718,7 +1992,7 @@ public class IntentFactsService {
      * Up to three values of the door's kind for what a request is about, as that kind shows them; anything else is
      * described, never shown.
      */
-    private String listed(Map<String, String> values, Wording words) {
+    private static String listed(Map<String, String> values, Wording words) {
         List<String> shown = new ArrayList<>();
         boolean more = false;
         for (String v : values.values()) {
@@ -1961,6 +2235,23 @@ public class IntentFactsService {
                 out.put(label.recipientArg(), identity(k, DoorKinds.RECIPIENT, resolved));
             });
         }
+        // Build order step 84: an input whose value changes nothing the checks read (a format) makes no other call,
+        // so a loop that only varies it is still one call repeated; a new value and a group told compare by kind.
+        for (Map.Entry<String, com.ws.wsAgenticSecurityGateway.intent.model.LabelRole> e : label.inputs().entrySet()) {
+            String input = e.getKey();
+            if (!out.containsKey(input)) {
+                continue;
+            }
+            switch (e.getValue()) {
+                case IGNORABLE -> out.remove(input);
+                case NEW_VALUE -> ToolLabel.plainValue(source, input)
+                        .ifPresent(v -> out.put(input, identity(k, DoorKinds.NEW_VALUE, v)));
+                case AUDIENCE -> ToolLabel.plainValue(source, input)
+                        .ifPresent(v -> out.put(input, identity(k, DoorKinds.AUDIENCE, v)));
+                default -> {
+                }
+            }
+        }
         return out;
     }
 
@@ -2029,6 +2320,16 @@ public class IntentFactsService {
         out.put("targets", targets);
         out.put("recipient", to.orElse(null));
         out.put("action", label.action(all).orElse(null));
+        // Build order step 84: telling the crew and telling the passengers are two sends, never one replacing the
+        // other.
+        List<String> audience = label.inputsWith(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.AUDIENCE);
+        if (!audience.isEmpty()) {
+            List<Object> told = new ArrayList<>();
+            for (String input : audience) {
+                told.add(all.get(input));
+            }
+            out.put("audience", told);
+        }
         return out;
     }
 

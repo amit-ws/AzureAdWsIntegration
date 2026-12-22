@@ -313,6 +313,17 @@ public final class CaptureFormGenerator {
                     }
                     case "amount" -> d.notAsked.add(new CaptureForm.NotAsked("An amount", f.title(),
                             "The gateway reads amounts of money from the words itself, never from the model."));
+                    // Build order step 84: read by code from the words and tied to what they're for.
+                    case "new-value" -> d.notAsked.add(new CaptureForm.NotAsked("A new value", f.title(),
+                            kind == null ? "Its kind of value isn't in force at this door."
+                                    : !part.equals("change") ? "The gateway reads a new value only for a change."
+                                    : "The gateway reads the value a change sets from the words itself, never from the "
+                                    + "model, and ties it to what it changes."));
+                    case "audience" -> d.notAsked.add(new CaptureForm.NotAsked("Who is told", f.title(),
+                            kind == null ? "Its kind of value isn't in force at this door."
+                                    : !part.equals("send") ? "The gateway reads who is told only for a send."
+                                    : "The gateway reads the group a send tells from the words itself, never from the "
+                                    + "model, and ties it to what it is about."));
                     default -> d.notAsked.add(new CaptureForm.NotAsked(role.replace('-', ' '), f.title(),
                             "The request reader doesn't read this part yet."));
                 }

@@ -154,7 +154,8 @@ class ToolLabelTest {
             return singleTarget().withInputs(Map.of("datatype", LabelRole.IGNORABLE, "limit", LabelRole.PAGE_SIZE,
                     "range", LabelRole.SCOPE, "q", LabelRole.QUERY, "body", LabelRole.PAYLOAD, "region",
                     LabelRole.PINNED, "debug", LabelRole.FORBIDDEN, "other", LabelRole.TARGET, "set",
-                    LabelRole.NEW_VALUE, "team", LabelRole.AUDIENCE), Map.of("region", "EU"));
+                    LabelRole.NEW_VALUE, "team", LabelRole.AUDIENCE), Map.of("region", "EU"),
+                    Map.of("range", ScopeSet.of(List.of("1y", "5y"))));
         }
 
         @Test
@@ -235,6 +236,56 @@ class ToolLabelTest {
         }
 
         @Test
+        @DisplayName("Build order step 84: a scope input passes with a value approved for it or one the request named, "
+                + "as written and trimmed; any other value, or not one plain value, is outside its scope")
+        void scopes() {
+            ToolLabel l = quote();
+            assertThat(l.scopeAllows("range", " 5y ", List.of())).isTrue();
+            assertThat(l.scopeAllows("range", "10y", List.of())).isFalse();
+            assertThat(l.scopeAllows("range", "10y", List.of(" 10y"))).as("named").isTrue();
+            assertThat(l.scopeAllows("range", "5Y", List.of())).as("as written").isFalse();
+            assertThat(l.scopeAllows("range", List.of("1y"), List.of("1y"))).isFalse();
+            assertThat(l.scopeAllows("range", null, List.of())).isFalse();
+            assertThat(l.scopeAllows("range", " ", List.of(" "))).isFalse();
+            assertThat(l.outsideScope(args("symbol", "AAA", "range", "10y", "zeta", 1), List.of()))
+                    .containsExactly("range");
+            assertThat(l.uncovered(args("symbol", "AAA", "range", "10y", "zeta", 1), List.of()))
+                    .containsExactly("range", "zeta");
+            assertThat(l.outsideScope(args("symbol", "AAA", "range", "10y"), List.of("10y"))).isEmpty();
+            ToolLabel any = singleTarget().withInputs(Map.of("range", LabelRole.SCOPE), Map.of(),
+                    Map.of("range", ScopeSet.ANY));
+            assertThat(any.uncovered(args("range", "whatever"))).isEmpty();
+            assertThat(any.uncovered(args("range", Map.of("a", 1)))).containsExactly("range");
+            ToolLabel none = singleTarget().withInputs(Map.of("range", LabelRole.SCOPE), Map.of());
+            assertThat(none.uncovered(args("range", "1y"))).as("no values approved").containsExactly("range");
+        }
+
+        @Test
+        @DisplayName("Build order step 84: a new value is read with its target by a change, and a group told by a "
+                + "send; anywhere else nothing reads them")
+        void readWithTheTarget() {
+            ToolLabel change = order().withInputs(Map.of("gate", LabelRole.NEW_VALUE, "team", LabelRole.AUDIENCE),
+                    Map.of());
+            assertThat(change.readsWithTarget(LabelRole.NEW_VALUE)).isTrue();
+            assertThat(change.readsWithTarget(LabelRole.AUDIENCE)).isFalse();
+            assertThat(change.uncovered(args("symbol", "AAA", "gate", "B12", "team", "ops")))
+                    .containsExactly("team");
+            ToolLabel notice = new ToolLabel(CapabilityType.TOOL, "notice", ToolEffect.SEND, "flight", false, null,
+                    null, null, false, null).withInputs(Map.of("team", LabelRole.AUDIENCE, "gate",
+                    LabelRole.NEW_VALUE), Map.of());
+            assertThat(notice.readsWithTarget(LabelRole.AUDIENCE)).isTrue();
+            assertThat(notice.uncovered(args("flight", "AI202", "team", "CREW", "gate", "B12")))
+                    .containsExactly("gate");
+            ToolLabel noTarget = new ToolLabel(CapabilityType.TOOL, "notice", ToolEffect.SEND, null, false, null,
+                    null, "to", false, null).withInputs(Map.of("team", LabelRole.AUDIENCE), Map.of());
+            assertThat(noTarget.readsWithTarget(LabelRole.AUDIENCE)).as("a send to a recipient").isFalse();
+            assertThat(change.inputsWith(LabelRole.NEW_VALUE)).containsExactly("gate");
+            assertThat(ToolLabel.plainValue(args("gate", " B12 "), "gate")).contains("B12");
+            assertThat(ToolLabel.plainValue(args("gate", List.of("B12")), "gate")).isEmpty();
+            assertThat(ToolLabel.plainValue(args("gate", 12), "gate")).contains("12");
+        }
+
+        @Test
         @DisplayName("the roles can't be changed through the label")
         void unchangeable() {
             ToolLabel l = quote();
@@ -246,11 +297,12 @@ class ToolLabelTest {
         }
 
         @Test
-        @DisplayName("only scope, query, content, page size and format inputs are understood alone")
+        @DisplayName("only query, content, page size and format inputs are understood alone; build order step 84: a "
+                + "scope only with approved values")
         void understoodAlone() {
             assertThat(Arrays.stream(LabelRole.values()).filter(LabelRole::understoodAlone))
-                    .containsExactlyInAnyOrder(LabelRole.SCOPE, LabelRole.QUERY, LabelRole.PAYLOAD,
-                            LabelRole.PAGE_SIZE, LabelRole.IGNORABLE);
+                    .containsExactlyInAnyOrder(LabelRole.QUERY, LabelRole.PAYLOAD, LabelRole.PAGE_SIZE,
+                            LabelRole.IGNORABLE);
         }
     }
 }

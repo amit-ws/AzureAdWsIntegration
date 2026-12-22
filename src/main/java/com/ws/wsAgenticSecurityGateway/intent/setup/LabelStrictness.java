@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
+import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 
@@ -31,9 +32,14 @@ import java.util.TreeSet;
  *   <li><b>action and amount</b> (a change): none or another input where the label names one.</li>
  *   <li><b>recipient</b> (a send): another input where the label names one (none refuses every send: stricter).</li>
  *   <li><b>inputs</b> (build order step 83): a role that lets a value through an input the label's checks don't read
- *       where the label asks about it (no role, or one no check reads) or refuses it: a role understood alone, or a
- *       fixed value, where the label gives none of those; anything but ruled out where the label rules it out; and
- *       anything but the same fixed value, or ruled out, where the label fixes one.</li>
+ *       where the label asks about it (no role, or one no check reads) or refuses it: a role understood alone, a fixed
+ *       value, a value read with the call's target (build order step 84: a change's new value, a send's audience) or
+ *       approved values for a scope, where the label gives none of those; anything but ruled out where the label rules
+ *       it out; and anything but the same fixed value, or ruled out, where the label fixes one. Where the label reads
+ *       a value with the call's target, any role that lets a value through whatever the request says; where it
+ *       approves scope values, any role that lets other values through.</li>
+ *   <li><b>scope</b> (build order step 84): a scope input that may take a value the label's approved values for it
+ *       don't include, or any value where the label lists some.</li>
  * </ul>
  */
 public final class LabelStrictness {
@@ -43,29 +49,54 @@ public final class LabelStrictness {
 
     /**
      * The fields where the draft, with these roles for the tool's other inputs and these fixed values, is looser than
-     * the reviewed label (build order step 83 adds "inputs"); empty when it is not.
+     * the reviewed label (build order step 83 adds "inputs"), with no approved values for the draft's scope inputs;
+     * empty when it is not.
      */
     public static List<String> looser(ToolLabel reviewed, LabelRiskTier reviewedTier, LabelDraft draft,
                                       Map<String, LabelRole> roles, Map<String, String> fixed) {
+        return looser(reviewed, reviewedTier, draft, roles, fixed, Map.of());
+    }
+
+    /**
+     * The fields where the draft, with these roles for the tool's other inputs, these fixed values and these values for
+     * its scope inputs, is looser than the reviewed label (build order step 83 adds "inputs", step 84 "scope"); empty
+     * when it is not.
+     */
+    public static List<String> looser(ToolLabel reviewed, LabelRiskTier reviewedTier, LabelDraft draft,
+                                      Map<String, LabelRole> roles, Map<String, String> fixed,
+                                      Map<String, ScopeSet> scopes) {
         List<String> out = new ArrayList<>(looser(reviewed, reviewedTier, draft));
-        if (draft.effect() != null && looserInputs(reviewed, draft, roles == null ? Map.of() : roles,
-                fixed == null ? Map.of() : fixed)) {
-            out.add("inputs");
+        if (draft.effect() != null) {
+            Inputs found = looserInputs(reviewed, draft, roles == null ? Map.of() : roles,
+                    fixed == null ? Map.of() : fixed, scopes == null ? Map.of() : scopes);
+            if (found.roles()) {
+                out.add("inputs");
+            }
+            if (found.scope()) {
+                out.add("scope");
+            }
         }
         return out;
     }
 
+    /** Where a draft's inputs are looser: their roles, and the values of an input that sets a scope in both. */
+    record Inputs(boolean roles, boolean scope) {
+    }
+
     /**
      * Whether the draft's roles let a value through an input the reviewed label's checks don't read, where the label
-     * asks about it or refuses it. An input either check reads is judged by the fields above.
+     * asks about it or refuses it; and whether a scope input may take a value the label's approved values don't
+     * include. An input either check reads is judged by the fields above.
      */
-    static boolean looserInputs(ToolLabel reviewed, LabelDraft draft, Map<String, LabelRole> roles,
-                                Map<String, String> fixed) {
+    static Inputs looserInputs(ToolLabel reviewed, LabelDraft draft, Map<String, LabelRole> roles,
+                               Map<String, String> fixed, Map<String, ScopeSet> scopes) {
         List<String> reviewedChecks = reviewed.labelledArguments();
         List<String> draftChecks = Arrays.asList(draft.targetArg(), draft.actionArg(), draft.quantityArg(),
                 draft.recipientArg());
         TreeSet<String> names = new TreeSet<>(reviewed.inputs().keySet());
         roles.keySet().stream().filter(Objects::nonNull).forEach(names::add);
+        boolean looserRoles = false;
+        boolean looserScope = false;
         for (String input : names) {
             if (reviewedChecks.contains(input)) {
                 continue;
@@ -73,21 +104,38 @@ public final class LabelStrictness {
             LabelRole was = reviewed.inputs().get(input);
             boolean checked = draftChecks.contains(input);
             LabelRole now = checked ? null : roles.get(input);
+            ScopeSet nowSet = now == LabelRole.SCOPE ? scopes.get(input) : null;
+            boolean nowLets = now != null && (now.understoodAlone() || now == LabelRole.PINNED
+                    || readsWithTarget(draft, now) || nowSet != null && !nowSet.empty());
             if (was == LabelRole.FORBIDDEN) {
-                if (now != LabelRole.FORBIDDEN) {
-                    return true;
-                }
+                looserRoles |= now != LabelRole.FORBIDDEN;
             } else if (was == LabelRole.PINNED) {
                 boolean same = now == LabelRole.PINNED && Objects.equals(fixed.get(input), reviewed.pinned().get(input));
-                if (!same && now != LabelRole.FORBIDDEN) {
-                    return true;
+                looserRoles |= !same && now != LabelRole.FORBIDDEN;
+            } else if (was != null && was.understoodAlone()) {
+                // Every value already passes: nothing the draft says can let more through.
+            } else if (was != null && reviewed.readsWithTarget(was)) {
+                // Only the value the request asked for passes: a role that lets one through whatever it asked is
+                // looser.
+                looserRoles |= !checked && nowLets && !(now == was && readsWithTarget(draft, now));
+            } else if (was == LabelRole.SCOPE) {
+                ScopeSet wasSet = reviewed.scopes().get(input);
+                if (now == LabelRole.SCOPE) {
+                    looserScope |= nowSet != null && nowSet.widerThan(wasSet);
+                } else {
+                    looserRoles |= !checked && nowLets;
                 }
-            } else if (!checked && now != null && (now.understoodAlone() || now == LabelRole.PINNED)
-                    && (was == null || !was.understoodAlone())) {
-                return true;
+            } else {
+                looserRoles |= !checked && nowLets;
             }
         }
-        return false;
+        return new Inputs(looserRoles, looserScope);
+    }
+
+    /** Whether a draft's check would read an input of this role with the call's target, as a label's does. */
+    private static boolean readsWithTarget(LabelDraft draft, LabelRole role) {
+        return draft.targetArg() != null && (role == LabelRole.NEW_VALUE && draft.effect() == ToolEffect.WRITE
+                || role == LabelRole.AUDIENCE && draft.effect() == ToolEffect.SEND);
     }
 
     /** The fields where the draft is looser than the reviewed label, in plain words; empty when it is not. */

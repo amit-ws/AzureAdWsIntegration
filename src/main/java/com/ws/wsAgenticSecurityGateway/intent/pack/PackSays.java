@@ -193,7 +193,8 @@ public final class PackSays {
             default -> "A part of a request";
         } + ", through the action " + title(titles, "ACTION", b.path("action").asText("")) + ".");
         for (JsonNode slot : b.path("slots")) {
-            StringBuilder s = new StringBuilder("It keeps the ").append(slot.path("role").asText(""));
+            // A part's name in plain words: "new-value" is the new value (build order step 84).
+            StringBuilder s = new StringBuilder("It keeps the ").append(slot.path("role").asText("").replace('-', ' '));
             if (slot.hasNonNull("kind")) {
                 s.append(", ").append(lower(title(titles, "KIND", slot.path("kind").asText(""))));
             }

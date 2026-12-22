@@ -17,7 +17,7 @@
         "type": "object",
         "properties": {
           "input": {"type": "string", "maxLength": 80},
-          "role": {"type": "string", "enum": ["RECIPIENT", "DESTINATION", "AMOUNT", "QUANTITY", "NEW_VALUE", "ACTION", "TARGET", "SCOPE", "QUERY", "PAYLOAD", "PAGE_SIZE", "FORMAT", "UNSURE"]},
+          "role": {"type": "string", "enum": ["RECIPIENT", "AUDIENCE", "DESTINATION", "AMOUNT", "QUANTITY", "NEW_VALUE", "ACTION", "TARGET", "SCOPE", "QUERY", "PAYLOAD", "PAGE_SIZE", "FORMAT", "UNSURE"]},
           "quote": {"type": "string", "maxLength": 200}
         },
         "required": ["input", "role", "quote"],

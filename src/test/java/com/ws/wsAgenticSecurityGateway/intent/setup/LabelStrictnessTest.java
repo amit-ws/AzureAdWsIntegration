@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelDraft.Confidence;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
@@ -190,5 +191,35 @@ class LabelStrictnessTest {
                 .containsExactly("recipient");
         assertThat(LabelStrictness.looser(l, LabelRiskTier.HIGH,
                 draft(ToolEffect.SEND, null, false, null, null, null, false, LabelRiskTier.HIGH))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 84: a scope input's approved values are looser when they let through a value the "
+            + "label in force asks about; the same values, fewer, or none are not")
+    void scope() {
+        ToolLabel reviewed = label(ToolEffect.READ, "symbol", false, null, null, null, false)
+                .withInputs(Map.of("range", LabelRole.SCOPE), Map.of(), Map.of("range", ScopeSet.of(List.of("1y"))));
+        LabelDraft read = draft(ToolEffect.READ, "symbol", false, null, null, null, false, LabelRiskTier.NONE);
+        Map<String, LabelRole> scope = Map.of("range", LabelRole.SCOPE);
+        assertThat(LabelStrictness.looser(reviewed, LabelRiskTier.NONE, read, scope, Map.of(),
+                Map.of("range", ScopeSet.of(List.of("1y"))))).isEmpty();
+        assertThat(LabelStrictness.looser(reviewed, LabelRiskTier.NONE, read, scope, Map.of(), Map.of()))
+                .as("no values approved: every value asks").isEmpty();
+        assertThat(LabelStrictness.looser(reviewed, LabelRiskTier.NONE, read, scope, Map.of(),
+                Map.of("range", ScopeSet.of(List.of("1y", "5y"))))).containsExactly("scope");
+        assertThat(LabelStrictness.looser(reviewed, LabelRiskTier.NONE, read, scope, Map.of(),
+                Map.of("range", ScopeSet.ANY))).containsExactly("scope");
+        assertThat(LabelStrictness.looser(reviewed, LabelRiskTier.NONE, read, Map.of("range", LabelRole.IGNORABLE),
+                Map.of())).as("a scope input now read as changing nothing").containsExactly("inputs");
+
+        ToolLabel any = reviewed.withInputs(scope, Map.of(), Map.of("range", ScopeSet.ANY));
+        assertThat(LabelStrictness.looser(any, LabelRiskTier.NONE, read, scope, Map.of(),
+                Map.of("range", ScopeSet.ANY))).as("any value, as before").isEmpty();
+        ToolLabel bare = label(ToolEffect.READ, "symbol", false, null, null, null, false);
+        assertThat(LabelStrictness.looser(bare, LabelRiskTier.NONE, read, scope, Map.of(),
+                Map.of("range", ScopeSet.of(List.of("1y"))))).as("an input with no role now passes values")
+                .containsExactly("inputs");
+        assertThat(LabelStrictness.looser(bare, LabelRiskTier.NONE, read, scope, Map.of(), Map.of()))
+                .as("a scope with no values approved lets nothing through").isEmpty();
     }
 }
