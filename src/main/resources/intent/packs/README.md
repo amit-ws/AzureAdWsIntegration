@@ -73,6 +73,10 @@ The sections:
 - `FORM`: one part of a request the door reads (`read`, `change` or `send`, at most one form each), through one of the
   pack's actions with a matching effect. Its `slots` say which roles it keeps, of which kind, and how (`is`,
   `exactly`, `as typed`, `at most`); `openWords` and `openPhrases` let a read reach values the request doesn't name.
+  `wideWords` are the words that ask for data about no one value (the finance pack's "top movers" and "markets"): a
+  read that reaches no value runs only in a request the person typed one of them in; otherwise it becomes one row on
+  the request's "Add these to your request?" card. Only a read form may list them, and a word so common it also
+  appears in requests about one value ("market" in "Apple's market cap") doesn't belong in the list.
 - `WORDING`: a text people read (`text`, and `textOne` for one of something).
 - `LIMIT`: a number (`value`, `unit`). A pack may lower the gateway's own limits, never raise them. `read-seconds` and
   `read-tokens` are the request reader's budget for one message: how long it may take and how much it may write.

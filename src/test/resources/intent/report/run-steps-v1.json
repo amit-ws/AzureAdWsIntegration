@@ -79,7 +79,8 @@
       "intent-call-budget": "The request's step allowance",
       "intent-uncovered-input": "An input nobody has reviewed",
       "intent-add-offered": "A value to add to the request",
-      "intent-question-or-condition": "A question or a condition"
+      "intent-question-or-condition": "A question or a condition",
+      "intent-free-text-value": "Free text carrying an address or an amount"
     },
     "hold": {
       "new": "Held for the person's answer",

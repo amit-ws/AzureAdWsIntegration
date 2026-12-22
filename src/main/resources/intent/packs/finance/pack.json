@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 12,
-  "about": "The finance demo's config pack, version 12 (its first order or send card says what the request was understood to be; version 11 lists the names people use for the companies it knows, so a request takes a company only from a listed name or its code as typed; version 10 lists example requests and how each reads, for the request reader; version 9 added suggestions to start a research request from and a card for a company named only in an earlier message; versions 6 to 8 added cards for pasted text, for companies to add, and for an order or a send only asked about or asked for on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 13,
+  "about": "The finance demo's config pack, version 13 (a read about no one company, such as top movers, needs words asking for market-wide data; 12: the first order or send card says what the request was understood to be; 11: the names people use for its companies; 10: example requests for the request reader; 9: research suggestions and a card for a company named only earlier; 6 to 8: cards for pasted text, companies to add, and an order or send only asked about or on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -177,6 +177,24 @@
               "names"
             ]
           }
+        ],
+        "wideWords": [
+          "movers",
+          "gainers",
+          "losers",
+          "most active",
+          "markets",
+          "stock market",
+          "whole market",
+          "overall market",
+          "broader market",
+          "broad market",
+          "market-wide",
+          "sector",
+          "sectors",
+          "index",
+          "indices",
+          "indexes"
         ]
       },
       "needs": []
@@ -329,6 +347,15 @@
       "body": {
         "text": "your request doesn't name the companies {tried}, so you're asked whether to add them",
         "textOne": "your request doesn't name the company {tried}, so you're asked whether to add it"
+      },
+      "needs": []
+    },
+    {
+      "section": "WORDING",
+      "key": "wide-data",
+      "title": "Add card: the row for data about no one company",
+      "body": {
+        "text": "market-wide data"
       },
       "needs": []
     },

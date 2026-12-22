@@ -1367,4 +1367,84 @@ class CaptureValidatorTest {
             assertThat(v.spec().unmatchedNames()).isEmpty();
         }
     }
+
+    @Nested
+    @DisplayName("step 86: words that ask for data about no one value become what the request's read part covers")
+    class Wide86 {
+
+        private static final String NONE = out("READ", "", false, "null", "null", false, "null");
+
+        /** What the request's read part covers, as the reader kept it; null when it covers nothing named. */
+        private TaskSlot scope(String words, String modelJson) {
+            return run(words, modelJson).spec().clauses().stream()
+                    .filter(c -> c.effect() == Clause.Effect.READ && c.scope() != null).map(Clause::scope)
+                    .findFirst().orElse(null);
+        }
+
+        @Test
+        @DisplayName("the pack's words are kept as typed, the longest of them that start at a place")
+        void kept() {
+            assertThat(scope("show me today's top movers", NONE)).isEqualTo(new TaskSlot("movers", 20, 26));
+            assertThat(scope("How is the stock market doing?", NONE)).isEqualTo(new TaskSlot("stock market", 11, 23));
+            assertThat(scope("Tesla news and the broader market", out("READ", t("TSLA", "Tesla"), false, "null",
+                    "null", false, "null"))).isEqualTo(new TaskSlot("broader market", 19, 33));
+            assertThat(scope("Tesla news and the most active stocks", out("READ", t("TSLA", "Tesla"), false, "null",
+                    "null", false, "null"))).isEqualTo(new TaskSlot("most active", 19, 30));
+            assertThat(scope("show the market-wide picture", NONE)).isEqualTo(new TaskSlot("market-wide", 9, 20));
+        }
+
+        @Test
+        @DisplayName("words after a no or a leave-out in their sentence, words inside a value, and a word only like "
+                + "one count for nothing; a no in an earlier sentence doesn't rule them out")
+        void notKept() {
+            String apple = out("READ", t("AAPL", "Apple"), false, "null", "null", false, "null");
+            assertThat(scope("Apple's price, not the whole market", apple)).isNull();
+            assertThat(scope("Apple's price, don't bother with the movers", apple)).isNull();
+            assertThat(scope("everything about Apple except the sector", apple)).isNull();
+            assertThat(scope("Apple's market cap", apple)).as("market alone isn't one of them").isNull();
+            assertThat(scope("Apple and its indexed funds", apple)).as("a whole word only").isNull();
+            assertThat(scope("price of INDEX", out("READ", t("INDEX", "INDEX"), false, "null", "null", false,
+                    "null"))).as("a value typed as one").isNull();
+            DoorKinds named = TestKinds.finance().withAliases(com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases
+                    .of(List.of(new com.ws.wsAgenticSecurityGateway.intent.kind.ValueAliases.Alias("company", "STEN",
+                            List.of("Sector Ten Holdings")))));
+            CaptureValidator.Validated byName = check(validator, "price of Sector Ten Holdings",
+                    out("READ", t("STEN", "Sector Ten Holdings"), false, "null", "null", false, "null"), named, 0,
+                    Map.of(), TestCues.financeWords());
+            assertThat(byName.spec().targets()).as("a value typed by a name it goes by")
+                    .containsExactly(new TaskTarget("STEN", 9, 28, TaskTarget.Provenance.MAPPED));
+            assertThat(byName.spec().clauses()).extracting(Clause::scope).containsOnlyNulls();
+            assertThat(scope("Not Tesla. Show me the movers", NONE)).isEqualTo(new TaskSlot("movers", 23, 29));
+            assertThat(scope("Not the movers. The whole market, please", NONE))
+                    .as("the first words not ruled out").isEqualTo(new TaskSlot("whole market", 20, 32));
+        }
+
+        @Test
+        @DisplayName("a change whose words also ask for market-wide data gets a read part for it")
+        void change() {
+            TaskSpec spec = run("Sell 10 TSLA if the markets fall", out("CHANGE", t("TSLA", "TSLA"), false,
+                    direction("SELL", "Sell"), q("10"), false, "null")).spec();
+            assertThat(spec.clauses()).filteredOn(c -> c.effect() == Clause.Effect.READ).singleElement()
+                    .satisfies(c -> {
+                        assertThat(c.scope()).isEqualTo(new TaskSlot("markets", 20, 27));
+                        assertThat(c.targets()).isEmpty();
+                        assertThat(c.polarity()).isEqualTo(Clause.Polarity.DO);
+                    });
+            assertThat(run("Sell 10 TSLA", out("CHANGE", t("TSLA", "TSLA"), false, direction("SELL", "Sell"),
+                    q("10"), false, "null")).spec().clauses()).as("no words, no read part")
+                    .noneMatch(c -> c.effect() == Clause.Effect.READ);
+        }
+
+        @Test
+        @DisplayName("another door's words: the airline desk's departures board; a pack that lists none keeps none")
+        void otherDoors() {
+            CaptureValidator.Validated airline = check(validator, "show me the departure board", NONE,
+                    TestKinds.airlineDesk(), 0, Map.of(), TestCues.words(TestKinds.AIRLINE_DESK));
+            assertThat(airline.spec().clauses()).extracting(Clause::scope)
+                    .contains(new TaskSlot("departure board", 12, 27));
+            CaptureValidator.Validated travel = check(validator, "show me the departures board", NONE,
+                    TestKinds.travelDesk(), 0, Map.of(), TestCues.travelDeskWords());
+            assertThat(travel.spec().clauses()).extracting(Clause::scope).containsOnlyNulls();
+        }
+    }
 }

@@ -604,10 +604,50 @@ class TaskViewServiceTest {
                 case CHANGE_IN_RESEARCH -> "This places an order, but your request was research-only";
                 case CHANGE_NOT_CONFIRMED -> "Confirm this order";
                 case SEND -> "Confirm this send";
+                case FREE_TEXT -> "This step's text carries an address or an amount your request doesn't include";
                 case BUDGET -> "This request needs more lookups. Continue?";
                 case ADD -> "Add these companies to your request?";
                 case POLICY -> "An approval rule asks you to confirm this action";
             });
+        }
+
+        /** A row of the request's "Add these?" card asking to add this value, shown so, under this key. */
+        private StoredHold addRow(HoldStatus status, String shown, String key) {
+            StoredHold h = hold(HoldKind.ADD, HoldCard.ADD, status);
+            HoldCheck c = new HoldCheck(HoldCheck.Result.VALID, h);
+            when(holds.addValueShown(c)).thenReturn(Optional.of(shown));
+            when(holds.addValueKey(c)).thenReturn(Optional.of(key));
+            return h;
+        }
+
+        @Test
+        @DisplayName("build order step 86: the values waiting to be added share the approvals page's title, which "
+                + "names market-wide data alone and says 'these' beside a company; one already answered keeps its own")
+        void addTitles() {
+            addRow(HoldStatus.PENDING, "market-wide data", AddAnswers.WIDE);
+            assertThat(approvals(DURING)).extracting(m -> m.get("title"))
+                    .containsExactly("Add market-wide data to your request?");
+            addRow(HoldStatus.PENDING, "NVDA", "NVDA");
+            assertThat(approvals(DURING)).extracting(m -> m.get("title"))
+                    .containsExactly("Add these to your request?", "Add these to your request?");
+            addRow(HoldStatus.REJECTED, "AAPL", "AAPL");
+            assertThat(approvals(DURING)).extracting(m -> m.get("title")).containsExactly(
+                    "Add these to your request?", "Add these to your request?", "Add these companies to your request?");
+            assertThat(approvals(Instant.ofEpochSecond(IAT + 601))).extracting(m -> m.get("title"))
+                    .as("past their expiry nothing waits: each row its own").containsExactly(
+                            "Add market-wide data to your request?", "Add these companies to your request?",
+                            "Add these companies to your request?");
+        }
+
+        @Test
+        @DisplayName("build order step 86: a value to add that can't be read now leaves the app's own title for values "
+                + "to add, and every row still listed")
+        void addTitleUnread() {
+            StoredHold h = hold(HoldKind.ADD, HoldCard.ADD, HoldStatus.PENDING);
+            when(holds.addValueShown(new HoldCheck(HoldCheck.Result.VALID, h)))
+                    .thenThrow(new IllegalStateException("db down"));
+            assertThat(approvals(DURING)).extracting(m -> m.get("title"))
+                    .containsExactly("Add these companies to your request?");
         }
 
         @ParameterizedTest

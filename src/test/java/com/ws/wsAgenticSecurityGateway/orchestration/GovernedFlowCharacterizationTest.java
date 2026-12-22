@@ -361,6 +361,16 @@ class GovernedFlowCharacterizationTest {
     /** The same, in a request that asked for something to be sent (or not). */
     private com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry intentOn(
             java.util.List<java.util.Map<String, Object>> evaluated, boolean sendAsked) {
+        return intentOn(evaluated, sendAsked, null);
+    }
+
+    /**
+     * The same, in a request whose words also ask for data about no one value, {@code scope} (build order step 86), or
+     * don't, for null.
+     */
+    private com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry intentOn(
+            java.util.List<java.util.Map<String, Object>> evaluated, boolean sendAsked,
+            com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot scope) {
         com.ws.wsAgenticSecurityGateway.intent.IntentProperties props =
                 new com.ws.wsAgenticSecurityGateway.intent.IntentProperties();
         com.ws.wsAgenticSecurityGateway.intent.service.TaskStateRegistry registry =
@@ -372,6 +382,9 @@ class GovernedFlowCharacterizationTest {
                 com.ws.wsAgenticSecurityGateway.intent.model.TaskMode.READ, true, java.util.List.of(), null, null,
                 sendAsked, null, new com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo(
                         com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        if (scope != null) {
+            spec = com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.wide(spec, scope);
+        }
         com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope env = new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(
                 1, TASK_ID.toString(), "tenant-x",
                 new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.Owner("p", "idp", "agent-console", null),
@@ -679,7 +692,13 @@ class GovernedFlowCharacterizationTest {
      * in a request that asked none.
      */
     private com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore holdsOn() {
-        intentOn(new java.util.ArrayList<>(), true);
+        return holdsOn(null);
+    }
+
+    /** The same, in a request whose words also ask for data about no one value (build order step 86). */
+    private com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore holdsOn(
+            com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot scope) {
+        intentOn(new java.util.ArrayList<>(), true, scope);
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.requireApproval(Set.of("ask-rule"), 1L))
                 .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());
         com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store =
@@ -790,7 +809,10 @@ class GovernedFlowCharacterizationTest {
     @Test
     @DisplayName("hold: over the allowance, one 'continue?' is raised (carrying a tool call); a later step waits on it")
     void hold_budgetQuestion() {
-        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
+        // Build order step 86: the tool's call reaches no value, so it runs only in a request that asks for data about
+        // no one value, as this one does: only the request's step allowance asks.
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store =
+                holdsOn(com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.slot("top movers"));
         org.mockito.Mockito.doReturn(PolicyEvaluationResult.requireApproval(
                 Set.of(com.ws.wsAgenticSecurityGateway.intent.model.IntentRules.CALL_BUDGET), 1L))
                 .when(cedarPolicyEngine).evaluate(any(), any(), any(), any());

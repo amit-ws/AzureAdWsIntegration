@@ -125,6 +125,8 @@ public final class PackValidator {
     /** Two forms read one part of a request as different kinds (build order step 61). */
     public static final String ROLE_KINDS_DIFFER = "role-kinds-differ";
     public static final String OPEN_CHANGE = "open-change";
+    /** Build order step 86: a form that acts lists words that ask for data about no one value. */
+    public static final String WIDE_CHANGE = "wide-change";
     public static final String REACH = "reach";
     public static final String NO_AMOUNT = "no-amount";
     public static final String NO_AMOUNT_ASK = "no-amount-ask";
@@ -161,6 +163,7 @@ public final class PackValidator {
             Map.entry(KIND_SEPARATORS, "Separator in its shape"),
             Map.entry(ROLE_KINDS_DIFFER, "One part, two kinds"),
             Map.entry(OPEN_CHANGE, "Open form that acts"),
+            Map.entry(WIDE_CHANGE, "Wide words on a form that acts"),
             Map.entry(REACH, "Its tool does more"),
             Map.entry(NO_AMOUNT, "No amount: always asks"),
             Map.entry(NO_AMOUNT_ASK, "Must ask every time"),
@@ -435,6 +438,10 @@ public final class PackValidator {
             if (open && effect != null && !"READ".equals(effect)) {
                 refuse(out, OPEN_CHANGE, q(f) + " " + does(effect) + ", so it can't reach values a request doesn't "
                         + "name: remove its open words and phrases. Only a form that reads may be open.", f);
+            }
+            if (f.body().has("wideWords") && effect != null && !"READ".equals(effect)) {
+                refuse(out, WIDE_CHANGE, q(f) + " " + does(effect) + ", so no words can ask it for data about no one "
+                        + "value: remove its wide words. Only a form that reads may list them.", f);
             }
         }
         kindsOfRole.forEach((role, byKind) -> {

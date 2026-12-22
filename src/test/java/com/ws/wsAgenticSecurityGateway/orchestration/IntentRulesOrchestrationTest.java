@@ -173,6 +173,18 @@ class IntentRulesOrchestrationTest {
 
     /** The same, in a request that asked for something to be sent (or not). */
     private void start(boolean intentOn, boolean sendAsked) {
+        start(intentOn, sendAsked, false);
+    }
+
+    /**
+     * Build order step 86: in On, a research task naming TSLA whose words also ask for market-wide data, so a prompt or
+     * resource read about no one company is on task.
+     */
+    private void startWide() {
+        start(true, false, true);
+    }
+
+    private void start(boolean intentOn, boolean sendAsked, boolean wide) {
         hopOrchestrator.setIntentModeSource(Steps.modes(intentOn ? IntentMode.ON : IntentMode.OFF));
         props.setPerTargetCalls(30);
         registry = new TaskStateRegistry(props);
@@ -180,6 +192,9 @@ class IntentRulesOrchestrationTest {
         TaskSpec spec = TaskFixtures.spec(TaskMode.READ, false,
                 List.of(new TaskTarget("TSLA", 0, 4, TaskTarget.Provenance.LITERAL)), null, null, sendAsked, null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
+        if (wide) {
+            spec = TaskFixtures.wide(spec, new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("markets", 9, 16));
+        }
         TaskEnvelope env = new TaskEnvelope(1, TASK_ID.toString(), TENANT,
                 new TaskEnvelope.Owner("p", "idp", "agent-console", null), "turn", "w", spec, exp - 900, exp);
         when(taskStore.check(any(), any(), any(), any(), any(), any(), anyBoolean())).thenAnswer(inv -> stopped.get()
@@ -629,7 +644,7 @@ class IntentRulesOrchestrationTest {
     @Test
     @DisplayName("M1 D20: the same check at the prompt send point")
     void stopAfterTheDecisionPrompt() throws Exception {
-        start(true);
+        startWide(); // build order step 86: the prompt reads no company
         when(registryService.lookupByPublicName(BRIEF)).thenReturn(Optional.of(CapabilityDescriptor.builder()
                 .publicName(BRIEF).originalName("brief").serverConfigName(SERVER).protocol("MCP")
                 .type(CapabilityDescriptor.CapabilityType.PROMPT).build()));
@@ -646,7 +661,7 @@ class IntentRulesOrchestrationTest {
     @Test
     @DisplayName("M1 D20: the same check at the resource send point")
     void stopAfterTheDecisionResource() throws Exception {
-        start(true);
+        startWide(); // build order step 86: the resource reads no company
         String doc = "broker_doc";
         when(registryService.lookupByPublicName(doc)).thenReturn(Optional.of(CapabilityDescriptor.builder()
                 .publicName(doc).originalName("doc").serverConfigName(SERVER).protocol("MCP")
@@ -1046,7 +1061,7 @@ class IntentRulesOrchestrationTest {
     @DisplayName("M1: a prompt whose server failed after it was asked still marks the request (a prompt's text "
             + "always comes from outside)")
     void promptErrorSetsTheMark() {
-        start(true);
+        startWide(); // build order step 86: the prompt reads no company
         when(registryService.lookupByPublicName(BRIEF)).thenReturn(Optional.of(CapabilityDescriptor.builder()
                 .publicName(BRIEF).originalName("brief").serverConfigName(SERVER).protocol("MCP")
                 .type(CapabilityDescriptor.CapabilityType.PROMPT).build()));

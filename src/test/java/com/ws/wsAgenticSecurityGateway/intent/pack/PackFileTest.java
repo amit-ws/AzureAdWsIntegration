@@ -55,15 +55,15 @@ class PackFileTest {
     void financePackLoads() throws Exception {
         PackFile p = PackFile.read(finance());
         assertThat(p.name()).isEqualTo("finance");
-        assertThat(p.packVersion()).isEqualTo(12);
+        assertThat(p.packVersion()).isEqualTo(13);
         assertThat(p.items().stream().filter(i -> i.section() == PackSection.ALIAS)).as("build order step 78")
                 .hasSize(36).allSatisfy(i -> assertThat(i.key()).isEqualTo("company-" + i.body().path("value")
                         .asText().toLowerCase(java.util.Locale.ROOT)));
-        assertThat(p.source()).isEqualTo("pack:finance/12");
+        assertThat(p.source()).isEqualTo("pack:finance/13");
         Map<PackSection, Integer> counts = new EnumMap<>(PackSection.class);
         p.items().forEach(i -> counts.merge(i.section(), 1, Integer::sum));
         assertThat(counts).containsEntry(PackSection.KIND, 3).containsEntry(PackSection.ACTION, 3)
-                .containsEntry(PackSection.FORM, 3).containsEntry(PackSection.WORDING, 46)
+                .containsEntry(PackSection.FORM, 3).containsEntry(PackSection.WORDING, 47)
                 .containsEntry(PackSection.ALIAS, 36)
                 .containsEntry(PackSection.LIMIT, 8).containsEntry(PackSection.APPROVAL, 2)
                 .containsEntry(PackSection.SUGGESTION, 4).containsEntry(PackSection.EXAMPLE, 12)
@@ -401,6 +401,32 @@ class PackFileTest {
     private static void refused(String json, String message) {
         assertThatThrownBy(() -> PackFile.read(json)).isInstanceOf(IllegalArgumentException.class)
                 .hasMessage(message);
+    }
+
+    @Test
+    @DisplayName("Build order step 86: a form's words that ask for data about no one value are 1 to 100 words, each "
+            + "1 to 40 characters with no spaces around it, none twice")
+    void wideWords() throws Exception {
+        assertThat(PackFile.read(finance()).items()).filteredOn(i -> "research".equals(i.key())).singleElement()
+                .satisfies(i -> assertThat(i.body().path("wideWords")).hasSize(16));
+        String at = "Item FORM research: ";
+        refusedEdit(r -> wide(r).removeAll(), at + "\"wideWords\" must be a list of 1 to 100 words.");
+        refusedEdit(r -> {
+            com.fasterxml.jackson.databind.node.ArrayNode a = wide(r);
+            for (int i = 0; a.size() <= 100; i++) {
+                a.add("word" + i);
+            }
+        }, at + "\"wideWords\" must be a list of 1 to 100 words.");
+        refusedEdit(r -> wide(r).add(" movers"), at + "each word in \"wideWords\" must be 1 to 40 characters with "
+                + "no spaces around it.");
+        refusedEdit(r -> wide(r).add("x".repeat(41)), at + "each word in \"wideWords\" must be 1 to 40 characters "
+                + "with no spaces around it.");
+        refusedEdit(r -> wide(r).add("Movers"), at + "\"wideWords\" lists \"Movers\" twice.");
+    }
+
+    private static com.fasterxml.jackson.databind.node.ArrayNode wide(ObjectNode root) {
+        return (com.fasterxml.jackson.databind.node.ArrayNode) item(root, "FORM", "research").path("body")
+                .path("wideWords");
     }
 
     private static void refusedEdit(Consumer<ObjectNode> change, String message) {

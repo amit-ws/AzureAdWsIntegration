@@ -52,12 +52,12 @@ class IntentRuleSetTest {
     }
 
     @Test
-    @DisplayName("the sixteen rules pass the start-up check on the real engine")
+    @DisplayName("the seventeen rules pass the start-up check on the real engine")
     void checkPasses() {
         IntentRuleSet set = new IntentRuleSet(new CedarPolicyEngine());
         assertThat(set.problems()).isEmpty();
         assertThatCode(set::check).doesNotThrowAnyException();
-        assertThat(set.size()).isEqualTo(16);
+        assertThat(set.size()).isEqualTo(17);
     }
 
     @Test
@@ -161,7 +161,7 @@ class IntentRuleSetTest {
         when(misreads.evaluateEntities(any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.allow(Set.of(IntentRuleSet.CHECK_PERMIT), 0));
         List<String> problems = new IntentRuleSet(misreads, IntentRules.ALL).problems();
-        assertThat(problems).hasSize(17) // each rule alone, and no facts at all
+        assertThat(problems).hasSize(18) // each rule alone, and no facts at all
                 .anyMatch(p -> p.contains("expected DENY by intent-off-task, got ALLOW"))
                 .anyMatch(p -> p.contains("expected DENY by intent-input-not-allowed, got ALLOW"))
                 .anyMatch(p -> p.contains("expected REQUIRE_APPROVAL by intent-uncovered-input"))
@@ -201,7 +201,7 @@ class IntentRuleSetTest {
         assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r, send, 0))))
                 .containsExactly(IntentRules.ANY_SEND + ": a card needs a place of its own among the cards");
         assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r,
-                IntentRules.Card.of(HoldCard.ADD), 55)))).containsExactly(IntentRules.ADD_OFFERED
+                IntentRules.Card.of(HoldCard.ADD), 65)))).containsExactly(IntentRules.ADD_OFFERED
                 + ": another rule asks with the same card");
         assertThat(IntentRuleSet.cardProblems(change(IntentRules.ANY_SEND, r -> carded(r,
                 new IntentRules.Card(HoldCard.SEND, IntentFacts.TOOL_CHANGED, true, null), 50))))

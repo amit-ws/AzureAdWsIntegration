@@ -119,6 +119,13 @@ public final class IntentFacts {
      */
     public static final String UNCOVERED_INPUT = "intentUncoveredInput";
     /**
+     * A step through a reviewed tool that reads or changes something whose search words or free text (inputs its label
+     * says are a search or free text; a send's message is left alone) carry an email address, a phone number, a web link, an account number or a destination the request doesn't
+     * include, or, in a request that changes something, an amount of money the request doesn't allow, or text too large
+     * or too deeply encoded to check (build order step 86). Asks the person.
+     */
+    public static final String FREE_TEXT_VALUE = "intentFreeTextValue";
+    /**
      * A step through a reviewed tool that gives a value its label doesn't allow (build order step 83): an input marked
      * never to be used, or a fixed input with another value. Blocks: the tool's review rules the call out.
      */

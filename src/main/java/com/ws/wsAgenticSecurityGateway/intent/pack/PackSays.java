@@ -217,6 +217,10 @@ public final class PackSays {
             out.add("So does \"" + p.path("first").asText("") + "\" followed within "
                     + p.path("wordsBetweenMost").asInt() + " words by one of: " + words(p.path("last")) + ".");
         }
+        if (b.has("wideWords")) {
+            // Build order step 86: a read about no one value runs only in a request with one of these words.
+            out.add("Words that ask for data about no one value: " + words(b.path("wideWords")) + ".");
+        }
     }
 
     private static void approval(JsonNode b, Map<String, String> titles, List<String> out) {

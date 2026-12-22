@@ -261,7 +261,7 @@
             "scoped": true,
             "checks": {
               "effect": "checked",
-              "scoped": "recorded"
+              "scoped": "checked"
             }
           }
         ],
@@ -312,12 +312,8 @@
             "line": "Looks up · within what you described",
             "tags": [
               {
-                "text": "Checked: what it does",
+                "text": "Checked: what it does, what it covers",
                 "check": "checked"
-              },
-              {
-                "text": "Recorded only: what it covers",
-                "check": "recorded"
               }
             ]
           }

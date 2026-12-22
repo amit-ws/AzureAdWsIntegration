@@ -13,8 +13,8 @@ import java.util.Set;
 
 /**
  * The gateway's own intent rules (intent-authZ MVP, piece 12; two more in M1, one each in build order steps 68 and 69,
- * two in step 83): sixteen fixed rules that turn the intent checks into decisions. Eight block (DENY) and eight ask the
- * person (REQUIRE_APPROVAL). They live here, in code, and are compiled into every policy set's view with intent, which
+ * two in step 83, one in step 86): seventeen fixed rules that turn the intent checks into decisions. Eight block (DENY)
+ * and nine ask the person (REQUIRE_APPROVAL). They live here, in code, and are compiled into every policy set's view with intent, which
  * decides the steps in On; steps in Off are decided by the view without them. No copy is stored, so nothing in the
  * database can switch one off or change it.
  *
@@ -70,6 +70,11 @@ public final class IntentRules {
      * the request, on one card for the request, instead of a silent lookup or a flat block.
      */
     public static final String ADD_OFFERED = "intent-add-offered";
+    /**
+     * Search words or free text that carry an address, or an amount of money, the request doesn't include (build order
+     * step 86): asks the person before the step runs.
+     */
+    public static final String FREE_TEXT_VALUE = "intent-free-text-value";
 
     /** GATE blocks unless its fact is true; DENY blocks when it is true; ASK asks the person when it is true. */
     public enum Kind { GATE, DENY, ASK }
@@ -166,7 +171,7 @@ public final class IntentRules {
     private static final String APPLIES = " " + APPLIES_NOTE;
 
     /**
-     * The sixteen rules, in their order. The blocking rules come first, in the same order the facts name a reason
+     * The seventeen rules, in their order. The blocking rules come first, in the same order the facts name a reason
      * (words from the wrong place, no valid task, send not asked, off task, loop, handover, unreviewed value, a value
      * the tool's review doesn't allow), so the rule reported is the one the reason names. Any blocking rule beats any
      * ask, whatever the order. The ask rules are numbered in the order they were added; every ask rule that holds is
@@ -256,7 +261,14 @@ public final class IntentRules {
                     "A question or a condition",
                     new Card(HoldCard.QUESTION, IntentFacts.STEP_MOOD, Clause.Mood.CONDITION.name(),
                             HoldCard.CONDITION),
-                    20));
+                    20),
+            new Rule(FREE_TEXT_VALUE, 48, Kind.ASK, IntentFacts.FREE_TEXT_VALUE,
+                    "Asks the person before a reviewed tool reads or changes something with search words or free "
+                            + "text that carry an email address, phone number, web link, account number or "
+                            + "destination the request doesn't include, or, in a request that changes something, an "
+                            + "amount of money the request doesn't allow, or text too large or too deeply encoded to "
+                            + "check." + APPLIES,
+                    null, "Free text carrying an address or an amount", Card.of(HoldCard.FREE_TEXT), 55));
 
     private static final Map<String, Rule> BY_ID;
 
@@ -328,13 +340,13 @@ public final class IntentRules {
         return policyId != null && policyId.startsWith(PREFIX);
     }
 
-    /** The ids of the sixteen rules. */
+    /** The ids of the seventeen rules. */
     public static Set<String> ids() {
         return BY_ID.keySet();
     }
 
     /**
-     * The rule with this id, if it is one of the sixteen: by its id now, or by an id it had before it was renamed
+     * The rule with this id, if it is one of the seventeen: by its id now, or by an id it had before it was renamed
      * ({@link #ALIASES}).
      */
     public static Optional<Rule> find(String id) {

@@ -139,6 +139,8 @@ public class HoldService {
     static final String ADD_RECORD_CHANGED = "This request's record of the values the person added or chose not to "
             + "add couldn't be verified, so no value the request doesn't name can be used. This step was not run.";
     static final String ADD_REASON = "a value your request doesn't name";
+    /** Build order step 86: the row for data about no one value, which no value of the request could name. */
+    static final String ADD_WIDE_REASON = "data your request doesn't ask for";
     static final String ALREADY_HANDLED = "This exact action was already approved and handled for this request (ref %s)."
             + " It will not run again.";
     static final String DECLINED = "The person declined this action (ref %s). It was not run and won't be.";
@@ -619,7 +621,8 @@ public class HoldService {
             String valueJson = new String(CanonicalJson.bytes(Map.of("key", valueKey, "shown", values.get(valueKey))),
                     StandardCharsets.UTF_8);
             HoldStore.Created c = store.create(newAdd(q, r, ref, f, askedBy, carries ? argsJson : null, addKey,
-                    valueJson, carries ? needs : List.of()), now);
+                    valueJson, carries ? needs : List.of(), AddAnswers.WIDE.equals(valueKey) ? ADD_WIDE_REASON
+                            : ADD_REASON), now);
             if (c.created()) {
                 first = first != null ? first : c.hold().id();
                 asked.add(addKey);
@@ -666,7 +669,8 @@ public class HoldService {
 
     /** One value to add, as stored: the add card, sealed with the step it came from. */
     private NewHold newAdd(HoldRequest q, IntentReservation r, TaskRef ref, Map<String, Object> f,
-                           List<String> askedBy, String argsJson, String addKey, String valueJson, List<String> needs) {
+                           List<String> askedBy, String argsJson, String addKey, String valueJson, List<String> needs,
+                           String reason) {
         NewHold base = newHold(q, r, ref, f, HoldKind.ADD, HoldCard.ADD, List.of(HoldCard.ADD), askedBy, null,
                 argsJson);
         boolean carries = argsJson != null;
@@ -675,7 +679,7 @@ public class HoldService {
                 base.serverName(), base.originalName(), base.protocol(), base.actorKey(), base.agentId(),
                 base.sessionId(), base.ownCredentials(), null, argsJson,
                 carries ? new String(CanonicalJson.bytes(q.pdpRequest()), StandardCharsets.UTF_8) : null,
-                base.flags(), base.label(), null, ADD_REASON, base.correlationId(), base.traceIdHint(), addKey,
+                base.flags(), base.label(), null, reason, base.correlationId(), base.traceIdHint(), addKey,
                 valueJson, needs);
     }
 

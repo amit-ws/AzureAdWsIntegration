@@ -180,6 +180,21 @@ public enum ReasonCode {
     INPUT_NOT_ALLOWED(Group.TOOL, "this step gives {inputs} of the {what} a value its review doesn't allow"),
     /** Build order step 84: a scope input given a value ({inputs}) no admin approved and the request didn't name. */
     SCOPE_NOT_APPROVED(Group.TOOL, "this step gives {inputs} of the {what} a value nobody approved for it"),
+    /**
+     * Build order step 86: a reviewed step's search words or free text ({inputs}, by name) carry an address or a
+     * destination the request doesn't include ({kinds}).
+     */
+    FREE_TEXT_ADDRESS(Group.TOOL, "the text this step gives {inputs} of the {what} carries {kinds} that your request "
+            + "doesn't include"),
+    /**
+     * Build order step 86: in a request that changes something, a reviewed step's search words or free text ({inputs},
+     * by name) carry an amount of money the request doesn't allow.
+     */
+    FREE_TEXT_AMOUNT(Group.TOOL, "the text this step gives {inputs} of the {what} carries an amount of money your "
+            + "request doesn't allow"),
+    /** Build order step 86: a reviewed step's search words or free text are too large or too deeply encoded to check. */
+    FREE_TEXT_UNCHECKED(Group.TOOL, "the text this step gives {inputs} of the {what} is too large or too deeply "
+            + "encoded to check"),
     /** The same call was already tried the most times allowed ({count}). */
     SAME_CALL_REPEATED(Group.TOOL, "the same call was already tried {count} times"),
 
@@ -216,6 +231,11 @@ public enum ReasonCode {
     MORE_CALLS_NEEDED(Group.ASK, WordingKey.MORE_CALLS_NEEDED),
     /** Values a read reaches that the request doesn't name, which the person may add (build order step 69). */
     ADD_TO_REQUEST(Group.ASK, WordingKey.ADD_TO_REQUEST),
+    /**
+     * Build order step 86: a read about no one value ({what}, as the door's config pack words such data) in a request
+     * that doesn't ask for it, which the person may add.
+     */
+    ADD_WIDE(Group.ASK, "your request doesn't ask for {what}, so you're asked whether to add it"),
 
     // ── The person's step list ──────────────────────────────────────────────────────────────────────────────
 

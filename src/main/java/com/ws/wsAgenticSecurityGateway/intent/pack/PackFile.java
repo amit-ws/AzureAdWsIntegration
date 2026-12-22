@@ -378,7 +378,7 @@ public final class PackFile {
                 }
             }
             case FORM -> {
-                onlyFields(b, at, Set.of("part", "action", "slots", "openWords", "openPhrases"));
+                onlyFields(b, at, Set.of("part", "action", "slots", "openWords", "openPhrases", "wideWords"));
                 String part = text(b, "part");
                 if (part == null || !PARTS.contains(part)) {
                     throw new IllegalArgumentException(at + ": its part must be one of " + PARTS + ".");
@@ -411,6 +411,7 @@ public final class PackFile {
                     whole((ObjectNode) s, "most", at, 1, 1000, false);
                 }
                 words(b, "openWords", at, false);
+                words(b, "wideWords", at, false); // build order step 86
                 JsonNode phrases = b.get("openPhrases");
                 if (phrases != null) {
                     if (!phrases.isArray() || phrases.size() > 20) {

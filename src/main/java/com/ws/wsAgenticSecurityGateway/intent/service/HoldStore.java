@@ -537,6 +537,21 @@ public class HoldStore {
     }
 
     /**
+     * Build order step 86: the key, within its request, of the value a verified ADD hold asks to add (the one row for
+     * data about no one value has {@link AddAnswers#WIDE}); empty when it can't be read.
+     */
+    public Optional<String> addValueKey(HoldCheck check) {
+        return addValueJson(check).flatMap(json -> {
+            try {
+                return Optional.ofNullable(READER.readTree(json).get("key")).filter(n -> n.isTextual())
+                        .map(n -> n.asText());
+            } catch (Exception e) {
+                return Optional.empty();
+            }
+        });
+    }
+
+    /**
      * A request's chain of the person's answers about values to add, read fresh and checked (build order step 70), for
      * the screens. Throws only when the rows can't be read.
      */

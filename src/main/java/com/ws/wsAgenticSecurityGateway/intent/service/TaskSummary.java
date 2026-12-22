@@ -268,7 +268,8 @@ final class TaskSummary {
      * change or a send asks the person first), the values it names (a step about another one is refused), a change's
      * direction and how many (when the tool's review names the input that carries them) and who a send goes to. An
      * amount is checked when work is handed to another assistant in a request that changes something, and kept
-     * otherwise. New values, dates, who is told and what a read covers are kept, not checked yet.
+     * otherwise. New values, dates and who is told are kept, not checked yet. What a read covers is checked (build order
+     * step 86): a read about no one value runs only in a request whose read part says what it covers.
      */
     private static Map<String, Object> checks(Map<String, Object> part, TaskSpec spec) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -291,10 +292,13 @@ final class TaskSummary {
         if (part.containsKey(AMOUNT)) {
             out.put(AMOUNT, amountCheck(spec));
         }
-        for (String piece : List.of(NEW_VALUES, DATED, TO_GROUP, SCOPED)) {
+        for (String piece : List.of(NEW_VALUES, DATED, TO_GROUP)) {
             if (part.containsKey(piece)) {
                 out.put(piece, RECORDED);
             }
+        }
+        if (part.containsKey(SCOPED)) {
+            out.put(SCOPED, code(Clause.Effect.READ).equals(part.get(EFFECT)) ? CHECKED : RECORDED);
         }
         return out;
     }

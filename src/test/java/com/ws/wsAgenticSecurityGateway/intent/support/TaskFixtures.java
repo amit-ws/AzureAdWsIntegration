@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.support;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReadingMapper;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -163,6 +164,32 @@ public final class TaskFixtures {
         }
     }
 
+    /**
+     * Build order step 86: the same request, whose words also ask for data about no one value: its read part keeps
+     * {@code scope} as what it covers (a request that only changes something gains a read part for it), as the reader
+     * writes it.
+     */
+    public static TaskSpec wide(TaskSpec spec, TaskSlot scope) {
+        List<Clause> out = new ArrayList<>();
+        boolean kept = false;
+        for (Clause c : spec.clauses()) {
+            if (!kept && c.effect() == Clause.Effect.READ && c.polarity() == Clause.Polarity.DO) {
+                out.add(new Clause(c.action(), c.effect(), c.polarity(), c.mood(), c.targets(), c.direction(),
+                        c.amount(), c.quantity(), c.date(), c.newValues(), c.recipients(), c.audience(), scope,
+                        c.conditions()));
+                kept = true;
+            } else {
+                out.add(c);
+            }
+        }
+        if (!kept) {
+            out.add(new Clause(null, Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(), null, null,
+                    null, null, List.of(), List.of(), null, scope));
+        }
+        return new TaskSpec(List.copyOf(out), spec.excluded(), spec.ceilings(), spec.offer(), spec.capture(),
+                spec.earlier(), spec.unmatched());
+    }
+
     /** A task the person typed, as words plus what was understood from them. */
     public static final class SpecBuilder {
         private final TaskMode mode;
@@ -178,6 +205,7 @@ public final class TaskFixtures {
         private CaptureInfo capture = modelCapture();
         private String words;
         private List<com.ws.wsAgenticSecurityGateway.intent.model.Money> ceilings = List.of();
+        private String scope;
 
         private SpecBuilder(TaskMode mode) {
             this.mode = mode;
@@ -236,6 +264,15 @@ public final class TaskFixtures {
             return this;
         }
 
+        /**
+         * Build order step 86: the words also ask for data about no one value ("the whole market"), which the request's
+         * read part keeps as what it covers.
+         */
+        public SpecBuilder wide(String words) {
+            this.scope = words;
+            return this;
+        }
+
         /** Give every value its real span in these words (the real task store checks spans). */
         public SpecBuilder words(String words) {
             this.words = words;
@@ -248,8 +285,9 @@ public final class TaskFixtures {
                 int[] span = span(spanned.get(i));
                 built.add(new TaskTarget(targets.get(i), span[0], span[1], provenance.get(i)));
             }
-            return spec(mode, open, List.copyOf(built), slotOf(side), slotOf(quantity), sendAsked,
+            TaskSpec spec = spec(mode, open, List.copyOf(built), slotOf(side), slotOf(quantity), sendAsked,
                     slotOf(recipient), capture, ceilings);
+            return scope == null ? spec : TaskFixtures.wide(spec, slotOf(scope));
         }
 
         private TaskSlot slotOf(String value) {

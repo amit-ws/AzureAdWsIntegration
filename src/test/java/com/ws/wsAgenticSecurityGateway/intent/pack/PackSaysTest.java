@@ -70,13 +70,17 @@ class PackSaysTest {
     @DisplayName("Request forms: the part, the action by its title, each value kept and how, and what opens it")
     void forms() {
         List<String> research = says(FINANCE, "FORM", "research");
-        assertThat(research).hasSize(4);
+        assertThat(research).hasSize(5);
         assertThat(research.get(0)).isEqualTo("The part of a request that reads, through the action Look up "
                 + "companies.");
         assertThat(research.get(1)).isEqualTo("It keeps the target, a company, as the request names it (at most 10).");
         assertThat(research.get(2)).startsWith("Words that let it reach values the request doesn't name: versus, vs,");
         assertThat(research.get(3)).isEqualTo("So does \"other\" followed within 2 words by one of: makers, "
                 + "manufacturers, companies, firms, stocks, players, brands, names.");
+        // Build order step 86: the words that ask for data about no one company.
+        assertThat(research.get(4)).isEqualTo("Words that ask for data about no one value: movers, gainers, losers, "
+                + "most active, markets, stock market, whole market, overall market, broader market, broad market, "
+                + "market-wide, sector, sectors, index, indices, indexes.");
         assertThat(says(FINANCE, "FORM", "send")).containsExactly(
                 "The part of a request that sends something out, through the action Send a report.",
                 "It keeps the recipient, an email address, exactly as typed.");

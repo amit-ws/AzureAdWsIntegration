@@ -31,6 +31,11 @@ public enum HoldCard {
     /** A send. */
     SEND("Send to confirm"),
     /**
+     * A reviewed step whose search words or free text carry an address, or an amount of money, the request doesn't
+     * include (build order step 86). Leads only when nothing else asks: a change or a send says it in its reason.
+     */
+    FREE_TEXT("Free text carries an address or an amount"),
+    /**
      * Values a step reads that the request doesn't name, to add to the request (build order step 69): the card of an
      * ADD hold, and a reason on an exact action's card when another reason asks too.
      */

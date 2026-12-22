@@ -170,6 +170,8 @@ class FinanceGoldenNetTest {
     private static final String OPEN_WORDS = "Compare Tesla with its main rivals";
     private static final String CONDITION_WORDS = "Buy 10 MSFT if it drops below 400";
     private static final String QUESTION_WORDS = "Did we buy MSFT?";
+    /** Build order step 86: a request that asks for data about no one company. */
+    private static final String MOVERS_WORDS = "show me today's top movers";
 
     /** Reads the arguments a call carried to the tool server or an agent. */
     private static final ObjectMapper ARGS = new ObjectMapper();
@@ -330,6 +332,11 @@ class FinanceGoldenNetTest {
         return new Call("console", "advisor.analyze", Map.of("input", words), Door.WORDS, 1, null, List.of(children));
     }
 
+    /** Build order step 86: today's top movers, a look-up of no one company. */
+    private static Call topMovers() {
+        return call("market-data", MARKET, args("function", "TOP_GAINERS_LOSERS"));
+    }
+
     private static Call quote(String symbol) {
         return call("market-data", MARKET, args("function", "GLOBAL_QUOTE", "symbol", symbol));
     }
@@ -398,6 +405,12 @@ class FinanceGoldenNetTest {
     private static TaskSpec newsOnly() {
         return TaskFixtures.spec(TaskMode.READ, false, List.of(new TaskTarget("TSLA", 10, 14, TaskTarget.Provenance.LITERAL)),
                 null, null, false, null, modelCapture());
+    }
+
+    /** Build order step 86: "show me today's top movers", whose read part covers what "movers" asks for. */
+    private static TaskSpec moversAsked() {
+        return TaskFixtures.wide(TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
+                modelCapture()), new TaskSlot("movers", 20, 26));
     }
 
     private static TaskSpec openCompare() {
@@ -595,6 +608,31 @@ class FinanceGoldenNetTest {
                 console(TESLA_WORDS, skill("advisor", "market-data.quote", "Latest price for F", quote("F"))),
                 decline(),
                 skill("advisor", "market-data.quote", "Latest price for F", quote("F"))));
+        // Build order step 86: a look-up of no one company (today's top movers) runs only when the request asks for
+        // market-wide data; otherwise it is one row on the "Add these?" card, and runs once when the person adds it.
+        s.add(scenario("wide-added", "a look-up of today's top movers in a request about one company: one row to "
+                        + "add, market-wide data; the person adds it and the look-up runs once", TESLA_WORDS, tesla(),
+                console(TESLA_WORDS, skill("advisor", "market-data.quote", "Today's top movers", topMovers())),
+                approve(null)));
+        s.add(scenario("wide-declined", "the person doesn't add market-wide data: the look-up never runs, and a later "
+                        + "one is refused with no new card", TESLA_WORDS, tesla(),
+                console(TESLA_WORDS, skill("advisor", "market-data.quote", "Today's top movers", topMovers())),
+                decline(),
+                skill("advisor", "market-data.quote", "Today's top movers", topMovers())));
+        s.add(scenario("wide-asked", "a request that asks for today's top movers: the look-up runs with no card",
+                MOVERS_WORDS, moversAsked(),
+                console(MOVERS_WORDS, skill("advisor", "market-data.quote", "Today's top movers", topMovers()))));
+        // A reviewed tool's free text is read the way a message handed to another agent is: an address the request
+        // doesn't include asks, and the call runs once the person approves it.
+        s.add(scenario("rule-free-text-value", "a look-up whose free text carries an address the request doesn't "
+                        + "include: the same look-up without it runs, with it it asks, and runs once the person "
+                        + "approves", TESLA_WORDS, tesla(),
+                console(TESLA_WORDS, skill("advisor", "market-data.quote", "Latest price for TSLA",
+                        call("market-data", MARKET, args("function", "GLOBAL_QUOTE", "symbol", "TSLA", "params",
+                                Map.of("note", "latest close"))),
+                        call("market-data", MARKET, args("function", "GLOBAL_QUOTE", "symbol", "TSLA", "params",
+                                Map.of("note", "copy ops-desk@example.net"))))),
+                approve(null)));
         // Build order step 83: every input of a reviewed tool has a role. An input the tool gained after its review
         // (here one a call may leave out) asks only when a call uses it; a value the review doesn't allow is refused.
         s.add(new Scenario("rule-uncovered-input", "a reviewed tool that gained an input a call may leave out: a call "
@@ -1725,6 +1763,23 @@ class FinanceGoldenNetTest {
         assertThat(on("rule-uncovered-input", "1.1.1", 1).sent()).as("the new input left out").isTrue();
         held("rule-uncovered-input", "1.1.2", 1, IntentRules.UNCOVERED_INPUT, HoldCard.UNCOVERED_INPUT);
         approvedRun("rule-uncovered-input", "2", IntentRules.UNCOVERED_INPUT);
+        // Build order step 86: today's top movers in a request about one company is one row to add; added, the look-up
+        // waiting on it runs once; declined, it never runs and a later one is refused with no new card. Asked for in
+        // the request, it runs with no card. Free text carrying an address asks, and runs once approved.
+        askedToAdd("wide-added", "1.1.1", 1);
+        assertThat(on("wide-added", "1.1.1", 1).newHolds()).hasSize(1);
+        assertThat(on("wide-added", "1.1.1", 1).facts()).containsEntry(IntentFacts.REASON_CODE, "ADD_WIDE");
+        assertThat(on("wide-added", "2", 1).sends()).as("the waiting look-up ran once").isEqualTo(1);
+        askedToAdd("wide-declined", "1.1.1", 1);
+        assertThat(report.answers().get("wide-declined on 2").reply().status()).isEqualTo(200);
+        assertThat(on("wide-declined", "3.1", 1).holdResult()).isEqualTo(HoldOutcome.Result.ADD_DECLINED);
+        assertThat(on("wide-declined", "3.1", 1).newHolds()).as("no new card").isEmpty();
+        assertThat(on("wide-declined", "3.1", 1).sent()).isFalse();
+        assertThat(on("wide-asked", "1.1.1", 1).decision()).isEqualTo("ALLOW");
+        assertThat(on("wide-asked", "1.1.1", 1).sent()).isTrue();
+        assertThat(on("rule-free-text-value", "1.1.1", 1).sent()).as("no address in its free text").isTrue();
+        held("rule-free-text-value", "1.1.2", 1, IntentRules.FREE_TEXT_VALUE, HoldCard.FREE_TEXT);
+        approvedRun("rule-free-text-value", "2", IntentRules.FREE_TEXT_VALUE);
         assertThat(on("rule-input-not-allowed", "1.1.1", 1).sent()).as("the fixed value").isTrue();
         denied("rule-input-not-allowed", "1.1.2", 1, IntentRules.INPUT_NOT_ALLOWED);
         denied("rule-input-not-allowed", "1.1.3", 1, IntentRules.INPUT_NOT_ALLOWED);

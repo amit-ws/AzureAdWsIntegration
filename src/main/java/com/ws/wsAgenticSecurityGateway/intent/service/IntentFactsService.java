@@ -28,6 +28,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
+import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
@@ -795,7 +796,7 @@ public class IntentFactsService {
                         ValueScan.Result scan, boolean unlabelledValue, String loopKey, boolean marksOutsideContent,
                         MessageScanner.Result carried, Clause.Mood mood, boolean pastedValue,
                         List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
-                        List<String> unasked) {
+                        List<String> unasked, FreeText freeText) {
     }
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
@@ -867,12 +868,74 @@ public class IntentFactsService {
             uncovered = List.copyOf(all);
         }
         List<String> notAllowed = rolesApply ? label.notAllowed(hop.arguments()) : List.of();
+        // Build order step 86: a reviewed step's search words and free text are read for what they carry, as a message
+        // handed to another agent is (build order step 63): an address, a phone number, a link, an account number or
+        // a destination the request doesn't include, or text too large or too deeply encoded to check, asks the
+        // person; so does, in a request that changes something, an amount of money the request doesn't allow.
+        // A send's message is left alone: every send waits for the person's yes, and who it goes to is checked against
+        // the request; what a report says (its links, its amounts) is what the person asked to be sent.
+        FreeText freeText = rolesApply && !sends ? freeText(label, hop.arguments(), spec, envelope, kinds)
+                : FreeText.NONE;
         return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
                 sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ,
                 changes && spec.mode() == TaskMode.WRITE, sends, scan, unknownTool && scan.flagged(),
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
                 readByKind || unlabelled || label.outsideContent(), carried, mood, pastedValue, uncovered,
-                notAllowed, outsideScope, unasked);
+                notAllowed, outsideScope, unasked, freeText);
+    }
+
+    /**
+     * Build order step 86: what a reviewed step's search words and free text carry that its request lacks, and which
+     * of its inputs carry it, in the inputs' order by name.
+     *
+     * @param inputs  the inputs whose text carries something, by name; empty when none does
+     * @param carried what they carry, together: the kinds of address, whether any couldn't be checked, and whether any
+     *                carries an amount of money the request doesn't allow (in a request that changes something)
+     */
+    record FreeText(List<String> inputs, MessageScanner.Result carried) {
+        static final FreeText NONE = new FreeText(List.of(), MessageScanner.Result.NONE);
+
+        /** Whether the step asks the person: one of its inputs' text carries something the request lacks. */
+        boolean asks() {
+            return !inputs.isEmpty();
+        }
+    }
+
+    /**
+     * Build order step 86: each input the label says is a search or free text, read on its own by the scanner that
+     * reads a handover's message, against the request's own values: an input whose text the scanner would refuse in a
+     * handover makes the step ask.
+     */
+    FreeText freeText(ToolLabel label, Map<String, Object> args, TaskSpec spec, TaskEnvelope envelope,
+                      DoorKinds kinds) {
+        if (label == null || args == null || args.isEmpty()) {
+            return FreeText.NONE;
+        }
+        MessageScanner.RequestValues request = null;
+        List<String> inputs = new ArrayList<>();
+        Set<ValueShapes.Kind> addresses = new HashSet<>();
+        boolean unchecked = false;
+        boolean amountRefused = false;
+        int amounts = 0;
+        for (Map.Entry<String, Object> e : new java.util.TreeMap<>(args).entrySet()) {
+            LabelRole role = label.role(e.getKey());
+            if (role != LabelRole.QUERY && role != LabelRole.PAYLOAD || e.getValue() == null) {
+                continue;
+            }
+            if (request == null) {
+                request = requestValues(spec, envelope, kinds);
+            }
+            MessageScanner.Result r = messageScanner.scan(Map.of(e.getKey(), e.getValue()), kinds, request);
+            if (r.refused()) {
+                inputs.add(e.getKey());
+                addresses.addAll(r.addresses());
+                unchecked |= r.unchecked();
+                amountRefused |= r.amountRefused();
+                amounts += r.amountRefused() ? r.amounts() : 0;
+            }
+        }
+        return inputs.isEmpty() ? FreeText.NONE : new FreeText(List.copyOf(inputs),
+                new MessageScanner.Result(addresses, unchecked, amounts, List.of(), amountRefused));
     }
 
     /**
@@ -1018,8 +1081,11 @@ public class IntentFactsService {
         Reason offWhy = s.off().why();
         // Values a read reaches that the request doesn't name, which the person may add (build order step 69).
         boolean addOffered = !offTask && !s.off().toAdd().isEmpty();
-        Reason addWhy = addOffered ? words.reason(ReasonCode.ADD_TO_REQUEST, s.off().toAdd().size(),
-                fills("tried", listed(s.off().toAdd(), words))) : null;
+        // A read about no one value is one row of its own (build order step 86).
+        String wide = s.off().toAdd().get(AddAnswers.WIDE);
+        Reason addWhy = !addOffered ? null : wide != null ? words.reason(ReasonCode.ADD_WIDE, fills("what", wide))
+                : words.reason(ReasonCode.ADD_TO_REQUEST, s.off().toAdd().size(),
+                fills("tried", listed(s.off().toAdd(), words)));
         boolean loop = loopCount > properties.getLoopCap();
         boolean budgetReached = step > allowance;
 
@@ -1054,11 +1120,12 @@ public class IntentFactsService {
         facts.put(IntentFacts.UNLABELLED_VALUE, s.unlabelledValue());
         facts.put(IntentFacts.INPUT_NOT_ALLOWED, !s.notAllowed().isEmpty()); // build order step 83
         facts.put(IntentFacts.UNCOVERED_INPUT, !s.uncovered().isEmpty()); // build order step 83, rule 45
+        facts.put(IntentFacts.FREE_TEXT_VALUE, s.freeText().asks()); // build order step 86
         Reason reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.carried(), s.unlabelledValue(), s.scan(), s.changeInReadOnly(), s.changeNotConfirmed(),
                 s.anySend(), addWhy, budgetReached, s.mood(), s.uncovered(), s.notAllowed(), s.outsideScope(),
-                s.unasked()), words);
+                s.unasked(), s.freeText()), words);
         putReason(facts, notReadWhy(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
@@ -1205,6 +1272,14 @@ public class IntentFactsService {
         boolean fromEarlier = !fallback && !unnamed.isEmpty() && earlierKeys.containsAll(unnamed.keySet());
         switch (effect) {
             case READ -> {
+                if (called.isEmpty()) {
+                    // Build order step 86: a read that reaches no value (top movers, news for the whole market, a
+                    // departures board) runs only in a request that asks for data about no one value. A message for
+                    // another agent names its values in free text, not in inputs a label points at: the checks on
+                    // what a handover carries read it instead.
+                    return label.type() == CapabilityType.SKILL ? OffTask.ON
+                            : wideRead(spec, words, kinds, answers, addLimit);
+                }
                 if (unnamed.isEmpty()) {
                     return OffTask.ON;
                 }
@@ -1283,6 +1358,41 @@ public class IntentFactsService {
                 return OffTask.ON;
             }
         }
+    }
+
+    /**
+     * Build order step 86: a read that reaches no value runs when the request's read part says what such a read covers
+     * (words the door's config pack lists for it, such as "top movers"), or when the person added that data to their
+     * request. Otherwise it is one value to add, the same row for every such read of the request ({@link
+     * AddAnswers#WIDE}), worded by the door's pack ("market-wide data"), within the most values one request may ask to
+     * add. A declined row refuses every such read of the request, as a declined value does (the hold reads it).
+     */
+    private static OffTask wideRead(TaskSpec spec, Wording words, DoorKinds kinds, AddAnswers answers, int addLimit) {
+        if (asksWide(spec) || answers.added(AddAnswers.WIDE)) {
+            return OffTask.ON;
+        }
+        if (!answers.asked(AddAnswers.WIDE) && answers.askedCount() + 1 > addLimit) {
+            return OffTask.off(openLimitReason(addLimit, words));
+        }
+        String plural = kinds.of(DoorKinds.TARGET).map(ValueKind::plural).orElse("values");
+        return OffTask.add(Map.of(AddAnswers.WIDE, words.text(WordingKey.WIDE_DATA, Map.of("plural", plural))));
+    }
+
+    /**
+     * Build order step 86: whether the request asks for data about no one value: a read part, asked to be done, that
+     * says what such a read covers. A request read before this step has none.
+     */
+    static boolean asksWide(TaskSpec spec) {
+        if (spec == null || spec.clauses() == null) {
+            return false;
+        }
+        for (Clause c : spec.clauses()) {
+            if (c != null && c.effect() == Clause.Effect.READ && c.polarity() == Clause.Polarity.DO && c.scope() != null
+                    && c.scope().value() != null && !c.scope().value().isBlank()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1725,7 +1835,7 @@ public class IntentFactsService {
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInReadOnly,
                        boolean changeNotConfirmed, boolean anySend, Reason addWhy, boolean budgetReached,
                        Clause.Mood mood, List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
-                       List<String> unasked) {
+                       List<String> unasked, FreeText freeText) {
     }
 
     /**
@@ -1757,7 +1867,8 @@ public class IntentFactsService {
 
     /**
      * The reason, in rule order: wrong place, send not asked, off task, loop, handover, unlabelled value, a value the
-     * tool's review doesn't allow, then the asks in their cards' order.
+     * tool's review doesn't allow, then the asks in their cards' order, except that what a step's search words or free
+     * text carry (build order step 86) comes right after its inputs nobody reviewed, before any confirmation.
      */
     private Reason firstReason(Hop hop, Why w, Wording words) {
         if (wrongPlace(hop)) {
@@ -1826,6 +1937,21 @@ public class IntentFactsService {
             }
             return words.reason(ReasonCode.NEW_VALUE_NOT_ASKED, fills("inputs", inputNames(w.unasked()),
                     "what", inputsOf(hop.capabilityType())));
+        }
+        // Build order step 86: what a step's search words or free text carry, before the confirmations it may come
+        // with, so a card that asks anyway says what the text carries.
+        if (w.freeText().asks()) {
+            MessageScanner.Result c = w.freeText().carried();
+            String inputs = inputNames(w.freeText().inputs());
+            String what = inputsOf(hop.capabilityType());
+            if (c.unchecked()) {
+                return words.reason(ReasonCode.FREE_TEXT_UNCHECKED, fills("inputs", inputs, "what", what));
+            }
+            if (!c.addresses().isEmpty()) {
+                return words.reason(ReasonCode.FREE_TEXT_ADDRESS, fills("inputs", inputs, "what", what,
+                        "kinds", kinds(c.addresses())));
+            }
+            return words.reason(ReasonCode.FREE_TEXT_AMOUNT, fills("inputs", inputs, "what", what));
         }
         // What the request only asked about, or asked for only on a condition (build order step 68), as its card says.
         if (w.mood() == Clause.Mood.CONDITION) {

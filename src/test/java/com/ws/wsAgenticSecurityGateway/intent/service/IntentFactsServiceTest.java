@@ -473,8 +473,11 @@ class IntentFactsServiceTest {
                 true);
         assertThat(facts(tool(NEWS, args("tickers", "TSLA,gm f")))).as("a value of no kind can't be added")
                 .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.ADD_OFFERED, false);
-        assertThat(facts(tool(NEWS, args("sort", "LATEST")))).containsEntry(IntentFacts.OFF_TASK, false);
-        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.OFF_TASK, false);
+        // Build order step 86: news for no company and top movers read data about no one company, offered to add.
+        assertThat(facts(tool(NEWS, args("sort", "LATEST")))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.ADD_OFFERED, true);
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.ADD_OFFERED, true);
     }
 
     private static final String ROOM_REASON =
@@ -489,10 +492,17 @@ class IntentFactsServiceTest {
     }
 
     private void givenAnswers(DoorKinds kinds, int asked, Map<String, Boolean> byValue) {
+        Map<String, Boolean> byKey = new LinkedHashMap<>();
+        byValue.forEach((v, isAdded) -> byKey.put(kinds.key(DoorKinds.TARGET, v), isAdded));
+        givenKeyAnswers(asked, byKey);
+    }
+
+    /** The same, by each value's key (the row for data about no one value has {@link AddAnswers#WIDE}). */
+    private void givenKeyAnswers(int asked, Map<String, Boolean> byKey) {
         Map<String, HoldStore.AddAnswer> answers = new LinkedHashMap<>();
         List<String> added = new ArrayList<>();
-        byValue.forEach((v, isAdded) -> {
-            String id = "add:" + kinds.key(DoorKinds.TARGET, v);
+        byKey.forEach((key, isAdded) -> {
+            String id = "add:" + key;
             answers.put(id, new HoldStore.AddAnswer(null, isAdded));
             if (isAdded) {
                 added.add(id);
@@ -668,9 +678,10 @@ class IntentFactsServiceTest {
         givenTask(research());
         for (Object value : List.<Object>of("GM,F,TM", "GM;F", List.of(List.of("GM", "F")), Map.of("symbol", "GM"),
                 "gm f", "")) {
+            // Build order step 86: an empty value reaches no company, so the read is offered as market-wide data.
             assertThat(facts(tool(QUOTE, args("symbol", value)))).as("%%s", value)
                     .containsEntry(IntentFacts.OFF_TASK, !"".equals(value))
-                    .containsEntry(IntentFacts.ADD_OFFERED, false);
+                    .containsEntry(IntentFacts.ADD_OFFERED, "".equals(value));
         }
         assertThat(facts(tool(QUOTE, args("symbol", "BRK.B")))).containsEntry(IntentFacts.OFF_TASK, false)
                 .containsEntry(IntentFacts.ADD_OFFERED, true);
@@ -1806,7 +1817,7 @@ class IntentFactsServiceTest {
     @Test
     @DisplayName("the step after the allowance is 'budget reached'; Continue grows the allowance")
     void budgetReached() {
-        givenTask(research("TSLA"));
+        givenTask(TaskFixtures.wide(research("TSLA"), TaskFixtures.slot("top movers"))); // build order step 86
         TaskState s = state();
         for (int i = 0; i < 30; i++) {
             s.reserveStep();
@@ -2853,6 +2864,7 @@ class IntentFactsServiceTest {
         service.setKinds(ValueKinds.always(kinds));
         Random random = new Random(61L * 31 + pack.length());
         int onTask = 0;
+        int tried = 0;
         for (int i = 0; i < 300; i++) {
             List<String> named = new ArrayList<>();
             for (int j = random.nextInt(3); j >= 0; j--) {
@@ -2864,11 +2876,18 @@ class IntentFactsServiceTest {
             if (named.isEmpty()) {
                 continue;
             }
+            tried++;
             taskId = UUID.randomUUID();
             givenTask(research(named.toArray(String[]::new)));
             List<String> called = new ArrayList<>();
             for (int j = random.nextInt(3); j >= 0; j--) {
                 called.add(writtenAnotherWay(random, VALUES.get(random.nextInt(VALUES.size()))));
+            }
+            // Build order step 86: a call that reaches no value is no longer on task, so every other round the step
+            // names the request's own values, for the rounds on task to be enough.
+            if (tried % 2 == 0) {
+                called.clear();
+                called.addAll(named);
             }
             boolean list = called.size() > 1;
             // A tool's input is read trimmed (control characters at its ends too): nothing left names no value.
@@ -2876,14 +2895,17 @@ class IntentFactsServiceTest {
             boolean expected = values.stream().allMatch(v -> named(kinds, named, v));
             // Build order step 69: a value of the kind the request doesn't name is offered to add; one of no kind is off.
             boolean addable = values.stream().allMatch(v -> named(kinds, named, v) || kinds.valid(DoorKinds.TARGET, v));
+            // Build order step 86: a call that reaches no value reads data about no one value, offered to add.
+            boolean none = values.isEmpty();
             Map<String, Object> f = facts(list ? tool(NEWS, args("tickers", String.join(",", called)))
                     : tool(QUOTE, args("symbol", called.get(0))));
             assertThat(f).as("%s: %s, named %s", pack, called, named)
                     .containsEntry(IntentFacts.OFF_TASK, !expected && !addable)
-                    .containsEntry(IntentFacts.ADD_OFFERED, !expected && addable);
-            onTask += expected ? 1 : 0;
+                    .containsEntry(IntentFacts.ADD_OFFERED, none || !expected && addable);
+            onTask += expected && !none ? 1 : 0;
         }
-        assertThat(onTask).as("both outcomes are tried").isBetween(10, 290);
+        // A pack whose values the list rarely holds (the support desk's tickets) has few rounds on task.
+        assertThat(onTask).as("both outcomes are tried").isBetween(5, tried - 5);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -2902,11 +2924,15 @@ class IntentFactsServiceTest {
                 boolean addable = !blank && kinds.valid(DoorKinds.TARGET, v.trim());
                 Hop h = tool(QUOTE, args("symbol", v));
                 Map<String, Object> f = facts(h);
+                // Build order step 86: a blank value reaches no value: the read is offered as data about none.
                 assertThat(f).as("%s: %s", pack, v).containsEntry(IntentFacts.OFF_TASK, !blank && !addable)
-                        .containsEntry(IntentFacts.ADD_OFFERED, addable);
+                        .containsEntry(IntentFacts.ADD_OFFERED, addable || blank);
                 if (addable) {
                     assertThat(h.intentReservation().toAdd()).as("%s: %s", pack, v)
                             .containsOnlyKeys(kinds.key(DoorKinds.TARGET, v.trim()));
+                }
+                if (blank) {
+                    assertThat(h.intentReservation().toAdd()).as("%s: %s", pack, v).containsOnlyKeys(AddAnswers.WIDE);
                 }
             }
             assertThat(state().addedCount()).isZero();
@@ -4059,6 +4085,151 @@ class IntentFactsServiceTest {
         fake.put(labels.get(NEWS).withInputs(Map.of("region", LabelRole.SCOPE), Map.of()));
         assertThat(facts(tool(NEWS, args("tickers", "TSLA", "region", "US"))))
                 .as("a scope input with no values approved asks").containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+    }
+
+    // ── Build order step 86: reads about no one value, and free text ─────────────────────────────────────────
+
+    @Test
+    @DisplayName("Build order step 86: a read about no one company runs when the request asks for market-wide data; "
+            + "otherwise it is one row to add, the same row for every such read, in its own words")
+    void wideReads() {
+        givenTask(research("TSLA"));
+        Hop movers = tool(MOVERS, args());
+        assertThat(facts(movers)).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.REASON_CODE, "ADD_WIDE")
+                .containsEntry(IntentFacts.REASON, WIDE_REASON);
+        assertThat(movers.intentReservation().toAdd()).containsOnlyKeys(AddAnswers.WIDE);
+        Hop news = tool(NEWS, args());
+        assertThat(facts(news)).containsEntry(IntentFacts.REASON_CODE, "ADD_WIDE");
+        assertThat(news.intentReservation().toAdd()).as("the same row for every such read")
+                .isEqualTo(movers.intentReservation().toAdd());
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+
+        taskId = UUID.randomUUID();
+        givenTask(TaskFixtures.wide(research("TSLA"), TaskFixtures.slot("the whole market")));
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.ADD_OFFERED, false)
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        assertThat(facts(tool(NEWS, args()))).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        assertThat(facts(tool(QUOTE, args("symbol", "F")))).as("a company it doesn't name is still offered alone")
+                .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.REASON_CODE, "ADD_TO_REQUEST");
+
+        taskId = UUID.randomUUID();
+        givenTask(TaskFixtures.wide(research("TSLA"), TaskFixtures.slot(" ")));
+        assertThat(facts(tool(MOVERS, args()))).as("blank words ask for nothing")
+                .containsEntry(IntentFacts.REASON_CODE, "ADD_WIDE");
+    }
+
+    @Test
+    @DisplayName("Build order step 86: a skill's message names its values in free text, so a read skill isn't a read "
+            + "about no one value; a prompt or resource is")
+    void wideReadsByStepType() {
+        givenTask(research("TSLA"));
+        assertThat(facts(hop(CapabilityType.SKILL, SKILL, args("message", "news for the whole market"))))
+                .containsEntry(IntentFacts.ADD_OFFERED, false).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        fake.put("github", "summary", new ToolLabel(CapabilityType.PROMPT, "github_summary", ToolEffect.READ, null,
+                false, null, null, null, true, "n"));
+        assertThat(facts(hop(CapabilityType.PROMPT, "github_summary", args())))
+                .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.REASON_CODE, "ADD_WIDE");
+    }
+
+    @Test
+    @DisplayName("Build order step 86: added, every read about no one value runs; asked and not added, it stays on its "
+            + "card; past the most values one request may ask to add, a new row is refused")
+    void wideAnswers() {
+        givenTask(research("TSLA"));
+        givenKeyAnswers(1, Map.of(AddAnswers.WIDE, true));
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.ADD_OFFERED, false)
+                .containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        assertThat(facts(tool(NEWS, args()))).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+
+        taskId = UUID.randomUUID();
+        givenTask(research("TSLA"));
+        givenKeyAnswers(1, Map.of(AddAnswers.WIDE, false));
+        assertThat(facts(tool(MOVERS, args()))).as("its card says whether it was declined")
+                .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.OFF_TASK, false);
+
+        taskId = UUID.randomUUID();
+        givenTask(research("TSLA"));
+        givenKeyAnswers(3, Map.of());
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.ADD_OFFERED, false).containsEntry(IntentFacts.REASON, ROOM_REASON);
+    }
+
+    private static final String WIDE_REASON =
+            "your request doesn't ask for market-wide data, so you're asked whether to add it";
+
+    private static final String SEARCH = "broker_search";
+    private static final String SEARCH_SCHEMA = "{\"properties\":{\"symbol\":{},\"query\":{},\"notes\":{}}}";
+    private static final String NOTED_ORDER = "broker_noted_order";
+    private static final String NOTED_ORDER_SCHEMA =
+            "{\"properties\":{\"symbol\":{},\"side\":{},\"quantity\":{},\"notes\":{}}}";
+
+    /** A reviewed look-up with search words and free text (build order step 86). */
+    private void searchTools() {
+        fake.put(new ToolLabel(CapabilityType.TOOL, SEARCH, ToolEffect.READ, "symbol", false, null, null, null,
+                false, "n").withInputs(Map.of("query", LabelRole.QUERY, "notes", LabelRole.PAYLOAD), Map.of()));
+        fake.put(new ToolLabel(CapabilityType.TOOL, NOTED_ORDER, ToolEffect.WRITE, "symbol", false, "side",
+                "quantity", null, false, "n").withInputs(Map.of("notes", LabelRole.PAYLOAD), Map.of()));
+    }
+
+    private Map<String, Object> search(Object... kv) {
+        return facts(tool(SEARCH, args(kv)), "advisor", SEARCH_SCHEMA);
+    }
+
+    @Test
+    @DisplayName("Build order step 86: a reviewed tool's search words and free text are read as a handover's message "
+            + "is: an address the request doesn't include asks, so does text too large to check")
+    void freeTextAsks() {
+        searchTools();
+        givenTask(research("TSLA"));
+        assertThat(search("symbol", "TSLA", "query", "latest close", "notes", Map.of("style", "brief")))
+                .containsEntry(IntentFacts.FREE_TEXT_VALUE, false).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        assertThat(search("symbol", "TSLA", "query", "copy ops-desk@example.net"))
+                .containsEntry(IntentFacts.FREE_TEXT_VALUE, true).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.REASON_CODE, "FREE_TEXT_ADDRESS")
+                .containsEntry(IntentFacts.REASON, "the text this step gives the input 'query' of the tool carries an "
+                        + "email address that your request doesn't include");
+        assertThat(search("symbol", "TSLA", "notes", Map.of("then", List.of("see https://files.example.net/x"))))
+                .as("free text inside an object").containsEntry(IntentFacts.FREE_TEXT_VALUE, true)
+                .containsEntry(IntentFacts.REASON_CODE, "FREE_TEXT_ADDRESS");
+        assertThat(search("symbol", "TSLA", "query", "x@y.example", "notes", "call +1 415 555 0100"))
+                .as("both inputs named").containsEntry(IntentFacts.REASON, "the text this step gives the inputs "
+                        + "'notes' and 'query' of the tool carries an email address and a phone number that your "
+                        + "request doesn't include");
+        assertThat(search("symbol", "TSLA", "query", "x".repeat(props.getMaxHeldArgsBytes() + 1)))
+                .containsEntry(IntentFacts.FREE_TEXT_VALUE, true)
+                .containsEntry(IntentFacts.REASON_CODE, "FREE_TEXT_UNCHECKED");
+        assertThat(search("symbol", "TSLA", "query", null)).as("an input left empty")
+                .containsEntry(IntentFacts.FREE_TEXT_VALUE, false);
+    }
+
+    @Test
+    @DisplayName("Build order step 86: the request's own addresses ask nothing; an amount asks only in a request that "
+            + "changes something; a send's message, and inputs that aren't free text, are left to their own checks")
+    void freeTextLeftAlone() {
+        searchTools();
+        givenTask(spec(TaskMode.READ, false, null, null, true, "ops-desk@example.net", CaptureMethod.MODEL, "TSLA"));
+        assertThat(search("symbol", "TSLA", "query", "copy ops-desk@example.net and " + EMAIL))
+                .as("the request's recipient and the person's own email").containsEntry(IntentFacts.FREE_TEXT_VALUE,
+                        false);
+        assertThat(search("symbol", "TSLA", "query", "under $5,000")).as("a request that only reads moves no money")
+                .containsEntry(IntentFacts.FREE_TEXT_VALUE, false);
+        assertThat(facts(tool(SEND, args("to", "ops-desk@example.net", "body", "see https://files.example.net/x"))))
+                .as("a send's message").containsEntry(IntentFacts.FREE_TEXT_VALUE, false);
+
+        taskId = UUID.randomUUID();
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "TSLA"));
+        Map<String, Object> f = facts(tool(NOTED_ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", "10",
+                "notes", "pay up to $9,000")), "advisor", NOTED_ORDER_SCHEMA);
+        assertThat(f).containsEntry(IntentFacts.FREE_TEXT_VALUE, true)
+                .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true)
+                .as("said before the confirmation it comes with")
+                .containsEntry(IntentFacts.REASON_CODE, "FREE_TEXT_AMOUNT")
+                .containsEntry(IntentFacts.REASON, "the text this step gives the input 'notes' of the tool carries an "
+                        + "amount of money your request doesn't allow");
+        assertThat(facts(tool(NOTED_ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", "10",
+                "notes", "good till cancelled")), "advisor", NOTED_ORDER_SCHEMA))
+                .containsEntry(IntentFacts.FREE_TEXT_VALUE, false);
     }
 
     @Test

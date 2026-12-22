@@ -16,13 +16,15 @@ import java.util.regex.Pattern;
 
 /**
  * The words a door's config pack gives the request reader (build order step 79): what each of its actions is asked
- * with (the words that ask for a send; each direction's words for a change) and the words that open a request to values
- * it doesn't name (a comparison). The reader keeps no words of its own, so it reads any business by its pack. A door
- * whose pack names none reads none: no send counts, no direction is read, and nothing opens a request.
+ * with (the words that ask for a send; each direction's words for a change), the words that open a request to values
+ * it doesn't name (a comparison) and, since build order step 86, the words that ask for data about no one value (top
+ * movers, the whole market, a departures board). The reader keeps no words of its own, so it reads any business by its
+ * pack. A door whose pack names none reads none: no send counts, no direction is read, nothing opens a request and no
+ * request asks for data about no one value.
  *
  * <p>Every word matches as a whole word, in any case, a phrase with any spaces between its words. A send word counts
- * next to a hyphen ("e-mail", "re-send"); a word that opens a request doesn't ("peer-reviewed" is not "peer"); a
- * direction's word is read between letters only, as the reader always read it.
+ * next to a hyphen ("e-mail", "re-send"); a word that opens a request, or asks for data about no one value, doesn't
+ * ("peer-reviewed" is not "peer"); a direction's word is read between letters only, as the reader always read it.
  */
 public final class DoorWords {
 
@@ -36,11 +38,12 @@ public final class DoorWords {
     private final Pattern send;
     private final Map<String, Pattern> directions;
     private final Pattern opens;
+    private final Pattern wide;
 
     /**
      * @param actions the words the door's pack lists for its actions in force
      * @param forms   the bodies of the door's request forms in force, whose words open a request ({@code openWords},
-     *                {@code openPhrases})
+     *                {@code openPhrases}) and ask for data about no one value ({@code wideWords}, build order step 86)
      */
     public DoorWords(List<ClauseScanner.ActionWord> actions, List<JsonNode> forms) {
         this.actions = actions == null ? List.of() : List.copyOf(actions);
@@ -63,6 +66,7 @@ public final class DoorWords {
 
         List<String> open = new ArrayList<>();
         Set<String> openWords = new LinkedHashSet<>();
+        Set<String> wideWords = new LinkedHashSet<>();
         for (JsonNode f : forms == null ? List.<JsonNode>of() : forms) {
             if (f == null) {
                 continue;
@@ -70,6 +74,11 @@ public final class DoorWords {
             f.path("openWords").forEach(w -> {
                 if (w.isTextual() && !w.asText().isBlank()) {
                     openWords.add(w.asText().strip().toLowerCase(Locale.ROOT));
+                }
+            });
+            f.path("wideWords").forEach(w -> {
+                if (w.isTextual() && !w.asText().isBlank()) {
+                    wideWords.add(w.asText().strip().toLowerCase(Locale.ROOT));
                 }
             });
             for (JsonNode p : f.path("openPhrases")) {
@@ -81,6 +90,7 @@ public final class DoorWords {
         }
         open.addAll(0, alternatives(openWords));
         this.opens = pattern(open, "(?<![\\p{L}\\p{N}-])", "(?![\\p{L}\\p{N}-])");
+        this.wide = pattern(alternatives(wideWords), "(?<![\\p{L}\\p{N}-])", "(?![\\p{L}\\p{N}-])");
     }
 
     /** The words the door's pack lists for its actions in force, as the negation part of the reader reads them. */
@@ -114,6 +124,36 @@ public final class DoorWords {
     /** Whether these words open the request to values it doesn't name (a comparison the pack lists). */
     public boolean opens(String words) {
         return opens != null && words != null && opens.matcher(words).find();
+    }
+
+    /**
+     * Build order step 86: every place these words ask for data about no one value ("today's top movers", "the whole
+     * market"), as the pack lists such words, outside every place in {@code taken}, in order: each one's start and end,
+     * the longest of the words that start there. Empty when they ask for none.
+     *
+     * @param taken places in the words no such word may overlap (a value, an amount, a recipient)
+     */
+    public List<int[]> wide(String words, List<int[]> taken) {
+        List<int[]> out = new ArrayList<>();
+        if (wide == null || words == null) {
+            return out;
+        }
+        java.util.regex.Matcher m = wide.matcher(words);
+        while (m.find()) {
+            int start = m.start();
+            int end = m.end();
+            boolean free = true;
+            for (int[] t : taken == null ? List.<int[]>of() : taken) {
+                if (t != null && t.length == 2 && start < t[1] && t[0] < end) {
+                    free = false;
+                    break;
+                }
+            }
+            if (free) {
+                out.add(new int[]{start, end});
+            }
+        }
+        return out;
     }
 
     // ── Patterns ─────────────────────────────────────────────────────────────────────────────────────

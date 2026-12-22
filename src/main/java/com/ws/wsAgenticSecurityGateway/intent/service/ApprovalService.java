@@ -919,17 +919,23 @@ public class ApprovalService {
         HoldEnvelope env = first.env();
         List<Map<String, Object>> values = new ArrayList<>();
         List<String> shown = new ArrayList<>();
+        String wide = null;
         long expires = Long.MAX_VALUE;
         long held = Long.MAX_VALUE;
         for (Owned o : group) {
             String value = shownOf(o.check());
+            // Build order step 86: the row for data about no one value ("market-wide data") is words, not a value.
+            boolean scope = AddAnswers.WIDE.equals(store.addValueKey(o.check()).orElse(null));
             Map<String, Object> v = new LinkedHashMap<>();
             v.put("id", o.hold().id().toString());
             v.put("ref", ref(o.hold().id()));
             v.put("value", value);
+            v.put("scope", scope);
             v.put("expiresAt", Instant.ofEpochSecond(o.env().exp()).toString());
             values.add(v);
-            if (value != null) {
+            if (value != null && scope) {
+                wide = value;
+            } else if (value != null) {
                 shown.add(value);
             }
             expires = Math.min(expires, o.env().exp());
@@ -939,12 +945,11 @@ public class ApprovalService {
         card.put("id", first.hold().id().toString());
         card.put("ref", ref(first.hold().id()));
         card.put("kind", "add");
-        card.put("title", title(HoldCard.ADD, said));
+        card.put("title", addTitle(shown, wide, said));
         card.put("label", label(first, now, said));
         card.put("meaning", addMeaning(said));
         card.put("ruleKind", ruleKind(env));
-        card.put("reason", sentence(said.reason(ReasonCode.ADD_TO_REQUEST, shown.size(),
-                Map.of("tried", joined(shown))).text()));
+        card.put("reason", addReason(shown, wide, said));
         card.put("values", values);
         card.put("waiting", waitingSteps(first.hold().taskId(), now));
         CardWords w = words;
@@ -962,6 +967,30 @@ public class ApprovalService {
         card.put("heldAt", Instant.ofEpochSecond(held).toString());
         card.put("expiresAt", Instant.ofEpochSecond(expires).toString());
         return card;
+    }
+
+    /**
+     * The "Add these?" card's title: the app's own words for values to add; for the row for data about no one value
+     * (build order step 86), the gateway's, which name that data, alone or beside values.
+     */
+    static String addTitle(List<String> values, String wide, Wording said) {
+        if (wide == null) {
+            return title(HoldCard.ADD, said);
+        }
+        return values.isEmpty() ? "Add " + wide + " to your request?" : "Add these to your request?";
+    }
+
+    /** Why the "Add these?" card asks: for the values it shows, then for data about no one value (step 86). */
+    static String addReason(List<String> values, String wide, Wording said) {
+        List<String> why = new ArrayList<>();
+        if (!values.isEmpty() || wide == null) {
+            why.add(sentence(said.reason(ReasonCode.ADD_TO_REQUEST, values.size(), Map.of("tried", joined(values)))
+                    .text()));
+        }
+        if (wide != null) {
+            why.add(sentence(said.reason(ReasonCode.ADD_WIDE, Map.of("what", wide)).text()));
+        }
+        return String.join(" ", why);
     }
 
     /** What the "Add these?" card's answers do, in the words of the person's app. */
@@ -1832,6 +1861,7 @@ public class ApprovalService {
             case CHANGE_IN_RESEARCH -> w.text(WordingKey.CARD_CHANGE_IN_READ);
             case CHANGE_NOT_CONFIRMED -> w.text(WordingKey.CARD_CHANGE_TO_CONFIRM);
             case SEND -> w.text(WordingKey.CARD_SEND_TO_CONFIRM);
+            case FREE_TEXT -> "This step's text carries an address or an amount your request doesn't include";
             case BUDGET -> w.text(WordingKey.CARD_MORE_CALLS);
             case ADD -> w.text(WordingKey.CARD_ADD);
             case POLICY -> "An approval rule asks you to confirm this action";

@@ -104,4 +104,28 @@ class DoorWordsTest {
         assertThat(d.asksSend("lift it")).isFalse();
         assertThat(new DoorWords(null, null).actions()).isEmpty();
     }
+
+    /** Where each place these words ask for data about no one value starts and ends (build order step 86). */
+    private static List<List<Integer>> wide(DoorWords d, String words, List<int[]> taken) {
+        return d.wide(words, taken).stream().map(p -> List.of(p[0], p[1])).toList();
+    }
+
+    @Test
+    @DisplayName("Build order step 86: the words that ask for data about no one value, whole and in any case, the "
+            + "longest at a place, every place in order, none inside a place already taken")
+    void wideWords() {
+        assertThat(wide(FINANCE, "Top Movers and the Stock Market", List.of()))
+                .containsExactly(List.of(4, 10), List.of(19, 31));
+        assertThat(wide(FINANCE, "the market-wide view", List.of())).containsExactly(List.of(4, 15));
+        assertThat(wide(FINANCE, "indexed funds and a marketplace", List.of())).as("whole words only").isEmpty();
+        assertThat(wide(FINANCE, "Apple's market cap", List.of())).as("market alone isn't one of them").isEmpty();
+        assertThat(wide(FINANCE, "the sector and its index", List.of(new int[]{4, 10})))
+                .as("a place already taken").containsExactly(List.of(19, 24));
+        assertThat(wide(FINANCE, null, List.of())).isEmpty();
+        assertThat(wide(DoorWords.NONE, "top movers", List.of())).isEmpty();
+        DoorWords two = new DoorWords(List.of(), List.of(json("{\"wideWords\": [\"board\"]}"),
+                json("{\"wideWords\": [\"departures board\"]}")));
+        assertThat(wide(two, "the departures board", List.of())).as("forms' words together, the longest first")
+                .containsExactly(List.of(4, 20));
+    }
 }

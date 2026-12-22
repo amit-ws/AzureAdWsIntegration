@@ -17,3 +17,4 @@ intent-question-or-condition
 intent-add-offered
 intent-input-not-allowed
 intent-uncovered-input
+intent-free-text-value

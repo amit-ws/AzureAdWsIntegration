@@ -462,4 +462,47 @@ class ReadingMapperTest {
         assertThat(s.mayOffer()).isTrue();
         assertThat(s.capture()).isEqualTo(fallback);
     }
+
+    // ── Data about no one value (build order step 86) ───────────────────────────────────────────────────
+
+    private static final TaskSlot BOARD = new TaskSlot("departures board", 30, 46);
+
+    private static ReadingMapper.Reading wide(TaskMode mode, List<TaskTarget> targets, TaskSlot scope) {
+        return new ReadingMapper.Reading(mode, targets, mode == TaskMode.WRITE ? new TaskSlot("move", 0, 4) : null,
+                null, false, null, Set.of(), List.of(), List.of(), List.of(), scope);
+    }
+
+    @Test
+    @DisplayName("Build order step 86: words asking for data about no one value are what the read part covers; a read "
+            + "naming nothing still has its part")
+    void scopeOnTheReadPart() {
+        TaskSpec named = ReadingMapper.map(wide(TaskMode.READ, List.of(AI202), BOARD), ACTIONS, MODEL);
+        assertThat(named.clauses()).singleElement().satisfies(c -> {
+            assertThat(c.effect()).isEqualTo(Clause.Effect.READ);
+            assertThat(c.targets()).containsExactly(AI202);
+            assertThat(c.scope()).isEqualTo(BOARD);
+        });
+        TaskSpec none = ReadingMapper.map(wide(TaskMode.READ, List.of(), BOARD), ACTIONS, MODEL);
+        assertThat(none.clauses()).singleElement().satisfies(c -> {
+            assertThat(c.targets()).isEmpty();
+            assertThat(c.scope()).isEqualTo(BOARD);
+        });
+        assertThat(ReadingMapper.map(wide(TaskMode.READ, List.of(AI202), null), ACTIONS, MODEL))
+                .as("no words: the reading as before")
+                .isEqualTo(ReadingMapper.map(new ReadingMapper.Reading(TaskMode.READ, List.of(AI202), null, null,
+                        false, null, Set.of(), List.of()), ACTIONS, MODEL));
+    }
+
+    @Test
+    @DisplayName("Build order step 86: a change whose words also ask for data about no one value gets a read part "
+            + "for it, which reaches no value of the change")
+    void changeWithAScope() {
+        TaskSpec s = ReadingMapper.map(wide(TaskMode.WRITE, List.of(AI202), BOARD), ACTIONS, MODEL);
+        assertThat(s.clauses()).filteredOn(c -> c.effect() == Clause.Effect.READ).singleElement().satisfies(c -> {
+            assertThat(c.scope()).isEqualTo(BOARD);
+            assertThat(c.polarity()).isEqualTo(Clause.Polarity.DO);
+        });
+        assertThat(s.clauses()).filteredOn(c -> c.effect() == Clause.Effect.CHANGE).singleElement()
+                .satisfies(c -> assertThat(c.scope()).isNull());
+    }
 }

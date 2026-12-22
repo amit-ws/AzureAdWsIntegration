@@ -49,6 +49,11 @@ public enum WordingKey {
     ADD_TO_REQUEST("add-to-request", Set.of("tried"), true,
             "your request doesn't name {tried}, so you're asked whether to add them",
             "your request doesn't name {tried}, so you're asked whether to add it"),
+    /**
+     * Build order step 86: the one row a request's reads about no one value share on its "Add these?" card (top
+     * movers, a departures board), when the request didn't ask for such data.
+     */
+    WIDE_DATA("wide-data", Set.of("plural"), false, "data about all {plural}"),
     /** A send waiting for the person to confirm it. */
     SEND_TO_CONFIRM("send-to-confirm", Set.of(), false, "sends need your confirmation"),
     /** A send to someone the request didn't name. */
@@ -173,6 +178,7 @@ public enum WordingKey {
             Map.entry("found", "what the step would have done"),
             Map.entry("asked", "what the request asked for"),
             Map.entry("tried", "the values the step was about"),
+            Map.entry("plural", "this app's word for several of the values its requests are about"),
             Map.entry("calls", "this app's word for a request's steps"),
             Map.entry("call", "this app's word for one step"),
             Map.entry(DOOR, "the app's name"));

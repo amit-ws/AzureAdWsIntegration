@@ -472,7 +472,7 @@ class TaskSummaryTest {
 
     @Test
     @DisplayName("step 66: amounts are checked on handovers in a request that changes something, kept in one that "
-            + "only reads; new values, dates, groups and scopes are kept, not checked")
+            + "only reads; new values, dates and groups are kept, not checked; what a read covers is checked (step 86)")
     void checksForAmountsAndKeptPieces() {
         CaptureInfo model = TaskFixtures.modelCapture();
         TaskTarget ai = TaskFixtures.target("TSLA");
@@ -492,7 +492,7 @@ class TaskSummaryTest {
         assertThat(((Map<?, ?>) parts.get(1)).get("checks")).isEqualTo(Map.of("effect", "checked", "named",
                 "checked", "to", "checked", "toGroup", "recorded"));
         assertThat(((Map<?, ?>) parts.get(2)).get("checks")).isEqualTo(Map.of("effect", "checked", "scoped",
-                "recorded"));
+                "checked"));
         assertThat(s.get("checks")).isEqualTo(Map.of("ceilings", "handovers"));
 
         Map<String, Object> reads = summary(research("TSLA").ceilings(List.of(most)).build());

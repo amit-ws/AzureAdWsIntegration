@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
+import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
@@ -89,6 +90,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -2661,11 +2663,16 @@ class ApprovalServiceTest {
 
     /** A read of values the request doesn't name, as the gateway holds it: on the request's "Add these?" card. */
     private HoldOutcome addHold(String tool, Map<String, Object> args, String schema, String... values) {
-        Hop h = hop(CapabilityType.TOOL, tool, args);
         Map<String, String> toAdd = new LinkedHashMap<>();
         for (String v : values) {
             toAdd.put(valueKey(v), v);
         }
+        return addHold(tool, args, schema, toAdd);
+    }
+
+    /** The same, with each row to add by its key (data about no one value has {@link AddAnswers#WIDE}). */
+    private HoldOutcome addHold(String tool, Map<String, Object> args, String schema, Map<String, String> toAdd) {
+        Hop h = hop(CapabilityType.TOOL, tool, args);
         h.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, toAdd, false, false, tool,
                 envelope, 3));
         PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
@@ -2728,6 +2735,34 @@ class ApprovalServiceTest {
         for (IntentHoldEntity row : rows.values()) {
             assertThat(row.getHoldJson()).doesNotContain("\"NVDA\"").doesNotContain("\"AMD\"");
         }
+    }
+
+    @Test
+    @DisplayName("Build order step 86: a read about no one company is one row of words on the request's card, named in "
+            + "its title and reason; beside a company the card asks about both")
+    void addCardWide() {
+        String movers = "alphavantage_TOP_GAINERS_LOSERS";
+        HoldOutcome o = addHold(movers, new HashMap<>(), "{\"properties\":{}}",
+                Map.of(AddAnswers.WIDE, "market-wide data"));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        Map<String, Object> card = listed().stream().filter(c -> "add".equals(c.get("kind"))).findFirst()
+                .orElseThrow();
+        assertThat(card.get("title")).isEqualTo("Add market-wide data to your request?");
+        assertThat(card.get("reason"))
+                .isEqualTo("Your request doesn't ask for market-wide data, so you're asked whether to add it.");
+        assertThat(list(card, "values")).singleElement().satisfies(v -> assertThat(v)
+                .containsEntry("value", "market-wide data").containsEntry("scope", true));
+
+        addHold(BATCH, new HashMap<>(Map.of("symbols", "NVDA")), BATCH_SCHEMA, "NVDA");
+        card = listed().stream().filter(c -> "add".equals(c.get("kind"))).findFirst().orElseThrow();
+        assertThat(card.get("title")).isEqualTo("Add these to your request?");
+        assertThat(card.get("reason")).isEqualTo("Your request doesn't name the company NVDA, so you're asked whether to add it. "
+                + "Your request doesn't ask for market-wide data, so you're asked whether to add it.");
+        assertThat(list(card, "values")).extracting(v -> v.get("value"), v -> v.get("scope"))
+                .containsExactlyInAnyOrder(tuple("NVDA", false), tuple("market-wide data", true));
+        assertThat(ApprovalService.addReason(List.of(), null, Wording.NEUTRAL)).as("as before step 86")
+                .isEqualTo(ApprovalService.sentence(Wording.NEUTRAL.reason(ReasonCode.ADD_TO_REQUEST, 0,
+                        Map.of("tried", "a value")).text()));
     }
 
     @Test

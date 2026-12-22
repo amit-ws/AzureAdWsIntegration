@@ -74,6 +74,9 @@ public final class WordingSamples {
                 out.add(new Sample(READ, w.text(key, 2, Map.of("tried", ONE_VALUE + ", " + OTHER_VALUE))));
                 out.add(new Sample(FOR_ONE, w.text(key, 1, Map.of("tried", ONE_VALUE))));
             }
+            // Build order step 86: the row for data about no one value, as the Add card shows it, for a door whose kind
+            // gives no word for several of its values.
+            case WIDE_DATA -> out.add(new Sample(READ, w.text(key, Map.of("plural", "values"))));
             case NOT_IN_REQUEST -> {
                 out.add(new Sample(READ, w.text(key)));
                 out.add(new Sample(IN_A_SENTENCE, w.text(WordingKey.CHANGE_NOT_NAMED, Map.of("tried", w.text(key),

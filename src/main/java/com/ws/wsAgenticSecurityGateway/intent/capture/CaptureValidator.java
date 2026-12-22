@@ -416,11 +416,67 @@ public final class CaptureValidator {
         List<ValuePairs.Pair> audiences = asTargets(ValuePairs.pair(words, mentionOf.keySet(), mentionKeys,
                 outside(audiencePlaces, notTied), negations, notNegations, false), mentionOf);
 
+        // Build order step 86: the words that ask for data about no one value, never inside a value, an amount or the
+        // recipient: what a read about no one value may cover.
+        List<int[]> notWide = new ArrayList<>(notAmounts);
+        notWide.addAll(amountPlaces);
+        targets.values().forEach(t -> notWide.add(new int[]{t.start(), t.end()}));
+        TaskSlot scope = wideScope(words, d, notWide);
         TaskSpec spec = ReadingMapper.map(new ReadingMapper.Reading(mode, List.copyOf(targets.values()), direction,
-                quantity, sendAsked, recipient, offer, amounts.amounts(), newValues, audiences), actions, info,
+                quantity, sendAsked, recipient, offer, amounts.amounts(), newValues, audiences, scope), actions, info,
                 negation, keys)
                 .withUnmatched(unmatched);
         return new Validated(spec, null, List.copyOf(drops));
+    }
+
+    /**
+     * Build order step 86: the first place the person typed words that ask for data about no one value, as the door's
+     * config pack lists them ("all open tickets", "the departures board"), as a read's scope, written as typed; null
+     * when there is none. Words in a sentence that says not to do something, or to leave something out, before them
+     * ("this one only, not all open tickets") never count: such words may not ask for that data, so a read about no
+     * one value asks the person instead of running. The words are what the person typed (pasted parts are blanked), and each
+     * place is outside {@code taken}.
+     */
+    private TaskSlot wideScope(String words, DoorWords d, List<int[]> taken) {
+        for (int[] span : d.wide(words, taken)) {
+            if (!ruledOutBefore(words, span[0])) {
+                return new TaskSlot(words.substring(span[0], span[1]), span[0], span[1]);
+            }
+        }
+        return null;
+    }
+
+    /** Characters that end a sentence, for {@link #ruledOutBefore}. */
+    private static final String SENTENCE_ENDS = ".!?;\n";
+
+    /**
+     * Whether the sentence the place {@code at} is in says, before it, not to do something or to leave something out:
+     * one of the grammar's words for a no ("not", "don't") or for leaving out ("except", "without").
+     */
+    private boolean ruledOutBefore(String words, int at) {
+        int from = 0;
+        for (int i = at - 1; i >= 0; i--) {
+            if (SENTENCE_ENDS.indexOf(words.charAt(i)) >= 0) {
+                from = i + 1;
+                break;
+            }
+        }
+        List<String> tokens = new ArrayList<>();
+        for (String t : words.substring(from, at).replace('\u2019', '\'').toLowerCase(Locale.ROOT)
+                .split("[^\\p{L}\\p{N}']+")) {
+            if (!t.isEmpty()) {
+                tokens.add(t);
+            }
+        }
+        Grammar g = scanner.grammar();
+        for (List<List<String>> phrases : List.of(g.negators(), g.excluders())) {
+            for (List<String> phrase : phrases) {
+                if (!phrase.isEmpty() && java.util.Collections.indexOfSubList(tokens, phrase) >= 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** The most words a name the person typed has, for it to be kept as a name no alias matched (step 78). */

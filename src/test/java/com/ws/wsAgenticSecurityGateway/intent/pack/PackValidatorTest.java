@@ -88,6 +88,9 @@ class PackValidatorTest {
             entry("broken-open-change", new String[]{PackValidator.OPEN_CHANGE,
                     "\"A ticket to close\" changes things, so it can't reach values a request doesn't name: remove "
                             + "its open words and phrases. Only a form that reads may be open."}),
+            entry("broken-wide-change", new String[]{PackValidator.WIDE_CHANGE,
+                    "\"A ticket to close\" changes things, so no words can ask it for data about no one value: "
+                            + "remove its wide words. Only a form that reads may list them."}),
             entry("broken-no-amount", new String[]{PackValidator.NO_AMOUNT_ASK,
                     "\"Refund\" moves money and its request names no amount, so it must ask the person every time: "
                             + "the pack needs an approval for it that asks every time."}),

@@ -7,6 +7,7 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -406,12 +407,26 @@ public class TaskViewService {
         List<Map<String, Object>> out = new ArrayList<>();
         // The words of the door the request came through (build order step 52), as its cards read everywhere.
         Wording w = wordsOf(p, t);
+        List<ApprovalService.Owned> rows = new ArrayList<>();
         try {
             for (StoredHold row : holds.forTask(t.id())) {
                 ApprovalService.Owned o = ApprovalService.owned(p, holds.verify(row.id()));
-                if (o == null || !t.id().equals(o.hold().taskId())) {
-                    continue;
+                if (o != null && t.id().equals(o.hold().taskId())) {
+                    rows.add(o);
                 }
+            }
+        } catch (RuntimeException e) {
+            // A failure midway keeps the approvals read before it.
+            log.warn("Task view: couldn't list the request's approvals ({})", e.getClass().getSimpleName());
+        }
+        try {
+            // Build order step 86: the request's values still waiting to be added share one card, titled for what they
+            // are, as the approvals page titles it ("Add market-wide data to your request?"); one already answered
+            // keeps its own.
+            List<ApprovalService.Owned> waitingAdds = rows.stream()
+                    .filter(o -> o.hold().kind() == HoldKind.ADD && o.hold().pendingAt(now)).toList();
+            String waitingAddTitle = addTitle(waitingAdds, w);
+            for (ApprovalService.Owned o : rows) {
                 Map<String, Object> tool = new LinkedHashMap<>();
                 tool.put("service", o.env().capability().server());
                 tool.put("action", o.env().capability().original());
@@ -419,7 +434,8 @@ public class TaskViewService {
                 a.put("id", o.hold().id().toString());
                 a.put("ref", ApprovalService.ref(o.hold().id()));
                 a.put("kind", ApprovalService.kindWord(o.hold().kind()));
-                a.put("title", ApprovalService.title(o.hold().card(), w));
+                a.put("title", o.hold().kind() != HoldKind.ADD ? ApprovalService.title(o.hold().card(), w)
+                        : waitingAdds.contains(o) ? waitingAddTitle : addTitle(List.of(o), w));
                 a.put("status", ApprovalService.statusWord(o.hold(), now));
                 a.put("message", ApprovalService.statusMessage(o, now, w));
                 // Build order step 53: the label and its meaning every screen shows, and who asked.
@@ -443,5 +459,32 @@ public class TaskViewService {
         }
         Collections.reverse(out); // the store lists newest first
         return out;
+    }
+
+    /**
+     * The "Add these?" title for these rows of values to add, as the approvals page words it (build order step 86): the
+     * app's own words for values, the gateway's for the row for data about no one value.
+     */
+    private String addTitle(List<ApprovalService.Owned> rows, Wording w) {
+        List<String> values = new ArrayList<>();
+        String wide = null;
+        try {
+            for (ApprovalService.Owned o : rows) {
+                String shown = holds.addValueShown(o.check()).orElse(null);
+                if (shown == null) {
+                    continue;
+                }
+                if (AddAnswers.WIDE.equals(holds.addValueKey(o.check()).orElse(null))) {
+                    wide = shown;
+                } else {
+                    values.add(shown);
+                }
+            }
+        } catch (RuntimeException e) {
+            // A value that can't be read now leaves the app's own title for values to add, never the list empty.
+            log.warn("Task view: couldn't read a value to add ({})", e.getClass().getSimpleName());
+            return ApprovalService.addTitle(List.of(), null, w);
+        }
+        return ApprovalService.addTitle(values, wide, w);
     }
 }

@@ -99,6 +99,12 @@
             "rule": "is",
             "most": 5
           }
+        ],
+        "wideWords": [
+          "departures",
+          "departure board",
+          "all flights",
+          "every flight"
         ]
       }
     },

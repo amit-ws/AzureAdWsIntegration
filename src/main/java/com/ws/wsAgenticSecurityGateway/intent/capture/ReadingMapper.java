@@ -73,14 +73,23 @@ public final class ReadingMapper {
      * @param ceilings  the amounts of money the words name
      * @param newValues build order step 84: each value the words set for a change, with the targets it goes with
      * @param audiences build order step 84: each group the words tell for a send, with the targets it is for
+     * @param scope     build order step 86: the words the person typed that ask for data about no one value, as
+     *                  written, which the request's read part keeps; null when they typed none
      */
     public record Reading(TaskMode mode, List<TaskTarget> targets, TaskSlot direction, TaskSlot quantity,
                           boolean sendAsked, TaskSlot recipient, Set<OfferCause> offer, List<Money> ceilings,
-                          List<ValuePairs.Pair> newValues, List<ValuePairs.Pair> audiences) {
+                          List<ValuePairs.Pair> newValues, List<ValuePairs.Pair> audiences, TaskSlot scope) {
 
         public Reading {
             newValues = newValues == null ? List.of() : newValues.stream().filter(Objects::nonNull).toList();
             audiences = audiences == null ? List.of() : audiences.stream().filter(Objects::nonNull).toList();
+        }
+
+        /** A reading whose words ask for no data about no one value. */
+        public Reading(TaskMode mode, List<TaskTarget> targets, TaskSlot direction, TaskSlot quantity,
+                       boolean sendAsked, TaskSlot recipient, Set<OfferCause> offer, List<Money> ceilings,
+                       List<ValuePairs.Pair> newValues, List<ValuePairs.Pair> audiences) {
+            this(mode, targets, direction, quantity, sendAsked, recipient, offer, ceilings, newValues, audiences, null);
         }
 
         /** A reading that ties no value to its targets: one part for each effect. */
@@ -177,11 +186,13 @@ public final class ReadingMapper {
                 clauses.add(new Clause(a.get(CHANGE), Clause.Effect.CHANGE, Clause.Polarity.DO, changeMood,
                         alone, r.direction(), null, r.quantity(), null, List.of(), List.of(), null, null, on));
             }
-            if (!readable.isEmpty()) {
-                clauses.add(read(a, readable));
+            // Build order step 86: a change whose words also ask for data about no one value ("close this ticket
+            // once all open tickets are checked") reads that data too.
+            if (!readable.isEmpty() || r.scope() != null) {
+                clauses.add(read(a, readable, r.scope()));
             }
         } else {
-            clauses.add(read(a, every));
+            clauses.add(read(a, every, r.scope()));
         }
         if (sendAsked) {
             List<TaskSlot> on = sendMood == Clause.Mood.CONDITION ? kept(neg.conditionsOf(Clause.Effect.SEND))
@@ -253,9 +264,10 @@ public final class ReadingMapper {
         return asked.stream().filter(t -> !taken.contains(t)).toList();
     }
 
-    private static Clause read(Map<String, String> a, List<TaskTarget> targets) {
+    /** The request's read part, with what a read about no one value may cover (build order step 86), or null. */
+    private static Clause read(Map<String, String> a, List<TaskTarget> targets, TaskSlot scope) {
         return new Clause(a.get(READ), Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN, List.copyOf(targets),
-                null, null, null, null, List.of(), List.of(), null, null);
+                null, null, null, null, List.of(), List.of(), null, scope);
     }
 
     /**

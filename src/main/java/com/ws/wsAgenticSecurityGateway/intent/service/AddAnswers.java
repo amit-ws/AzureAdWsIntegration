@@ -19,6 +19,13 @@ public final class AddAnswers {
     /** No answers: a request's test run, or checks with no store of answers. */
     public static final AddAnswers NONE = new AddAnswers(v -> null, () -> HoldStore.AddLedger.EMPTY);
 
+    /**
+     * Build order step 86: the key of the one row a request's reads about no one value share on its "Add these?" card
+     * (top movers, a departures board). No value's key starts with this character: a kind refuses a value with a control
+     * character in it, and a value of no kind starts with another one.
+     */
+    public static final String WIDE = "\u0001wide";
+
     private final Function<String, String> identity;
     private final Supplier<HoldStore.AddLedger> reader;
     private final Set<String> watchAsked;

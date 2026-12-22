@@ -107,6 +107,10 @@ public final class IntentValueCatalog {
                 + "doesn't allow: an input the review says must never be used, or a fixed input with another value."));
         e.add(yesNo(IntentFacts.UNCOVERED_INPUT, "The step uses an input of a reviewed tool that the review doesn't "
                 + "say what it's for, such as one the tool gained after its review. The person is asked first."));
+        e.add(yesNo(IntentFacts.FREE_TEXT_VALUE, "The step's search words or free text (not a message it sends) carry "
+                + "an email address, a phone number, a web link, an account number or a destination the request "
+                + "doesn't include, an amount of money a request that changes something doesn't allow, or text too "
+                + "large or too deeply encoded to check. The person is asked first."));
         e.add(yesNo(IntentFacts.HANDOVER, "A step handed to another assistant that nobody marked as acting only "
                 + "through the gateway, or that is unreviewed, or would change or send something, or whose message "
                 + "carries an address the request doesn't include or can't be checked."));
